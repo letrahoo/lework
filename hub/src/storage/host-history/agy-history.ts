@@ -298,9 +298,10 @@ export function scanAgySessions(
       const summary = agySummaryMap.get(c.convId)
       const title =
         hist?.customTitle ||
-        firstPromptTitle ||
         summary?.title ||
+        firstPromptTitle ||
         `AGY Session ${c.convId.slice(0, 8)}`
+      const nativeTitleKind = hist?.customTitle ? 'custom' : summary?.title ? 'ai' : 'prompt'
       const workspaces = mergeUniqueWorkspaces(
         [
           ...(summary?.workspaces ?? []),
@@ -360,6 +361,7 @@ export function scanAgySessions(
       out.set(sessionId, {
         nativeId: c.convId,
         filePath: c.path,
+        nativeTitleKind,
         meta: {
           id: sessionId,
           engineId: 'agy',

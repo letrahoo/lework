@@ -7,14 +7,14 @@ describe('session autoTitle & regenerateTitle protocol contract', () => {
       id: 'sess_auto_1',
       engineId: 'claude',
       cwd: '/workspace/lework',
-      title: 'lework-sidebar-项目分组',
-      autoTitle: 'lework-sidebar-项目分组',
+      title: '侧边栏项目分组',
+      autoTitle: '侧边栏项目分组',
       state: 'idle',
       createdAt: 1_700_000_000_000,
       updatedAt: 1_700_000_001_000,
       lastSeq: 4,
     })
-    expect(parsed.autoTitle).toBe('lework-sidebar-项目分组')
+    expect(parsed.autoTitle).toBe('侧边栏项目分组')
     expect(parsed.customTitle).toBeUndefined()
   })
 
@@ -29,15 +29,15 @@ describe('session autoTitle & regenerateTitle protocol contract', () => {
         id: 'sess_auto_1',
         engineId: 'agy',
         cwd: '/workspace/lework',
-        title: 'lework-hub-自动标题生成',
-        autoTitle: 'lework-hub-自动标题生成',
+        title: '会话自动标题生成',
+        autoTitle: '会话自动标题生成',
         state: 'idle',
         createdAt: 1_700_000_000_000,
         updatedAt: 1_700_000_002_000,
         lastSeq: 8,
       },
     })
-    expect(res.session.title).toBe('lework-hub-自动标题生成')
-    expect(res.session.autoTitle).toBe('lework-hub-自动标题生成')
+    expect(res.session.title).toBe('会话自动标题生成')
+    expect(res.session.autoTitle).toBe('会话自动标题生成')
   })
 })

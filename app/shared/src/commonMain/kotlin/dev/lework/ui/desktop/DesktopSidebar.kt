@@ -49,7 +49,6 @@ import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.SessionProjectGroup
 import dev.lework.store.SidebarGroupingMode
-import dev.lework.store.splitMatchingScopePrefix
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.LocalSidebarAnimationPhase
@@ -1479,9 +1478,6 @@ private fun DesktopSessionRow(
     val isWaiting = session.state == SessionState.WAITING_PERMISSION
     val isRunning = session.state == SessionState.RUNNING
     val titleColor = if (selected) Everforest.BoldGold else Everforest.Fg
-    val scopeSplit = remember(session.title, groupedProjectDisplayName) {
-        splitMatchingScopePrefix(session.title, groupedProjectDisplayName)
-    }
     val nowMs = if (isRunning) {
         LocalSidebarAnimationPhase.current.nowMs.value
     } else {
@@ -1546,34 +1542,14 @@ private fun DesktopSessionRow(
             ) {
             SidebarSessionLeadingIndicator(session = session)
             Column(modifier = Modifier.weight(1f)) {
-                if (scopeSplit != null) {
-                    val annotatedTitle = remember(scopeSplit, selected) {
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(color = if (selected) Everforest.BoldGold.copy(alpha = 0.65f) else Everforest.CommentGrey)) {
-                                append(scopeSplit.first)
-                            }
-                            withStyle(SpanStyle(color = titleColor)) {
-                                append(scopeSplit.second)
-                            }
-                        }
-                    }
-                    Text(
-                        text = annotatedTitle,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                } else {
-                    Text(
-                        text = session.title,
-                        fontSize = 13.sp,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
+                Text(
+                    text = session.title,
+                    fontSize = 13.sp,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                )
                 Text(
                     text = subtitleAnnotated,
                     fontSize = 11.sp,

@@ -3,10 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentEvent, SessionMeta, SubagentSummary } from '@lework/protocol'
 
+export type NativeHostTitleKind = 'custom' | 'ai' | 'prompt'
+
 export interface HostTranscriptEntry {
   meta: SessionMeta
   filePath: string
   nativeId: string
+  nativeTitleKind?: NativeHostTitleKind
 }
 
 export interface CachedTranscript {

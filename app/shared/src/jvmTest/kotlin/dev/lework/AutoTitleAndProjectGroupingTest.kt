@@ -25,7 +25,6 @@ import dev.lework.store.ConsoleStore
 import dev.lework.store.FALLBACK_PROJECT_GROUP_KEY
 import dev.lework.store.SidebarGroupingMode
 import dev.lework.store.buildSessionProjectGroups
-import dev.lework.store.splitMatchingScopePrefix
 import dev.lework.ui.ConsoleApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -91,19 +90,19 @@ class AutoTitleAndProjectGroupingTest {
         val sessions = listOf(
             sampleSession(
                 id = "s_lework_root",
-                title = "lework-sidebar-项目分组",
+                title = "侧边栏项目分组",
                 cwd = "/Users/dev/personal/lework",
                 updatedAt = 5_000L,
             ),
             sampleSession(
                 id = "s_lework_sub",
-                title = "lework-hub-自动标题",
+                title = "优化自动标题生成",
                 cwd = "/Users/dev/personal/lework/hub",
                 updatedAt = 4_000L,
             ),
             sampleSession(
                 id = "s_lework_wt",
-                title = "lework-ui-分支隔离",
+                title = "独立分支隔离适配",
                 cwd = "/Users/dev/.lework-worktrees/lework/feat-x",
                 updatedAt = 6_000L,
                 worktree = SessionWorktreeInfo(
@@ -114,13 +113,13 @@ class AutoTitleAndProjectGroupingTest {
             ),
             sampleSession(
                 id = "s_work_sdk",
-                title = "sdk-缓存优化",
+                title = "缓存命中率优化",
                 cwd = "/Users/dev/work/sdk",
                 updatedAt = 3_000L,
             ),
             sampleSession(
                 id = "s_personal_sdk",
-                title = "sdk-本地脚本",
+                title = "本地构建脚本清理",
                 cwd = "/Users/dev/personal/sdk",
                 updatedAt = 2_000L,
             ),
@@ -157,20 +156,6 @@ class AutoTitleAndProjectGroupingTest {
         assertEquals(listOf("s_home"), groups[3].sessions.map { it.id })
     }
 
-    @Test
-    fun splitsMatchingScopePrefixCleanlyInsideProjectGroup() {
-        assertEquals(
-            "lework-" to "sidebar-项目分组",
-            splitMatchingScopePrefix("lework-sidebar-项目分组", "lework"),
-        )
-        assertEquals(
-            "sdk-" to "cache-优化",
-            splitMatchingScopePrefix("sdk-cache-优化", "work/sdk"),
-        )
-        assertNull(splitMatchingScopePrefix("dotfiles-zsh-配色", "lework"))
-        assertNull(splitMatchingScopePrefix("lework-", "lework"))
-    }
-
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun storePersistsGroupingStateAutoExpandsOnSearchAndSelectionAndRegeneratesTitle() = runTest {
@@ -179,20 +164,20 @@ class AutoTitleAndProjectGroupingTest {
             listOf(
                 sampleSession(
                     id = "s_lework_1",
-                    title = "lework-sidebar-项目分组",
+                    title = "侧边栏项目分组",
                     cwd = "/workspace/lework",
                     updatedAt = 4_000L,
                     customTitle = "旧手动标题",
                 ),
                 sampleSession(
                     id = "s_dot_1",
-                    title = "dotfiles-zsh-主题同步",
+                    title = "Zsh 主题同步配置",
                     cwd = "/workspace/dotfiles",
                     updatedAt = 2_000L,
                 ),
             ),
         )
-        transport.regenerateTitleHandler = { "lework-sidebar-智能重命名" }
+        transport.regenerateTitleHandler = { "优化侧边栏重命名" }
 
         val storeScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
@@ -232,13 +217,13 @@ class AutoTitleAndProjectGroupingTest {
             assertEquals(SidebarGroupingMode.TIME, store.state.value.sidebarGroupingMode)
             assertFalse(JvmPlatformTestHooks.savedPrefs.sidebarGroupByProject)
 
-            // Regenerate title RPC updates session title and clears customTitle
+            // Regenerate title RPC updates session title cleanly without prefix and clears customTitle
             store.regenerateSessionTitle("s_lework_1")
             runCurrent()
             assertEquals(listOf("s_lework_1"), transport.regeneratedTitleSessionIds)
             val refreshed = store.state.value.sessions.first { it.id == "s_lework_1" }
-            assertEquals("lework-sidebar-智能重命名", refreshed.title)
-            assertEquals("lework-sidebar-智能重命名", refreshed.autoTitle)
+            assertEquals("优化侧边栏重命名", refreshed.title)
+            assertEquals("优化侧边栏重命名", refreshed.autoTitle)
             assertNull(refreshed.customTitle)
         } finally {
             storeScope.cancel()
@@ -253,13 +238,13 @@ class AutoTitleAndProjectGroupingTest {
             listOf(
                 sampleSession(
                     id = "s_lework_1",
-                    title = "lework-sidebar-项目聚合",
+                    title = "侧边栏项目聚合",
                     cwd = "/workspace/lework",
                     updatedAt = 5_000L,
                 ),
                 sampleSession(
                     id = "s_lework_2",
-                    title = "lework-hub-自动标题",
+                    title = "会话自动标题生成",
                     cwd = "/workspace/lework/.worktrees/wt1",
                     updatedAt = 4_500L,
                     worktree = SessionWorktreeInfo(
@@ -270,13 +255,13 @@ class AutoTitleAndProjectGroupingTest {
                 ),
                 sampleSession(
                     id = "s_dot_1",
-                    title = "dotfiles-zsh-快捷键",
+                    title = "Zsh 快捷键优化",
                     cwd = "/workspace/dotfiles",
                     updatedAt = 3_000L,
                 ),
             ),
         )
-        transport.regenerateTitleHandler = { "lework-sidebar-自动标题已刷新" }
+        transport.regenerateTitleHandler = { "自动标题已刷新" }
 
         runComposeUiTest {
             lateinit var store: ConsoleStore
@@ -297,6 +282,7 @@ class AutoTitleAndProjectGroupingTest {
             onNodeWithTag("session_row_s_lework_1").assertIsDisplayed()
             onNodeWithTag("session_row_s_lework_2").assertIsDisplayed()
             onNodeWithTag("session_row_s_dot_1").assertIsDisplayed()
+            onNodeWithText("侧边栏项目聚合").assertIsDisplayed()
 
             // Click dotfiles project header -> collapses its session row
             onNodeWithTag("project_group_header_/workspace/dotfiles").performClick()
@@ -348,10 +334,10 @@ class AutoTitleAndProjectGroupingTest {
             waitForIdle()
             assertEquals(listOf("s_lework_1"), transport.regeneratedTitleSessionIds)
             assertEquals(
-                "lework-sidebar-自动标题已刷新",
+                "自动标题已刷新",
                 store.state.value.sessions.first { it.id == "s_lework_1" }.title,
             )
-            onNodeWithText("自动标题已刷新", substring = true).assertIsDisplayed()
+            onNodeWithText("自动标题已刷新").assertIsDisplayed()
         }
     }
 }

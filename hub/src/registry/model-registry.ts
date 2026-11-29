@@ -96,6 +96,8 @@ export class ModelRegistry {
   private profiles: ProfileInfo[] = []
   private providers: StoredProviderConfig[] = []
   private readonly probeStates = new Map<string, ProviderProbeResult>()
+  private lastAutoTitleProbeAt = 0
+  private autoTitleProbeInFlight: Promise<void> | null = null
 
   constructor(
     private readonly hubId: string,
@@ -319,20 +321,51 @@ export class ModelRegistry {
     }
   }
 
+  async ensureProvidersProbedForAutoTitle(cooldownMs = 60_000): Promise<void> {
+    if (this.resolveAutoTitleCandidate()) return
+    const hasEnabled = this.providers.some(
+      p =>
+        p.enabled &&
+        p.wireApis.some(
+          api => api === 'openai-chat' || api === 'openai-responses' || api === 'anthropic-messages',
+        ),
+    )
+    if (!hasEnabled) return
+    const now = Date.now()
+    if (this.probeStates.size > 0 && now - this.lastAutoTitleProbeAt < cooldownMs) return
+    if (this.autoTitleProbeInFlight) {
+      await this.autoTitleProbeInFlight
+      return
+    }
+    this.lastAutoTitleProbeAt = now
+    const task = this.refreshProviders()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.autoTitleProbeInFlight === task) {
+          this.autoTitleProbeInFlight = null
+        }
+      })
+    this.autoTitleProbeInFlight = task
+    await task
+  }
+
   resolveAutoTitleCandidate(): ResolvedTitleModelCandidate | undefined {
     const scoreModel = (modelId: string): number => {
       const lower = modelId.toLowerCase()
+      if (/haiku/i.test(lower)) {
+        return 0
+      }
       if (
-        /(?:flash-lite|haiku|gpt-4o-mini|gpt-4\.1-mini|gpt-5-mini|nano|mini|flash|deepseek-chat|qwen[-_a-z0-9]*turbo|glm-4-flash)/i.test(
+        /(?:flash-lite|gpt-4o-mini|gpt-4\.1-mini|gpt-5-mini|gpt-5-nano|nano|mini|flash|deepseek-chat|qwen[-_a-z0-9]*turbo|glm-4-flash)/i.test(
           lower,
         )
       ) {
-        return 0
+        return 1
       }
       if (/(?:opus|thinking|reasoner|\bo1\b|\bo3\b|\br1\b|pro-max)/i.test(lower)) {
-        return 2
+        return 3
       }
-      return 1
+      return 2
     }
 
     let best: { score: number; candidate: ResolvedTitleModelCandidate } | undefined
@@ -351,6 +384,7 @@ export class ModelRegistry {
           best = {
             score: s,
             candidate: {
+              kind: 'http',
               providerId: provider.id,
               providerName: provider.name,
               baseUrl: provider.baseUrl,

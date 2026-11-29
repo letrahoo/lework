@@ -670,8 +670,7 @@ class FakeHubTransport : HubTransport {
         val idx = sessions.indexOfFirst { it.id == sessionId }
         if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
         val prev = sessions[idx]
-        val scope = prev.cwd.trimEnd('/').substringAfterLast('/').ifBlank { "session" }
-        val nextAuto = regenerateTitleHandler?.invoke(prev) ?: "$scope-自动摘要标题"
+        val nextAuto = regenerateTitleHandler?.invoke(prev) ?: "智能摘要标题"
         val updated = prev.copy(title = nextAuto, autoTitle = nextAuto, customTitle = null)
         sessions[idx] = updated
         _sessionUpdates.tryEmit(updated)
