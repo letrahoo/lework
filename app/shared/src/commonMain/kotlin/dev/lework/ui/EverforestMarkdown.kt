@@ -49,6 +49,7 @@ import dev.lework.platform.copyTextToClipboard
 import dev.lework.platform.openExternalUrl
 import dev.lework.security.isSafeExternalLink
 import dev.lework.store.parseLocalFileLink
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 internal val LocalFileLinkClickHandler = compositionLocalOf<((String) -> Unit)?> { null }
@@ -487,7 +488,14 @@ private fun TableBlockView(table: MdBlock.Table) {
                     val padH = 11.dp.roundToPx()
                     val padV = 8.dp.roundToPx()
                     val minColW = 40.dp.roundToPx()
-                    val maxColW = 284.dp.roundToPx()
+                    val defaultMaxColW = 284.dp.roundToPx()
+                    val maxColW = if (colCount >= 2 && minTableWidthPx > 0) {
+                        (minTableWidthPx * 0.58f)
+                            .roundToInt()
+                            .coerceIn(136.dp.roundToPx(), defaultMaxColW)
+                    } else {
+                        defaultMaxColW
+                    }
                     val minRowH = 32.dp.roundToPx()
                     val totalCells = rowCount * colCount
 
@@ -944,6 +952,23 @@ private fun matchHeading(trimmed: String): Pair<Int, String>? {
 
 private val HTML_BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
 
+private fun findMatchingBacktickRun(text: String, startIndex: Int, runLength: Int): Int {
+    var j = startIndex
+    val n = text.length
+    while (j < n) {
+        if (text[j] == '`') {
+            val runStart = j
+            while (j < n && text[j] == '`') j++
+            if (j - runStart == runLength) {
+                return runStart
+            }
+        } else {
+            j++
+        }
+    }
+    return -1
+}
+
 private fun hasUnescapedTablePipe(trimmed: String): Boolean {
     var inTicks = 0
     var i = 0
@@ -959,8 +984,13 @@ private fun hasUnescapedTablePipe(trimmed: String): Boolean {
                 count++
                 i++
             }
-            if (inTicks == 0) inTicks = count
-            else if (inTicks == count) inTicks = 0
+            if (inTicks == 0) {
+                if (findMatchingBacktickRun(trimmed, i, count) != -1) {
+                    inTicks = count
+                }
+            } else if (inTicks == count) {
+                inTicks = 0
+            }
             continue
         }
         if (ch == '|' && inTicks == 0) return true
@@ -1020,8 +1050,13 @@ internal fun splitTableCells(line: String, normalizeBr: Boolean = true): List<St
                 count++
                 i++
             }
-            if (inTicks == 0) inTicks = count
-            else if (inTicks == count) inTicks = 0
+            if (inTicks == 0) {
+                if (findMatchingBacktickRun(work, i, count) != -1) {
+                    inTicks = count
+                }
+            } else if (inTicks == count) {
+                inTicks = 0
+            }
             continue
         }
         if (ch == '|' && inTicks == 0) {
@@ -1117,9 +1152,8 @@ private fun AnnotatedString.Builder.appendInlineRec(
         if (ch == '`') {
             var ticks = 0
             while (i + ticks < n && text[i + ticks] == '`') ticks++
-            val delim = "`".repeat(ticks)
-            val end = text.indexOf(delim, i + ticks)
-            if (end > i + ticks - 1 && end != -1) {
+            val end = findMatchingBacktickRun(text, i + ticks, ticks)
+            if (end != -1) {
                 val rawCode = text.substring(i + ticks, end)
                 val trimmedUrl = rawCode.trim()
                 val isSingleSafeUrl = isSafeExternalLink(trimmedUrl) &&
@@ -1153,6 +1187,10 @@ private fun AnnotatedString.Builder.appendInlineRec(
                     }
                 }
                 i = end + ticks
+                continue
+            } else {
+                repeat(ticks) { append('`') }
+                i += ticks
                 continue
             }
         }
