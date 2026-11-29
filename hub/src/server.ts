@@ -1103,6 +1103,21 @@ export class HubServer {
           all: p.all,
         })
       }
+      case 'session.editQueued': {
+        const p = params as { sessionId: string; index: number; text: string; expectedText?: string }
+        return this.sessionManager.editQueuedPrompt(p.sessionId, {
+          index: p.index,
+          text: p.text,
+          expectedText: p.expectedText,
+        })
+      }
+      case 'session.sendQueuedNow': {
+        const p = params as { sessionId: string; index: number; expectedText?: string }
+        return await this.sessionManager.sendQueuedPromptNow(p.sessionId, {
+          index: p.index,
+          expectedText: p.expectedText,
+        })
+      }
       case 'session.setModel': {
         const p = params as {
           sessionId: string

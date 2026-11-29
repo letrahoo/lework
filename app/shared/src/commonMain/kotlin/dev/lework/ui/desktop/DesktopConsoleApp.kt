@@ -553,6 +553,11 @@ internal fun DesktopConsoleApp(
                                         onLoadOlder = { store.loadOlderHistory(activeKey) },
                                         onCancelQueuedPrompt = store::cancelQueuedPrompt,
                                         onClearQueuedPrompts = store::clearQueuedPrompts,
+                                        onEditQueuedPrompt = store::editQueuedPrompt,
+                                        onSendQueuedPromptNow = store::sendQueuedPromptNow,
+                                        sendingQueuedPromptIndex = state.sendingQueuedPromptIndex.takeIf {
+                                            state.sendingQueuedPromptSessionId == activeKey
+                                        },
                                         onDismissKeyboard = {},
                                         showInlineErrorRetry = state.turnRecoveryBanner == null,
                                         onRetryLastTurn = store::retryLastTurn,
@@ -820,6 +825,7 @@ internal fun DesktopConsoleApp(
                             },
                             onCancel = store::cancelActiveTurn,
                             onClearQueuedPrompts = store::clearQueuedPrompts,
+                            onSendFirstQueuedNow = { store.sendQueuedPromptNow(0) },
                             onPickImage = { store.pickAndAttachImage() },
                             onPickFiles = { store.pickAndAttachFiles() },
                             onPasteClipboardImages = { store.pasteImagesFromClipboard(notifyWhenEmpty = false) },

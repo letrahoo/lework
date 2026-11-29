@@ -81,6 +81,7 @@ internal fun DesktopComposer(
     onSend: () -> Unit,
     onCancel: () -> Unit,
     onClearQueuedPrompts: () -> Unit = {},
+    onSendFirstQueuedNow: () -> Unit = {},
     onPickImage: () -> Unit,
     onPickFiles: () -> Unit = {},
     onPasteClipboardImages: () -> Boolean = { false },
@@ -300,6 +301,20 @@ internal fun DesktopComposer(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (activeSess?.queuedPromptsEditable != false) {
+                            val isSendingNow = state.sendingQueuedPromptSessionId == activeSess?.id
+                            Text(
+                                text = if (isSendingNow) "发送中…" else "立即发送",
+                                fontSize = 11.sp,
+                                color = Everforest.Green,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = !isSendingNow) { onSendFirstQueuedNow() }
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    .testTag("composer_send_queued_now_btn"),
+                            )
+                        }
                         Text(
                             text = "取消排队",
                             fontSize = 11.sp,

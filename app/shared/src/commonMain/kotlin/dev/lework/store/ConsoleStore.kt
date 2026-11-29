@@ -138,6 +138,7 @@ class ConsoleStore(
     private var subagentInspectToken: Long = 0L
     private var subscribedSubagentId: String? = null
     private var cancellingSessionId: String? = null
+    private var sendingQueuedSessionId: String? = null
     private var lastBonjourAutoRetryMs: Long = 0L
     private var consecutiveBonjourAutoRetries: Int = 0
     private var lastBackgroundAtMs: Long = 0L
@@ -4682,6 +4683,187 @@ class ConsoleStore(
 
     fun clearQueuedPrompts() {
         cancelQueuedInternal(index = null, all = true)
+    }
+
+    fun editQueuedPrompt(index: Int, newText: String) {
+        val sessionId = _state.value.activeSessionId ?: return
+        val targetSession = _state.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val previousQueue = targetSession.queuedPrompts.orEmpty()
+        if (index !in previousQueue.indices) return
+        val previousText = previousQueue[index]
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty() || trimmed == previousText.trim()) return
+
+        val optimisticQueue = previousQueue.mapIndexed { i, item -> if (i == index) trimmed else item }
+        _state.update { s ->
+            s.copy(
+                promptErrorText = null,
+                promptNoticeText = null,
+                promptNoticeActionLabel = null,
+                promptNoticeUndoArchiveSessionId = null,
+                promptNoticeRestoreDraftText = null,
+                promptNoticeRestoreDraftSessionId = null,
+                sessions = s.sessions.map { meta ->
+                    if (meta.id == sessionId) {
+                        meta.copy(queuedPrompts = optimisticQueue)
+                    } else {
+                        meta
+                    }
+                },
+            )
+        }
+
+        scope.launch {
+            try {
+                val result = rpc.editQueuedPrompt(
+                    sessionId = sessionId,
+                    index = index,
+                    text = trimmed,
+                    expectedText = previousText,
+                )
+                val reconciled = result.queuedPrompts.takeIf { it.isNotEmpty() }
+                val serverNotice = result.notice?.trim()?.takeIf { it.isNotEmpty() }
+                val effectiveNotice = serverNotice ?: if (result.updated) "已更新排队消息" else null
+                _state.update { s ->
+                    s.copy(
+                        sessions = s.sessions.map { meta ->
+                            if (meta.id == sessionId) {
+                                meta.copy(queuedPrompts = reconciled)
+                            } else {
+                                meta
+                            }
+                        },
+                    )
+                }
+                if (_state.value.activeSessionId == sessionId && effectiveNotice != null) {
+                    showPromptNotice(effectiveNotice)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "请检查连接后重试"
+                _state.update { s ->
+                    s.copy(
+                        promptErrorText = if (s.activeSessionId == sessionId) {
+                            "编辑排队消息未成功: $errMsg"
+                        } else {
+                            s.promptErrorText
+                        },
+                        sessions = s.sessions.map { meta ->
+                            if (meta.id == sessionId) {
+                                meta.copy(queuedPrompts = previousQueue.takeIf { it.isNotEmpty() })
+                            } else {
+                                meta
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendQueuedPromptNow(index: Int) {
+        val sessionId = _state.value.activeSessionId ?: return
+        if (sendingQueuedSessionId == sessionId) return
+        val targetSession = _state.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        val previousQueue = targetSession.queuedPrompts.orEmpty()
+        if (index !in previousQueue.indices) return
+        val expectedText = previousQueue[index]
+        val prevLiveStatus = targetSession.liveStatusText
+
+        sendingQueuedSessionId = sessionId
+        _state.update { s ->
+            s.copy(
+                sendingQueuedPromptSessionId = sessionId,
+                sendingQueuedPromptIndex = index,
+                promptErrorText = null,
+                promptNoticeText = null,
+                promptNoticeActionLabel = null,
+                promptNoticeUndoArchiveSessionId = null,
+                promptNoticeRestoreDraftText = null,
+                promptNoticeRestoreDraftSessionId = null,
+                sessions = s.sessions.map { meta ->
+                    if (meta.id == sessionId) {
+                        meta.copy(
+                            liveStatusText = "正在切换到该消息…",
+                        )
+                    } else {
+                        meta
+                    }
+                },
+            )
+        }
+
+        scope.launch {
+            try {
+                val result = rpc.sendQueuedPromptNow(
+                    sessionId = sessionId,
+                    index = index,
+                    expectedText = expectedText,
+                )
+                val reconciled = result.queuedPrompts.takeIf { it.isNotEmpty() }
+                val serverNotice = result.notice?.trim()?.takeIf { it.isNotEmpty() }
+                val effectiveNotice = serverNotice ?: if (result.dispatched) "已中止当前轮次并立即发送" else null
+                _state.update { s ->
+                    s.copy(
+                        sessions = s.sessions.map { meta ->
+                            if (meta.id == sessionId) {
+                                meta.copy(
+                                    queuedPrompts = reconciled,
+                                    liveStatusText = if (result.dispatched) {
+                                        if (meta.liveStatusText == "正在切换到该消息…") null else meta.liveStatusText
+                                    } else {
+                                        prevLiveStatus
+                                    },
+                                )
+                            } else {
+                                meta
+                            }
+                        },
+                    )
+                }
+                if (_state.value.activeSessionId == sessionId && effectiveNotice != null) {
+                    showPromptNotice(effectiveNotice)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "请检查连接后重试"
+                _state.update { s ->
+                    s.copy(
+                        promptErrorText = if (s.activeSessionId == sessionId) {
+                            "立即发送排队消息未成功: $errMsg"
+                        } else {
+                            s.promptErrorText
+                        },
+                        sessions = s.sessions.map { meta ->
+                            if (meta.id == sessionId) {
+                                meta.copy(
+                                    queuedPrompts = previousQueue.takeIf { it.isNotEmpty() },
+                                    liveStatusText = prevLiveStatus,
+                                )
+                            } else {
+                                meta
+                            }
+                        },
+                    )
+                }
+            } finally {
+                if (sendingQueuedSessionId == sessionId) {
+                    sendingQueuedSessionId = null
+                }
+                _state.update { s ->
+                    if (s.sendingQueuedPromptSessionId == sessionId) {
+                        s.copy(
+                            sendingQueuedPromptSessionId = null,
+                            sendingQueuedPromptIndex = null,
+                        )
+                    } else {
+                        s
+                    }
+                }
+            }
+        }
     }
 
     private fun cancelQueuedInternal(index: Int?, all: Boolean) {

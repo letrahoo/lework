@@ -449,6 +449,11 @@ private fun MobileConsoleApp(
                                 onLoadOlder = { store.loadOlderHistory(activeKey) },
                                 onCancelQueuedPrompt = store::cancelQueuedPrompt,
                                 onClearQueuedPrompts = store::clearQueuedPrompts,
+                                onEditQueuedPrompt = store::editQueuedPrompt,
+                                onSendQueuedPromptNow = store::sendQueuedPromptNow,
+                                sendingQueuedPromptIndex = state.sendingQueuedPromptIndex.takeIf {
+                                    state.sendingQueuedPromptSessionId == activeKey
+                                },
                                 onDismissKeyboard = dismissKeyboard,
                                 showInlineErrorRetry = state.turnRecoveryBanner == null,
                                 onRetryLastTurn = {
@@ -741,6 +746,7 @@ private fun MobileConsoleApp(
                     },
                     onCancel = store::cancelActiveTurn,
                     onClearQueuedPrompts = store::clearQueuedPrompts,
+                    onSendFirstQueuedNow = { store.sendQueuedPromptNow(0) },
                     onPickImage = {
                         dismissKeyboard()
                         store.pickAndAttachImage()

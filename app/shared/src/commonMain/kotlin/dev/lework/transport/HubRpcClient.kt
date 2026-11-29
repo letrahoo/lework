@@ -168,6 +168,17 @@ interface HubTransport {
         index: Int? = null,
         all: Boolean = false,
     ): SessionCancelQueuedResult
+    suspend fun editQueuedPrompt(
+        sessionId: String,
+        index: Int,
+        text: String,
+        expectedText: String? = null,
+    ): SessionEditQueuedResult = SessionEditQueuedResult(ok = false, updated = false)
+    suspend fun sendQueuedPromptNow(
+        sessionId: String,
+        index: Int,
+        expectedText: String? = null,
+    ): SessionSendQueuedNowResult = SessionSendQueuedNowResult(ok = false, dispatched = false)
     suspend fun setSessionModel(
         sessionId: String,
         modelId: String,
@@ -748,6 +759,40 @@ class HubRpcClient(
                     sessionId = sessionId,
                     index = if (all) null else index,
                     all = if (all) true else null,
+                ),
+            ),
+        )
+
+    override suspend fun editQueuedPrompt(
+        sessionId: String,
+        index: Int,
+        text: String,
+        expectedText: String?,
+    ): SessionEditQueuedResult =
+        call(
+            "session.editQueued",
+            encodeParams(
+                SessionEditQueuedParams(
+                    sessionId = sessionId,
+                    index = index,
+                    text = text,
+                    expectedText = expectedText,
+                ),
+            ),
+        )
+
+    override suspend fun sendQueuedPromptNow(
+        sessionId: String,
+        index: Int,
+        expectedText: String?,
+    ): SessionSendQueuedNowResult =
+        call(
+            "session.sendQueuedNow",
+            encodeParams(
+                SessionSendQueuedNowParams(
+                    sessionId = sessionId,
+                    index = index,
+                    expectedText = expectedText,
                 ),
             ),
         )

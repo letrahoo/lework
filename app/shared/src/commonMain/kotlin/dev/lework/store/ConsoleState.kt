@@ -409,6 +409,8 @@ data class ConsoleUiState(
     val activeSessionId: String? = null,
     val loadingSessionId: String? = null,
     val cancellingSessionId: String? = null,
+    val sendingQueuedPromptSessionId: String? = null,
+    val sendingQueuedPromptIndex: Int? = null,
     val transcripts: Map<String, SessionTranscript> = emptyMap(),
     val checkpoints: List<CheckpointInfo> = emptyList(),
     val currentBrowsePath: String = "",

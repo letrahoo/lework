@@ -78,6 +78,14 @@ class FakeHubTransport : HubTransport {
     var cancelQueuedException: Throwable? = null
     var cancelQueuedNotice: String? = null
     var cancelQueuedDelayMs: Long = 0L
+    val editQueuedCalls = mutableListOf<SessionEditQueuedParams>()
+    var editQueuedException: Throwable? = null
+    var editQueuedNotice: String? = null
+    var editQueuedDelayMs: Long = 0L
+    val sendQueuedNowCalls = mutableListOf<SessionSendQueuedNowParams>()
+    var sendQueuedNowException: Throwable? = null
+    var sendQueuedNowNotice: String? = null
+    var sendQueuedNowDelayMs: Long = 0L
     var enginesOverride: List<EngineInfo>? = null
     var providersList: MutableList<ProviderInfo> = mutableListOf(
         ProviderInfo(
@@ -413,6 +421,105 @@ class FakeHubTransport : HubTransport {
             queuedPrompts = remaining,
             removedCount = removedCount,
             notice = cancelQueuedNotice?.takeIf { removedCount > 0 },
+        )
+    }
+
+    override suspend fun editQueuedPrompt(
+        sessionId: String,
+        index: Int,
+        text: String,
+        expectedText: String?,
+    ): SessionEditQueuedResult {
+        editQueuedCalls.add(
+            SessionEditQueuedParams(
+                sessionId = sessionId,
+                index = index,
+                text = text,
+                expectedText = expectedText,
+            ),
+        )
+        if (editQueuedDelayMs > 0L) delay(editQueuedDelayMs)
+        editQueuedException?.let { throw it }
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx < 0) {
+            throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        }
+        val prev = sessions[idx]
+        val current = prev.queuedPrompts.orEmpty()
+        val resolvedIdx = when {
+            expectedText != null && index in current.indices && current[index] == expectedText -> index
+            expectedText != null -> current.indexOfFirst { it == expectedText }
+            index in current.indices -> index
+            else -> -1
+        }
+        if (resolvedIdx < 0) {
+            return SessionEditQueuedResult(
+                ok = false,
+                updated = false,
+                queuedPrompts = current,
+                notice = editQueuedNotice ?: "该排队消息已开始执行或已被移除",
+            )
+        }
+        val clean = text.trim()
+        val nextQueue = current.toMutableList().apply { this[resolvedIdx] = clean }
+        val updated = prev.copy(queuedPrompts = nextQueue)
+        sessions[idx] = updated
+        _sessionUpdates.tryEmit(updated)
+        return SessionEditQueuedResult(
+            ok = true,
+            updated = true,
+            queuedPrompts = nextQueue,
+            notice = editQueuedNotice,
+        )
+    }
+
+    override suspend fun sendQueuedPromptNow(
+        sessionId: String,
+        index: Int,
+        expectedText: String?,
+    ): SessionSendQueuedNowResult {
+        sendQueuedNowCalls.add(
+            SessionSendQueuedNowParams(
+                sessionId = sessionId,
+                index = index,
+                expectedText = expectedText,
+            ),
+        )
+        if (sendQueuedNowDelayMs > 0L) delay(sendQueuedNowDelayMs)
+        sendQueuedNowException?.let { throw it }
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx < 0) {
+            throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        }
+        val prev = sessions[idx]
+        val current = prev.queuedPrompts.orEmpty()
+        val resolvedIdx = when {
+            expectedText != null && index in current.indices && current[index] == expectedText -> index
+            expectedText != null -> current.indexOfFirst { it == expectedText }
+            index in current.indices -> index
+            else -> -1
+        }
+        if (resolvedIdx < 0) {
+            return SessionSendQueuedNowResult(
+                ok = false,
+                dispatched = false,
+                queuedPrompts = current,
+                notice = sendQueuedNowNotice ?: "该排队消息已开始执行或已被移除",
+            )
+        }
+        val remaining = current.filterIndexed { i, _ -> i != resolvedIdx }
+        val updated = prev.copy(
+            state = SessionState.RUNNING,
+            queuedPrompts = remaining.takeIf { it.isNotEmpty() },
+        )
+        sessions[idx] = updated
+        _sessionUpdates.tryEmit(updated)
+        return SessionSendQueuedNowResult(
+            ok = true,
+            dispatched = true,
+            turnId = "turn_now_${sendQueuedNowCalls.size}",
+            queuedPrompts = remaining,
+            notice = sendQueuedNowNotice,
         )
     }
 

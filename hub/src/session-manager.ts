@@ -15,10 +15,12 @@ import {
   type PromptImageAttachment,
   type ReasoningEffort,
   type SessionCancelQueuedResult,
+  type SessionEditQueuedResult,
   type SessionMeta,
   type SessionMode,
   type SessionSearchParams,
   type SessionSearchResult,
+  type SessionSendQueuedNowResult,
   type SessionWorktreeInfo,
 } from '@lework/protocol'
 import type { EngineAdapter, EngineSession, StagedPromptFile, StagedPromptImage } from './engines/types.ts'
@@ -713,7 +715,7 @@ export class SessionManager {
         reasoningEffort: overrides?.reasoningEffort,
         mode: overrides?.mode,
       })
-      managed.meta.queuedPrompts = managed.queuedTurns.map(q => q.displayUserText)
+      this.syncManagedQueuedMeta(managed)
       managed.meta.updatedAt = Date.now()
       managed.meta = this.decorateManagedMeta(managed)
       this.callbacks.onSessionUpdated(managed.meta)
@@ -813,6 +815,7 @@ export class SessionManager {
       modelId?: string
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
+      forceApply?: boolean
     },
   ): Promise<void> {
     const requestedProvider = overrides.providerId?.trim() || undefined
@@ -846,19 +849,20 @@ export class SessionManager {
       return
     }
 
-    if (overrides.modelId && overrides.modelId !== managed.meta.model) {
+    const force = overrides.forceApply === true
+    if (overrides.modelId && (force || overrides.modelId !== managed.meta.model)) {
       if (managed.handle.setModel) {
         await managed.handle.setModel(overrides.modelId).catch(() => undefined)
       }
       managed.meta.model = overrides.modelId
     }
-    if (overrides.reasoningEffort && overrides.reasoningEffort !== managed.meta.reasoningEffort) {
+    if (overrides.reasoningEffort && (force || overrides.reasoningEffort !== managed.meta.reasoningEffort)) {
       if (managed.handle.setEffort) {
         await managed.handle.setEffort(overrides.reasoningEffort).catch(() => undefined)
       }
       managed.meta.reasoningEffort = overrides.reasoningEffort
     }
-    if (overrides.mode && overrides.mode !== managed.meta.mode) {
+    if (overrides.mode && (force || overrides.mode !== managed.meta.mode)) {
       if (managed.handle.setMode) {
         await managed.handle.setMode(overrides.mode).catch(() => undefined)
       }
@@ -978,19 +982,20 @@ export class SessionManager {
           managed.meta.liveStatusText = undefined
           managed.meta.turnStartedAt = undefined
           managed.meta.queuedPrompts = undefined
+          managed.meta.queuedPromptsEditable = undefined
           managed.meta = this.decorateManagedMeta(managed)
           this.callbacks.onSessionUpdated(managed.meta)
           return
         }
         const nextQueued = !turnHadError ? managed.queuedTurns.shift() : undefined
-        managed.meta.queuedPrompts =
-          managed.queuedTurns.length > 0 ? managed.queuedTurns.map(q => q.displayUserText) : undefined
+        this.syncManagedQueuedMeta(managed)
         if (nextQueued) {
           void this.applyTurnOverrides(managed, {
             providerId: nextQueued.providerId,
             modelId: nextQueued.modelId,
             reasoningEffort: nextQueued.reasoningEffort,
             mode: nextQueued.mode,
+            forceApply: true,
           }).finally(() => {
             if (!managed.closed && !managed.cancelled && this.sessions.has(sessionId) && managed.turnGeneration === myGen) {
               this.startManagedTurn(managed, nextQueued)
@@ -1043,7 +1048,7 @@ export class SessionManager {
     req.cancelled = true
     const cancelGen = ++req.turnGeneration
     req.queuedTurns = []
-    req.meta.queuedPrompts = undefined
+    this.syncManagedQueuedMeta(req)
     req.meta.liveStatusText = undefined
     req.meta.turnStartedAt = undefined
     let task!: Promise<void>
@@ -1053,7 +1058,7 @@ export class SessionManager {
         if (req.closed || !this.sessions.has(sessionId) || req.turnGeneration !== cancelGen) {
           return
         }
-        req.meta.queuedPrompts = undefined
+        this.syncManagedQueuedMeta(req)
         const lastEv = req.events[req.events.length - 1]
         if (!lastEv || lastEv.type !== 'session.state' || lastEv.state !== 'idle') {
           this.appendEvent(req, { type: 'session.state', state: 'idle' })
@@ -1075,6 +1080,22 @@ export class SessionManager {
     await task
   }
 
+  private syncManagedQueuedMeta(managed: ManagedSession): void {
+    const next = managed.queuedTurns.length > 0 ? managed.queuedTurns.map(q => q.displayUserText) : undefined
+    managed.meta.queuedPrompts = next
+    managed.meta.queuedPromptsEditable = next ? true : undefined
+  }
+
+  private resolveQueuedTurnIndex(turns: QueuedTurnItem[], index: number, expectedText?: string): number {
+    if (expectedText !== undefined) {
+      if (index >= 0 && index < turns.length && turns[index]!.displayUserText === expectedText) {
+        return index
+      }
+      return turns.findIndex(q => q.displayUserText === expectedText)
+    }
+    return index >= 0 && index < turns.length ? index : -1
+  }
+
   cancelQueuedPrompt(
     sessionId: string,
     opts?: { index?: number; all?: boolean },
@@ -1089,8 +1110,7 @@ export class SessionManager {
         managed.queuedTurns.splice(opts.index, 1)
         removedCount = 1
       }
-      managed.meta.queuedPrompts =
-        managed.queuedTurns.length > 0 ? managed.queuedTurns.map(q => q.displayUserText) : undefined
+      this.syncManagedQueuedMeta(managed)
       if (removedCount > 0) {
         managed.meta.updatedAt = Date.now()
         managed.meta = this.decorateManagedMeta(managed)
@@ -1109,6 +1129,222 @@ export class SessionManager {
         throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
       }
       return hostRes
+    }
+
+    throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+  }
+
+  editQueuedPrompt(
+    sessionId: string,
+    opts: { index: number; text: string; expectedText?: string },
+  ): SessionEditQueuedResult {
+    const trimmed = opts.text.trim()
+    if (!trimmed) {
+      throw new HubRpcError(ErrorCode.InvalidParams, '排队消息内容不能为空。')
+    }
+    const managed = this.sessions.get(sessionId)
+    if (managed) {
+      const resolvedIdx = this.resolveQueuedTurnIndex(managed.queuedTurns, opts.index, opts.expectedText)
+      if (resolvedIdx < 0) {
+        return {
+          ok: false,
+          updated: false,
+          queuedPrompts: managed.meta.queuedPrompts ?? [],
+          notice: '该排队消息已开始执行或已被移除',
+        }
+      }
+      const target = managed.queuedTurns[resolvedIdx]!
+      target.rawText = trimmed
+      target.displayUserText = trimmed
+      this.syncManagedQueuedMeta(managed)
+      managed.meta.updatedAt = Date.now()
+      managed.meta = this.decorateManagedMeta(managed)
+      this.callbacks.onSessionUpdated(managed.meta)
+      return {
+        ok: true,
+        updated: true,
+        queuedPrompts: managed.meta.queuedPrompts ?? [],
+      }
+    }
+
+    if (sessionId.startsWith('host:')) {
+      const entry = this.hostInspector.getHostSession(sessionId)
+      if (!entry) {
+        throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+      }
+      return {
+        ok: false,
+        updated: false,
+        queuedPrompts: entry.meta.queuedPrompts ?? [],
+        notice: '电脑终端原生会话的排队由终端进程托管，暂不支持直接编辑；如需修改，可先取消并重新发送',
+      }
+    }
+
+    throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+  }
+
+  async sendQueuedPromptNow(
+    sessionId: string,
+    opts: { index: number; expectedText?: string },
+  ): Promise<SessionSendQueuedNowResult> {
+    const managed = this.sessions.get(sessionId)
+    if (managed) {
+      while (managed.cancelInFlight) {
+        await managed.cancelInFlight.catch(() => undefined)
+        if (managed.closed || !this.sessions.has(sessionId)) {
+          throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+        }
+      }
+
+      const resolvedIdx = this.resolveQueuedTurnIndex(managed.queuedTurns, opts.index, opts.expectedText)
+      if (resolvedIdx < 0) {
+        return {
+          ok: false,
+          dispatched: false,
+          queuedPrompts: managed.meta.queuedPrompts ?? [],
+          notice: '该排队消息已开始执行或已被移除',
+        }
+      }
+
+      const [target] = managed.queuedTurns.splice(resolvedIdx, 1)
+      if (!target) {
+        return {
+          ok: false,
+          dispatched: false,
+          queuedPrompts: managed.meta.queuedPrompts ?? [],
+          notice: '该排队消息已开始执行或已被移除',
+        }
+      }
+
+      this.syncManagedQueuedMeta(managed)
+      managed.meta.updatedAt = Date.now()
+      managed.meta = this.decorateManagedMeta(managed)
+      this.callbacks.onSessionUpdated(managed.meta)
+
+      const isBusy = managed.meta.state === 'running' || managed.meta.state === 'waiting_permission'
+      if (!isBusy) {
+        try {
+          managed.cancelled = false
+          if (managed.handle.isAlive && !managed.handle.isAlive()) {
+            await this.reopenManagedHandle(managed)
+          }
+          await this.applyTurnOverrides(managed, {
+            providerId: target.providerId,
+            modelId: target.modelId,
+            reasoningEffort: target.reasoningEffort,
+            mode: target.mode,
+            forceApply: true,
+          })
+          this.startManagedTurn(managed, target)
+        } catch (err) {
+          if (!managed.closed && this.sessions.has(sessionId)) {
+            const restoreAt = Math.min(resolvedIdx, managed.queuedTurns.length)
+            managed.queuedTurns.splice(restoreAt, 0, target)
+            this.syncManagedQueuedMeta(managed)
+            managed.meta.updatedAt = Date.now()
+            managed.meta = this.decorateManagedMeta(managed)
+            this.callbacks.onSessionUpdated(managed.meta)
+          }
+          throw err
+        }
+        return {
+          ok: true,
+          dispatched: true,
+          turnId: target.turnId,
+          queuedPrompts: managed.meta.queuedPrompts ?? [],
+        }
+      }
+
+      const prevGen = managed.turnGeneration
+      const prevCancelled = managed.cancelled
+      managed.cancelled = true
+      const interruptGen = ++managed.turnGeneration
+      let cancelSucceeded = false
+      let dispatched = false
+      let task!: Promise<void>
+      task = (async () => {
+        try {
+          await managed.handle.cancel()
+          cancelSucceeded = true
+          if (managed.closed || !this.sessions.has(sessionId) || managed.turnGeneration !== interruptGen) {
+            return
+          }
+          managed.cancelled = false
+          if (managed.handle.isAlive && !managed.handle.isAlive()) {
+            await this.reopenManagedHandle(managed)
+          }
+          if (managed.closed || !this.sessions.has(sessionId) || managed.turnGeneration !== interruptGen) {
+            return
+          }
+          await this.applyTurnOverrides(managed, {
+            providerId: target.providerId,
+            modelId: target.modelId,
+            reasoningEffort: target.reasoningEffort,
+            mode: target.mode,
+            forceApply: true,
+          })
+          if (managed.closed || !this.sessions.has(sessionId) || managed.turnGeneration !== interruptGen) {
+            return
+          }
+          this.startManagedTurn(managed, target)
+          dispatched = true
+        } catch (err) {
+          if (!managed.closed && this.sessions.has(sessionId) && managed.turnGeneration === interruptGen) {
+            if (!cancelSucceeded) {
+              managed.turnGeneration = prevGen
+              managed.cancelled = prevCancelled
+            } else {
+              managed.cancelled = false
+              if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
+                managed.meta.state = 'idle'
+                managed.meta.turnStartedAt = undefined
+                managed.meta.liveStatusText = undefined
+              }
+            }
+            const restoreAt = Math.min(resolvedIdx, managed.queuedTurns.length)
+            managed.queuedTurns.splice(restoreAt, 0, target)
+            this.syncManagedQueuedMeta(managed)
+            managed.meta.updatedAt = Date.now()
+            managed.meta = this.decorateManagedMeta(managed)
+            this.callbacks.onSessionUpdated(managed.meta)
+          }
+          throw err
+        } finally {
+          if (managed.cancelInFlight === task) {
+            managed.cancelInFlight = undefined
+          }
+        }
+      })()
+      managed.cancelInFlight = task
+      await task
+
+      if (!dispatched) {
+        return {
+          ok: false,
+          dispatched: false,
+          queuedPrompts: managed.meta.queuedPrompts ?? [],
+          notice: '当前操作已被新的停止指令中断',
+        }
+      }
+      return {
+        ok: true,
+        dispatched: true,
+        turnId: target.turnId,
+        queuedPrompts: managed.meta.queuedPrompts ?? [],
+      }
+    }
+
+    if (sessionId.startsWith('host:')) {
+      const entry = this.hostInspector.getHostSession(sessionId)
+      if (!entry) {
+        throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+      }
+      return {
+        ok: false,
+        dispatched: false,
+        queuedPrompts: entry.meta.queuedPrompts ?? [],
+        notice: '电脑终端原生会话的排队由终端进程托管，暂不支持直接插队发送',
+      }
     }
 
     throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
@@ -1610,7 +1846,7 @@ export class SessionManager {
     const managed = this.requireSession(sessionId)
     managed.closed = true
     managed.queuedTurns = []
-    managed.meta.queuedPrompts = undefined
+    this.syncManagedQueuedMeta(managed)
     await managed.handle.close()
     managed.meta.state = 'closed'
     managed.meta.updatedAt = Date.now()
