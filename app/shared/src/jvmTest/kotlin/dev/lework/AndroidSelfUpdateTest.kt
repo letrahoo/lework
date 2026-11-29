@@ -18,7 +18,12 @@ import androidx.compose.ui.unit.dp
 import dev.lework.platform.GitHubReleaseFetchPayload
 import dev.lework.platform.JvmPlatformTestHooks
 import dev.lework.platform.SavedSessionPrefs
+import dev.lework.store.AppReleaseInfo
+import dev.lework.store.AppUpdateState
 import dev.lework.store.ConsoleStore
+import dev.lework.store.ReleaseAssetInfo
+import dev.lework.store.SemVer
+import dev.lework.ui.AppUpdateDialog
 import dev.lework.ui.ConsoleApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -297,5 +302,83 @@ class AndroidSelfUpdateTest {
             !store.state.value.appUpdate.showUpdateDialog && !store.state.value.appUpdate.hasVisibleBanner
         }
         assertTrue(onAllNodesWithTag("topbar_update_badge_dot", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun narrowAndroidUpdateDialogStacksPrimaryActionFullWidthWithoutVerticalWrapping() = runComposeUiTest {
+        JvmPlatformTestHooks.simulateDesktopLayout = false
+        JvmPlatformTestHooks.platformNameOverride = "Android 15"
+        JvmPlatformTestHooks.canInstallAndroidUpdate = false
+
+        val release = AppReleaseInfo(
+            tagName = "v0.9.3",
+            version = SemVer(0, 9, 3),
+            title = "Lework v0.9.3",
+            htmlUrl = "https://github.com/letrahoo/lework/releases/tag/v0.9.3",
+            publishedAt = "2026-11-28T05:06:45Z",
+            releaseNotes = """
+                ### Build Artifacts (`v0.9.3`)
+
+                | Platform | Artifact | Version Metadata |
+                | --- | --- | --- |
+                | **macOS Desktop (Apple Silicon)** | `Lework-v0.9.3-macos-arm64.dmg` | App `v0.9.3` (DMG bundle `1.9.3`) |
+                | **Android** | `` | `versionName=0.9.3`, `versionCode=90300` |
+                | **Checksums** | `SHA256SUMS.txt` | SHA-256 verification digests |
+            """.trimIndent(),
+            androidApkAsset = ReleaseAssetInfo(
+                name = "lework-v0.9.3-android-release.apk",
+                downloadUrl = "https://github.com/letrahoo/lework/releases/download/v0.9.3/lework-v0.9.3-android-release.apk",
+                sizeBytes = 19_598_657L,
+            ),
+        )
+        val updateState = AppUpdateState(
+            currentVersion = "v0.9.0",
+            latestRelease = release,
+            hasUpdate = true,
+            showUpdateDialog = true,
+        )
+
+        setContent {
+            Box(modifier = Modifier.size(width = 360.dp, height = 780.dp)) {
+                AppUpdateDialog(
+                    updateState = updateState,
+                    onCheckAgain = {},
+                    onStartUpdate = {},
+                    onCancelInstall = {},
+                    onOpenReleasePage = {},
+                    onDismissVersion = {},
+                    onClose = {},
+                )
+            }
+        }
+        waitForIdle()
+
+        val primaryBounds = onNodeWithTag("app_update_primary_action_btn").fetchSemanticsNode().boundsInRoot
+        val dismissBounds = onNodeWithTag("app_update_dismiss_version_btn").fetchSemanticsNode().boundsInRoot
+        val releasePageBounds = onNodeWithTag("app_update_open_release_page_btn").fetchSemanticsNode().boundsInRoot
+
+        // Primary CTA must stay horizontal and wide rather than collapsing into a tall vertical pill
+        assertTrue(
+            primaryBounds.width > primaryBounds.height * 3f,
+            "Expected wide horizontal primary CTA, got bounds=$primaryBounds",
+        )
+        assertTrue(
+            primaryBounds.height <= 64f,
+            "Expected single-line primary CTA height, got bounds=$primaryBounds",
+        )
+        // Secondary links sit on a separate row cleanly below the primary button without colliding
+        assertTrue(
+            primaryBounds.bottom <= dismissBounds.top + 1f && primaryBounds.bottom <= releasePageBounds.top + 1f,
+            "Expected primary CTA above secondary actions: primary=$primaryBounds, dismiss=$dismissBounds, release=$releasePageBounds",
+        )
+        assertTrue(
+            dismissBounds.right <= releasePageBounds.left + 1f,
+            "Expected secondary buttons not to overlap: dismiss=$dismissBounds, release=$releasePageBounds",
+        )
+        // Release notes table keeps all 3 columns intact even with empty `` cell
+        onNodeWithTag("md_table_cell_2_0", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("md_table_cell_2_1", useUnmergedTree = true).assertExists()
+        onNodeWithTag("md_table_cell_2_2", useUnmergedTree = true).assertExists()
     }
 }

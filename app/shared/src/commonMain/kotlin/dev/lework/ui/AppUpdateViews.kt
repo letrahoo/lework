@@ -320,7 +320,10 @@ internal fun AppUpdateDialog(
                 .testTag("app_update_dialog"),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                modifier = Modifier.padding(
+                    horizontal = if (isDesktop) 20.dp else 16.dp,
+                    vertical = if (isDesktop) 16.dp else 14.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -373,6 +376,7 @@ internal fun AppUpdateDialog(
                             Text(
                                 text = subtitle,
                                 fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = Everforest.CommentGrey,
                             )
@@ -468,7 +472,7 @@ internal fun AppUpdateDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .verticalScroll(rememberScrollState())
-                                .padding(14.dp),
+                                .padding(if (isDesktop) 14.dp else 12.dp),
                         ) {
                             val notes = release.releaseNotes.ifBlank {
                                 "新版本 **${release.tagName}** 已发布，点击下方按钮即可获取最新安装包。"
@@ -544,213 +548,312 @@ internal fun AppUpdateDialog(
                     else -> "前往下载更新"
                 }
 
-                if (isDesktop) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (updateState.hasUpdate && release != null) {
-                                TextButton(
-                                    onClick = onDismissVersion,
-                                    enabled = !updateState.installing,
-                                    modifier = Modifier.testTag("app_update_dismiss_version_btn"),
-                                ) {
-                                    Text("暂不提示此版本", fontSize = 12.sp, color = Everforest.Grey1)
-                                }
-                            } else {
-                                TextButton(
-                                    onClick = onCheckAgain,
-                                    enabled = !updateState.checking,
-                                ) {
-                                    Text("重新检查", fontSize = 12.sp, color = Everforest.Grey1)
-                                }
-                            }
-                            TextButton(
-                                onClick = onOpenReleasePage,
-                                modifier = Modifier.testTag("app_update_open_release_page_btn"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = null,
-                                    tint = Everforest.Grey2,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("GitHub 发布页", fontSize = 12.sp, color = Everforest.Grey2)
-                            }
-                        }
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val useCompactActions = !isDesktop || maxWidth < 460.dp
+                    AppUpdateDialogActions(
+                        compact = useCompactActions,
+                        hasUpdate = updateState.hasUpdate && release != null,
+                        checking = updateState.checking,
+                        installing = updateState.installing,
+                        actionLabel = actionLabel,
+                        onCheckAgain = onCheckAgain,
+                        onStartUpdate = onStartUpdate,
+                        onCancelInstall = onCancelInstall,
+                        onOpenReleasePage = onOpenReleasePage,
+                        onDismissVersion = onDismissVersion,
+                        onClose = onClose,
+                    )
+                }
+            }
+        }
+    }
+}
 
-                        if (updateState.hasUpdate && release != null) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (updateState.installing) {
-                                    OutlinedButton(
-                                        onClick = onCancelInstall,
-                                        border = BorderStroke(1.dp, Everforest.Bg3),
-                                        modifier = Modifier.testTag("app_update_cancel_install_btn"),
-                                    ) {
-                                        Text("取消下载", fontSize = 12.sp, color = Everforest.Grey2)
-                                    }
-                                }
-                                Button(
-                                    onClick = onStartUpdate,
-                                    enabled = !updateState.installing,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Everforest.Green,
-                                        contentColor = Everforest.BgDim,
-                                    ),
-                                    modifier = Modifier.testTag("app_update_primary_action_btn"),
-                                ) {
-                                    if (updateState.installing) {
-                                        CircularProgressIndicator(
-                                            color = Everforest.BgDim,
-                                            strokeWidth = 1.8.dp,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Download,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = actionLabel,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                        } else {
-                            Button(
-                                onClick = onClose,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Everforest.Bg2,
-                                    contentColor = Everforest.Fg,
-                                ),
-                            ) {
-                                Text("关闭", fontSize = 12.5.sp)
-                            }
-                        }
+@Composable
+private fun AppUpdateDialogActions(
+    compact: Boolean,
+    hasUpdate: Boolean,
+    checking: Boolean,
+    installing: Boolean,
+    actionLabel: String,
+    onCheckAgain: () -> Unit,
+    onStartUpdate: () -> Unit,
+    onCancelInstall: () -> Unit,
+    onOpenReleasePage: () -> Unit,
+    onDismissVersion: () -> Unit,
+    onClose: () -> Unit,
+) {
+    if (!compact) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasUpdate) {
+                    TextButton(
+                        onClick = onDismissVersion,
+                        enabled = !installing,
+                        modifier = Modifier.testTag("app_update_dismiss_version_btn"),
+                    ) {
+                        Text(
+                            text = "暂不提示此版本",
+                            fontSize = 12.sp,
+                            color = Everforest.Grey1,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    TextButton(
+                        onClick = onCheckAgain,
+                        enabled = !checking,
                     ) {
-                        if (updateState.hasUpdate && release != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Button(
-                                    onClick = onStartUpdate,
-                                    enabled = !updateState.installing,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Everforest.Green,
-                                        contentColor = Everforest.BgDim,
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(42.dp)
-                                        .testTag("app_update_primary_action_btn"),
-                                ) {
-                                    if (updateState.installing) {
-                                        CircularProgressIndicator(
-                                            color = Everforest.BgDim,
-                                            strokeWidth = 1.8.dp,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Download,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = actionLabel,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                                if (updateState.installing) {
-                                    OutlinedButton(
-                                        onClick = onCancelInstall,
-                                        border = BorderStroke(1.dp, Everforest.Bg3),
-                                        modifier = Modifier
-                                            .height(42.dp)
-                                            .testTag("app_update_cancel_install_btn"),
-                                    ) {
-                                        Text("取消", fontSize = 12.5.sp, color = Everforest.Grey2)
-                                    }
-                                }
-                            }
-                        } else {
-                            Button(
-                                onClick = onClose,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Everforest.Bg2,
-                                    contentColor = Everforest.Fg,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(40.dp),
-                            ) {
-                                Text("关闭", fontSize = 13.sp)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (updateState.hasUpdate && release != null) {
-                                TextButton(
-                                    onClick = onDismissVersion,
-                                    enabled = !updateState.installing,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("app_update_dismiss_version_btn"),
-                                ) {
-                                    Text("暂不提示此版本", fontSize = 12.sp, color = Everforest.Grey1)
-                                }
-                            } else {
-                                TextButton(
-                                    onClick = onCheckAgain,
-                                    enabled = !updateState.checking,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                ) {
-                                    Text("重新检查", fontSize = 12.sp, color = Everforest.Grey1)
-                                }
-                            }
-                            TextButton(
-                                onClick = onOpenReleasePage,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("app_update_open_release_page_btn"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = null,
-                                    tint = Everforest.Grey2,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("GitHub 发布页", fontSize = 12.sp, color = Everforest.Grey2)
-                            }
-                        }
+                        Text(
+                            text = "重新检查",
+                            fontSize = 12.sp,
+                            color = Everforest.Grey1,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
+                TextButton(
+                    onClick = onOpenReleasePage,
+                    modifier = Modifier.testTag("app_update_open_release_page_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = Everforest.Grey2,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "GitHub 发布页",
+                        fontSize = 12.sp,
+                        color = Everforest.Grey2,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (hasUpdate) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (installing) {
+                        OutlinedButton(
+                            onClick = onCancelInstall,
+                            border = BorderStroke(1.dp, Everforest.Bg3),
+                            modifier = Modifier.testTag("app_update_cancel_install_btn"),
+                        ) {
+                            Text(
+                                text = "取消下载",
+                                fontSize = 12.sp,
+                                color = Everforest.Grey2,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onStartUpdate,
+                        enabled = !installing,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Everforest.Green,
+                            contentColor = Everforest.BgDim,
+                        ),
+                        modifier = Modifier.testTag("app_update_primary_action_btn"),
+                    ) {
+                        if (installing) {
+                            CircularProgressIndicator(
+                                color = Everforest.BgDim,
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = actionLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onClose,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Everforest.Bg2,
+                        contentColor = Everforest.Fg,
+                    ),
+                ) {
+                    Text("关闭", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (hasUpdate) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onStartUpdate,
+                    enabled = !installing,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Everforest.Green,
+                        contentColor = Everforest.BgDim,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 42.dp)
+                        .testTag("app_update_primary_action_btn"),
+                ) {
+                    if (installing) {
+                        CircularProgressIndicator(
+                            color = Everforest.BgDim,
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = actionLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (installing) {
+                    OutlinedButton(
+                        onClick = onCancelInstall,
+                        border = BorderStroke(1.dp, Everforest.Bg3),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 42.dp)
+                            .testTag("app_update_cancel_install_btn"),
+                    ) {
+                        Text(
+                            text = "取消",
+                            fontSize = 12.5.sp,
+                            color = Everforest.Grey2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        } else {
+            Button(
+                onClick = onClose,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Everforest.Bg2,
+                    contentColor = Everforest.Fg,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp),
+            ) {
+                Text("关闭", fontSize = 13.sp, maxLines = 1, softWrap = false)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (hasUpdate) {
+                TextButton(
+                    onClick = onDismissVersion,
+                    enabled = !installing,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .testTag("app_update_dismiss_version_btn"),
+                ) {
+                    Text(
+                        text = "暂不提示此版本",
+                        fontSize = 12.sp,
+                        color = Everforest.Grey1,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                TextButton(
+                    onClick = onCheckAgain,
+                    enabled = !checking,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Text(
+                        text = "重新检查",
+                        fontSize = 12.sp,
+                        color = Everforest.Grey1,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TextButton(
+                onClick = onOpenReleasePage,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier.testTag("app_update_open_release_page_btn"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = Everforest.Grey2,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "GitHub 发布页",
+                    fontSize = 12.sp,
+                    color = Everforest.Grey2,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

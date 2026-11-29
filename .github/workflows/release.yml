@@ -270,6 +270,15 @@ jobs:
           DMG_NAME: ${{ needs.build-desktop-macos.outputs.dmg_name }}
           IS_PRERELEASE: ${{ inputs.prerelease || false }}
         run: |
+          if [[ -z "$APK_NAME" ]]; then
+            APK_FILE="$(find release-assets -maxdepth 1 -name '*.apk' | head -n 1)"
+            [[ -n "$APK_FILE" ]] && APK_NAME="$(basename "$APK_FILE")"
+          fi
+          if [[ -z "$DMG_NAME" ]]; then
+            DMG_FILE="$(find release-assets -maxdepth 1 -name '*.dmg' | head -n 1)"
+            [[ -n "$DMG_FILE" ]] && DMG_NAME="$(basename "$DMG_FILE")"
+          fi
+
           SIGN_NOTE=""
           if [[ "$APK_SIGNED" == "true" ]]; then
             SIGN_NOTE="> Android APK is signed with the pinned Lework release certificate (SHA-256: \`${APK_CERT_SHA256}\`) for seamless in-place upgrades preserving local \`tsnet\` identity and paired hosts."
