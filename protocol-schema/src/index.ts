@@ -296,6 +296,7 @@ export const SessionMeta = z.object({
   liveStatusText: z.string().optional(),
   turnStartedAt: z.number().int().optional(),
   queuedPrompts: z.array(z.string()).optional(),
+  queuedPromptsEditable: z.boolean().optional(),
   models: z.array(ModelOption).optional(),
   subagents: z.array(SubagentSummary).optional(),
   artifactCount: z.number().int().nonnegative().optional(),
@@ -640,6 +641,38 @@ export const SessionCancelQueuedResultSchema = z.object({
 })
 export type SessionCancelQueuedResult = z.infer<typeof SessionCancelQueuedResultSchema>
 
+export const SessionEditQueuedParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  index: z.number().int().min(0),
+  text: z.string().min(1).max(200_000),
+  expectedText: z.string().max(200_000).optional(),
+})
+export type SessionEditQueuedParams = z.infer<typeof SessionEditQueuedParamsSchema>
+
+export const SessionEditQueuedResultSchema = z.object({
+  ok: z.boolean(),
+  updated: z.boolean(),
+  queuedPrompts: z.array(z.string()),
+  notice: z.string().optional(),
+})
+export type SessionEditQueuedResult = z.infer<typeof SessionEditQueuedResultSchema>
+
+export const SessionSendQueuedNowParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  index: z.number().int().min(0),
+  expectedText: z.string().max(200_000).optional(),
+})
+export type SessionSendQueuedNowParams = z.infer<typeof SessionSendQueuedNowParamsSchema>
+
+export const SessionSendQueuedNowResultSchema = z.object({
+  ok: z.boolean(),
+  dispatched: z.boolean(),
+  turnId: z.string().optional(),
+  queuedPrompts: z.array(z.string()),
+  notice: z.string().optional(),
+})
+export type SessionSendQueuedNowResult = z.infer<typeof SessionSendQueuedNowResultSchema>
+
 // ---------------------------------------------------------------------------
 // Cross-engine full-text conversation search models
 // ---------------------------------------------------------------------------
@@ -821,6 +854,14 @@ export const Methods = {
   'session.cancelQueued': {
     params: SessionCancelQueuedParamsSchema,
     result: SessionCancelQueuedResultSchema,
+  },
+  'session.editQueued': {
+    params: SessionEditQueuedParamsSchema,
+    result: SessionEditQueuedResultSchema,
+  },
+  'session.sendQueuedNow': {
+    params: SessionSendQueuedNowParamsSchema,
+    result: SessionSendQueuedNowResultSchema,
   },
   'session.setModel': {
     params: z.object({

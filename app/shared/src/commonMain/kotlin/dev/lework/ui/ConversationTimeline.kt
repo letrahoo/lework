@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -23,12 +24,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -39,6 +52,7 @@ import dev.lework.platform.isDesktopPlatform
 import dev.lework.platform.logRuntimeEvent
 import dev.lework.protocol.*
 import dev.lework.store.*
+import dev.lework.ui.desktop.LeworkTooltip
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -145,6 +159,9 @@ internal fun ConversationStreamView(
     onLoadOlder: () -> Unit,
     onCancelQueuedPrompt: (Int) -> Unit = {},
     onClearQueuedPrompts: () -> Unit = {},
+    onEditQueuedPrompt: (Int, String) -> Unit = { _, _ -> },
+    onSendQueuedPromptNow: (Int) -> Unit = {},
+    sendingQueuedPromptIndex: Int? = null,
     onDismissKeyboard: () -> Unit = {},
     showInlineErrorRetry: Boolean = false,
     onRetryLastTurn: (() -> Unit)? = null,
@@ -390,6 +407,10 @@ internal fun ConversationStreamView(
             item(key = "queued_prompts_card", contentType = "queued_prompts") {
                 QueuedPromptsCard(
                     prompts = queuedPrompts,
+                    canModifyItems = activeSession?.queuedPromptsEditable != false,
+                    sendingIndex = sendingQueuedPromptIndex,
+                    onEditItem = onEditQueuedPrompt,
+                    onSendNowItem = onSendQueuedPromptNow,
                     onCancelItem = onCancelQueuedPrompt,
                     onCancelAll = onClearQueuedPrompts,
                 )
@@ -598,16 +619,59 @@ private val CLAUDE_SPINNER_FRAMES = listOf("·", "✻", "✽", "✢", "✳", "�
 @Composable
 private fun QueuedPromptsCard(
     prompts: List<String>,
+    canModifyItems: Boolean,
+    sendingIndex: Int?,
+    onEditItem: (Int, String) -> Unit,
+    onSendNowItem: (Int) -> Unit,
     onCancelItem: (Int) -> Unit,
     onCancelAll: () -> Unit,
 ) {
+    val isDesktop = isDesktopPlatform()
     var expanded by remember { mutableStateOf(false) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    var editingOriginalText by remember { mutableStateOf<String?>(null) }
+    var editField by remember { mutableStateOf(TextFieldValue("")) }
+
+    val cancelEditing = {
+        editingIndex = null
+        editingOriginalText = null
+        editField = TextFieldValue("")
+    }
+
+    ModalEscapeEffect(enabled = editingIndex != null) {
+        cancelEditing()
+    }
+
+    // Track the edited item safely if an earlier queued prompt finishes and shifts indices.
+    LaunchedEffect(prompts, canModifyItems) {
+        if (!canModifyItems) {
+            cancelEditing()
+            return@LaunchedEffect
+        }
+        val curIdx = editingIndex ?: return@LaunchedEffect
+        val orig = editingOriginalText
+        if (orig != null) {
+            if (curIdx in prompts.indices && prompts[curIdx] == orig) {
+                return@LaunchedEffect
+            }
+            val shifted = prompts.indexOfFirst { it == orig }
+            if (shifted >= 0) {
+                editingIndex = shifted
+            } else {
+                cancelEditing()
+            }
+        } else if (curIdx !in prompts.indices) {
+            cancelEditing()
+        }
+    }
+
     val hasLongContent = prompts.size > 2 || prompts.any { it.length > 90 || it.contains('\n') }
     LaunchedEffect(hasLongContent) {
-        if (!hasLongContent) expanded = false
+        if (!hasLongContent && editingIndex == null) expanded = false
     }
-    val isExpanded = expanded && hasLongContent
+    val isExpanded = (expanded && hasLongContent) || (editingIndex ?: -1) >= 2
     val displayed = if (isExpanded) prompts else prompts.take(2)
+    val isBusySending = sendingIndex != null
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -643,7 +707,10 @@ private fun QueuedPromptsCard(
                             border = BorderStroke(0.8.dp, Everforest.Bg3),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .clickable { onCancelAll() }
+                                .clickable(enabled = !isBusySending) {
+                                    cancelEditing()
+                                    onCancelAll()
+                                }
                                 .testTag("queued_prompt_cancel_all"),
                         ) {
                             Text(
@@ -670,49 +737,48 @@ private fun QueuedPromptsCard(
                 }
             }
             displayed.forEachIndexed { idx, prompt ->
-                val cleanText = if (isExpanded) prompt else prompt.replace('\n', ' ')
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val expandOnTapModifier = if (hasLongContent && !isExpanded) {
-                        Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { expanded = true }
-                    } else {
-                        Modifier
-                    }
-                    SelectionContainer(modifier = Modifier.weight(1f).then(expandOnTapModifier)) {
-                        Text(
-                            text = if (prompts.size > 1) "${idx + 1}. $cleanText" else cleanText,
-                            fontSize = 13.5.sp,
-                            lineHeight = 19.sp,
-                            maxLines = if (isExpanded) 12 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                            color = Everforest.Fg,
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = Everforest.Bg2,
-                        border = BorderStroke(0.8.dp, Everforest.Bg3),
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .clickable { onCancelItem(idx) }
-                            .testTag("queued_prompt_cancel_$idx"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "取消该条队列消息",
-                                tint = Everforest.Grey2,
-                                modifier = Modifier.size(13.5.dp),
-                            )
-                        }
-                    }
+                if (editingIndex == idx) {
+                    QueuedPromptInlineEditor(
+                        index = idx,
+                        value = editField,
+                        isDesktop = isDesktop,
+                        onValueChange = { editField = it },
+                        onCancel = cancelEditing,
+                        onSave = {
+                            val trimmed = editField.text.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onEditItem(idx, trimmed)
+                                cancelEditing()
+                            }
+                        },
+                    )
+                } else {
+                    QueuedPromptRow(
+                        index = idx,
+                        prompt = prompt,
+                        totalCount = prompts.size,
+                        isExpanded = isExpanded,
+                        hasLongContent = hasLongContent,
+                        canModify = canModifyItems,
+                        isDesktop = isDesktop,
+                        isSendingThis = sendingIndex == idx,
+                        actionsEnabled = !isBusySending,
+                        onExpand = { expanded = true },
+                        onStartEdit = {
+                            if (hasLongContent) expanded = true
+                            editingIndex = idx
+                            editingOriginalText = prompt
+                            editField = TextFieldValue(prompt, TextRange(prompt.length))
+                        },
+                        onSendNow = {
+                            cancelEditing()
+                            onSendNowItem(idx)
+                        },
+                        onCancel = {
+                            if (editingIndex == idx) cancelEditing()
+                            onCancelItem(idx)
+                        },
+                    )
                 }
             }
             if (!isExpanded && prompts.size > displayed.size) {
@@ -724,6 +790,246 @@ private fun QueuedPromptsCard(
                         .clip(RoundedCornerShape(6.dp))
                         .clickable { expanded = true }
                         .padding(vertical = 1.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuedPromptRow(
+    index: Int,
+    prompt: String,
+    totalCount: Int,
+    isExpanded: Boolean,
+    hasLongContent: Boolean,
+    canModify: Boolean,
+    isDesktop: Boolean,
+    isSendingThis: Boolean,
+    actionsEnabled: Boolean,
+    onExpand: () -> Unit,
+    onStartEdit: () -> Unit,
+    onSendNow: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val cleanText = if (isExpanded) prompt else prompt.replace('\n', ' ')
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val expandOnTapModifier = if (hasLongContent && !isExpanded) {
+            Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { onExpand() }
+        } else {
+            Modifier
+        }
+        SelectionContainer(modifier = Modifier.weight(1f).then(expandOnTapModifier)) {
+            Text(
+                text = if (totalCount > 1) "${index + 1}. $cleanText" else cleanText,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+                maxLines = if (isExpanded) 12 else 2,
+                overflow = TextOverflow.Ellipsis,
+                color = Everforest.Fg,
+            )
+        }
+        if (canModify) {
+            LeworkTooltip(
+                label = "立即发送",
+                subtitle = "中止当前轮次并优先执行该消息",
+                enabled = isDesktop,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Everforest.Bg2,
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (isSendingThis) Everforest.BoldGold else Everforest.Bg3,
+                    ),
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = actionsEnabled) { onSendNow() }
+                        .testTag("queued_prompt_send_now_$index"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isSendingThis) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = Everforest.BoldGold,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "立即发送该条队列消息",
+                                tint = Everforest.BoldGold,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            LeworkTooltip(
+                label = "编辑排队消息",
+                enabled = isDesktop,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Everforest.Bg2,
+                    border = BorderStroke(0.8.dp, Everforest.Bg3),
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = actionsEnabled) { onStartEdit() }
+                        .testTag("queued_prompt_edit_$index"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "编辑该条队列消息",
+                            tint = Everforest.Aqua,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
+        }
+        LeworkTooltip(
+            label = "取消排队",
+            enabled = isDesktop,
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Everforest.Bg2,
+                border = BorderStroke(0.8.dp, Everforest.Bg3),
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = actionsEnabled) { onCancel() }
+                    .testTag("queued_prompt_cancel_$index"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "取消该条队列消息",
+                        tint = Everforest.Grey2,
+                        modifier = Modifier.size(13.5.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuedPromptInlineEditor(
+    index: Int,
+    value: TextFieldValue,
+    isDesktop: Boolean,
+    onValueChange: (TextFieldValue) -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val canSave = value.text.trim().isNotEmpty()
+    LaunchedEffect(index) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Everforest.Bg0)
+            .border(1.dp, Everforest.Aqua.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            textStyle = TextStyle(
+                color = Everforest.Fg,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+            ),
+            cursorBrush = SolidColor(Everforest.Green),
+            maxLines = 6,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown || value.composition != null) {
+                        return@onPreviewKeyEvent false
+                    }
+                    when {
+                        keyEvent.key == Key.Escape -> {
+                            onCancel()
+                            true
+                        }
+                        isDesktop &&
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                            !keyEvent.isShiftPressed -> {
+                            if (canSave) onSave()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .testTag("queued_prompt_edit_input_$index"),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isDesktop) {
+                Text(
+                    text = "Enter 保存 · Shift+Enter 换行 · Esc 取消",
+                    fontSize = 10.5.sp,
+                    color = Everforest.CommentGrey,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Everforest.Bg2,
+                border = BorderStroke(0.8.dp, Everforest.Bg3),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onCancel() }
+                    .testTag("queued_prompt_edit_cancel_$index"),
+            ) {
+                Text(
+                    text = "取消",
+                    fontSize = 11.5.sp,
+                    color = Everforest.Grey2,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = if (canSave) Everforest.Green.copy(alpha = 0.22f) else Everforest.Bg2,
+                border = BorderStroke(
+                    0.8.dp,
+                    if (canSave) Everforest.Green.copy(alpha = 0.65f) else Everforest.Bg3,
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = canSave) { onSave() }
+                    .testTag("queued_prompt_edit_save_$index"),
+            ) {
+                Text(
+                    text = "保存",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (canSave) Everforest.Green else Everforest.CommentGrey,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }

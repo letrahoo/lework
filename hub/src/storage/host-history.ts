@@ -376,6 +376,7 @@ export class HostTaskInspector {
           liveStatusText: undefined,
           turnStartedAt: undefined,
           queuedPrompts: undefined,
+          queuedPromptsEditable: undefined,
         }
       }
     }
@@ -386,9 +387,11 @@ export class HostTaskInspector {
       if (!isActive) {
         this.suppressedHostQueued.delete(id)
       } else if (entry.meta.queuedPrompts?.length) {
+        const filtered = this.filterSuppressedQueuedPrompts(id, entry.meta.queuedPrompts)
         entry.meta = {
           ...entry.meta,
-          queuedPrompts: this.filterSuppressedQueuedPrompts(id, entry.meta.queuedPrompts),
+          queuedPrompts: filtered,
+          queuedPromptsEditable: filtered && filtered.length > 0 ? false : undefined,
         }
       }
     }
@@ -808,6 +811,7 @@ export class HostTaskInspector {
           : undefined,
       turnStartedAt: liveState === 'running' ? (turnStartedAt ?? Math.floor(st.mtimeMs)) : undefined,
       queuedPrompts: queuedPrompts && queuedPrompts.length > 0 ? queuedPrompts : undefined,
+      queuedPromptsEditable: queuedPrompts && queuedPrompts.length > 0 ? false : undefined,
       updatedAt: Math.floor(st.mtimeMs),
       lastSeq,
     }
@@ -1001,6 +1005,7 @@ export class HostTaskInspector {
       liveStatusText: wasBusy ? entry.meta.liveStatusText : '已同步至电脑终端，正在响应…',
       turnStartedAt: entry.meta.turnStartedAt ?? now,
       queuedPrompts: nextQueued && nextQueued.length > 0 ? nextQueued : undefined,
+      queuedPromptsEditable: nextQueued && nextQueued.length > 0 ? false : undefined,
       updatedAt: now,
     }
     if (w) {
@@ -1148,6 +1153,7 @@ export class HostTaskInspector {
       entry.meta = {
         ...entry.meta,
         queuedPrompts: remaining.length > 0 ? remaining : undefined,
+        queuedPromptsEditable: remaining.length > 0 ? false : undefined,
         updatedAt: Date.now(),
       }
       const w = this.watched.get(sessionId)
@@ -1624,6 +1630,7 @@ export class HostTaskInspector {
             liveStatusText: undefined,
             turnStartedAt: undefined,
             queuedPrompts: undefined,
+            queuedPromptsEditable: undefined,
           }
           this.liveCallbacks?.onSessionUpdated(entry.meta)
         }
@@ -1715,7 +1722,9 @@ export class HostTaskInspector {
           state: nextState,
           mode: liveMode,
           liveStatusText: effectiveLiveStatus,
-          ...(nextState === 'idle' ? { turnStartedAt: undefined, queuedPrompts: undefined } : {}),
+          ...(nextState === 'idle'
+            ? { turnStartedAt: undefined, queuedPrompts: undefined, queuedPromptsEditable: undefined }
+            : {}),
         }
         this.liveCallbacks?.onSessionUpdated(entry.meta)
       }

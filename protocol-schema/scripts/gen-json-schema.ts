@@ -506,6 +506,7 @@ data class SessionMeta(
     val liveStatusText: String? = null,
     val turnStartedAt: Long? = null,
     val queuedPrompts: List<String>? = null,
+    val queuedPromptsEditable: Boolean? = null,
     val models: List<ModelOption>? = null,
     val subagents: List<SubagentSummary>? = null,
     val artifactCount: Int? = null,
@@ -921,6 +922,38 @@ data class SessionCancelQueuedResult(
     val ok: Boolean,
     val queuedPrompts: List<String> = emptyList(),
     val removedCount: Int = 0,
+    val notice: String? = null,
+)
+
+@Serializable
+data class SessionEditQueuedParams(
+    val sessionId: String,
+    val index: Int,
+    val text: String,
+    val expectedText: String? = null,
+)
+
+@Serializable
+data class SessionEditQueuedResult(
+    val ok: Boolean,
+    val updated: Boolean = false,
+    val queuedPrompts: List<String> = emptyList(),
+    val notice: String? = null,
+)
+
+@Serializable
+data class SessionSendQueuedNowParams(
+    val sessionId: String,
+    val index: Int,
+    val expectedText: String? = null,
+)
+
+@Serializable
+data class SessionSendQueuedNowResult(
+    val ok: Boolean,
+    val dispatched: Boolean = false,
+    val turnId: String? = null,
+    val queuedPrompts: List<String> = emptyList(),
     val notice: String? = null,
 )
 
