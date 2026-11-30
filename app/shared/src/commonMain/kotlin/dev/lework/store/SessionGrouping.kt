@@ -186,10 +186,19 @@ internal fun buildSessionProjectGroups(
         )
     }.sortedWith(
         compareBy<SessionProjectGroup> { if (it.isFallback) 1 else 0 }
-            // Stable, deterministic order: project positions never shift when sessions run / update.
-            // (`prioritizeActiveProjects` is kept for API compatibility but intentionally ignored.)
-            .thenBy { it.displayName.lowercase() }
-            .thenBy { it.key },
+            .thenBy { group ->
+                if (!prioritizeActiveProjects) {
+                    0
+                } else {
+                    when {
+                        group.waitingPermissionCount > 0 -> 0
+                        group.runningCount > 0 -> 1
+                        else -> 2
+                    }
+                }
+            }
+            .thenByDescending { it.latestUpdatedAt }
+            .thenBy { it.displayName.lowercase() },
     )
 }
 
