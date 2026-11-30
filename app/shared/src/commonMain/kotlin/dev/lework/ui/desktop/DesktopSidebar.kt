@@ -590,6 +590,8 @@ internal fun DesktopSidebar(
                                 text = "筛选：${shortEngineLabel(state.drawerEngineFilter)}",
                                 fontSize = 10.5.sp,
                                 color = Everforest.CodeGreen,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -618,6 +620,8 @@ internal fun DesktopSidebar(
                                 text = "已归档视图 · 点击返回",
                                 fontSize = 10.5.sp,
                                 color = Everforest.BoldGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Icon(
                                 imageVector = Icons.Rounded.Close,
