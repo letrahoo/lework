@@ -940,6 +940,34 @@ private fun MobileConsoleApp(
                     onCloseDiff = store::closeGitDiff,
                     onCreateCheckpoint = store::createManualCheckpoint,
                     onRestoreCheckpoint = store::restoreCheckpoint,
+                    onStageFiles = store::stageGitFiles,
+                    onUnstageFiles = store::unstageGitFiles,
+                    onDiscardFile = store::discardGitFile,
+                    onCommitChanges = store::commitGitChanges,
+                    onPushBranch = store::pushGitBranch,
+                    onCreatePullRequest = store::createPullRequest,
+                    onApplyWorktree = store::applyActiveWorktreeToBase,
+                    onAddReviewComment = store::addDiffReviewComment,
+                    onUpdateReviewComment = store::updateDiffReviewComment,
+                    onRemoveReviewComment = store::removeDiffReviewComment,
+                    onClearReviewComments = store::clearDiffReviewComments,
+                    onSendReviewComments = {
+                        if (store.submitDiffReviewComments(sendImmediately = true)) {
+                            val nextDraft = store.state.value.activeDraftText
+                            if (nextDraft.isNotEmpty()) {
+                                promptField = TextFieldValue(nextDraft, TextRange(nextDraft.length))
+                            }
+                            showDiffSheet = false
+                        }
+                    },
+                    onFillReviewComments = {
+                        if (store.submitDiffReviewComments(sendImmediately = false)) {
+                            val nextDraft = store.state.value.activeDraftText
+                            promptField = TextFieldValue(nextDraft, TextRange(nextDraft.length))
+                            showDiffSheet = false
+                        }
+                    },
+                    onDismissGitError = store::clearGitFeedback,
                 )
             }
         }

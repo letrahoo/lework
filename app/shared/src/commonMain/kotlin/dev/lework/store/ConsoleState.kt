@@ -358,6 +358,41 @@ data class LinkedFilePreviewEntry(
     val error: String? = null,
 )
 
+enum class DiffReviewSide {
+    NEW,
+    OLD,
+}
+
+data class DiffReviewComment(
+    val id: String,
+    val filePath: String,
+    val lineNumber: Int,
+    val side: DiffReviewSide,
+    val codeSnippet: String,
+    val comment: String,
+)
+
+fun formatDiffReviewCommentsPrompt(comments: List<DiffReviewComment>): String {
+    if (comments.isEmpty()) return ""
+    return buildString {
+        appendLine("请根据以下代码评审意见修改对应代码：")
+        appendLine()
+        comments.forEachIndexed { index, item ->
+            val sideLabel = if (item.side == DiffReviewSide.OLD) "原代码行" else "变更后行"
+            appendLine("${index + 1}. `${item.filePath}:${item.lineNumber}`（$sideLabel）")
+            val trimmedSnippet = item.codeSnippet.trim()
+            if (trimmedSnippet.isNotEmpty()) {
+                val safeSnippet = trimmedSnippet.replace("`", "'").take(180)
+                appendLine("   > `$safeSnippet`")
+            }
+            appendLine("   意见：${item.comment.trim()}")
+            if (index != comments.lastIndex) {
+                appendLine()
+            }
+        }
+    }.trimEnd()
+}
+
 data class ConsoleUiState(
     val hasEnteredWorkspace: Boolean = false,
     val canReturnToWorkspace: Boolean = false,
@@ -429,11 +464,16 @@ data class ConsoleUiState(
     // Git Diff & Snapshot Checkpoints
     val currentDiffWorkspacePath: String = "",
     val gitLoading: Boolean = false,
+    val gitActionBusy: Boolean = false,
     val gitStatus: GitStatusResult? = null,
+    val openedDiffFilePath: String? = null,
     val openedDiffTitle: String? = null,
     val openedDiffContent: String? = null,
     val openedDiffTruncated: Boolean = false,
     val checkpointNotice: String? = null,
+    val gitActionError: String? = null,
+    val lastCreatedPrUrl: String? = null,
+    val diffReviewComments: List<DiffReviewComment> = emptyList(),
     val submittingApprovalRequestId: String? = null,
     val approvalErrorText: String? = null,
     val promptErrorText: String? = null,

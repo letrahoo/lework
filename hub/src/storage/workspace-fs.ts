@@ -1,9 +1,16 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ErrorCode, type CheckpointInfo, type FsEntry, type SessionWorktreeInfo } from '@lework/protocol'
+import {
+  ErrorCode,
+  type CheckpointInfo,
+  type FsEntry,
+  type GitApplyWorktreeMode,
+  type GitApplyWorktreeResult,
+  type SessionWorktreeInfo,
+} from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
 import {
   HubRpcError,
@@ -239,6 +246,8 @@ export interface GitChangedFile {
   status: GitChangeKind
   additions: number
   deletions: number
+  staged?: boolean
+  unstaged?: boolean
 }
 
 export interface WorkspaceGitStatus {
@@ -249,6 +258,125 @@ export interface WorkspaceGitStatus {
   totalAdditions: number
   totalDeletions: number
   files: GitChangedFile[]
+  ahead?: number
+  behind?: number
+  hasUpstream?: boolean
+  ghAvailable?: boolean
+}
+
+const GH_CACHE_TTL_MS = 60_000
+let ghAvailabilityCache: { pathEnv: string; available: boolean; expiresAt: number } | null = null
+let ghRefreshInFlight = false
+
+export function resetGhAvailabilityCacheForTest(): void {
+  ghAvailabilityCache = null
+  ghRefreshInFlight = false
+}
+
+function findExecutableInPath(binName: string, pathEnv: string): string | null {
+  if (!pathEnv) return null
+  const isWin = process.platform === 'win32'
+  const exts = isWin ? ['.exe', '.cmd', '.bat', ''] : ['']
+  for (const dir of pathEnv.split(path.delimiter)) {
+    const trimmed = dir.trim()
+    if (!trimmed) continue
+    for (const ext of exts) {
+      const candidate = path.join(trimmed, binName + ext)
+      try {
+        fs.accessSync(candidate, isWin ? fs.constants.F_OK : fs.constants.X_OK)
+        if (fs.statSync(candidate).isFile()) return candidate
+      } catch {
+        // not here
+      }
+    }
+  }
+  return null
+}
+
+function checkGhAvailable(): boolean {
+  const pathEnv = process.env.PATH ?? ''
+  const now = Date.now()
+  const cached = ghAvailabilityCache
+  if (cached && cached.pathEnv === pathEnv) {
+    if (now < cached.expiresAt) {
+      return cached.available
+    }
+    // Stale-while-revalidate asynchronously so `git.status` never blocks on cache refresh.
+    const bin = findExecutableInPath('gh', pathEnv)
+    if (!bin) {
+      ghAvailabilityCache = { pathEnv, available: false, expiresAt: now + GH_CACHE_TTL_MS }
+      return false
+    }
+    if (!ghRefreshInFlight) {
+      ghRefreshInFlight = true
+      execFile(
+        bin,
+        ['auth', 'status'],
+        { timeout: 2_000, env: { ...process.env, GH_PROMPT_DISABLED: '1' } },
+        err => {
+          ghRefreshInFlight = false
+          ghAvailabilityCache = {
+            pathEnv,
+            available: !err,
+            expiresAt: Date.now() + GH_CACHE_TTL_MS,
+          }
+        },
+      )
+    }
+    return cached.available
+  }
+
+  const bin = findExecutableInPath('gh', pathEnv)
+  if (!bin) {
+    ghAvailabilityCache = { pathEnv, available: false, expiresAt: now + GH_CACHE_TTL_MS }
+    return false
+  }
+  const res = spawnSync(bin, ['auth', 'status'], {
+    encoding: 'utf8',
+    timeout: 1_200,
+    env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+  })
+  const available = res.status === 0
+  ghAvailabilityCache = { pathEnv, available, expiresAt: now + GH_CACHE_TTL_MS }
+  return available
+}
+
+function parsePorcelainPath(rawPath: string): { path: string; origPath?: string } {
+  const unquote = (s: string): string => {
+    const t = s.trim()
+    if (t.startsWith('"') && t.endsWith('"')) {
+      try {
+        return JSON.parse(t) as string
+      } catch {
+        return t.slice(1, -1)
+      }
+    }
+    return t
+  }
+  const arrowIdx = rawPath.indexOf(' -> ')
+  if (arrowIdx >= 0) {
+    const origPath = unquote(rawPath.slice(0, arrowIdx))
+    const nextPath = unquote(rawPath.slice(arrowIdx + 4))
+    return { path: nextPath, origPath }
+  }
+  return { path: unquote(rawPath) }
+}
+
+function parseNumstatIntoMap(stdout: string, statsByPath: Map<string, { add: number; del: number }>): void {
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue
+    const parts = line.split('\t')
+    if (parts.length < 3) continue
+    const add = Number.parseInt(parts[0] ?? '0', 10)
+    const del = Number.parseInt(parts[1] ?? '0', 10)
+    const relPath = parts.slice(2).join('\t').trim()
+    if (!relPath) continue
+    const prev = statsByPath.get(relPath)
+    statsByPath.set(relPath, {
+      add: (prev?.add ?? 0) + (Number.isFinite(add) ? add : 0),
+      del: (prev?.del ?? 0) + (Number.isFinite(del) ? del : 0),
+    })
+  }
 }
 
 export function inspectWorkspaceGitStatus(
@@ -279,28 +407,48 @@ export function inspectWorkspaceGitStatus(
   const headSha = hasHead ? headRes.stdout.trim() : undefined
   const branch = branchRes.status === 0 && branchRes.stdout.trim() ? branchRes.stdout.trim() : headSha
 
-  // Parse numstat against HEAD (or index on unborn branch)
-  const numstatArgs = hasHead ? ['diff', 'HEAD', '--numstat'] : ['diff', '--numstat']
-  const numstatRes = spawnSync('git', numstatArgs, {
-    cwd: realDir,
-    encoding: 'utf8',
-    timeout: 5_000,
-    maxBuffer: 2 * 1024 * 1024,
-  })
+  // Best-effort upstream ahead/behind tracking (non-blocking local rev-list only)
+  let hasUpstream = false
+  let ahead = 0
+  let behind = 0
+  if (hasHead) {
+    const revListRes = spawnSync('git', ['rev-list', '--left-right', '--count', '@{u}...HEAD'], {
+      cwd: realDir,
+      encoding: 'utf8',
+      timeout: 2_500,
+    })
+    if (revListRes.status === 0 && revListRes.stdout.trim()) {
+      const [behindRaw, aheadRaw] = revListRes.stdout.trim().split(/\s+/)
+      const parsedBehind = Number.parseInt(behindRaw ?? '0', 10)
+      const parsedAhead = Number.parseInt(aheadRaw ?? '0', 10)
+      hasUpstream = true
+      behind = Number.isFinite(parsedBehind) && parsedBehind >= 0 ? parsedBehind : 0
+      ahead = Number.isFinite(parsedAhead) && parsedAhead >= 0 ? parsedAhead : 0
+    }
+  }
+
+  // Parse numstat against HEAD (or index + worktree on unborn branch)
   const statsByPath = new Map<string, { add: number; del: number }>()
-  if (numstatRes.status === 0 && numstatRes.stdout) {
-    for (const line of numstatRes.stdout.split('\n')) {
-      if (!line.trim()) continue
-      const parts = line.split('\t')
-      if (parts.length < 3) continue
-      const add = Number.parseInt(parts[0] ?? '0', 10)
-      const del = Number.parseInt(parts[1] ?? '0', 10)
-      const relPath = parts.slice(2).join('\t').trim()
-      if (relPath) {
-        statsByPath.set(relPath, {
-          add: Number.isFinite(add) ? add : 0,
-          del: Number.isFinite(del) ? del : 0,
-        })
+  if (hasHead) {
+    const numstatRes = spawnSync('git', ['diff', 'HEAD', '--numstat'], {
+      cwd: realDir,
+      encoding: 'utf8',
+      timeout: 5_000,
+      maxBuffer: 2 * 1024 * 1024,
+    })
+    if (numstatRes.status === 0 && numstatRes.stdout) {
+      parseNumstatIntoMap(numstatRes.stdout, statsByPath)
+    }
+  } else {
+    for (const args of [['diff', '--cached', '--numstat'], ['diff', '--numstat']]) {
+      const numstatRes = spawnSync('git', args, {
+        cwd: realDir,
+        encoding: 'utf8',
+        timeout: 5_000,
+        maxBuffer: 2 * 1024 * 1024,
+      })
+      if (numstatRes.status === 0 && numstatRes.stdout) {
+        parseNumstatIntoMap(numstatRes.stdout, statsByPath)
       }
     }
   }
@@ -319,23 +467,22 @@ export function inspectWorkspaceGitStatus(
     for (const rawLine of statusRes.stdout.split('\n')) {
       if (rawLine.length < 4) continue
       const xy = rawLine.slice(0, 2)
-      let rel = rawLine.slice(3).trim()
-      if (rel.includes(' -> ')) {
-        rel = rel.split(' -> ').pop()!.trim()
-      }
-      if (rel.startsWith('"') && rel.endsWith('"')) {
-        try {
-          rel = JSON.parse(rel) as string
-        } catch {
-          rel = rel.slice(1, -1)
-        }
-      }
+      if (xy === '!!') continue
+      const parsed = parsePorcelainPath(rawLine.slice(3))
+      const rel = parsed.path
       if (!rel || rel.split(/[/\\]+/).includes('..')) continue
       const absCandidate = path.resolve(realDir, rel)
       if (isSensitivePath(absCandidate)) continue
 
+      const x = xy[0] ?? ' '
+      const y = xy[1] ?? ' '
+      const isUntracked = xy === '??'
+      const isUnmerged = x === 'U' || y === 'U' || xy === 'AA' || xy === 'DD'
+      const staged = !isUntracked && !isUnmerged && x !== ' ' && x !== '?'
+      const unstaged = isUntracked || isUnmerged || (y !== ' ' && y !== '?')
+
       const kind: GitChangeKind =
-        xy === '??'
+        isUntracked
           ? 'untracked'
           : xy.includes('R')
             ? 'renamed'
@@ -361,7 +508,7 @@ export function inspectWorkspaceGitStatus(
       const deletions = st?.del ?? 0
       totalAdditions += additions
       totalDeletions += deletions
-      files.push({ path: rel, status: kind, additions, deletions })
+      files.push({ path: rel, status: kind, additions, deletions, staged, unstaged })
       if (files.length >= MAX_CHANGED_FILES) break
     }
   }
@@ -374,6 +521,10 @@ export function inspectWorkspaceGitStatus(
     totalAdditions,
     totalDeletions,
     files,
+    ahead,
+    behind,
+    hasUpstream,
+    ghAvailable: checkGhAvailable(),
   }
 }
 
@@ -993,4 +1144,630 @@ export function cleanupSessionWorktree(worktree: SessionWorktreeInfo): {
   }
 
   return { cleanedUp: true, dirty: false, branchRemoved }
+}
+
+// ---------------------------------------------------------------------------
+// Git Workflow Mutations (Stage, Unstage, Discard, Commit, Push, PR, Merge)
+// ---------------------------------------------------------------------------
+
+function resolveGitWorkDir(
+  dirPath: string,
+  workspaceRoots: string[],
+): { realDir: string; gitCwd: string } {
+  const realDir = resolveAllowedWorkspacePath(dirPath, workspaceRoots)
+  assertNotSensitive(realDir)
+  const topRes = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: realDir,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  if (topRes.status !== 0 || !topRes.stdout.trim()) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '当前目录不是 Git 仓库')
+  }
+  const repoRoot = safeRealpath(topRes.stdout.trim())
+  assertNotSensitive(repoRoot)
+  let gitCwd = realDir
+  try {
+    gitCwd = resolveAllowedWorkspacePath(repoRoot, workspaceRoots)
+  } catch {
+    gitCwd = realDir
+  }
+  return { realDir, gitCwd }
+}
+
+function validateRelativeRepoFile(
+  gitCwd: string,
+  rawFilePath: string,
+  workspaceRoots: string[],
+): { relPath: string; absPath: string } {
+  const rel = typeof rawFilePath === 'string' ? rawFilePath.trim() : ''
+  if (!rel || rel.includes('\0') || path.isAbsolute(rel) || rel.split(/[/\\]+/).includes('..')) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '无效的相对文件路径')
+  }
+  const normalizedPosix = rel.replace(/\\/g, '/').replace(/^\/+/, '')
+  if (!normalizedPosix || normalizedPosix === '.git' || normalizedPosix.startsWith('.git/')) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '禁止操作 .git 内部目录')
+  }
+  const absPath = path.resolve(gitCwd, normalizedPosix)
+  if (absPath === gitCwd || !absPath.startsWith(gitCwd + path.sep)) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '文件路径超出仓库根目录范围')
+  }
+  assertNotSensitive(absPath)
+  try {
+    const lst = fs.lstatSync(absPath)
+    if (lst.isSymbolicLink()) {
+      try {
+        const realTarget = fs.realpathSync(absPath)
+        resolveAllowedWorkspacePath(path.dirname(realTarget), workspaceRoots)
+        assertNotSensitive(realTarget)
+      } catch (err) {
+        if (err instanceof HubRpcError) throw err
+      }
+    }
+  } catch (err) {
+    if (err instanceof HubRpcError) throw err
+  }
+  return { relPath: normalizedPosix, absPath }
+}
+
+function firstGitErrorLine(res: { stderr?: string | null; stdout?: string | null }, fallback: string): string {
+  const raw = `${res.stderr ?? ''}\n${res.stdout ?? ''}`.trim()
+  const first = raw.split('\n').find(line => line.trim().length > 0)?.trim()
+  return (first || fallback).slice(0, 240)
+}
+
+function hasGitHead(gitCwd: string): boolean {
+  const res = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  return res.status === 0
+}
+
+export function stageWorkspaceFiles(
+  dirPath: string,
+  workspaceRoots: string[],
+  opts: { filePath?: string; all?: boolean },
+): { status: WorkspaceGitStatus } {
+  const { gitCwd } = resolveGitWorkDir(dirPath, workspaceRoots)
+
+  if (opts.all) {
+    const statusRes = spawnSync('git', ['status', '--porcelain=v1', '-uall'], {
+      cwd: gitCwd,
+      encoding: 'utf8',
+      timeout: 5_000,
+      maxBuffer: 2 * 1024 * 1024,
+    })
+    const safePaths: string[] = []
+    let hasSensitive = false
+    if (statusRes.status === 0 && statusRes.stdout) {
+      for (const rawLine of statusRes.stdout.split('\n')) {
+        if (rawLine.length < 4) continue
+        const xy = rawLine.slice(0, 2)
+        if (xy === '!!') continue
+        const parsed = parsePorcelainPath(rawLine.slice(3))
+        const candidates = [parsed.path, parsed.origPath].filter((p): p is string => Boolean(p))
+        for (const candidate of candidates) {
+          if (candidate.split(/[/\\]+/).includes('..')) {
+            hasSensitive = true
+            continue
+          }
+          const abs = path.resolve(gitCwd, candidate)
+          if (isSensitivePath(abs)) {
+            hasSensitive = true
+            continue
+          }
+          safePaths.push(candidate)
+        }
+      }
+    }
+    if (!hasSensitive) {
+      const res = runGitWithLockRetry(gitCwd, ['add', '-A'], 10_000)
+      if (res.status !== 0) {
+        throw new HubRpcError(ErrorCode.InvalidParams, `暂存全部改动失败: ${firstGitErrorLine(res, 'git add failed')}`)
+      }
+    } else {
+      const uniquePaths = [...new Set(safePaths)]
+      for (let i = 0; i < uniquePaths.length; i += 100) {
+        const chunk = uniquePaths.slice(i, i + 100)
+        const res = runGitWithLockRetry(gitCwd, ['add', '-A', '--', ...chunk], 10_000)
+        if (res.status !== 0) {
+          throw new HubRpcError(ErrorCode.InvalidParams, `暂存改动失败: ${firstGitErrorLine(res, 'git add failed')}`)
+        }
+      }
+    }
+  } else if (opts.filePath) {
+    const { relPath } = validateRelativeRepoFile(gitCwd, opts.filePath, workspaceRoots)
+    const res = runGitWithLockRetry(gitCwd, ['add', '-A', '--', relPath], 10_000)
+    if (res.status !== 0) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `暂存文件失败: ${firstGitErrorLine(res, 'git add failed')}`)
+    }
+  } else {
+    throw new HubRpcError(ErrorCode.InvalidParams, '请指定要暂存的文件或选择暂存全部')
+  }
+
+  return { status: inspectWorkspaceGitStatus(dirPath, workspaceRoots) }
+}
+
+export function unstageWorkspaceFiles(
+  dirPath: string,
+  workspaceRoots: string[],
+  opts: { filePath?: string; all?: boolean },
+): { status: WorkspaceGitStatus } {
+  const { gitCwd } = resolveGitWorkDir(dirPath, workspaceRoots)
+  const headExists = hasGitHead(gitCwd)
+
+  if (opts.all) {
+    const args = headExists
+      ? ['reset', '-q', 'HEAD', '--']
+      : ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', '.']
+    const res = runGitWithLockRetry(gitCwd, args, 10_000)
+    if (res.status !== 0) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `取消全部暂存失败: ${firstGitErrorLine(res, 'git reset failed')}`)
+    }
+  } else if (opts.filePath) {
+    const { relPath } = validateRelativeRepoFile(gitCwd, opts.filePath, workspaceRoots)
+    const args = headExists
+      ? ['reset', '-q', 'HEAD', '--', relPath]
+      : ['rm', '--cached', '-q', '--ignore-unmatch', '--', relPath]
+    const res = runGitWithLockRetry(gitCwd, args, 10_000)
+    if (res.status !== 0) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `取消暂存文件失败: ${firstGitErrorLine(res, 'git reset failed')}`)
+    }
+  } else {
+    throw new HubRpcError(ErrorCode.InvalidParams, '请指定要取消暂存的文件或选择全部取消暂存')
+  }
+
+  return { status: inspectWorkspaceGitStatus(dirPath, workspaceRoots) }
+}
+
+export function discardWorkspaceFile(
+  dirPath: string,
+  workspaceRoots: string[],
+  filePath: string,
+): { status: WorkspaceGitStatus } {
+  const { gitCwd } = resolveGitWorkDir(dirPath, workspaceRoots)
+  const { relPath, absPath } = validateRelativeRepoFile(gitCwd, filePath, workspaceRoots)
+
+  const statusRes = spawnSync('git', ['status', '--porcelain=v1', '-uall'], {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 5_000,
+    maxBuffer: 2 * 1024 * 1024,
+  })
+  let matchedXy: string | null = null
+  let matchedOrigPath: string | undefined
+  if (statusRes.status === 0 && statusRes.stdout) {
+    for (const rawLine of statusRes.stdout.split('\n')) {
+      if (rawLine.length < 4) continue
+      const xy = rawLine.slice(0, 2)
+      const parsed = parsePorcelainPath(rawLine.slice(3))
+      if (parsed.path === relPath) {
+        matchedXy = xy
+        matchedOrigPath = parsed.origPath
+        break
+      }
+    }
+  }
+
+  if (matchedXy?.includes('R') && matchedOrigPath) {
+    const { relPath: origRel } = validateRelativeRepoFile(gitCwd, matchedOrigPath, workspaceRoots)
+    const resetRes = runGitWithLockRetry(gitCwd, ['reset', '-q', 'HEAD', '--', origRel, relPath], 10_000)
+    if (resetRes.status !== 0) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `放弃重命名改动失败: ${firstGitErrorLine(resetRes, 'git reset failed')}`)
+    }
+    const checkoutOrig = runGitWithLockRetry(gitCwd, ['checkout', 'HEAD', '--', origRel], 10_000)
+    if (checkoutOrig.status !== 0) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `恢复原文件失败: ${firstGitErrorLine(checkoutOrig, 'git checkout failed')}`)
+    }
+    if (relPath !== origRel) {
+      try {
+        const lst = fs.lstatSync(absPath)
+        if (lst.isDirectory() && !lst.isSymbolicLink()) {
+          fs.rmSync(absPath, { recursive: true, force: true })
+        } else {
+          fs.unlinkSync(absPath)
+        }
+      } catch {
+        // already removed
+      }
+    }
+    return { status: inspectWorkspaceGitStatus(dirPath, workspaceRoots) }
+  }
+
+  if (matchedXy === '??') {
+    assertNotSensitive(absPath)
+    try {
+      const lst = fs.lstatSync(absPath)
+      if (lst.isDirectory() && !lst.isSymbolicLink()) {
+        fs.rmSync(absPath, { recursive: true, force: true })
+      } else {
+        fs.unlinkSync(absPath)
+      }
+    } catch (err) {
+      throw new HubRpcError(
+        ErrorCode.InvalidParams,
+        `删除未跟踪文件失败: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+    return { status: inspectWorkspaceGitStatus(dirPath, workspaceRoots) }
+  }
+
+  const headExists = hasGitHead(gitCwd)
+  const inHead =
+    headExists &&
+    spawnSync('git', ['cat-file', '-e', `HEAD:${relPath}`], {
+      cwd: gitCwd,
+      encoding: 'utf8',
+      timeout: 3_000,
+    }).status === 0
+
+  if (inHead) {
+    const res = runGitWithLockRetry(gitCwd, ['checkout', 'HEAD', '--', relPath], 10_000)
+    if (res.status !== 0) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `放弃文件修改失败: ${firstGitErrorLine(res, 'git checkout failed')}`)
+    }
+  } else {
+    const rmRes = runGitWithLockRetry(gitCwd, ['rm', '-f', '--ignore-unmatch', '--', relPath], 10_000)
+    if (rmRes.status !== 0) {
+      const rmCached = runGitWithLockRetry(gitCwd, ['rm', '-f', '--cached', '--ignore-unmatch', '--', relPath], 10_000)
+      if (rmCached.status !== 0) {
+        throw new HubRpcError(ErrorCode.InvalidParams, `移除新增文件失败: ${firstGitErrorLine(rmCached, 'git rm failed')}`)
+      }
+    }
+    try {
+      const lst = fs.lstatSync(absPath)
+      if (lst.isDirectory() && !lst.isSymbolicLink()) {
+        fs.rmSync(absPath, { recursive: true, force: true })
+      } else {
+        fs.unlinkSync(absPath)
+      }
+    } catch {
+      // already deleted by git rm -f
+    }
+  }
+
+  return { status: inspectWorkspaceGitStatus(dirPath, workspaceRoots) }
+}
+
+export function commitWorkspaceChanges(
+  dirPath: string,
+  workspaceRoots: string[],
+  opts: { message: string; stageAll?: boolean },
+): { commitSha: string; summary: string; status: WorkspaceGitStatus } {
+  const { gitCwd } = resolveGitWorkDir(dirPath, workspaceRoots)
+  const message = opts.message.trim()
+  if (!message) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '提交说明不能为空')
+  }
+
+  if (opts.stageAll) {
+    stageWorkspaceFiles(dirPath, workspaceRoots, { all: true })
+  }
+
+  const stagedCheck = spawnSync('git', ['diff', '--cached', '--name-only'], {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 5_000,
+  })
+  if (stagedCheck.status !== 0 || !stagedCheck.stdout.trim()) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '当前没有已暂存的改动可提交')
+  }
+
+  const commitRes = runGitWithLockRetry(gitCwd, ['commit', '-m', message], 20_000)
+  if (commitRes.status !== 0) {
+    throw new HubRpcError(ErrorCode.InvalidParams, `提交失败: ${firstGitErrorLine(commitRes, 'git commit failed')}`)
+  }
+
+  const shaRes = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  const summaryRes = spawnSync('git', ['log', '-1', '--pretty=%s'], {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  const commitSha = shaRes.status === 0 ? shaRes.stdout.trim() : ''
+  const summary = summaryRes.status === 0 && summaryRes.stdout.trim() ? summaryRes.stdout.trim() : message.split('\n')[0] ?? message
+
+  return {
+    commitSha,
+    summary,
+    status: inspectWorkspaceGitStatus(dirPath, workspaceRoots),
+  }
+}
+
+export function pushWorkspaceBranch(
+  dirPath: string,
+  workspaceRoots: string[],
+  opts: { setUpstream?: boolean } = {},
+): { branch: string; output: string } {
+  const { gitCwd } = resolveGitWorkDir(dirPath, workspaceRoots)
+  const branchRes = spawnSync('git', ['branch', '--show-current'], {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  const branch = branchRes.status === 0 ? branchRes.stdout.trim() : ''
+  if (!branch) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '当前处于游离 HEAD 状态，无法直接推送分支')
+  }
+
+  const upstreamRes = spawnSync('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  const hasUpstream = upstreamRes.status === 0 && Boolean(upstreamRes.stdout.trim())
+  const pushArgs = !hasUpstream || opts.setUpstream ? ['push', '-u', 'origin', branch] : ['push']
+
+  const pushRes = spawnSync('git', pushArgs, {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 30_000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  })
+  if (pushRes.status !== 0) {
+    throw new HubRpcError(ErrorCode.InvalidParams, `推送分支失败: ${firstGitErrorLine(pushRes, 'git push failed')}`)
+  }
+
+  const combined = `${pushRes.stdout ?? ''}\n${pushRes.stderr ?? ''}`.trim().slice(0, 2_000)
+  return { branch, output: combined || `已推送分支 ${branch}` }
+}
+
+export function createWorkspacePullRequest(
+  dirPath: string,
+  workspaceRoots: string[],
+  opts: { title: string; body?: string; base?: string; draft?: boolean },
+): { url: string; title: string } {
+  const { gitCwd } = resolveGitWorkDir(dirPath, workspaceRoots)
+  const title = opts.title.trim()
+  if (!title) {
+    throw new HubRpcError(ErrorCode.InvalidParams, 'PR 标题不能为空')
+  }
+  if (!checkGhAvailable()) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '主机未安装或未登录 GitHub CLI (gh)，无法创建 PR')
+  }
+
+  const ghBin = findExecutableInPath('gh', process.env.PATH ?? '') ?? 'gh'
+  const args = ['pr', 'create', '--title', title, '--body', opts.body ?? '']
+  if (opts.base?.trim()) {
+    const base = opts.base.trim()
+    if (base.startsWith('-') || !/^[A-Za-z0-9._/-]+$/.test(base)) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `目标基线分支名称不合法: ${base}`)
+    }
+    args.push('--base', base)
+  }
+  if (opts.draft) {
+    args.push('--draft')
+  }
+
+  const res = spawnSync(ghBin, args, {
+    cwd: gitCwd,
+    encoding: 'utf8',
+    timeout: 30_000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+  })
+  if (res.status !== 0) {
+    throw new HubRpcError(ErrorCode.InvalidParams, `创建 PR 失败: ${firstGitErrorLine(res, 'gh pr create failed')}`)
+  }
+
+  const rawOut = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim()
+  const urlMatch = rawOut.match(/https?:\/\/\S+/)
+  const url = urlMatch ? urlMatch[0] : (res.stdout ?? '').trim()
+  if (!url) {
+    throw new HubRpcError(ErrorCode.Internal, 'PR 已创建但未返回链接')
+  }
+  return { url, title }
+}
+
+export function applySessionWorktreeToBase(
+  worktree: SessionWorktreeInfo,
+  workspaceRoots: string[],
+  mode: GitApplyWorktreeMode = 'merge',
+): GitApplyWorktreeResult {
+  if (!worktree.baseRepoPath || !worktree.branch) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '该会话缺少有效的独立分支工作区元数据')
+  }
+  if (worktree.worktreePath && !isManagedWorktreePath(path.resolve(worktree.worktreePath))) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '非受管独立分支工作区，已拒绝自动合并')
+  }
+  const baseRepo = resolveAllowedWorkspacePath(worktree.baseRepoPath, workspaceRoots)
+  assertNotSensitive(baseRepo)
+
+  const branch = worktree.branch.trim()
+  const branchValid = spawnSync('git', ['check-ref-format', '--branch', branch], {
+    cwd: baseRepo,
+    encoding: 'utf8',
+    timeout: 2_500,
+  })
+  if (branchValid.status !== 0) {
+    throw new HubRpcError(ErrorCode.InvalidParams, `独立分支名称不合法: ${branch}`)
+  }
+
+  const curBaseRes = spawnSync('git', ['branch', '--show-current'], {
+    cwd: baseRepo,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  const curBaseBranch = curBaseRes.status === 0 ? curBaseRes.stdout.trim() : ''
+  const expectedBaseBranch = worktree.baseBranch?.trim() || curBaseBranch || 'main'
+
+  // 1. Check whether the worktree itself has uncommitted changes
+  if (worktree.worktreePath && fs.existsSync(worktree.worktreePath)) {
+    const wtStatus = spawnSync('git', ['status', '--porcelain=v1', '-uall'], {
+      cwd: worktree.worktreePath,
+      encoding: 'utf8',
+      timeout: 5_000,
+    })
+    if (wtStatus.status === 0 && wtStatus.stdout.trim().length > 0) {
+      return {
+        ok: false,
+        branch,
+        baseBranch: expectedBaseBranch,
+        message: '独立分支工作区存在未提交改动，请先在当前分支提交后再合并回主分支',
+      }
+    }
+  }
+
+  // 2. Verify base repo is on a branch matching the expected base branch
+  if (!curBaseBranch) {
+    return {
+      ok: false,
+      branch,
+      baseBranch: expectedBaseBranch,
+      message: '主仓库当前处于游离 HEAD 状态，请先切回目标分支后再合并',
+    }
+  }
+  if (worktree.baseBranch && curBaseBranch !== worktree.baseBranch) {
+    return {
+      ok: false,
+      branch,
+      baseBranch: worktree.baseBranch,
+      message: `主仓库当前位于分支「${curBaseBranch}」，与基线分支「${worktree.baseBranch}」不一致，请先切换主仓库分支后再合并`,
+    }
+  }
+
+  // 3. Verify base repo working tree & index are completely clean
+  const baseStatus = spawnSync('git', ['status', '--porcelain=v1', '-uall'], {
+    cwd: baseRepo,
+    encoding: 'utf8',
+    timeout: 5_000,
+  })
+  if (baseStatus.status !== 0 || baseStatus.stdout.trim().length > 0) {
+    return {
+      ok: false,
+      branch,
+      baseBranch: curBaseBranch,
+      message: '主仓库存在未提交的改动，请先提交或清理主仓库后再合并独立分支',
+    }
+  }
+
+  // 4. Verify worktree branch has commits ahead of base branch
+  const aheadRes = spawnSync('git', ['rev-list', '--count', `${curBaseBranch}..${branch}`], {
+    cwd: baseRepo,
+    encoding: 'utf8',
+    timeout: 5_000,
+  })
+  if (aheadRes.status !== 0) {
+    return {
+      ok: false,
+      branch,
+      baseBranch: curBaseBranch,
+      message: `无法找到独立分支「${branch}」的提交记录`,
+    }
+  }
+  const aheadCount = Number.parseInt(aheadRes.stdout.trim(), 10)
+  if (!Number.isFinite(aheadCount) || aheadCount <= 0) {
+    return {
+      ok: false,
+      branch,
+      baseBranch: curBaseBranch,
+      message: `独立分支「${branch}」暂无领先于「${curBaseBranch}」的新提交，无需合并`,
+    }
+  }
+
+  // 5. Execute merge (or squash merge + commit) with immediate rollback on any conflict
+  const abortAndCollectConflicts = (): string[] => {
+    const conflictsRes = spawnSync('git', ['diff', '--name-only', '--diff-filter=U'], {
+      cwd: baseRepo,
+      encoding: 'utf8',
+      timeout: 3_000,
+    })
+    const conflictFiles =
+      conflictsRes.status === 0
+        ? conflictsRes.stdout
+            .split('\n')
+            .map(l => l.trim())
+            .filter(Boolean)
+        : []
+
+    if (mode === 'merge') {
+      const abortRes = runGitWithLockRetry(baseRepo, ['merge', '--abort'], 10_000)
+      if (abortRes.status !== 0) {
+        runGitWithLockRetry(baseRepo, ['reset', '--merge'], 10_000)
+      }
+    } else {
+      runGitWithLockRetry(baseRepo, ['reset', '--merge'], 10_000)
+    }
+    // Guarantee baseRepo returns to clean HEAD state (verified clean right before merge)
+    const afterCheck = spawnSync('git', ['status', '--porcelain=v1'], {
+      cwd: baseRepo,
+      encoding: 'utf8',
+      timeout: 3_000,
+    })
+    if (afterCheck.status === 0 && afterCheck.stdout.trim().length > 0) {
+      runGitWithLockRetry(baseRepo, ['reset', '--hard', 'HEAD'], 10_000)
+    }
+    return conflictFiles
+  }
+
+  if (mode === 'squash') {
+    const squashRes = runGitWithLockRetry(baseRepo, ['merge', '--squash', branch], 20_000)
+    if (squashRes.status !== 0) {
+      const conflictFiles = abortAndCollectConflicts()
+      const detail =
+        conflictFiles.length > 0
+          ? `合并存在 ${conflictFiles.length} 个冲突文件，已自动中止以保护主仓库`
+          : `压缩合并失败，已自动恢复主仓库：${firstGitErrorLine(squashRes, 'merge conflict')}`
+      return {
+        ok: false,
+        branch,
+        baseBranch: curBaseBranch,
+        ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
+        message: detail,
+      }
+    }
+    const commitRes = runGitWithLockRetry(
+      baseRepo,
+      ['commit', '-m', `Merge branch '${branch}' (squashed)`],
+      20_000,
+    )
+    if (commitRes.status !== 0) {
+      runGitWithLockRetry(baseRepo, ['reset', '--hard', 'HEAD'], 10_000)
+      return {
+        ok: false,
+        branch,
+        baseBranch: curBaseBranch,
+        message: `压缩合并提交失败，已自动恢复主仓库：${firstGitErrorLine(commitRes, 'git commit failed')}`,
+      }
+    }
+  } else {
+    const mergeRes = runGitWithLockRetry(baseRepo, ['merge', '--no-edit', branch], 20_000)
+    if (mergeRes.status !== 0) {
+      const conflictFiles = abortAndCollectConflicts()
+      const detail =
+        conflictFiles.length > 0
+          ? `合并存在 ${conflictFiles.length} 个冲突文件，已自动中止以保护主仓库`
+          : `合并失败，已自动中止以保护主仓库：${firstGitErrorLine(mergeRes, 'merge conflict')}`
+      return {
+        ok: false,
+        branch,
+        baseBranch: curBaseBranch,
+        ...(conflictFiles.length > 0 ? { conflictFiles } : {}),
+        message: detail,
+      }
+    }
+  }
+
+  const shaRes = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+    cwd: baseRepo,
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+  const mergedCommitSha = shaRes.status === 0 && shaRes.stdout.trim() ? shaRes.stdout.trim() : undefined
+  return {
+    ok: true,
+    branch,
+    baseBranch: curBaseBranch,
+    ...(mergedCommitSha ? { mergedCommitSha } : {}),
+    message: mergedCommitSha
+      ? `已将独立分支「${branch}」合并至「${curBaseBranch}」(${mergedCommitSha})`
+      : `已将独立分支「${branch}」合并至「${curBaseBranch}」`,
+  }
 }

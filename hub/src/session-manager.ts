@@ -9,6 +9,8 @@ import {
   type ArtifactInfo,
   type CheckpointInfo,
   type EngineInfo,
+  type GitApplyWorktreeMode,
+  type GitApplyWorktreeResult,
   type ModelOption,
   type PlanEntry,
   type PromptFileAttachment,
@@ -58,6 +60,7 @@ import {
   type ResolvedTitleModelCandidate,
 } from './storage/session-title.ts'
 import {
+  applySessionWorktreeToBase,
   CheckpointManager,
   cleanupSessionWorktree,
   createSessionWorktree,
@@ -2047,6 +2050,25 @@ export class SessionManager {
   restoreCheckpoint(sessionId: string, checkpointId: string): void {
     const cwd = this.resolveSessionWorkspaceCwd(sessionId)
     this.checkpoints.restore(sessionId, cwd, checkpointId)
+  }
+
+  applySessionWorktree(
+    sessionId: string,
+    mode: GitApplyWorktreeMode = 'merge',
+  ): GitApplyWorktreeResult {
+    const managed = this.sessions.get(sessionId)
+    const hostAliasId =
+      managed?.nativeId && !sessionId.startsWith('host:')
+        ? `host:${managed.meta.engineId}:${managed.nativeId}`
+        : undefined
+    const worktree =
+      managed?.meta.worktree ??
+      this.metaStore.get(sessionId)?.worktree ??
+      (hostAliasId ? this.metaStore.get(hostAliasId)?.worktree : undefined)
+    if (!worktree) {
+      throw new HubRpcError(ErrorCode.InvalidParams, '当前会话未使用独立分支工作区，无法执行合并')
+    }
+    return applySessionWorktreeToBase(worktree, this.workspaceRoots, mode)
   }
 
   private buildArtifactContext(sessionId: string): ArtifactSessionContext {

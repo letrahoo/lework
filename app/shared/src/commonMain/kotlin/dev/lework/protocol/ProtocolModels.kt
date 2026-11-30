@@ -1106,6 +1106,8 @@ data class GitChangedFileEntry(
     val status: String,
     val additions: Int,
     val deletions: Int,
+    val staged: Boolean? = null,
+    val unstaged: Boolean? = null,
 )
 
 @Serializable
@@ -1117,6 +1119,10 @@ data class GitStatusResult(
     val totalAdditions: Int = 0,
     val totalDeletions: Int = 0,
     val files: List<GitChangedFileEntry> = emptyList(),
+    val ahead: Int? = null,
+    val behind: Int? = null,
+    val hasUpstream: Boolean? = null,
+    val ghAvailable: Boolean? = null,
 )
 
 @Serializable
@@ -1132,6 +1138,94 @@ data class GitDiffResult(
     val filePath: String? = null,
     val diff: String,
     val truncated: Boolean = false,
+)
+
+@Serializable
+data class GitStageParams(
+    val path: String,
+    val filePath: String? = null,
+    val all: Boolean? = null,
+)
+
+@Serializable
+data class GitUnstageParams(
+    val path: String,
+    val filePath: String? = null,
+    val all: Boolean? = null,
+)
+
+@Serializable
+data class GitDiscardParams(
+    val path: String,
+    val filePath: String,
+)
+
+@Serializable
+data class GitMutationStatusResult(
+    val status: GitStatusResult,
+)
+
+@Serializable
+data class GitCommitParams(
+    val path: String,
+    val message: String,
+    val stageAll: Boolean? = null,
+)
+
+@Serializable
+data class GitCommitResult(
+    val commitSha: String,
+    val summary: String,
+    val status: GitStatusResult,
+)
+
+@Serializable
+data class GitPushParams(
+    val path: String,
+    val setUpstream: Boolean? = null,
+)
+
+@Serializable
+data class GitPushResult(
+    val branch: String,
+    val output: String,
+)
+
+@Serializable
+data class GitCreatePrParams(
+    val path: String,
+    val title: String,
+    val body: String? = null,
+    val base: String? = null,
+    val draft: Boolean? = null,
+)
+
+@Serializable
+data class GitCreatePrResult(
+    val url: String,
+    val title: String,
+)
+
+@Serializable
+enum class GitApplyWorktreeMode {
+    @SerialName("merge") MERGE,
+    @SerialName("squash") SQUASH,
+}
+
+@Serializable
+data class GitApplyWorktreeParams(
+    val sessionId: String,
+    val mode: GitApplyWorktreeMode? = null,
+)
+
+@Serializable
+data class GitApplyWorktreeResult(
+    val ok: Boolean,
+    val branch: String,
+    val baseBranch: String,
+    val mergedCommitSha: String? = null,
+    val conflictFiles: List<String>? = null,
+    val message: String,
 )
 
 @Serializable

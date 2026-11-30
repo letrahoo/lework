@@ -670,6 +670,123 @@ object JvmDesktopRuntime {
         }.getOrDefault(false)
     }
 
+    private const val EXTERNAL_APPS_CACHE_TTL_MS = 30_000L
+    @Volatile
+    private var cachedExternalApps: List<ExternalAppOption> = emptyList()
+    @Volatile
+    private var cachedExternalAppsAtMs: Long = 0L
+
+    private fun resolveExistingLocalPath(path: String): File? {
+        val raw = path.trim()
+        if (raw.isEmpty()) return null
+        val expanded = when {
+            raw == "~" -> System.getProperty("user.home").orEmpty()
+            raw.startsWith("~/") -> File(System.getProperty("user.home").orEmpty(), raw.removePrefix("~/")).path
+            else -> raw
+        }
+        if (expanded.isEmpty()) return null
+        return runCatching { File(expanded).canonicalFile }.getOrNull()?.takeIf { it.exists() }
+    }
+
+    private fun macAppExists(bundleName: String): Boolean {
+        val home = System.getProperty("user.home").orEmpty()
+        val candidates = listOf(
+            File("/Applications/$bundleName"),
+            File("/System/Applications/$bundleName"),
+            File("/System/Applications/Utilities/$bundleName"),
+            if (home.isNotBlank()) File(home, "Applications/$bundleName") else null,
+        )
+        return candidates.any { it != null && it.exists() }
+    }
+
+    private fun findFirstExecutable(paths: List<String>): String? =
+        paths.firstOrNull { p ->
+            val f = File(p)
+            f.isFile && f.canExecute()
+        }
+
+    fun detectInstalledExternalApps(): List<ExternalAppOption> {
+        val osName = System.getProperty("os.name").orEmpty().lowercase()
+        if (!osName.contains("mac")) return emptyList()
+        val now = System.currentTimeMillis()
+        if (cachedExternalApps.isNotEmpty() && now - cachedExternalAppsAtMs < EXTERNAL_APPS_CACHE_TTL_MS) {
+            return cachedExternalApps
+        }
+        val detected = buildList {
+            if (macAppExists("Cursor.app")) add(ExternalAppOption("cursor", "Cursor"))
+            if (macAppExists("Visual Studio Code.app")) add(ExternalAppOption("vscode", "VS Code"))
+            if (macAppExists("Xcode.app")) add(ExternalAppOption("xcode", "Xcode"))
+            if (macAppExists("iTerm.app")) add(ExternalAppOption("iterm", "iTerm2"))
+            if (macAppExists("Terminal.app")) add(ExternalAppOption("terminal", "终端 (Terminal)"))
+            add(ExternalAppOption("finder", "访达 (Finder)"))
+        }
+        cachedExternalApps = detected
+        cachedExternalAppsAtMs = now
+        return detected
+    }
+
+    fun canOpenPathInExternalApp(path: String): Boolean = resolveExistingLocalPath(path) != null
+
+    fun openPathInExternalApp(path: String, appId: String, lineNumber: Int? = null): Boolean {
+        val target = resolveExistingLocalPath(path) ?: return false
+        val targetDir = if (target.isDirectory) target else (target.parentFile ?: target)
+        val home = System.getProperty("user.home").orEmpty()
+        val cmd: List<String> = when (appId) {
+            "cursor" -> {
+                val cli = if (lineNumber != null && target.isFile) {
+                    findFirstExecutable(
+                        listOfNotNull(
+                            "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+                            home.takeIf { it.isNotBlank() }?.let { "$it/Applications/Cursor.app/Contents/Resources/app/bin/cursor" },
+                            "/opt/homebrew/bin/cursor",
+                            "/usr/local/bin/cursor",
+                        ),
+                    )
+                } else {
+                    null
+                }
+                if (cli != null && lineNumber != null) {
+                    listOf(cli, "--goto", "${target.absolutePath}:$lineNumber")
+                } else {
+                    listOf("open", "-a", "Cursor", target.absolutePath)
+                }
+            }
+            "vscode" -> {
+                val cli = if (lineNumber != null && target.isFile) {
+                    findFirstExecutable(
+                        listOfNotNull(
+                            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+                            home.takeIf { it.isNotBlank() }?.let { "$it/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" },
+                            "/opt/homebrew/bin/code",
+                            "/usr/local/bin/code",
+                        ),
+                    )
+                } else {
+                    null
+                }
+                if (cli != null && lineNumber != null) {
+                    listOf(cli, "--goto", "${target.absolutePath}:$lineNumber")
+                } else {
+                    listOf("open", "-a", "Visual Studio Code", target.absolutePath)
+                }
+            }
+            "xcode" -> listOf("open", "-a", "Xcode", target.absolutePath)
+            "iterm" -> listOf("open", "-a", "iTerm", targetDir.absolutePath)
+            "terminal" -> listOf("open", "-a", "Terminal", targetDir.absolutePath)
+            "finder" -> if (target.isFile) {
+                listOf("open", "-R", target.absolutePath)
+            } else {
+                listOf("open", target.absolutePath)
+            }
+            else -> return false
+        }
+        logRuntimeEvent("EXTERNAL_APP", "launch app=$appId target=${target.name} line=${lineNumber ?: "-"}")
+        return runCatching {
+            ProcessBuilder(cmd).start()
+            true
+        }.getOrDefault(false)
+    }
+
     fun copyToClipboard(text: String): Boolean =
         runCatching {
             val selection = StringSelection(text)

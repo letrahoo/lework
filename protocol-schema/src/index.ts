@@ -604,6 +604,8 @@ export const GitChangedFileEntry = z.object({
   status: z.enum(['modified', 'added', 'deleted', 'renamed', 'untracked']),
   additions: z.number().int().nonnegative(),
   deletions: z.number().int().nonnegative(),
+  staged: z.boolean().optional(),
+  unstaged: z.boolean().optional(),
 })
 export type GitChangedFileEntry = z.infer<typeof GitChangedFileEntry>
 
@@ -615,6 +617,10 @@ export const GitStatusResult = z.object({
   totalAdditions: z.number().int().nonnegative(),
   totalDeletions: z.number().int().nonnegative(),
   files: z.array(GitChangedFileEntry),
+  ahead: z.number().int().nonnegative().optional(),
+  behind: z.number().int().nonnegative().optional(),
+  hasUpstream: z.boolean().optional(),
+  ghAvailable: z.boolean().optional(),
 })
 export type GitStatusResult = z.infer<typeof GitStatusResult>
 
@@ -625,6 +631,43 @@ export const GitDiffResult = z.object({
   truncated: z.boolean(),
 })
 export type GitDiffResult = z.infer<typeof GitDiffResult>
+
+export const GitMutationStatusResult = z.object({
+  status: GitStatusResult,
+})
+export type GitMutationStatusResult = z.infer<typeof GitMutationStatusResult>
+
+export const GitCommitResult = z.object({
+  commitSha: z.string(),
+  summary: z.string(),
+  status: GitStatusResult,
+})
+export type GitCommitResult = z.infer<typeof GitCommitResult>
+
+export const GitPushResult = z.object({
+  branch: z.string(),
+  output: z.string(),
+})
+export type GitPushResult = z.infer<typeof GitPushResult>
+
+export const GitCreatePrResult = z.object({
+  url: z.string(),
+  title: z.string(),
+})
+export type GitCreatePrResult = z.infer<typeof GitCreatePrResult>
+
+export const GitApplyWorktreeMode = z.enum(['merge', 'squash'])
+export type GitApplyWorktreeMode = z.infer<typeof GitApplyWorktreeMode>
+
+export const GitApplyWorktreeResult = z.object({
+  ok: z.boolean(),
+  branch: z.string(),
+  baseBranch: z.string(),
+  mergedCommitSha: z.string().optional(),
+  conflictFiles: z.array(z.string()).optional(),
+  message: z.string(),
+})
+export type GitApplyWorktreeResult = z.infer<typeof GitApplyWorktreeResult>
 
 export const SessionCancelQueuedParamsSchema = z.object({
   sessionId: z.string().min(1),
@@ -975,6 +1018,61 @@ export const Methods = {
       baseCommitSha: z.string().max(40).optional(),
     }),
     result: GitDiffResult,
+  },
+  'git.stage': {
+    params: z.object({
+      path: z.string().min(1),
+      filePath: z.string().min(1).max(4096).optional(),
+      all: z.boolean().optional(),
+    }),
+    result: GitMutationStatusResult,
+  },
+  'git.unstage': {
+    params: z.object({
+      path: z.string().min(1),
+      filePath: z.string().min(1).max(4096).optional(),
+      all: z.boolean().optional(),
+    }),
+    result: GitMutationStatusResult,
+  },
+  'git.discard': {
+    params: z.object({
+      path: z.string().min(1),
+      filePath: z.string().min(1).max(4096),
+    }),
+    result: GitMutationStatusResult,
+  },
+  'git.commit': {
+    params: z.object({
+      path: z.string().min(1),
+      message: z.string().min(1).max(2000),
+      stageAll: z.boolean().optional(),
+    }),
+    result: GitCommitResult,
+  },
+  'git.push': {
+    params: z.object({
+      path: z.string().min(1),
+      setUpstream: z.boolean().optional(),
+    }),
+    result: GitPushResult,
+  },
+  'git.createPr': {
+    params: z.object({
+      path: z.string().min(1),
+      title: z.string().min(1).max(200),
+      body: z.string().max(16_000).optional(),
+      base: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
+    }),
+    result: GitCreatePrResult,
+  },
+  'git.applyWorktree': {
+    params: z.object({
+      sessionId: z.string().min(1).max(256),
+      mode: GitApplyWorktreeMode.optional(),
+    }),
+    result: GitApplyWorktreeResult,
   },
 } as const
 

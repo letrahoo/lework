@@ -36,6 +36,10 @@ object JvmPlatformTestHooks {
     val openedUrls = mutableListOf<String>()
     val openedLocalFiles = mutableListOf<String>()
     var canOpenLocalFiles: Boolean = false
+    var installedExternalApps: List<ExternalAppOption> = emptyList()
+    val openedExternalAppRequests = mutableListOf<Triple<String, String, Int?>>()
+    var canOpenExternalAppPaths: Boolean = true
+    var openExternalAppSucceeds: Boolean = true
 
     var tsnetAvailable: Boolean = false
     var tsnetEnabled: Boolean = false
@@ -136,6 +140,10 @@ object JvmPlatformTestHooks {
         openedUrls.clear()
         openedLocalFiles.clear()
         canOpenLocalFiles = false
+        installedExternalApps = emptyList()
+        openedExternalAppRequests.clear()
+        canOpenExternalAppPaths = true
+        openExternalAppSucceeds = true
         tsnetAvailable = false
         tsnetEnabled = false
         tsnetControlUrl = null
@@ -307,6 +315,30 @@ actual fun openLocalFileExternally(path: String): Boolean =
         JvmDesktopRuntime.openLocalFileExternally(path)
     } else if (JvmPlatformTestHooks.canOpenLocalFiles) {
         JvmPlatformTestHooks.openedLocalFiles.add(path)
+        true
+    } else {
+        false
+    }
+
+actual fun detectInstalledExternalApps(): List<ExternalAppOption> =
+    if (JvmDesktopRuntime.isEnabled) {
+        JvmDesktopRuntime.detectInstalledExternalApps()
+    } else {
+        JvmPlatformTestHooks.installedExternalApps
+    }
+
+actual fun canOpenPathInExternalApp(path: String): Boolean =
+    if (JvmDesktopRuntime.isEnabled) {
+        JvmDesktopRuntime.canOpenPathInExternalApp(path)
+    } else {
+        path.isNotBlank() && JvmPlatformTestHooks.canOpenExternalAppPaths
+    }
+
+actual fun openPathInExternalApp(path: String, appId: String, lineNumber: Int?): Boolean =
+    if (JvmDesktopRuntime.isEnabled) {
+        JvmDesktopRuntime.openPathInExternalApp(path, appId, lineNumber)
+    } else if (JvmPlatformTestHooks.openExternalAppSucceeds) {
+        JvmPlatformTestHooks.openedExternalAppRequests.add(Triple(path, appId, lineNumber))
         true
     } else {
         false

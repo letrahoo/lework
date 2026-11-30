@@ -1084,16 +1084,40 @@ class FakeHubTransport : HubTransport {
             note = "本机代理在线（如需请求统计可在 ~/.lework/config.json 配置 cpaManagementKey）",
         )
 
+    var gitStatusOverride: GitStatusResult? = null
+    var gitDiffOverride: GitDiffResult? = null
+    val gitStageCalls = mutableListOf<Triple<String, String?, Boolean?>>()
+    val gitUnstageCalls = mutableListOf<Triple<String, String?, Boolean?>>()
+    val gitDiscardCalls = mutableListOf<Pair<String, String>>()
+    val gitCommitCalls = mutableListOf<Triple<String, String, Boolean?>>()
+    val gitPushCalls = mutableListOf<Pair<String, Boolean?>>()
+    val gitCreatePrCalls = mutableListOf<GitCreatePrParams>()
+    val gitApplyWorktreeCalls = mutableListOf<Pair<String, GitApplyWorktreeMode?>>()
+    var gitMutationException: Throwable? = null
+    var gitApplyWorktreeResultOverride: GitApplyWorktreeResult? = null
+    var gitCreatePrUrl: String = "https://github.com/lework/demo/pull/42"
+
     override suspend fun fetchGitStatus(path: String): GitStatusResult =
-        GitStatusResult(
+        gitStatusOverride ?: GitStatusResult(
             path = path,
             isGitRepo = true,
             branch = "main",
             headSha = "83ae0f6",
             totalAdditions = 12,
             totalDeletions = 3,
+            ahead = 0,
+            behind = 0,
+            hasUpstream = true,
+            ghAvailable = false,
             files = listOf(
-                GitChangedFileEntry(path = "hub/src/server.ts", status = "modified", additions = 12, deletions = 3),
+                GitChangedFileEntry(
+                    path = "hub/src/server.ts",
+                    status = "modified",
+                    additions = 12,
+                    deletions = 3,
+                    staged = false,
+                    unstaged = true,
+                ),
             ),
         )
 
@@ -1102,12 +1126,125 @@ class FakeHubTransport : HubTransport {
         filePath: String?,
         baseCommitSha: String?,
     ): GitDiffResult =
-        GitDiffResult(
+        gitDiffOverride ?: GitDiffResult(
             path = path,
             filePath = filePath,
             diff = "--- a/hub/src/server.ts\n+++ b/hub/src/server.ts\n@@ -1,2 +1,2 @@\n-old line\n+new line",
             truncated = false,
         )
+
+    override suspend fun stageGitFiles(
+        path: String,
+        filePath: String?,
+        all: Boolean?,
+    ): GitMutationStatusResult {
+        gitStageCalls.add(Triple(path, filePath, all))
+        gitMutationException?.let { throw it }
+        val current = fetchGitStatus(path)
+        val nextFiles = current.files.map { f ->
+            if (all == true || f.path == filePath) f.copy(staged = true, unstaged = false) else f
+        }
+        val next = current.copy(files = nextFiles)
+        gitStatusOverride = next
+        return GitMutationStatusResult(status = next)
+    }
+
+    override suspend fun unstageGitFiles(
+        path: String,
+        filePath: String?,
+        all: Boolean?,
+    ): GitMutationStatusResult {
+        gitUnstageCalls.add(Triple(path, filePath, all))
+        gitMutationException?.let { throw it }
+        val current = fetchGitStatus(path)
+        val nextFiles = current.files.map { f ->
+            if (all == true || f.path == filePath) f.copy(staged = false, unstaged = true) else f
+        }
+        val next = current.copy(files = nextFiles)
+        gitStatusOverride = next
+        return GitMutationStatusResult(status = next)
+    }
+
+    override suspend fun discardGitFile(
+        path: String,
+        filePath: String,
+    ): GitMutationStatusResult {
+        gitDiscardCalls.add(path to filePath)
+        gitMutationException?.let { throw it }
+        val current = fetchGitStatus(path)
+        val nextFiles = current.files.filterNot { it.path == filePath }
+        val next = current.copy(
+            files = nextFiles,
+            totalAdditions = nextFiles.sumOf { it.additions },
+            totalDeletions = nextFiles.sumOf { it.deletions },
+        )
+        gitStatusOverride = next
+        return GitMutationStatusResult(status = next)
+    }
+
+    override suspend fun commitGitChanges(
+        path: String,
+        message: String,
+        stageAll: Boolean?,
+    ): GitCommitResult {
+        gitCommitCalls.add(Triple(path, message, stageAll))
+        gitMutationException?.let { throw it }
+        val current = fetchGitStatus(path)
+        val remainingFiles = if (stageAll == true) emptyList() else current.files.filter { it.staged != true }
+        val next = current.copy(
+            files = remainingFiles,
+            totalAdditions = remainingFiles.sumOf { it.additions },
+            totalDeletions = remainingFiles.sumOf { it.deletions },
+            ahead = (current.ahead ?: 0) + 1,
+        )
+        gitStatusOverride = next
+        return GitCommitResult(
+            commitSha = "9f8e7d6",
+            summary = message.lineSequence().firstOrNull()?.trim().orEmpty(),
+            status = next,
+        )
+    }
+
+    override suspend fun pushGitBranch(
+        path: String,
+        setUpstream: Boolean?,
+    ): GitPushResult {
+        gitPushCalls.add(path to setUpstream)
+        gitMutationException?.let { throw it }
+        val current = fetchGitStatus(path)
+        val branch = current.branch ?: "main"
+        gitStatusOverride = current.copy(hasUpstream = true, ahead = 0)
+        return GitPushResult(branch = branch, output = "Pushed $branch")
+    }
+
+    override suspend fun createPullRequest(
+        path: String,
+        title: String,
+        body: String?,
+        base: String?,
+        draft: Boolean?,
+    ): GitCreatePrResult {
+        gitCreatePrCalls.add(GitCreatePrParams(path = path, title = title, body = body, base = base, draft = draft))
+        gitMutationException?.let { throw it }
+        return GitCreatePrResult(url = gitCreatePrUrl, title = title)
+    }
+
+    override suspend fun applySessionWorktree(
+        sessionId: String,
+        mode: GitApplyWorktreeMode?,
+    ): GitApplyWorktreeResult {
+        gitApplyWorktreeCalls.add(sessionId to mode)
+        gitMutationException?.let { throw it }
+        gitApplyWorktreeResultOverride?.let { return it }
+        val wt = sessions.firstOrNull { it.id == sessionId }?.worktree
+        return GitApplyWorktreeResult(
+            ok = true,
+            branch = wt?.branch ?: "lework/task",
+            baseBranch = wt?.baseBranch ?: "main",
+            mergedCommitSha = "c0ffee1",
+            message = "已将独立分支「${wt?.branch ?: "lework/task"}」合并至「${wt?.baseBranch ?: "main"}」(c0ffee1)",
+        )
+    }
 
     override suspend fun disconnect() {
         val wasConnected = wsConnected

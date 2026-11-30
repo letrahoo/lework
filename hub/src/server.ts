@@ -12,6 +12,7 @@ import {
   PROTOCOL_VERSION,
   RpcRequest,
   type AgentEvent,
+  type GitApplyWorktreeMode,
   type HubInfo,
   type MethodName,
   type ProfileInfo,
@@ -51,13 +52,19 @@ import {
 import { SessionManager } from './session-manager.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
+  commitWorkspaceChanges,
+  createWorkspacePullRequest,
+  discardWorkspaceFile,
   getManagedWorktreesRoot,
   getReadableFileRoots,
   inspectWorkspaceGitStatus,
   listWorkspaceDirectory,
+  pushWorkspaceBranch,
   readWorkspaceFile,
   readWorkspaceGitDiff,
   searchWorkspaceFiles,
+  stageWorkspaceFiles,
+  unstageWorkspaceFiles,
 } from './storage/workspace-fs.ts'
 import { UsageService } from './usage/index.ts'
 import { HUB_VERSION } from './version.ts'
@@ -931,6 +938,7 @@ export class HubServer {
             'workspace.fs-readonly.v1',
             'workspace.checkpoint.v1',
             'workspace.worktree.v1',
+            'workspace.git-workflow.v1',
             'usage.stats.v1',
             'session.organize.v1',
             'session.auto-title.v1',
@@ -1259,6 +1267,50 @@ export class HubServer {
           filePath: p.filePath,
           baseCommitSha: p.baseCommitSha,
         })
+      }
+      case 'git.stage': {
+        const p = params as { path: string; filePath?: string; all?: boolean }
+        return stageWorkspaceFiles(p.path, this.effectiveWorkspaceRoots(), {
+          filePath: p.filePath,
+          all: p.all,
+        })
+      }
+      case 'git.unstage': {
+        const p = params as { path: string; filePath?: string; all?: boolean }
+        return unstageWorkspaceFiles(p.path, this.effectiveWorkspaceRoots(), {
+          filePath: p.filePath,
+          all: p.all,
+        })
+      }
+      case 'git.discard': {
+        const p = params as { path: string; filePath: string }
+        return discardWorkspaceFile(p.path, this.effectiveWorkspaceRoots(), p.filePath)
+      }
+      case 'git.commit': {
+        const p = params as { path: string; message: string; stageAll?: boolean }
+        return commitWorkspaceChanges(p.path, this.effectiveWorkspaceRoots(), {
+          message: p.message,
+          stageAll: p.stageAll,
+        })
+      }
+      case 'git.push': {
+        const p = params as { path: string; setUpstream?: boolean }
+        return pushWorkspaceBranch(p.path, this.effectiveWorkspaceRoots(), {
+          setUpstream: p.setUpstream,
+        })
+      }
+      case 'git.createPr': {
+        const p = params as { path: string; title: string; body?: string; base?: string; draft?: boolean }
+        return createWorkspacePullRequest(p.path, this.effectiveWorkspaceRoots(), {
+          title: p.title,
+          body: p.body,
+          base: p.base,
+          draft: p.draft,
+        })
+      }
+      case 'git.applyWorktree': {
+        const p = params as { sessionId: string; mode?: GitApplyWorktreeMode }
+        return this.sessionManager.applySessionWorktree(p.sessionId, p.mode)
       }
     }
   }
