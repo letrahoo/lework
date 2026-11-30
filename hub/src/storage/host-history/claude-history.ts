@@ -49,6 +49,8 @@ export function scanClaudeSessions(
       const { first, last } = readFirstAndLastLines(f.path, 25, 35)
       let promptTitle = ''
       let customTitle = ''
+      let aiTitle = ''
+      let summaryTitle = ''
       let model: string | undefined
       const cwds: string[] = []
       for (const l of [...first, ...last]) {
@@ -56,6 +58,8 @@ export function scanClaudeSessions(
           const o = JSON.parse(l) as {
             type?: string
             customTitle?: string
+            aiTitle?: string
+            summary?: string
             cwd?: string
             message?: { role?: string; model?: string; content?: unknown }
           }
@@ -64,6 +68,12 @@ export function scanClaudeSessions(
           }
           if (o.type === 'custom-title' && typeof o.customTitle === 'string' && o.customTitle.trim()) {
             customTitle = o.customTitle.trim()
+          }
+          if (o.type === 'ai-title' && typeof o.aiTitle === 'string' && o.aiTitle.trim()) {
+            aiTitle = o.aiTitle.trim()
+          }
+          if (o.type === 'summary' && typeof o.summary === 'string' && o.summary.trim()) {
+            summaryTitle = o.summary.trim()
           }
           if (!promptTitle && o.type === 'user' && o.message?.content) {
             const txt = extractClaudeText(o.message.content)
@@ -90,8 +100,10 @@ export function scanClaudeSessions(
         }
       }
       const rt = claudeRuntimeMap.get(nativeId)
-      const title = rt?.name || customTitle || promptTitle
+      const title = rt?.name || customTitle || aiTitle || summaryTitle || promptTitle
       if (!title) continue
+      const nativeTitleKind =
+        rt?.name || customTitle ? 'custom' : aiTitle || summaryTitle ? 'ai' : 'prompt'
       if (rt?.cwd) cwds.unshift(rt.cwd)
       const workspaces = mergeUniqueWorkspaces(
         cwds.length > 0 ? cwds : [decodeClaudeProjectSlug(slug)],
@@ -122,6 +134,7 @@ export function scanClaudeSessions(
       out.set(sessionId, {
         nativeId,
         filePath: f.path,
+        nativeTitleKind,
         meta: {
           id: sessionId,
           engineId: 'claude',

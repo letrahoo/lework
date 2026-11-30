@@ -206,24 +206,3 @@ internal fun sidebarSessionStatePriority(state: SessionState): Int = when (state
     SessionState.RUNNING -> 1
     else -> 2
 }
-
-/**
- * Splits a leading `<Scope>-` prefix from a structured title when the session is rendered inside
- * the matching project group, allowing the UI to subtly deemphasize the repeated scope segment
- * while preserving the complete `<Scope>-<Module>-<Feature>` string.
- */
-internal fun splitMatchingScopePrefix(
-    title: String,
-    groupDisplayName: String?,
-): Pair<String, String>? {
-    if (groupDisplayName.isNullOrBlank()) return null
-    val scopeLeaf = groupDisplayName.substringAfterLast('/').trim()
-    if (scopeLeaf.isEmpty() || title.length <= scopeLeaf.length + 1) return null
-    val prefix = title.substring(0, scopeLeaf.length)
-    val sep = title[scopeLeaf.length]
-    if (!prefix.equals(scopeLeaf, ignoreCase = true)) return null
-    if (sep != '-' && sep != '·' && sep != '/') return null
-    val rest = title.substring(scopeLeaf.length + 1).trimStart()
-    if (rest.isEmpty()) return null
-    return title.substring(0, scopeLeaf.length + 1) to rest
-}

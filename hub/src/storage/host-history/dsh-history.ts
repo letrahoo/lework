@@ -99,6 +99,7 @@ export function scanDshSessions(
       out.set(sessionId, {
         nativeId,
         filePath: f.path,
+        nativeTitleKind: title ? 'ai' : 'prompt',
         meta: {
           id: sessionId,
           engineId: 'dsh',

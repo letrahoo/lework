@@ -48,12 +48,14 @@ import { HostTaskInspector, TerminalApprovalError } from './storage/host-history
 import { isFilesystemRoot } from './storage/host-history/common.ts'
 import { ConversationSearchIndex, type SearchableSessionSource } from './storage/search-index.ts'
 import { extractLatestPlanFromEvents } from './storage/host-history/plan-steps.ts'
-import { SessionMetadataStore } from './storage/session-metadata.ts'
+import { hasCurrentAutoTitle, SessionMetadataStore } from './storage/session-metadata.ts'
 import {
   extractSessionTitleSignals,
   generateHeuristicSessionTitle,
   generateLlmSessionTitle,
+  resolveHostAutoTitleFallbackCandidate,
   shouldAttemptAutoTitleRefresh,
+  type ResolvedTitleModelCandidate,
 } from './storage/session-title.ts'
 import {
   CheckpointManager,
@@ -114,6 +116,7 @@ export class SessionManager {
   private readonly titleAbortControllers = new Set<AbortController>()
   private titleActiveLlmCount = 0
   private readonly titlePendingQueue: string[] = []
+  private claudeCliTitleBackoffUntil = 0
   private closedAll = false
 
   constructor(
@@ -894,12 +897,14 @@ export class SessionManager {
     })
     const existingRec = this.metaStore.get(sessionId)
     if (!existingRec?.customTitle) {
+      const hasCurrentLlmAuto =
+        hasCurrentAutoTitle(existingRec) && existingRec?.autoTitleSource === 'llm'
       const heuristic = generateHeuristicSessionTitle(
         managed.meta,
         managed.events,
         this.hostInspector.getHomeDir(),
       )
-      if (heuristic && (!existingRec?.autoTitle || existingRec.autoTitleSource !== 'llm')) {
+      if (heuristic && !hasCurrentLlmAuto) {
         managed.autoTitle = heuristic.title
         const hostAliasId =
           managed.nativeId && !sessionId.startsWith('host:')
@@ -928,6 +933,11 @@ export class SessionManager {
           displayUserText.slice(0, 48).replace(/\s+/g, ' ').trim() || managed.autoTitle
         managed.meta = this.decorateManagedMeta(managed)
         this.callbacks.onSessionUpdated(managed.meta)
+      }
+      // Kick off Claude-style AI naming immediately in parallel with the turn so the crisp title
+      // appears within 1-2s instead of waiting for a long coding turn to finish.
+      if (!hasCurrentLlmAuto) {
+        this.scheduleAutoTitleRefresh(sessionId)
       }
     }
 
@@ -1645,6 +1655,31 @@ export class SessionManager {
     return updated
   }
 
+  private resolveCachedTitleModelCandidate(): ResolvedTitleModelCandidate | undefined {
+    const fromRegistry = this.registry?.resolveAutoTitleCandidate()
+    if (fromRegistry) return fromRegistry
+    return resolveHostAutoTitleFallbackCandidate({
+      homeDir: this.hostInspector.getHomeDir(),
+      allowProcessEnv: !process.env.VITEST,
+      allowClaudeCli:
+        !process.env.VITEST &&
+        this.adapters.has('claude') &&
+        Date.now() >= this.claudeCliTitleBackoffUntil,
+      claudeCliEnv: this.registry?.resolveSessionEnv('claude'),
+    })
+  }
+
+  private async resolveTitleModelCandidate(opts?: {
+    probeIfNeeded?: boolean
+  }): Promise<ResolvedTitleModelCandidate | undefined> {
+    const existing = this.registry?.resolveAutoTitleCandidate()
+    if (existing) return existing
+    if (opts?.probeIfNeeded && this.registry) {
+      await this.registry.ensureProvidersProbedForAutoTitle()
+    }
+    return this.resolveCachedTitleModelCandidate()
+  }
+
   async regenerateSessionTitle(sessionId: string): Promise<SessionMeta> {
     const target = this.resolveTitleTarget(sessionId)
     if (!target) {
@@ -1653,7 +1688,7 @@ export class SessionManager {
     const homeDir = this.hostInspector.getHomeDir()
     const signals = extractSessionTitleSignals(target.meta, target.events, homeDir)
     const heuristic = generateHeuristicSessionTitle(target.meta, target.events, homeDir)
-    const llmCandidate = this.registry?.resolveAutoTitleCandidate()
+    const llmCandidate = await this.resolveTitleModelCandidate({ probeIfNeeded: true })
 
     let finalTitle = heuristic?.title
     let finalSource: 'llm' | 'heuristic' = 'heuristic'
@@ -1669,6 +1704,8 @@ export class SessionManager {
         if (llmTitle) {
           finalTitle = llmTitle
           finalSource = 'llm'
+        } else if (llmCandidate.kind === 'claude-cli') {
+          this.claudeCliTitleBackoffUntil = Date.now() + 5 * 60_000
         }
       } finally {
         this.titleAbortControllers.delete(ctl)
@@ -1704,15 +1741,33 @@ export class SessionManager {
     const target = this.resolveTitleTarget(sessionId)
     if (!target || target.meta.customTitle) return
 
+    const isHostSession = sessionId.startsWith('host:')
+    const hasNativeTitle =
+      target.hostEntry?.nativeTitleKind === 'custom' || target.hostEntry?.nativeTitleKind === 'ai'
+    const activeAuto = hasCurrentAutoTitle(rec) ? rec : undefined
+
     const homeDir = this.hostInspector.getHomeDir()
     const signals = extractSessionTitleSignals(target.meta, target.events, homeDir)
-    const llmCandidate = this.registry?.resolveAutoTitleCandidate()
+    const llmCandidate = this.resolveCachedTitleModelCandidate()
+    if (!llmCandidate && this.registry && signals.signalCount > 0 && !hasNativeTitle) {
+      void this.registry
+        .ensureProvidersProbedForAutoTitle()
+        .then(() => {
+          if (!this.closedAll && this.resolveCachedTitleModelCandidate()) {
+            this.scheduleAutoTitleRefresh(sessionId)
+          }
+        })
+        .catch(() => undefined)
+    }
+
     const decision = shouldAttemptAutoTitleRefresh({
       hasCustomTitle: Boolean(rec?.customTitle),
-      existingAutoTitle: rec?.autoTitle,
-      existingSource: rec?.autoTitleSource,
-      existingSignalCount: rec?.autoTitleSignalCount,
-      lastUpdatedAt: rec?.autoTitleUpdatedAt,
+      hasNativeTitle,
+      isHostSession,
+      existingAutoTitle: activeAuto?.autoTitle,
+      existingSource: activeAuto?.autoTitleSource,
+      existingSignalCount: activeAuto?.autoTitleSignalCount,
+      lastUpdatedAt: activeAuto?.autoTitleUpdatedAt,
       currentSignalCount: signals.signalCount,
       hasLlmCandidate: Boolean(llmCandidate),
     })
@@ -1721,7 +1776,7 @@ export class SessionManager {
 
     if (decision.shouldRunHeuristic) {
       const heuristic = generateHeuristicSessionTitle(target.meta, target.events, homeDir)
-      if (heuristic && heuristic.title !== rec?.autoTitle) {
+      if (heuristic && heuristic.title !== activeAuto?.autoTitle) {
         this.persistAndBroadcastAutoTitle(
           sessionId,
           heuristic.title,
@@ -1746,12 +1801,21 @@ export class SessionManager {
     const ctl = new AbortController()
     this.titleAbortControllers.add(ctl)
 
+    const currentValidAuto = hasCurrentAutoTitle(this.metaStore.get(sessionId))
+      ? this.metaStore.get(sessionId)?.autoTitle
+      : undefined
     void generateLlmSessionTitle(llmCandidate, signals, {
-      currentAutoTitle: this.metaStore.get(sessionId)?.autoTitle,
+      currentAutoTitle: currentValidAuto,
       signal: ctl.signal,
     })
       .then(llmTitle => {
-        if (this.closedAll || !llmTitle) return
+        if (this.closedAll) return
+        if (!llmTitle) {
+          if (llmCandidate.kind === 'claude-cli') {
+            this.claudeCliTitleBackoffUntil = Date.now() + 5 * 60_000
+          }
+          return
+        }
         if (this.metaStore.get(sessionId)?.customTitle) return
         this.persistAndBroadcastAutoTitle(sessionId, llmTitle, 'llm', signals.signalCount, false)
       })
@@ -1772,16 +1836,25 @@ export class SessionManager {
     this.titleBackfillTimer = setTimeout(() => {
       this.titleBackfillTimer = null
       if (this.closedAll) return
-      const recentHost = this.hostInspector
-        .discoverHostSessions()
-        .filter(s => !s.archived && !this.isSupersededByHubSession(s.id))
-        .slice(0, 12)
-      for (const s of recentHost) {
-        if (this.closedAll) break
-        const rec = this.metaStore.get(s.id)
-        if (rec?.customTitle || rec?.autoTitle) continue
-        this.scheduleAutoTitleRefresh(s.id)
-      }
+      void (async () => {
+        const candidate = await this.resolveTitleModelCandidate({ probeIfNeeded: true })
+        if (this.closedAll || !candidate) return
+        const recentHost = this.hostInspector
+          .discoverHostSessions()
+          .filter(s => !s.archived && !this.isSupersededByHubSession(s.id))
+          .slice(0, 12)
+        for (const s of recentHost) {
+          if (this.closedAll) break
+          const rec = this.metaStore.get(s.id)
+          if (rec?.customTitle) continue
+          if (hasCurrentAutoTitle(rec) && rec?.autoTitleSource === 'llm') continue
+          const hostEntry = this.hostInspector.getHostSession(s.id)
+          if (hostEntry?.nativeTitleKind === 'custom' || hostEntry?.nativeTitleKind === 'ai') {
+            continue
+          }
+          this.scheduleAutoTitleRefresh(s.id)
+        }
+      })().catch(() => undefined)
     }, 3_500)
     this.titleBackfillTimer.unref?.()
   }
@@ -2104,12 +2177,15 @@ export class SessionManager {
         if (activePerm) {
           sliced.events = [...sliced.events, activePerm]
         }
+        const hostEntry = this.hostInspector.getHostSession(sessionId)
         if (
           opts?.beforeSeq === undefined &&
           opts?.aroundSeq === undefined &&
           !decoratedSession.customTitle &&
           !decoratedSession.autoTitle &&
-          !this.hostInspector.isSubagentSession(sessionId)
+          !this.hostInspector.isSubagentSession(sessionId) &&
+          hostEntry?.nativeTitleKind !== 'custom' &&
+          hostEntry?.nativeTitleKind !== 'ai'
         ) {
           this.scheduleAutoTitleRefresh(sessionId)
         }

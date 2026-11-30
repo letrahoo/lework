@@ -5,9 +5,21 @@ import { defaultDataDir } from '../platform/index.ts'
 
 export type AutoTitleSource = 'llm' | 'heuristic'
 
+/**
+ * Schema version for persisted `autoTitle`.
+ * - v1 (implicit/missing): legacy `<Scope>-<Module>-<Feature>` prefixed titles
+ * - v2: concise, prefix-free Claude-style AI session titles
+ */
+export const AUTO_TITLE_VERSION = 2
+
+export function hasCurrentAutoTitle(rec?: SessionMetadataRecord): boolean {
+  return Boolean(rec?.autoTitle?.trim() && (rec.autoTitleVersion ?? 1) >= AUTO_TITLE_VERSION)
+}
+
 export interface SessionMetadataRecord {
   customTitle?: string
   autoTitle?: string
+  autoTitleVersion?: number
   autoTitleSource?: AutoTitleSource
   autoTitleSignalCount?: number
   autoTitleUpdatedAt?: number
@@ -86,7 +98,7 @@ export class SessionMetadataStore {
     this.ensureLoaded()
     const rec = this.records.get(meta.id)
     const cleanCustom = rec?.customTitle?.trim()
-    const cleanAuto = rec?.autoTitle?.trim() || meta.autoTitle?.trim()
+    const cleanAuto = (hasCurrentAutoTitle(rec) ? rec?.autoTitle?.trim() : undefined) || meta.autoTitle?.trim()
     const isArchived = rec?.archived === true
     const persistedWorktree = rec?.worktree ?? meta.worktree
     const diskModelChangedSinceOverride =
@@ -171,7 +183,7 @@ export class SessionMetadataStore {
   private hasPersistedFields(rec: SessionMetadataRecord): boolean {
     return Boolean(
       rec.customTitle ||
-        rec.autoTitle ||
+        hasCurrentAutoTitle(rec) ||
         rec.archived ||
         rec.worktree ||
         rec.preferredProviderId ||
@@ -336,11 +348,13 @@ export class SessionMetadataStore {
       }
       if (cleanTitle) {
         next.autoTitle = cleanTitle
+        next.autoTitleVersion = AUTO_TITLE_VERSION
         next.autoTitleSource = opts.source
         next.autoTitleSignalCount = opts.signalCount
         next.autoTitleUpdatedAt = now
       } else {
         delete next.autoTitle
+        delete next.autoTitleVersion
         delete next.autoTitleSource
         delete next.autoTitleSignalCount
         delete next.autoTitleUpdatedAt
@@ -397,25 +411,23 @@ export class SessionMetadataStore {
     const hubRec = this.records.get(hubSessionId)
     const hostRec = this.records.get(hostSessionId)
     if (!hubRec && !hostRec) return
+    const hubValidAuto = hasCurrentAutoTitle(hubRec)
+    const hostValidAuto = hasCurrentAutoTitle(hostRec)
     const preferHubAuto =
-      hubRec?.autoTitle &&
-      (!hostRec?.autoTitle ||
-        (hubRec.autoTitleSource === 'llm' && hostRec.autoTitleSource !== 'llm') ||
-        (hubRec.autoTitleUpdatedAt ?? 0) >= (hostRec.autoTitleUpdatedAt ?? 0))
+      hubValidAuto &&
+      (!hostValidAuto ||
+        (hubRec!.autoTitleSource === 'llm' && hostRec!.autoTitleSource !== 'llm') ||
+        (hubRec!.autoTitleUpdatedAt ?? 0) >= (hostRec!.autoTitleUpdatedAt ?? 0))
+    const chosenAutoRec = preferHubAuto ? hubRec : (hostValidAuto ? hostRec : hubValidAuto ? hubRec : undefined)
     const merged: SessionMetadataRecord = {
       ...hostRec,
       ...hubRec,
       customTitle: hubRec?.customTitle ?? hostRec?.customTitle,
-      autoTitle: preferHubAuto ? hubRec?.autoTitle : (hostRec?.autoTitle ?? hubRec?.autoTitle),
-      autoTitleSource: preferHubAuto
-        ? hubRec?.autoTitleSource
-        : (hostRec?.autoTitleSource ?? hubRec?.autoTitleSource),
-      autoTitleSignalCount: preferHubAuto
-        ? hubRec?.autoTitleSignalCount
-        : (hostRec?.autoTitleSignalCount ?? hubRec?.autoTitleSignalCount),
-      autoTitleUpdatedAt: preferHubAuto
-        ? hubRec?.autoTitleUpdatedAt
-        : (hostRec?.autoTitleUpdatedAt ?? hubRec?.autoTitleUpdatedAt),
+      autoTitle: chosenAutoRec?.autoTitle,
+      autoTitleVersion: chosenAutoRec?.autoTitle ? AUTO_TITLE_VERSION : undefined,
+      autoTitleSource: chosenAutoRec?.autoTitleSource,
+      autoTitleSignalCount: chosenAutoRec?.autoTitleSignalCount,
+      autoTitleUpdatedAt: chosenAutoRec?.autoTitleUpdatedAt,
       archived: hubRec?.archived ?? hostRec?.archived,
       archivedAt: hubRec?.archivedAt ?? hostRec?.archivedAt,
       worktree: hubRec?.worktree ?? hostRec?.worktree,
