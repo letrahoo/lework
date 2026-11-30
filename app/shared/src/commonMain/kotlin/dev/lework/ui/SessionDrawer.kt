@@ -86,6 +86,7 @@ internal fun TasksSidebarContent(
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit = { _, _ -> },
     onOpenAppUpdate: () -> Unit = {},
     onCheckAppUpdate: () -> Unit = {},
+    isDrawerVisible: Boolean = true,
 ) {
     var showHostSwitcher by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
@@ -93,6 +94,9 @@ internal fun TasksSidebarContent(
     var confirmingLogout by remember { mutableStateOf(false) }
     var copiedResignCount by remember { mutableIntStateOf(0) }
     var copiedResign by remember { mutableStateOf(false) }
+    var pendingManualUpdateCheckFromSeq by remember { mutableStateOf<Int?>(null) }
+    var showInlineUpToDate by remember { mutableStateOf(false) }
+    var showInlineUpdateError by remember { mutableStateOf(false) }
     val remainingSignHours = remember { signingExpiryRemainingHours() }
     val dismissKeyboard = rememberKeyboardDismisser()
     val drawerListState = rememberLazyListState()
@@ -107,6 +111,39 @@ internal fun TasksSidebarContent(
             copiedResign = true
             delay(1_800L)
             copiedResign = false
+        }
+    }
+    val latestDrawerVisible by rememberUpdatedState(isDrawerVisible)
+    val latestOpenAppUpdate by rememberUpdatedState(onOpenAppUpdate)
+    LaunchedEffect(
+        pendingManualUpdateCheckFromSeq,
+        state.appUpdate.checking,
+        state.appUpdate.manualCheckSeq,
+        state.appUpdate.hasUpdate,
+        state.appUpdate.latestRelease,
+        state.appUpdate.checkError,
+    ) {
+        val startSeq = pendingManualUpdateCheckFromSeq ?: return@LaunchedEffect
+        if (state.appUpdate.checking || state.appUpdate.manualCheckSeq <= startSeq) {
+            return@LaunchedEffect
+        }
+        pendingManualUpdateCheckFromSeq = null
+        when {
+            state.appUpdate.hasUpdate && state.appUpdate.latestRelease != null -> {
+                showInlineUpToDate = false
+                showInlineUpdateError = false
+                if (latestDrawerVisible) {
+                    latestOpenAppUpdate()
+                }
+            }
+            state.appUpdate.checkError != null -> {
+                showInlineUpToDate = false
+                showInlineUpdateError = true
+            }
+            else -> {
+                showInlineUpToDate = true
+                showInlineUpdateError = false
+            }
         }
     }
     ModalEscapeEffect(
@@ -1186,20 +1223,95 @@ internal fun TasksSidebarContent(
                             )
                         }
                     } else {
-                        Text(
-                            text = if (state.appUpdate.checking) "检查更新中…" else "检查更新",
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            color = Everforest.CommentGrey,
-                            maxLines = 1,
-                            softWrap = false,
+                        val inlineUpToDate = showInlineUpToDate && !state.appUpdate.checking && state.appUpdate.checkError == null
+                        val inlineFailed = showInlineUpdateError && !state.appUpdate.checking && state.appUpdate.checkError != null
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable(enabled = !state.appUpdate.checking) { onCheckAppUpdate() }
-                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                                .clickable(enabled = !state.appUpdate.checking) {
+                                    pendingManualUpdateCheckFromSeq = state.appUpdate.manualCheckSeq
+                                    showInlineUpToDate = false
+                                    showInlineUpdateError = false
+                                    onCheckAppUpdate()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
                                 .testTag("drawer_check_update_btn"),
-                        )
+                        ) {
+                            when {
+                                state.appUpdate.checking -> {
+                                    CircularProgressIndicator(
+                                        color = Everforest.BoldGold,
+                                        strokeWidth = 1.4.dp,
+                                        modifier = Modifier.size(9.dp),
+                                    )
+                                    Text(
+                                        text = "检查中…",
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        color = Everforest.BoldGold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                inlineUpToDate -> {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = Everforest.Green,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = "已是最新",
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Everforest.Green,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                inlineFailed -> {
+                                    Text(
+                                        text = "重试",
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Everforest.Red,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = "检查更新",
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp,
+                                        color = Everforest.CommentGrey,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
                     }
+                }
+                val inlineUpdateError = state.appUpdate.checkError?.takeIf {
+                    showInlineUpdateError && !state.appUpdate.checking && !state.appUpdate.hasUpdate
+                }
+                if (inlineUpdateError != null) {
+                    Text(
+                        text = inlineUpdateError,
+                        fontSize = 10.sp,
+                        lineHeight = 13.5.sp,
+                        color = Everforest.Red,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .testTag("drawer_update_error"),
+                    )
                 }
                 state.hubFingerprint?.let { fp ->
                     // Same short code as `lework pair` prints on the host — compare to rule out impostors

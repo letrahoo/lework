@@ -248,13 +248,12 @@ private fun MobileConsoleApp(
                             onRegenerateSessionTitle = store::regenerateSessionTitle,
                             onToggleArchiveSession = store::archiveSession,
                             onOpenAppUpdate = {
-                                scope.launch { drawerState.close() }
                                 store.openAppUpdateDialog()
                             },
                             onCheckAppUpdate = {
-                                scope.launch { drawerState.close() }
-                                store.checkForAppUpdates(manual = true, openDialog = true)
+                                store.checkForAppUpdates(manual = true, openDialog = false)
                             },
+                            isDrawerVisible = drawerState.targetValue == DrawerValue.Open,
                         )
                     } else {
                         Box(modifier = Modifier.fillMaxSize().background(Everforest.BgDim))

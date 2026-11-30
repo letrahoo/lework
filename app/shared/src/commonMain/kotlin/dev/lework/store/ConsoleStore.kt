@@ -5237,6 +5237,7 @@ class ConsoleStore(
                             hasUpdate = hasUpdate,
                             dismissedTag = nextDismissed,
                             lastCheckedAtMs = checkedAt,
+                            manualCheckSeq = if (manual) prev.manualCheckSeq + 1 else prev.manualCheckSeq,
                             checkError = null,
                             showUpdateDialog = if (openDialog) true else prev.showUpdateDialog,
                         ),
@@ -5254,6 +5255,7 @@ class ConsoleStore(
                             currentVersion = curVerStr,
                             checking = false,
                             lastCheckedAtMs = if (manual) checkedAt else prev.lastCheckedAtMs,
+                            manualCheckSeq = if (manual) prev.manualCheckSeq + 1 else prev.manualCheckSeq,
                             checkError = if (manual) {
                                 "检查更新失败：${rawErr ?: "无法解析 GitHub Release 信息，请检查网络连接"}"
                             } else {
