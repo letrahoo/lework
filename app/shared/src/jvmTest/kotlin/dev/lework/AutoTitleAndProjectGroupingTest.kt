@@ -86,7 +86,7 @@ class AutoTitleAndProjectGroupingTest {
     )
 
     @Test
-    fun groupsByProjectRollsUpSubdirsWorktreesDisambiguatesCollisionsAndOrdersByRecency() {
+    fun groupsByProjectRollsUpSubdirsWorktreesDisambiguatesCollisionsAndOrdersByStableName() {
         val sessions = listOf(
             sampleSession(
                 id = "s_lework_root",
@@ -138,7 +138,7 @@ class AutoTitleAndProjectGroupingTest {
         val groups = buildSessionProjectGroups(sessions, workspaces)
         assertEquals(4, groups.size)
 
-        // Most recently active named project comes first (lework has s_lework_wt at 6000L)
+        // Projects are ordered by stable name (never by activity), so positions don't jump
         assertEquals("/Users/dev/personal/lework", groups[0].key)
         assertEquals("lework", groups[0].displayName)
         assertEquals(
@@ -147,8 +147,8 @@ class AutoTitleAndProjectGroupingTest {
         )
 
         // Colliding basenames (`work/sdk` vs `personal/sdk`) are automatically disambiguated
-        assertEquals("work/sdk", groups[1].displayName)
-        assertEquals("personal/sdk", groups[2].displayName)
+        assertEquals("personal/sdk", groups[1].displayName)
+        assertEquals("work/sdk", groups[2].displayName)
 
         // Home/unassigned fallback group sorts after named projects
         assertEquals(FALLBACK_PROJECT_GROUP_KEY, groups[3].key)
@@ -187,7 +187,7 @@ class AutoTitleAndProjectGroupingTest {
 
             assertEquals(SidebarGroupingMode.PROJECT, store.state.value.sidebarGroupingMode)
             assertEquals(
-                listOf("s_lework_1", "s_dot_1"),
+                listOf("s_dot_1", "s_lework_1"),
                 store.state.value.visibleSidebarSessions.map { it.id },
             )
 
@@ -208,7 +208,7 @@ class AutoTitleAndProjectGroupingTest {
             runCurrent()
             assertFalse("/workspace/dotfiles" in store.state.value.collapsedProjectGroupKeys)
             assertEquals(
-                listOf("s_lework_1", "s_dot_1"),
+                listOf("s_dot_1", "s_lework_1"),
                 store.state.value.visibleSidebarSessions.map { it.id },
             )
 
