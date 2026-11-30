@@ -69,6 +69,7 @@ data class AppUpdateState(
     val hasUpdate: Boolean = false,
     val dismissedTag: String? = null,
     val lastCheckedAtMs: Long = 0L,
+    val manualCheckSeq: Int = 0,
     val checkError: String? = null,
     val installing: Boolean = false,
     val installProgressFraction: Float? = null,
