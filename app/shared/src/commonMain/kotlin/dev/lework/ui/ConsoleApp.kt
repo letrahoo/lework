@@ -244,6 +244,7 @@ private fun MobileConsoleApp(
                             onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
                             onToggleGroupingMode = store::toggleSidebarGroupingMode,
                             onToggleProjectGroupCollapsed = store::toggleProjectGroupCollapsed,
+                            onTogglePinSession = store::togglePinSession,
                             onRequestRenameSession = { sess -> renamingSessionId = sess.id },
                             onRegenerateSessionTitle = store::regenerateSessionTitle,
                             onToggleArchiveSession = store::archiveSession,

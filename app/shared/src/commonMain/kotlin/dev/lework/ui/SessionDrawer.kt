@@ -59,7 +59,9 @@ import dev.lework.platform.epochMillis
 import dev.lework.platform.signingExpiryRemainingHours
 import dev.lework.protocol.*
 import dev.lework.store.*
+import dev.lework.ui.desktop.LeworkPinIcon
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,6 +83,7 @@ internal fun TasksSidebarContent(
     onToggleOnlyRunning: () -> Unit = {},
     onToggleGroupingMode: () -> Unit = {},
     onToggleProjectGroupCollapsed: (String) -> Unit = {},
+    onTogglePinSession: (String) -> Unit = {},
     onRequestRenameSession: (SessionMeta) -> Unit = {},
     onRegenerateSessionTitle: (String) -> Unit = {},
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit = { _, _ -> },
@@ -724,18 +727,30 @@ internal fun TasksSidebarContent(
 
         Spacer(Modifier.height(6.dp))
 
+        val drawerScope = rememberCoroutineScope()
         val isGroupedByProject = state.sidebarGroupingMode == SidebarGroupingMode.PROJECT
         val collapsedGroupKeys = state.effectiveCollapsedProjectGroupKeys
-        val waitingList = remember(
+        val pinnedList = remember(
             state.sessions,
+            state.pinnedSessionIds,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
         ) {
-            state.floatingWaitingSessions(excludePinned = false)
+            state.pinnedSidebarSessions()
+        }
+        val waitingList = remember(
+            state.sessions,
+            state.pinnedSessionIds,
+            state.drawerSearchQuery,
+            state.drawerEngineFilter,
+            state.drawerOnlyRunning,
+        ) {
+            state.floatingWaitingSessions(excludePinned = true)
         }
         val projectGroups = remember(
             state.sessions,
+            state.pinnedSessionIds,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
@@ -745,15 +760,25 @@ internal fun TasksSidebarContent(
             state.sessionAttachedFiles,
             state.activeSessionId,
         ) {
-            state.sidebarProjectGroups(excludePinned = false, excludeFloatingWaiting = true)
+            state.sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
         }
         val flatTimeList = remember(
             state.sessions,
+            state.pinnedSessionIds,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
         ) {
-            state.flatTimeSidebarSessions(excludePinned = false, excludeFloatingWaiting = true)
+            state.flatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)
+        }
+        val handleTogglePin: (String, Boolean) -> Unit = { sid, currentlyPinned ->
+            dismissKeyboard()
+            onTogglePinSession(sid)
+            if (!currentlyPinned && drawerListState.firstVisibleItemIndex > 0) {
+                drawerScope.launch {
+                    drawerListState.animateScrollToItem(0)
+                }
+            }
         }
         val archivedList = state.filteredArchivedSessions
         val archivedGroups = remember(
@@ -882,6 +907,63 @@ internal fun TasksSidebarContent(
                         )
                     }
                 }
+                if (pinnedList.isNotEmpty()) {
+                    item(key = "hdr_pinned") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp, horizontal = 4.dp)
+                                .testTag("drawer_hdr_pinned"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = LeworkPinIcon,
+                                contentDescription = null,
+                                tint = Everforest.BoldGold,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = "已置顶",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Everforest.BoldGold,
+                            )
+                            Text(
+                                text = "${pinnedList.size}",
+                                fontSize = 10.sp,
+                                color = Everforest.BoldGold.copy(alpha = 0.78f),
+                            )
+                        }
+                    }
+                    items(pinnedList, key = { "pin_${it.id}" }) { sess ->
+                        SessionDrawerRow(
+                            session = sess,
+                            selected = sess.id == state.activeSessionId,
+                            isPinned = true,
+                            allowPin = true,
+                            draftPreview = state.draftPreviewFor(sess.id),
+                            onClick = {
+                                dismissKeyboard()
+                                onSelectSession(sess.id)
+                            },
+                            onTogglePin = { handleTogglePin(sess.id, true) },
+                            onRename = {
+                                dismissKeyboard()
+                                onRequestRenameSession(sess)
+                            },
+                            onRegenerateTitle = {
+                                dismissKeyboard()
+                                onRegenerateSessionTitle(sess.id)
+                            },
+                            onToggleArchive = {
+                                dismissKeyboard()
+                                onToggleArchiveSession(sess.id, !sess.archived)
+                            },
+                        )
+                    }
+                    item(key = "sp_pinned") { Spacer(Modifier.height(4.dp)) }
+                }
                 if (waitingList.isNotEmpty()) {
                     item(key = "hdr_waiting") {
                         Row(
@@ -909,11 +991,14 @@ internal fun TasksSidebarContent(
                         SessionDrawerRow(
                             session = sess,
                             selected = sess.id == state.activeSessionId,
+                            isPinned = false,
+                            allowPin = true,
                             draftPreview = state.draftPreviewFor(sess.id),
                             onClick = {
                                 dismissKeyboard()
                                 onSelectSession(sess.id)
                             },
+                            onTogglePin = { handleTogglePin(sess.id, false) },
                             onRename = {
                                 dismissKeyboard()
                                 onRequestRenameSession(sess)
@@ -931,24 +1016,26 @@ internal fun TasksSidebarContent(
                     item(key = "sp_waiting") { Spacer(Modifier.height(6.dp)) }
                 }
 
-                item(key = "hdr_history") {
-                    MobileSidebarSectionHeader(
-                        title = if (isGroupedByProject && projectGroups.isNotEmpty()) {
-                            "项目 · ${projectGroups.size}"
-                        } else {
-                            "会话"
-                        },
-                        isGroupedByProject = isGroupedByProject,
-                        runningCount = state.totalActiveRunningCount,
-                        onlyRunning = state.drawerOnlyRunning,
-                        showRunningFilter = state.totalActiveRunningCount > 0 || state.drawerOnlyRunning,
-                        onToggleOnlyRunning = onToggleOnlyRunning,
-                        onToggleGroupingMode = onToggleGroupingMode,
-                    )
+                val noMainItems = if (isGroupedByProject) projectGroups.isEmpty() else flatTimeList.isEmpty()
+                if (!noMainItems || pinnedList.isEmpty() || state.drawerOnlyRunning) {
+                    item(key = "hdr_history") {
+                        MobileSidebarSectionHeader(
+                            title = if (isGroupedByProject && projectGroups.isNotEmpty()) {
+                                "项目 · ${projectGroups.size}"
+                            } else {
+                                "会话"
+                            },
+                            isGroupedByProject = isGroupedByProject,
+                            runningCount = state.totalActiveRunningCount,
+                            onlyRunning = state.drawerOnlyRunning,
+                            showRunningFilter = state.totalActiveRunningCount > 0 || state.drawerOnlyRunning,
+                            onToggleOnlyRunning = onToggleOnlyRunning,
+                            onToggleGroupingMode = onToggleGroupingMode,
+                        )
+                    }
                 }
 
-                val noMainItems = if (isGroupedByProject) projectGroups.isEmpty() else flatTimeList.isEmpty()
-                if (noMainItems && waitingList.isEmpty()) {
+                if (noMainItems && pinnedList.isEmpty() && waitingList.isEmpty()) {
                     item(key = "empty_history") {
                         val emptyHistoryText = when {
                             state.drawerOnlyRunning -> "当前没有进行中或待审批的会话"
@@ -985,12 +1072,15 @@ internal fun TasksSidebarContent(
                                 SessionDrawerRow(
                                     session = sess,
                                     selected = sess.id == state.activeSessionId,
+                                    isPinned = false,
+                                    allowPin = true,
                                     groupedProjectDisplayName = group.displayName,
                                     draftPreview = state.draftPreviewFor(sess.id),
                                     onClick = {
                                         dismissKeyboard()
                                         onSelectSession(sess.id)
                                     },
+                                    onTogglePin = { handleTogglePin(sess.id, false) },
                                     onRename = {
                                         dismissKeyboard()
                                         onRequestRenameSession(sess)
@@ -1012,12 +1102,15 @@ internal fun TasksSidebarContent(
                         SessionDrawerRow(
                             session = sess,
                             selected = sess.id == state.activeSessionId,
+                            isPinned = false,
+                            allowPin = true,
                             draftPreview = state.draftPreviewFor(sess.id),
                             onClick = {
                                 showHostSwitcher = false
                                 dismissKeyboard()
                                 onSelectSession(sess.id)
                             },
+                            onTogglePin = { handleTogglePin(sess.id, false) },
                             onRename = {
                                 dismissKeyboard()
                                 onRequestRenameSession(sess)
@@ -1545,10 +1638,13 @@ private fun MobileProjectGroupHeader(
 private fun SessionDrawerRow(
     session: SessionMeta,
     selected: Boolean,
+    isPinned: Boolean = false,
+    allowPin: Boolean = false,
     showQuickUnarchive: Boolean = false,
     groupedProjectDisplayName: String? = null,
     draftPreview: String? = null,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit = {},
     onRename: () -> Unit = {},
     onRegenerateTitle: () -> Unit = {},
     onToggleArchive: () -> Unit = {},
@@ -1701,6 +1797,30 @@ private fun SessionDrawerRow(
             onDismissRequest = { menuExpanded = false },
             containerColor = Everforest.Bg1,
         ) {
+            if (allowPin && !session.archived) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isPinned) "取消置顶" else "置顶会话",
+                            fontSize = 13.sp,
+                            color = Everforest.Fg,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = LeworkPinIcon,
+                            contentDescription = null,
+                            tint = if (isPinned) Everforest.CommentGrey else Everforest.BoldGold,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("session_menu_pin_${session.id}"),
+                    onClick = {
+                        menuExpanded = false
+                        onTogglePin()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("重命名会话", fontSize = 13.sp, color = Everforest.Fg) },
                 leadingIcon = {
