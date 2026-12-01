@@ -70,6 +70,9 @@ internal fun DesktopAuthScreen(
         onDismiss = onCancelPairAnotherHost,
     )
 
+    val leadingInset = LocalWindowChromeLeadingInset.current
+    val dragArea = LocalWindowDragArea.current
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -80,10 +83,25 @@ internal fun DesktopAuthScreen(
                 } else {
                     mod
                 }
-            }
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
+            },
     ) {
+        dragArea(
+            Modifier
+                .fillMaxWidth()
+                .height(DesktopHeaderHeight)
+                .align(Alignment.TopCenter),
+        ) {}
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    bottom = 24.dp,
+                    top = if (leadingInset > 0.dp) DesktopHeaderHeight else 24.dp,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = Everforest.Bg1,
@@ -682,6 +700,7 @@ internal fun DesktopAuthScreen(
                     color = Everforest.Grey0,
                 )
             }
+        }
         }
     }
 

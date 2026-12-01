@@ -1611,6 +1611,8 @@ class ConsoleStore(
                 connectingTsnetHubId = null,
                 connectionStatus = ConnectionStatus.DISCOVERING,
                 connectionError = null,
+                canNavigateSessionHistoryBack = false,
+                canNavigateSessionHistoryForward = false,
                 turnRecoveryBanner = null,
                 retryingTurn = false,
                 activeHostId = hubId,
@@ -2275,6 +2277,8 @@ class ConsoleStore(
                 connectingTsnetHubId = null,
                 connectionStatus = ConnectionStatus.NEEDS_AUTH,
                 connectionError = null,
+                canNavigateSessionHistoryBack = false,
+                canNavigateSessionHistoryForward = false,
                 turnRecoveryBanner = null,
                 retryingTurn = false,
                 sessionDrafts = emptyMap(),
@@ -2487,6 +2491,8 @@ class ConsoleStore(
                     currentBrowsePath = validWs,
                     sessions = sessions,
                     activeSessionId = resolvedActiveId,
+                    canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, sessions, resolvedActiveId) != null,
+                    canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, sessions, resolvedActiveId) != null,
                     transcripts = if (switchedDifferentHost) emptyMap() else it.transcripts,
                     checkpoints = if (switchedDifferentHost) emptyList() else it.checkpoints,
                     activeSessionArtifacts = if (switchedDifferentHost) emptyList() else it.activeSessionArtifacts,
@@ -2880,6 +2886,8 @@ class ConsoleStore(
                 ?: eng?.draftDefaultModel()
             s.copy(
                 activeSessionId = null,
+                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.sessions, null) != null,
+                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.sessions, null) != null,
                 loadingSessionId = null,
                 checkpoints = emptyList(),
                 activeSessionUsage = null,
@@ -3407,21 +3415,34 @@ class ConsoleStore(
         return true
     }
 
-    fun navigateSessionHistory(delta: Int): Boolean {
-        if (delta == 0 || sessionNavHistory.isEmpty()) return false
-        val existingIds = _state.value.sessions.mapTo(HashSet()) { it.id }
-        val currentId = _state.value.activeSessionId
-        var idx = sessionNavIndex + delta
+    private fun findNavigableSessionHistoryIndex(
+        delta: Int,
+        sessions: List<SessionMeta>,
+        currentId: String?,
+    ): Int? {
+        if (delta == 0 || sessionNavHistory.isEmpty()) return null
+        val existingIds = sessions.mapTo(HashSet()) { it.id }
+        var idx = if (currentId == null && delta < 0 && sessionNavIndex in sessionNavHistory.indices) {
+            sessionNavIndex
+        } else {
+            sessionNavIndex + delta
+        }
         while (idx in sessionNavHistory.indices) {
             val candidate = sessionNavHistory[idx]
             if (candidate in existingIds && candidate != currentId) {
-                sessionNavIndex = idx
-                selectSessionInternal(sessionId = candidate, recordHistory = false)
-                return true
+                return idx
             }
             idx += if (delta > 0) 1 else -1
         }
-        return false
+        return null
+    }
+
+    fun navigateSessionHistory(delta: Int): Boolean {
+        val current = _state.value
+        val targetIdx = findNavigableSessionHistoryIndex(delta, current.sessions, current.activeSessionId) ?: return false
+        sessionNavIndex = targetIdx
+        selectSessionInternal(sessionId = sessionNavHistory[targetIdx], recordHistory = false)
+        return true
     }
 
     private fun recordSessionVisit(sessionId: String) {
@@ -3492,6 +3513,8 @@ class ConsoleStore(
             }
             s.copy(
                 activeSessionId = sessionId,
+                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.sessions, sessionId) != null,
+                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.sessions, sessionId) != null,
                 collapsedProjectGroupKeys = nextCollapsed,
                 pinnedSectionCollapsed = nextPinnedCollapsed,
                 drawerOnlyRunning = nextOnlyRunning,

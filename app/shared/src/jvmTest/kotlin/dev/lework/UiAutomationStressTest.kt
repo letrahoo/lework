@@ -665,9 +665,10 @@ class UiAutomationStressTest {
             onNodeWithTag("msg_time_assistant_a_1", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithTag("msg_time_assistant_a_2", useUnmergedTree = true).assertIsDisplayed()
 
-            // Verify pixel-perfect 30dp grid alignment across sidebar Row 1, Row 2 (Search + 3 icons), and Bottom Footer
+            // Verify pixel-perfect 30dp grid alignment across sidebar Top Chrome, Row 2 (Search + 3 icons), and Bottom Footer
             val sidebarBounds = onNodeWithTag("desktop_permanent_sidebar").fetchSemanticsNode().boundsInRoot
             val collapseBounds = onNodeWithTag("drawer_btn_collapse_sidebar").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val historyForwardBounds = onNodeWithTag("drawer_btn_history_forward").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val searchBoxBounds = onNodeWithTag("desktop_sidebar_search_box").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val filterBounds = onNodeWithTag("drawer_btn_filter").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val archiveBounds = onNodeWithTag("drawer_tab_archived").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
@@ -680,7 +681,8 @@ class UiAutomationStressTest {
             assertEquals(searchBoxBounds.bottom, filterBounds.bottom, 1.0f, "Search box bottom must align with Filter button")
             assertEquals(searchBoxBounds.top, archiveBounds.top, 1.0f, "Search box top must align with Archive button")
             assertEquals(searchBoxBounds.top, newSessionBounds.top, 1.0f, "Search box top must align with New Session button")
-            assertEquals(collapseBounds.right, newSessionBounds.right, 1.0f, "Right-edge sidebar icons must align strictly")
+            assertEquals(collapseBounds.left, searchBoxBounds.left, 1.0f, "Top-left collapse icon must align with left sidebar padding")
+            assertEquals(historyForwardBounds.right, newSessionBounds.right, 1.0f, "Right-edge sidebar icons must align strictly")
             assertEquals(newSessionBounds.right, refreshBounds.right, 1.0f, "Top and bottom right-edge icons must align strictly")
             assertTrue(settingsBounds.left < usageBounds.left, "Expected 1.设置 before 2.用量 in bottom-left")
             assertTrue(
@@ -756,7 +758,7 @@ class UiAutomationStressTest {
             onNodeWithTag("session_archive_$sid").assertDoesNotExist()
 
             // Verify clicking Diff icon docks a side-by-side Desktop Right Inspector Pane (zero mobile bottom sheet!)
-            onNodeWithTag("topbar_btn_diff").performClick()
+            onNodeWithTag("topbar_btn_inspector").performClick()
             waitForIdle()
             onNodeWithTag("desktop_right_inspector_pane").assertIsDisplayed()
             onNodeWithTag("desktop_inspector_close_btn").performClick()

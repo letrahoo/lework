@@ -7,17 +7,22 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,10 +31,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.protocol.SessionMeta
+import dev.lework.protocol.SessionState
 import dev.lework.store.ConsoleUiState
+import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.ExternalAppOpenerButton
 import dev.lework.ui.isLocalHubHost
@@ -40,17 +48,115 @@ internal enum class DesktopInspectorTab {
     ARTIFACTS,
 }
 
+/**
+ * Horizontal room reserved at the window's top-left for native window controls (macOS traffic lights)
+ * when the desktop shell draws its own unified title strip. `0.dp` on platforms with a native title bar.
+ */
+val LocalWindowChromeLeadingInset = compositionLocalOf { 0.dp }
+
+/**
+ * Platform-injected window drag wrapper for custom unified title strips (e.g. Compose Desktop's
+ * `WindowDraggableArea` on macOS full-window-content). Defaults to a plain `Box` on non-desktop
+ * platforms and headless UI tests so `commonMain` stays strictly KMP-pure.
+ */
+val LocalWindowDragArea = compositionLocalOf<@Composable (Modifier, @Composable () -> Unit) -> Unit> {
+    { modifier, content -> Box(modifier = modifier) { content() } }
+}
+
+private const val SWITCHER_RECENT_LIMIT = 8
+
+/**
+ * Unified top chrome strip for the expanded desktop left sidebar (height = [DesktopHeaderHeight]):
+ * - Leading (immediately after macOS traffic lights): `[|]` sidebar collapse button, sharing the
+ *   exact pixel coordinates of `desktop_btn_expand_sidebar` when the sidebar is collapsed.
+ * - Trailing: subtle `<` / `>` session history navigation controls (`⌘[` / `⌘]`).
+ */
+@Composable
+internal fun DesktopSidebarTopChrome(
+    canNavigateBack: Boolean,
+    canNavigateForward: Boolean,
+    onCollapseSidebar: () -> Unit,
+    onNavigateBack: () -> Unit,
+    onNavigateForward: () -> Unit,
+) {
+    val leadingInset = LocalWindowChromeLeadingInset.current
+    val dragArea = LocalWindowDragArea.current
+
+    dragArea(
+        Modifier
+            .fillMaxWidth()
+            .height(DesktopHeaderHeight)
+            .testTag("desktop_sidebar_top_chrome"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(modifier = Modifier.padding(start = leadingInset)) {
+                LeworkIconActionButton(
+                    icon = LeworkPanelLeftIcon,
+                    tooltip = "收起侧边栏",
+                    shortcut = "⌘B",
+                    size = DesktopControlSize,
+                    iconSize = 16.dp,
+                    testTag = "drawer_btn_collapse_sidebar",
+                    onClick = onCollapseSidebar,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                LeworkIconActionButton(
+                    icon = Icons.Rounded.ChevronLeft,
+                    tooltip = "返回上一个访问会话",
+                    shortcut = "⌘[",
+                    enabled = canNavigateBack,
+                    size = DesktopControlSize,
+                    iconSize = 18.dp,
+                    testTag = "drawer_btn_history_back",
+                    onClick = onNavigateBack,
+                )
+                LeworkIconActionButton(
+                    icon = Icons.Rounded.ChevronRight,
+                    tooltip = "前进到下一个访问会话",
+                    shortcut = "⌘]",
+                    enabled = canNavigateForward,
+                    size = DesktopControlSize,
+                    iconSize = 18.dp,
+                    testTag = "drawer_btn_history_forward",
+                    onClick = onNavigateForward,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * ChatGPT-style unified top strip (zero bottom divider line):
+ * - Left: sidebar expand entry (only when sidebar is collapsed, at the exact same pixel offset as
+ *   [DesktopSidebarTopChrome]'s collapse button).
+ * - Center: current-session switcher pill & quick actions dropdown.
+ * - Right: local external app opener (when connected to a local Hub host with a valid path) and
+ *   right inspector drawer toggle (omitted when the right drawer is docked open, since the drawer
+ *   hosts the exact same toggle at the far top-right window corner).
+ */
 @Composable
 internal fun DesktopWorkspaceHeader(
     state: ConsoleUiState,
     activeSession: SessionMeta?,
     showExpandSidebarButton: Boolean,
     activeInspectorTab: DesktopInspectorTab?,
+    showInspectorToggle: Boolean = true,
     onExpandSidebar: () -> Unit,
-    onOpenWorkspaceDialog: () -> Unit,
-    onToggleDiffInspector: () -> Unit,
-    onToggleFilesInspector: () -> Unit,
-    onToggleArtifactsInspector: () -> Unit,
+    onToggleInspector: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onNewSession: () -> Unit,
+    onOpenWorkspaceDialog: () -> Unit = {},
     onRenameSession: () -> Unit,
     onToggleArchiveSession: () -> Unit,
 ) {
@@ -62,31 +168,29 @@ internal fun DesktopWorkspaceHeader(
         ?: activeSession?.cwd?.takeIf { it.isNotBlank() }
         ?: primaryPath
     val wsShort = primaryPath.trimEnd('/').substringAfterLast('/').ifBlank { "默认工作区" }
-    val wsHoverSource = remember { MutableInteractionSource() }
-    val wsHovered by wsHoverSource.collectIsHoveredAsState()
-    val titleHoverSource = remember { MutableInteractionSource() }
-    val titleHovered by titleHoverSource.collectIsHoveredAsState()
+    val leadingInset = LocalWindowChromeLeadingInset.current
+    val dragArea = LocalWindowDragArea.current
+    val hasArtifacts = activeSession != null &&
+        (state.activeSessionArtifacts.isNotEmpty() || ((activeSession.artifactCount ?: 0) > 0))
+    val isLocalHost = isLocalHubHost(state)
 
-    Column(
-        modifier = Modifier
+    dragArea(
+        Modifier
             .fillMaxWidth()
+            .height(DesktopHeaderHeight)
             .testTag("desktop_workspace_header"),
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(DesktopHeaderHeight)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
         ) {
-            // Left: T3 Code-style Workspace / Thread Breadcrumb
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (showExpandSidebarButton) {
+            if (showExpandSidebarButton) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = leadingInset),
+                ) {
                     LeworkIconActionButton(
                         icon = LeworkPanelLeftIcon,
                         tooltip = "展开侧边栏",
@@ -99,224 +203,381 @@ internal fun DesktopWorkspaceHeader(
                         onClick = onExpandSidebar,
                     )
                 }
-
-                LeworkTooltip(
-                    label = if (activeSession != null) "查看当前会话目录" else "切换工作区目录",
-                    subtitle = primaryPath.ifBlank { "默认工作区" },
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (wsHovered) Everforest.Bg2.copy(alpha = 0.7f) else Color.Transparent)
-                            .hoverable(wsHoverSource)
-                            .clickable(interactionSource = wsHoverSource, indication = null) {
-                                onOpenWorkspaceDialog()
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Folder,
-                            contentDescription = null,
-                            tint = Everforest.CommentGrey,
-                            modifier = Modifier.size(13.5.dp),
-                        )
-                        Text(
-                            text = wsShort,
-                            fontSize = 12.5.sp,
-                            color = if (wsHovered) Everforest.Fg else Everforest.Grey1,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                Text(
-                    text = "/",
-                    fontSize = 12.5.sp,
-                    color = Everforest.Grey0,
-                )
-
-                if (activeSession != null) {
-                    if (activeSession.archived) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = Everforest.BgYellow,
-                        ) {
-                            Text(
-                                text = "已归档",
-                                fontSize = 10.sp,
-                                color = Everforest.BoldGold,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
-                        }
-                    }
-
-                    activeSession.worktree?.let { wt ->
-                        LeworkTooltip(
-                            label = "独立分支工作区",
-                            subtitle = "${wt.branch} · ${wt.worktreePath}",
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(5.dp),
-                                color = Everforest.BgGreen,
-                                border = BorderStroke(0.8.dp, Everforest.Aqua.copy(alpha = 0.45f)),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AccountTree,
-                                        contentDescription = null,
-                                        tint = Everforest.Aqua,
-                                        modifier = Modifier.size(10.5.dp),
-                                    )
-                                    Text(
-                                        text = wt.branch.removePrefix("lework/"),
-                                        fontSize = 10.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Everforest.Aqua,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    LeworkTooltip(
-                        label = "点击重命名会话",
-                        subtitle = activeSession.title,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (titleHovered) Everforest.Bg2.copy(alpha = 0.7f) else Color.Transparent)
-                                .hoverable(titleHoverSource)
-                                .clickable(interactionSource = titleHoverSource, indication = null) {
-                                    onRenameSession()
-                                }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                                .testTag("active_session_rename_trigger"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = activeSession.title,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Everforest.Fg,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (titleHovered) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "重命名当前会话",
-                                    tint = Everforest.CommentGrey,
-                                    modifier = Modifier.size(12.5.dp),
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Text(
-                        text = "新会话",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Everforest.Grey2,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                    if (state.draftUseWorktree) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = Everforest.BgGreen,
-                            border = BorderStroke(0.8.dp, Everforest.Aqua.copy(alpha = 0.45f)),
-                        ) {
-                            Text(
-                                text = "独立分支",
-                                fontSize = 10.sp,
-                                color = Everforest.Aqua,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
-                        }
-                    }
-                }
             }
 
-            Spacer(Modifier.width(12.dp))
+            val leftReserve: Dp = if (showExpandSidebarButton) {
+                leadingInset + DesktopControlSize + 10.dp
+            } else {
+                4.dp
+            }
+            val rightReserve: Dp = (if (showInspectorToggle) DesktopControlSize + 8.dp else 0.dp) +
+                (if (externalOpenPath.isNotBlank() && isLocalHost) DesktopControlSize + 6.dp else 0.dp) +
+                4.dp
+            val useSymmetricCenter = maxWidth >= 560.dp
+            val startPad = if (useSymmetricCenter) maxOf(leftReserve, rightReserve) else leftReserve
+            val endPad = if (useSymmetricCenter) maxOf(leftReserve, rightReserve) else rightReserve
 
-            // Right: Pure Iconified Session & Inspector Actions
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            // Center: current-session switcher
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(start = startPad, end = endPad),
             ) {
-                if (activeSession != null) {
-                    LeworkIconActionButton(
-                        icon = if (activeSession.archived) Icons.Rounded.Unarchive else Icons.Rounded.Inventory2,
-                        tooltip = if (activeSession.archived) "移出归档" else "归档会话",
-                        active = activeSession.archived,
-                        activeTint = Everforest.Green,
-                        size = DesktopControlSize,
-                        iconSize = 16.5.dp,
-                        testTag = "active_session_archive_btn",
-                        onClick = onToggleArchiveSession,
-                    )
+                SessionSwitcherTrigger(
+                    state = state,
+                    activeSession = activeSession,
+                    primaryPath = primaryPath,
+                    wsShort = wsShort,
+                    onSelectSession = onSelectSession,
+                    onNewSession = onNewSession,
+                    onOpenWorkspaceDialog = onOpenWorkspaceDialog,
+                    onRenameSession = onRenameSession,
+                    onToggleArchiveSession = onToggleArchiveSession,
+                )
+            }
 
-                    val hasArtifacts = state.activeSessionArtifacts.isNotEmpty() ||
-                        ((activeSession.artifactCount ?: 0) > 0)
-
-                    LeworkIconActionButton(
-                        icon = Icons.Rounded.Description,
-                        tooltip = if (activeInspectorTab == DesktopInspectorTab.ARTIFACTS) "收起会话产物面板" else "查看执行方案与产物",
-                        shortcut = "⇧⌘A",
-                        active = activeInspectorTab == DesktopInspectorTab.ARTIFACTS,
-                        activeTint = Everforest.BoldGold,
-                        showBadgeDot = hasArtifacts,
-                        badgeColor = Everforest.BoldGold,
-                        size = DesktopControlSize,
-                        iconSize = 16.5.dp,
-                        testTag = "topbar_btn_artifacts",
-                        onClick = onToggleArtifactsInspector,
-                    )
-                }
-
+            // Right: external app opener (local hosts only) + right inspector drawer toggle
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 if (externalOpenPath.isNotBlank()) {
                     ExternalAppOpenerButton(
                         targetPath = externalOpenPath,
-                        isLocalHost = isLocalHubHost(state),
+                        isLocalHost = isLocalHost,
                         compact = false,
                         testTag = "topbar_btn_open_external_app",
                     )
                 }
+                if (showInspectorToggle) {
+                    LeworkIconActionButton(
+                        icon = LeworkPanelRightIcon,
+                        tooltip = if (activeInspectorTab != null) "收起右侧面板" else "打开右侧面板",
+                        shortcut = "⇧⌘D",
+                        active = activeInspectorTab != null,
+                        activeTint = Everforest.Fg,
+                        showBadgeDot = hasArtifacts && activeInspectorTab == null,
+                        badgeColor = Everforest.BoldGold,
+                        size = DesktopControlSize,
+                        iconSize = 16.dp,
+                        testTag = "topbar_btn_inspector",
+                        onClick = onToggleInspector,
+                    )
+                }
+            }
+        }
+    }
+}
 
-                LeworkIconActionButton(
-                    icon = Icons.AutoMirrored.Rounded.CompareArrows,
-                    tooltip = if (activeInspectorTab == DesktopInspectorTab.DIFF) "收起代码变更面板" else "查看代码变更与快照",
-                    shortcut = "⇧⌘D",
-                    active = activeInspectorTab == DesktopInspectorTab.DIFF,
-                    activeTint = Everforest.Green,
-                    size = DesktopControlSize,
-                    iconSize = 17.5.dp,
-                    testTag = "topbar_btn_diff",
-                    onClick = onToggleDiffInspector,
+@Composable
+private fun SessionSwitcherTrigger(
+    state: ConsoleUiState,
+    activeSession: SessionMeta?,
+    primaryPath: String,
+    wsShort: String,
+    onSelectSession: (String) -> Unit,
+    onNewSession: () -> Unit,
+    onOpenWorkspaceDialog: () -> Unit,
+    onRenameSession: () -> Unit,
+    onToggleArchiveSession: () -> Unit,
+) {
+    var switcherOpen by remember { mutableStateOf(false) }
+    val pillHover = remember { MutableInteractionSource() }
+    val pillHovered by pillHover.collectIsHoveredAsState()
+
+    Box {
+        LeworkTooltip(
+            label = "切换会话或操作当前会话",
+            subtitle = primaryPath.ifBlank { "默认工作区" },
+            enabled = !switcherOpen,
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .height(DesktopControlSize)
+                    .clip(RoundedCornerShape(DesktopControlRadius))
+                    .background(
+                        if (switcherOpen || pillHovered) {
+                            Everforest.Bg2.copy(alpha = 0.72f)
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .hoverable(pillHover)
+                    .clickable(interactionSource = pillHover, indication = null) {
+                        switcherOpen = !switcherOpen
+                    }
+                    .padding(horizontal = 10.dp)
+                    .testTag("topbar_session_switcher"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (activeSession != null) {
+                    EngineGlyphIcon(engineId = activeSession.engineId, size = 14.dp)
+                    if (
+                        activeSession.state == SessionState.RUNNING ||
+                        activeSession.state == SessionState.WAITING_PERMISSION
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (activeSession.state == SessionState.WAITING_PERMISSION) {
+                                        Everforest.BoldGold
+                                    } else {
+                                        Everforest.Orange
+                                    },
+                                ),
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = Everforest.CommentGrey,
+                        modifier = Modifier.size(13.5.dp),
+                    )
+                }
+
+                Text(
+                    text = wsShort,
+                    fontSize = 12.5.sp,
+                    color = Everforest.Grey1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp),
                 )
+                Text(text = "/", fontSize = 12.5.sp, color = Everforest.Grey0)
 
-                LeworkIconActionButton(
-                    icon = Icons.Rounded.FolderOpen,
-                    tooltip = if (activeInspectorTab == DesktopInspectorTab.FILES) "收起工作区文件面板" else "浏览工作区文件",
-                    active = activeInspectorTab == DesktopInspectorTab.FILES,
-                    activeTint = Everforest.Aqua,
-                    size = DesktopControlSize,
-                    iconSize = 17.dp,
-                    testTag = "topbar_btn_files",
-                    onClick = onToggleFilesInspector,
+                if (activeSession?.archived == true) {
+                    Surface(shape = RoundedCornerShape(4.dp), color = Everforest.BgYellow) {
+                        Text(
+                            text = "已归档",
+                            fontSize = 10.sp,
+                            color = Everforest.BoldGold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                        )
+                    }
+                }
+                activeSession?.worktree?.let { wt ->
+                    Icon(
+                        imageVector = Icons.Rounded.AccountTree,
+                        contentDescription = "独立分支工作区 ${wt.branch}",
+                        tint = Everforest.Aqua,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                Text(
+                    text = activeSession?.title ?: "新会话",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (activeSession != null) Everforest.Fg else Everforest.Grey2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (activeSession == null && state.draftUseWorktree) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = Everforest.BgGreen,
+                        border = BorderStroke(0.8.dp, Everforest.Aqua.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            text = "独立分支",
+                            fontSize = 10.sp,
+                            color = Everforest.Aqua,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (switcherOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "切换会话",
+                    tint = Everforest.Grey1,
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
-        HorizontalDivider(color = Everforest.Bg2.copy(alpha = 0.65f))
+
+        SessionSwitcherDropdown(
+            expanded = switcherOpen,
+            state = state,
+            activeSession = activeSession,
+            wsShort = wsShort,
+            onDismiss = { switcherOpen = false },
+            onSelectSession = onSelectSession,
+            onNewSession = onNewSession,
+            onOpenWorkspaceDialog = onOpenWorkspaceDialog,
+            onRenameSession = onRenameSession,
+            onToggleArchiveSession = onToggleArchiveSession,
+        )
+    }
+}
+
+@Composable
+private fun SessionSwitcherDropdown(
+    expanded: Boolean,
+    state: ConsoleUiState,
+    activeSession: SessionMeta?,
+    wsShort: String,
+    onDismiss: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onNewSession: () -> Unit,
+    onOpenWorkspaceDialog: () -> Unit,
+    onRenameSession: () -> Unit,
+    onToggleArchiveSession: () -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = Everforest.Bg1,
+    ) {
+        DropdownMenuItem(
+            text = { Text("新会话", fontSize = 12.5.sp, color = Everforest.Fg) },
+            leadingIcon = {
+                Icon(Icons.Rounded.Add, null, tint = Everforest.CommentGrey, modifier = Modifier.size(15.dp))
+            },
+            trailingIcon = {
+                Text(
+                    text = "⌘N",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Everforest.Grey0,
+                )
+            },
+            onClick = {
+                onDismiss()
+                onNewSession()
+            },
+            modifier = Modifier.testTag("switcher_new_session"),
+        )
+
+        DropdownMenuItem(
+            text = { Text("切换工作区目录", fontSize = 12.5.sp, color = Everforest.Fg) },
+            leadingIcon = {
+                Icon(Icons.Rounded.FolderOpen, null, tint = Everforest.CommentGrey, modifier = Modifier.size(15.dp))
+            },
+            trailingIcon = {
+                Text(
+                    text = wsShort,
+                    fontSize = 11.sp,
+                    color = Everforest.Grey1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 96.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onOpenWorkspaceDialog()
+            },
+            modifier = Modifier.testTag("switcher_open_workspace"),
+        )
+
+        val recent = state.sessions
+            .filter { !it.archived }
+            .sortedByDescending { it.updatedAt }
+            .take(SWITCHER_RECENT_LIMIT)
+        if (recent.isNotEmpty()) {
+            HorizontalDivider(color = Everforest.Bg2)
+            for (sess in recent) {
+                val current = sess.id == activeSession?.id
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.widthIn(max = 280.dp),
+                        ) {
+                            Text(
+                                text = sess.title,
+                                fontSize = 12.5.sp,
+                                color = if (current) Everforest.CodeGreen else Everforest.Fg,
+                                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (
+                                sess.state == SessionState.RUNNING ||
+                                sess.state == SessionState.WAITING_PERMISSION
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (sess.state == SessionState.WAITING_PERMISSION) {
+                                                Everforest.BoldGold
+                                            } else {
+                                                Everforest.Orange
+                                            },
+                                        ),
+                                )
+                            }
+                        }
+                    },
+                    leadingIcon = {
+                        EngineGlyphIcon(engineId = sess.engineId, size = 14.dp)
+                    },
+                    trailingIcon = if (current) {
+                        {
+                            Icon(
+                                Icons.Rounded.Check,
+                                null,
+                                tint = Everforest.CodeGreen,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        onDismiss()
+                        onSelectSession(sess.id)
+                    },
+                    modifier = Modifier.testTag("switcher_session_${sess.id}"),
+                )
+            }
+        }
+
+        if (activeSession != null) {
+            HorizontalDivider(color = Everforest.Bg2)
+            DropdownMenuItem(
+                text = { Text("重命名当前会话", fontSize = 12.5.sp, color = Everforest.Fg) },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Edit, null, tint = Everforest.CommentGrey, modifier = Modifier.size(15.dp))
+                },
+                onClick = {
+                    onDismiss()
+                    onRenameSession()
+                },
+                modifier = Modifier.testTag("active_session_rename_trigger"),
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (activeSession.archived) "移出归档" else "归档当前会话",
+                        fontSize = 12.5.sp,
+                        color = Everforest.Fg,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        if (activeSession.archived) Icons.Rounded.Unarchive else Icons.Rounded.Inventory2,
+                        null,
+                        tint = Everforest.CommentGrey,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onToggleArchiveSession()
+                },
+                modifier = Modifier.testTag("active_session_archive_btn"),
+            )
+        }
     }
 }
