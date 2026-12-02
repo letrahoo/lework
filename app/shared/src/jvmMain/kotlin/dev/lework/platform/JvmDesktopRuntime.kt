@@ -79,6 +79,7 @@ internal data class PersistedDesktopState(
     val pairedHosts: List<PairedHost> = emptyList(),
     val activeHostId: String? = null,
     val hostTokens: Map<String, String> = emptyMap(),
+    val desktopSidebarWidthDp: Float? = null,
 )
 
 internal data class LocalMacHubSeed(
@@ -583,6 +584,14 @@ object JvmDesktopRuntime {
     fun loadPrefs(): SavedSessionPrefs = synchronized(stateLock) { persisted.savedPrefs }
     fun savePrefs(prefs: SavedSessionPrefs) = synchronized(stateLock) {
         persisted = persisted.copy(savedPrefs = prefs)
+        persistLocked()
+    }
+
+    fun loadDesktopSidebarWidthDp(): Float? = synchronized(stateLock) { persisted.desktopSidebarWidthDp }
+    fun saveDesktopSidebarWidthDp(widthDp: Float?) = synchronized(stateLock) {
+        val normalized = widthDp?.takeIf { it.isFinite() }
+        if (persisted.desktopSidebarWidthDp == normalized) return@synchronized
+        persisted = persisted.copy(desktopSidebarWidthDp = normalized)
         persistLocked()
     }
 

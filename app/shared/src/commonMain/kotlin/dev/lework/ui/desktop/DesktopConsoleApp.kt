@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -28,6 +29,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,6 +63,11 @@ internal fun DesktopConsoleApp(
     var inSessionFindOpenNonce by remember { mutableIntStateOf(0) }
     var activeInspectorTab by remember { mutableStateOf<DesktopInspectorTab?>(null) }
     var sidebarExpanded by remember { mutableStateOf(true) }
+    var savedSidebarWidthDp by remember {
+        mutableFloatStateOf(sanitizeDesktopSidebarWidthDp(loadDesktopSidebarWidthDp()))
+    }
+    var sidebarDragState by remember { mutableStateOf<SidebarResizeDragState?>(null) }
+    var workspaceRootLeftPx by remember { mutableFloatStateOf(0f) }
     var renamingSessionId by remember { mutableStateOf<String?>(null) }
     var focusComposerNonce by remember { mutableIntStateOf(0) }
     val composerFocusRequester = remember { FocusRequester() }
@@ -119,6 +128,7 @@ internal fun DesktopConsoleApp(
 
     LaunchedEffect(toggleSidebarSignal) {
         if (toggleSidebarSignal > 0 && state.hasEnteredWorkspace) {
+            sidebarDragState = null
             sidebarExpanded = !sidebarExpanded
         }
     }
@@ -190,6 +200,19 @@ internal fun DesktopConsoleApp(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Everforest.Bg0)
+                .onGloballyPositioned { coords ->
+                    workspaceRootLeftPx = coords.positionInRoot().x
+                }
+                .then(
+                    if (sidebarDragState != null) {
+                        Modifier.pointerHoverIcon(
+                            icon = desktopHorizontalResizePointerIcon(),
+                            overrideDescendants = true,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .onPreviewKeyEvent { ev ->
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     if (ev.key == Key.Escape) {
@@ -274,6 +297,7 @@ internal fun DesktopConsoleApp(
                             true
                         }
                         ev.key == Key.B && !ev.isShiftPressed -> {
+                            sidebarDragState = null
                             sidebarExpanded = !sidebarExpanded
                             true
                         }
@@ -313,16 +337,31 @@ internal fun DesktopConsoleApp(
         ) {
             val canDockInspector = maxWidth >= 1040.dp
             val topActiveSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
+            val maxSidebarWidthDp = computeEffectiveMaxSidebarWidthDp(
+                containerWidthDp = maxWidth.value,
+                inspectorDocked = activeInspectorTab != null && canDockInspector,
+            )
+            val activeDrag = sidebarDragState
+            val showSidebar = if (activeDrag != null) !activeDrag.previewCollapsed else sidebarExpanded
+            val renderedSidebarWidthDp = when {
+                activeDrag != null -> activeDrag.renderedWidthDp(maxSidebarWidthDp)
+                sidebarExpanded -> savedSidebarWidthDp.coerceIn(DESKTOP_SIDEBAR_MIN_WIDTH_DP, maxSidebarWidthDp)
+                else -> 0f
+            }
+            val collapseApproachProgress = activeDrag?.collapseApproachProgress ?: 0f
 
             Row(modifier = Modifier.fillMaxSize()) {
-                // ── Left Permanent Collapsible Sidebar ──
-                if (sidebarExpanded) {
+                // ── Left Permanent Collapsible & Resizable Sidebar ──
+                if (showSidebar) {
                     Surface(
                         color = Everforest.BgDim,
                         contentColor = Everforest.Fg,
                         modifier = Modifier
-                            .width(292.dp)
+                            .width(renderedSidebarWidthDp.dp)
                             .fillMaxHeight()
+                            .graphicsLayer {
+                                alpha = 1f - (0.28f * collapseApproachProgress)
+                            }
                             .testTag("desktop_permanent_sidebar"),
                     ) {
                         DesktopSidebar(
@@ -340,7 +379,10 @@ internal fun DesktopConsoleApp(
                                 showUsageDialog = true
                             },
                             onOpenSettings = { showSettingsDialog = true },
-                            onCollapseSidebar = { sidebarExpanded = false },
+                            onCollapseSidebar = {
+                                sidebarDragState = null
+                                sidebarExpanded = false
+                            },
                             onSelectFilter = store::setDrawerEngineFilter,
                             onSelectSession = { sid ->
                                 store.selectSession(sid)
@@ -384,9 +426,12 @@ internal fun DesktopConsoleApp(
                     DesktopWorkspaceHeader(
                         state = state,
                         activeSession = topActiveSess,
-                        showExpandSidebarButton = !sidebarExpanded,
+                        showExpandSidebarButton = !showSidebar,
                         activeInspectorTab = activeInspectorTab,
-                        onExpandSidebar = { sidebarExpanded = true },
+                        onExpandSidebar = {
+                            sidebarDragState = null
+                            sidebarExpanded = true
+                        },
                         onOpenWorkspaceDialog = { showWorkspaceDialog = true },
                         onToggleDiffInspector = {
                             if (activeInspectorTab == DesktopInspectorTab.DIFF) {
@@ -890,6 +935,58 @@ internal fun DesktopConsoleApp(
                         store = store,
                     )
                 }
+            }
+
+            if (sidebarExpanded || activeDrag != null) {
+                DesktopSidebarResizeHandle(
+                    sidebarVisible = showSidebar,
+                    renderedSidebarWidthDp = renderedSidebarWidthDp,
+                    isDragging = activeDrag != null,
+                    collapseApproachProgress = collapseApproachProgress,
+                    rootLeftPx = workspaceRootLeftPx,
+                    onDragStart = { startWidthDp ->
+                        sidebarDragState = SidebarResizeDragState(
+                            startSavedWidthDp = savedSidebarWidthDp,
+                            rawTargetWidthDp = startWidthDp,
+                            previewCollapsed = false,
+                        )
+                    },
+                    onDragTargetWidth = { rawTargetWidthDp ->
+                        val current = sidebarDragState ?: SidebarResizeDragState(
+                            startSavedWidthDp = savedSidebarWidthDp,
+                            rawTargetWidthDp = renderedSidebarWidthDp,
+                        )
+                        sidebarDragState = updateSidebarResizeDrag(
+                            current = current,
+                            rawTargetWidthDp = rawTargetWidthDp,
+                        )
+                    },
+                    onDragEnd = {
+                        val finished = sidebarDragState
+                        sidebarDragState = null
+                        if (finished != null) {
+                            val committed = commitSidebarResizeDrag(
+                                drag = finished,
+                                maxWidthDp = maxSidebarWidthDp,
+                            )
+                            sidebarExpanded = committed.expanded
+                            savedSidebarWidthDp = committed.persistedWidthDp
+                            saveDesktopSidebarWidthDp(committed.persistedWidthDp)
+                        }
+                    },
+                    onDragCancel = {
+                        sidebarDragState = null
+                    },
+                    onDoubleClickReset = {
+                        sidebarDragState = null
+                        val resetWidth = DESKTOP_SIDEBAR_DEFAULT_WIDTH_DP.coerceIn(
+                            DESKTOP_SIDEBAR_MIN_WIDTH_DP,
+                            maxSidebarWidthDp,
+                        )
+                        savedSidebarWidthDp = resetWidth
+                        saveDesktopSidebarWidthDp(resetWidth)
+                    },
+                )
             }
 
             // Narrow desktop window fallback: render Inspector in DesktopModalFrame instead of mobile sheet
