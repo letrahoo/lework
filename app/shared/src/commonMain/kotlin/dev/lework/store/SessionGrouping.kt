@@ -58,13 +58,14 @@ internal fun isGenericOrHomeProjectPath(normalizedPath: String): Boolean {
     if (normalizedPath.isEmpty() || normalizedPath == "/" || normalizedPath == "~") return true
     val parts = normalizedPath.trimStart('/').split('/').filter { it.isNotEmpty() }
     if (parts.isEmpty()) return true
-    val first = parts[0].lowercase()
-    // `/Users/<name>` or `/home/<name>`
-    if ((first == "users" || first == "home") && parts.size <= 2) return true
-    // `/Users/<name>/<genericBucket>` or `/home/<name>/<genericBucket>`
+    // Locate the home-root marker (`/Users/<name>`, `/home/<name>`, or mounted variants such as
+    // `/data00/home/<name>`); only look at the first few segments so deep project paths are unaffected.
+    val homeIdx = parts.take(3).indexOfFirst { it.lowercase() == "users" || it.lowercase() == "home" }
     val last = parts.last().lowercase()
-    if ((first == "users" || first == "home") && parts.size == 3 && last in GENERIC_CONTAINER_NAMES) {
-        return true
+    if (homeIdx >= 0) {
+        val afterHome = parts.size - (homeIdx + 2) // segments below `<home>/<name>`
+        if (afterHome <= 0) return true
+        if (afterHome == 1 && last in GENERIC_CONTAINER_NAMES) return true
     }
     if (parts.size == 1 && last in GENERIC_CONTAINER_NAMES) return true
     return false
@@ -72,7 +73,7 @@ internal fun isGenericOrHomeProjectPath(normalizedPath: String): Boolean {
 
 internal fun compactProjectDisplayPath(normalizedPath: String): String {
     if (normalizedPath.isEmpty()) return ""
-    val match = Regex("^/(?:Users|home)/[^/]+(/.*)?$").matchEntire(normalizedPath)
+    val match = Regex("^(?:/[^/]+)?/(?:Users|home)/[^/]+(/.*)?$").matchEntire(normalizedPath)
     if (match != null) {
         val rest = match.groupValues.getOrNull(1).orEmpty()
         return if (rest.isEmpty()) "~" else "~$rest"
