@@ -47,7 +47,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.lework.protocol.EngineModelSpec
 import dev.lework.protocol.ReasoningEffort
-import dev.lework.protocol.SessionMode
 import dev.lework.store.canStartTask
 import dev.lework.store.isExternalProvider
 import dev.lework.store.isFavoriteModel
@@ -86,7 +85,6 @@ internal fun DesktopModelPickerDialog(
     state: ConsoleUiState,
     onSelectEngineAndModel: (String, EngineModelSpec?, ReasoningEffort?) -> Unit,
     onSelectEffort: (ReasoningEffort) -> Unit,
-    onSelectMode: (SessionMode) -> Unit,
     onToggleFavoriteModel: (engineId: String, modelId: String, providerId: String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -98,7 +96,6 @@ internal fun DesktopModelPickerDialog(
     val searchQuery = searchQueryField.text
     var selectedSourceFilter by remember(selectedTab) { mutableStateOf<String?>(null) }
     var expandedMore by remember(selectedTab) { mutableStateOf(false) }
-    var showPermissionsMenu by remember { mutableStateOf(false) }
     var previewedEffort by remember { mutableStateOf<ReasoningEffort?>(null) }
 
     val searchInteraction = remember { MutableInteractionSource() }
@@ -903,7 +900,7 @@ internal fun DesktopModelPickerDialog(
                     }
                 }
 
-                // ── Bottom Footer Bar: Active Engine Pill (Left) + Execution Mode Menu (Right) ──
+                // ── Bottom Footer Bar: Active Engine Pill (Left) + Keyboard Hint (Right) ──
                 HorizontalDivider(color = Everforest.Bg2)
                 Row(
                     modifier = Modifier
@@ -913,135 +910,30 @@ internal fun DesktopModelPickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = Everforest.Bg1,
+                        border = BorderStroke(1.dp, Everforest.Bg2),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = Everforest.Bg1,
-                            border = BorderStroke(1.dp, Everforest.Bg2),
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                EngineGlyphIcon(engineId = state.selectedEngineId, size = 13.5.dp)
-                                Text(
-                                    text = shortEngineLabel(state.selectedEngineId),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Everforest.Fg,
-                                )
-                            }
-                        }
-                        Text(
-                            text = "↑↓ / ⌘1-9 选模型 · Enter 确认 · Esc 关闭",
-                            fontSize = 11.sp,
-                            color = Everforest.Grey0,
-                        )
-                    }
-
-                    Box {
-                        val modeHover = remember { MutableInteractionSource() }
-                        val isModeHovered by modeHover.collectIsHoveredAsState()
-                        val modeColor = when (state.selectedMode) {
-                            SessionMode.PLAN -> Everforest.CodeGreen
-                            SessionMode.AUTO, SessionMode.ACCEPT_EDITS -> Everforest.BoldGold
-                            SessionMode.BYPASS_PERMISSIONS -> Everforest.Red
-                            SessionMode.DEFAULT -> Everforest.Fg
-                        }
-
-                        LeworkTooltip(
-                            label = "执行权限：${modeDisplayLabel(state.selectedMode)}",
-                            subtitle = modeDescription(state.selectedMode),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (isModeHovered || showPermissionsMenu) Everforest.Bg2 else Color.Transparent)
-                                    .hoverable(modeHover)
-                                    .clickable(interactionSource = modeHover, indication = null) {
-                                        showPermissionsMenu = true
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.5.dp)
-                                    .testTag("picker_footer_mode_btn"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    imageVector = modeIcon(state.selectedMode),
-                                    contentDescription = null,
-                                    tint = modeColor,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = modeDisplayLabel(state.selectedMode),
-                                    fontSize = 12.sp,
-                                    color = modeColor,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = null,
-                                    tint = Everforest.Grey1,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-
-                        DropdownMenu(
-                            expanded = showPermissionsMenu,
-                            onDismissRequest = { showPermissionsMenu = false },
-                            containerColor = Everforest.Bg1,
-                        ) {
-                            for (mode in state.availableModes) {
-                                val selected = mode == state.selectedMode
-                                DropdownMenuItem(
-                                    text = {
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = modeDisplayLabel(mode),
-                                                fontSize = 13.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = Everforest.Fg,
-                                            )
-                                            Text(
-                                                text = modeDescription(mode),
-                                                fontSize = 11.sp,
-                                                color = Everforest.Grey1,
-                                            )
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = modeIcon(mode),
-                                            contentDescription = null,
-                                            tint = if (selected) Everforest.Green else Everforest.Grey1,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
-                                    trailingIcon = if (selected) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = Everforest.Green,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        showPermissionsMenu = false
-                                        onSelectMode(mode)
-                                    },
-                                )
-                            }
+                            EngineGlyphIcon(engineId = state.selectedEngineId, size = 13.5.dp)
+                            Text(
+                                text = shortEngineLabel(state.selectedEngineId),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.Fg,
+                            )
                         }
                     }
+                    Text(
+                        text = "↑↓ / ⌘1-9 选模型 · Enter 确认 · Esc 关闭",
+                        fontSize = 11.sp,
+                        color = Everforest.Grey0,
+                    )
                 }
             }
         }

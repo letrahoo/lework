@@ -162,7 +162,7 @@ class SlashCommandAndUxPolishTest {
                         onTextChange = { draft = it },
                         onOpenWorkspaceDialog = {},
                         onOpenModelPicker = {},
-                        onCycleMode = {},
+                        onSelectMode = {},
                         onSend = {},
                         onCancel = {},
                         onPickImage = {},

@@ -129,7 +129,6 @@ class ReasoningEffortOrderTest {
                     state = state,
                     onSelectEngineAndModel = { _, _, _ -> },
                     onSelectEffort = {},
-                    onSelectMode = {},
                     onToggleFavoriteModel = { _, _, _ -> },
                     onDismiss = {},
                 )

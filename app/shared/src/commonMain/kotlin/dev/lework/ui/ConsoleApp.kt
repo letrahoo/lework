@@ -712,12 +712,7 @@ private fun MobileConsoleApp(
                         dismissKeyboard()
                         showWorkspaceSheet = true
                     },
-                    onCycleMode = {
-                        val modes = state.availableModes
-                        val idx = modes.indexOf(state.selectedMode)
-                        val next = modes.getOrElse((idx + 1) % modes.size) { SessionMode.AUTO }
-                        store.selectMode(next)
-                    },
+                    onSelectMode = store::selectMode,
                     onCycleEffort = {
                         val efforts = state.availableEfforts
                         val idx = efforts.indexOf(state.selectedEffort)

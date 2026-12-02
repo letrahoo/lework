@@ -57,7 +57,7 @@ internal fun ClaudeStyleComposer(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     onOpenWorkspaceSheet: () -> Unit,
-    onCycleMode: () -> Unit,
+    onSelectMode: (SessionMode) -> Unit,
     onCycleEffort: () -> Unit,
     onSend: () -> Unit,
     onCancel: () -> Unit,
@@ -85,6 +85,7 @@ internal fun ClaudeStyleComposer(
     val fileSupported = remember { canPickFiles() }
     val cameraSupported = remember { canCaptureCameraImage() }
     var showImageSourceMenu by remember { mutableStateOf(false) }
+    var showModeMenu by remember(state.activeDraftKey) { mutableStateOf(false) }
     var lightboxIndex by remember { mutableStateOf<Int?>(null) }
 
     var browseSlashManually by remember(state.activeDraftKey) { mutableStateOf(false) }
@@ -106,6 +107,11 @@ internal fun ClaudeStyleComposer(
     val slashPopupVisible =
         effectiveSlashQuery != null && dismissedSlashForText != text && filteredSlashCommands.isNotEmpty()
     val mentionPopupVisible = !slashPopupVisible && state.mentionQuery != null && state.workspaceFileSuggestions.isNotEmpty()
+    LaunchedEffect(slashPopupVisible, mentionPopupVisible) {
+        if (slashPopupVisible || mentionPopupVisible) {
+            showModeMenu = false
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -610,19 +616,33 @@ internal fun ClaudeStyleComposer(
                             testTag = "composer_workspace_chip",
                             onClick = onOpenWorkspaceSheet,
                         )
-                        val modeColor = when (state.selectedMode) {
-                            SessionMode.PLAN -> Everforest.CodeGreen
-                            SessionMode.AUTO, SessionMode.ACCEPT_EDITS -> Everforest.BoldGold
-                            SessionMode.BYPASS_PERMISSIONS -> Everforest.Red
-                            SessionMode.DEFAULT -> Everforest.Fg
+                        val modeColor = modeAccentColor(state.selectedMode)
+                        val hasMultipleModes = state.availableModes.size > 1
+                        Box {
+                            ComposerMetaChip(
+                                icon = null,
+                                label = modeDisplayLabel(state.selectedMode),
+                                tint = modeColor,
+                                labelColor = modeColor,
+                                trailingIcon = if (hasMultipleModes) {
+                                    if (showModeMenu) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown
+                                } else {
+                                    null
+                                },
+                                backgroundColor = if (showModeMenu) Everforest.Bg3 else Everforest.Bg2,
+                                border = if (showModeMenu) BorderStroke(1.dp, modeColor.copy(alpha = 0.45f)) else null,
+                                enabled = hasMultipleModes,
+                                testTag = "composer_mode_btn",
+                                onClick = { showModeMenu = !showModeMenu },
+                            )
+                            ExecutionModeDropdownMenu(
+                                expanded = showModeMenu && hasMultipleModes,
+                                selectedMode = state.selectedMode,
+                                availableModes = state.availableModes,
+                                onSelectMode = onSelectMode,
+                                onDismiss = { showModeMenu = false },
+                            )
                         }
-                        ComposerMetaChip(
-                            icon = null,
-                            label = modeDisplayLabel(state.selectedMode),
-                            tint = modeColor,
-                            labelColor = modeColor,
-                            onClick = onCycleMode,
-                        )
                         if (state.availableEfforts.size > 1) {
                             ComposerMetaChip(
                                 icon = Icons.Rounded.Bolt,
@@ -935,21 +955,31 @@ private fun ComposerMetaChip(
     tint: Color,
     labelColor: Color = Everforest.Fg,
     iconContentDescription: String? = null,
+    trailingIcon: ImageVector? = null,
+    backgroundColor: Color = Everforest.Bg2,
+    border: BorderStroke? = null,
+    enabled: Boolean = true,
     testTag: String? = null,
     onClick: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = Everforest.Bg2,
+        color = backgroundColor,
+        border = border,
         modifier = Modifier
             .let { mod -> if (testTag != null) mod.testTag(testTag) else mod }
             .clip(RoundedCornerShape(999.dp))
-            .clickable { onClick() },
+            .clickable(enabled = enabled) { onClick() },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(
+                start = if (trailingIcon != null) 8.dp else 9.dp,
+                end = if (trailingIcon != null) 5.dp else 9.dp,
+                top = 5.dp,
+                bottom = 5.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (trailingIcon != null && icon == null) 2.dp else 4.dp),
         ) {
             if (icon != null) {
                 Icon(icon, contentDescription = iconContentDescription, tint = tint, modifier = Modifier.size(13.dp))
@@ -965,6 +995,14 @@ private fun ComposerMetaChip(
                 },
                 maxLines = 1,
             )
+            if (trailingIcon != null) {
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    tint = Everforest.Grey1,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
         }
     }
 }

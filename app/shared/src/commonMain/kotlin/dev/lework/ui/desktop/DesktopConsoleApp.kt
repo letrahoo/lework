@@ -848,12 +848,7 @@ internal fun DesktopConsoleApp(
                             },
                             onOpenWorkspaceDialog = { showWorkspaceDialog = true },
                             onOpenModelPicker = { showModelPicker = true },
-                            onCycleMode = {
-                                val modes = state.availableModes
-                                val idx = modes.indexOf(state.selectedMode)
-                                val next = modes.getOrElse((idx + 1) % modes.size) { SessionMode.AUTO }
-                                store.selectMode(next)
-                            },
+                            onSelectMode = store::selectMode,
                             onSend = {
                                 val raw = state.activeDraftText
                                 val localAct = if (!state.composerHasAttachments) {
@@ -1089,7 +1084,6 @@ internal fun DesktopConsoleApp(
                     store.selectEngineAndModel(engId, modelSpec, effort)
                 },
                 onSelectEffort = store::selectEffort,
-                onSelectMode = store::selectMode,
                 onToggleFavoriteModel = { engId, modelId, providerId ->
                     store.toggleFavoriteModel(engId, modelId, providerId)
                 },

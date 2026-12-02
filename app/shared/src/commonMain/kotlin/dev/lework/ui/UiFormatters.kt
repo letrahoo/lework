@@ -130,6 +130,13 @@ internal fun modeIcon(mode: SessionMode): ImageVector = when (mode) {
     SessionMode.BYPASS_PERMISSIONS -> Icons.Rounded.Bolt
 }
 
+internal fun modeAccentColor(mode: SessionMode): Color = when (mode) {
+    SessionMode.PLAN -> Everforest.CodeGreen
+    SessionMode.AUTO, SessionMode.ACCEPT_EDITS -> Everforest.BoldGold
+    SessionMode.BYPASS_PERMISSIONS -> Everforest.Red
+    SessionMode.DEFAULT -> Everforest.Fg
+}
+
 internal fun effortDisplayLabel(effort: ReasoningEffort): String = when (effort) {
     ReasoningEffort.LOW -> "轻量"
     ReasoningEffort.MEDIUM -> "标准"
