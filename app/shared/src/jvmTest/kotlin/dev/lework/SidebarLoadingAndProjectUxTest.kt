@@ -186,7 +186,7 @@ class SidebarLoadingAndProjectUxTest {
     }
 
     @Test
-    fun activeProjectsFloatAboveNewerIdleProjectsAndOrderMatchesVisibleSidebarSessions() {
+    fun projectGroupOrderStaysStableRegardlessOfActivityAndOrderMatchesVisibleSidebarSessions() {
         val nowMs = 1_795_767_000_000L
         val state = dev.lework.store.ConsoleUiState(
             pinnedSessionIds = listOf("s_pin"),
@@ -223,22 +223,23 @@ class SidebarLoadingAndProjectUxTest {
         )
 
         val groups = state.sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
-        assertEquals(listOf("/workspace/beta", "/workspace/alpha"), groups.map { it.key })
-        assertEquals(1, groups[0].runningCount)
+        // Stable name order: activity never reorders project groups.
+        assertEquals(listOf("/workspace/alpha", "/workspace/beta"), groups.map { it.key })
+        assertEquals(1, groups[1].runningCount)
         assertEquals(
-            listOf("s_pin", "s_wait_float", "s_active_older", "s_idle_newer"),
+            listOf("s_pin", "s_wait_float", "s_idle_newer", "s_active_older"),
             state.visibleSidebarSessions.map { it.id },
         )
 
         // Collapsed pinned section excludes pinned items from visibleSidebarSessions until running-only filter is enabled
         val collapsedState = state.copy(pinnedSectionCollapsed = true)
         assertEquals(
-            listOf("s_wait_float", "s_active_older", "s_idle_newer"),
+            listOf("s_wait_float", "s_idle_newer", "s_active_older"),
             collapsedState.visibleSidebarSessions.map { it.id },
         )
         val runningOnlyState = collapsedState.copy(drawerOnlyRunning = true)
         assertEquals(
-            listOf("s_pin", "s_wait_float", "s_active_older"),
+            listOf("s_pin", "s_active_older", "s_wait_float"),
             runningOnlyState.visibleSidebarSessions.map { it.id },
         )
     }

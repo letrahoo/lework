@@ -204,7 +204,7 @@ class SidebarAlignmentTest {
 
         // Compact mobile chrome leaves generous vertical space for projects & sessions
         assertTrue(
-            referenceHeader.top <= 165.dp,
+            headerBounds.values.minOf { it.top } <= 165.dp,
             "Expected first project header to start near top (<= 165.dp), got ${referenceHeader.top}",
         )
 
