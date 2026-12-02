@@ -615,7 +615,6 @@ class UxPrinciplesAndHostSwitcherTest {
                     ),
                     onSelectEngineAndModel = { _, spec, _ -> pickedModelId = spec?.id },
                     onSelectEffort = {},
-                    onSelectMode = {},
                     onToggleFavoriteModel = { _, _, _ -> },
                     onDismiss = {},
                 )

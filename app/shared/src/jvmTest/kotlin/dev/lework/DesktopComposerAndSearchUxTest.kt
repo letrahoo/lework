@@ -92,7 +92,7 @@ class DesktopComposerAndSearchUxTest {
                         },
                         onOpenWorkspaceDialog = {},
                         onOpenModelPicker = {},
-                        onCycleMode = {},
+                        onSelectMode = {},
                         onSend = {
                             sentCount++
                             draft = ""

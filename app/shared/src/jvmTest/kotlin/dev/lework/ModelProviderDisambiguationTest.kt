@@ -210,7 +210,6 @@ class ModelProviderDisambiguationTest {
                     state = state,
                     onSelectEngineAndModel = { _, spec, _ -> pickedSpec = spec },
                     onSelectEffort = {},
-                    onSelectMode = {},
                     onToggleFavoriteModel = { _, _, _ -> },
                     onDismiss = {},
                 )

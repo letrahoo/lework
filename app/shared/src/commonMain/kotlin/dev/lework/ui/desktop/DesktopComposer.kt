@@ -77,7 +77,7 @@ internal fun DesktopComposer(
     onTextChange: (String) -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    onCycleMode: () -> Unit,
+    onSelectMode: (SessionMode) -> Unit,
     onSend: () -> Unit,
     onCancel: () -> Unit,
     onClearQueuedPrompts: () -> Unit = {},
@@ -103,6 +103,7 @@ internal fun DesktopComposer(
     var dismissedSlashForText by remember(draftKey) { mutableStateOf<String?>(null) }
     var slashInsertedByButton by remember(draftKey) { mutableStateOf(false) }
     var mentionInsertedByButton by remember(draftKey) { mutableStateOf(false) }
+    var showModeMenu by remember(draftKey) { mutableStateOf(false) }
     val typedSlashQuery = remember(text) { extractSlashCommandQuery(text) }
     val effectiveSlashQuery = typedSlashQuery ?: if (browseSlashManually) "" else null
     val availableSlashCommands = remember(
@@ -129,6 +130,11 @@ internal fun DesktopComposer(
         state.workspaceFileSuggestions.take(6)
     }
     val mentionPopupVisible = !slashPopupVisible && state.mentionQuery != null && visibleMentions.isNotEmpty()
+    LaunchedEffect(slashPopupVisible, mentionPopupVisible) {
+        if (slashPopupVisible || mentionPopupVisible) {
+            showModeMenu = false
+        }
+    }
     var mentionSelectedIndex by remember(draftKey) { mutableIntStateOf(0) }
     LaunchedEffect(state.mentionQuery, visibleMentions.size) {
         mentionSelectedIndex = 0
@@ -792,23 +798,88 @@ internal fun DesktopComposer(
                             }
                         }
 
-                        val modeColor = when (state.selectedMode) {
-                            SessionMode.PLAN -> Everforest.CodeGreen
-                            SessionMode.AUTO, SessionMode.ACCEPT_EDITS -> Everforest.BoldGold
-                            SessionMode.BYPASS_PERMISSIONS -> Everforest.Red
-                            SessionMode.DEFAULT -> Everforest.Fg
+                        val modeColor = modeAccentColor(state.selectedMode)
+                        val hasMultipleModes = state.availableModes.size > 1
+                        val modeHover = remember { MutableInteractionSource() }
+                        val isModeHovered by modeHover.collectIsHoveredAsState()
+
+                        Box {
+                            LeworkTooltip(
+                                label = "执行模式：${modeDisplayLabel(state.selectedMode)}",
+                                subtitle = if (hasMultipleModes) {
+                                    "${modeDescription(state.selectedMode)}（点击选择）"
+                                } else {
+                                    modeDescription(state.selectedMode)
+                                },
+                                enabled = !showModeMenu,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = when {
+                                        showModeMenu -> Everforest.Bg3
+                                        isModeHovered && hasMultipleModes -> Everforest.Bg3.copy(alpha = 0.78f)
+                                        else -> Everforest.Bg2
+                                    },
+                                    border = if (showModeMenu) {
+                                        BorderStroke(1.dp, modeColor.copy(alpha = 0.45f))
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .hoverable(modeHover)
+                                        .clickable(
+                                            enabled = hasMultipleModes,
+                                            interactionSource = modeHover,
+                                            indication = null,
+                                        ) {
+                                            showModeMenu = !showModeMenu
+                                        }
+                                        .testTag("composer_mode_btn"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = modeIcon(state.selectedMode),
+                                            contentDescription = null,
+                                            tint = modeColor,
+                                            modifier = Modifier.size(13.5.dp),
+                                        )
+                                        Text(
+                                            text = modeDisplayLabel(state.selectedMode),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = modeColor,
+                                            maxLines = 1,
+                                        )
+                                        if (hasMultipleModes) {
+                                            Icon(
+                                                imageVector = if (showModeMenu) {
+                                                    Icons.Rounded.KeyboardArrowUp
+                                                } else {
+                                                    Icons.Rounded.KeyboardArrowDown
+                                                },
+                                                contentDescription = null,
+                                                tint = Everforest.Grey1,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            ExecutionModeDropdownMenu(
+                                expanded = showModeMenu && hasMultipleModes,
+                                selectedMode = state.selectedMode,
+                                availableModes = state.availableModes,
+                                onSelectMode = onSelectMode,
+                                onDismiss = { showModeMenu = false },
+                            )
                         }
-                        LeworkIconActionButton(
-                            icon = modeIcon(state.selectedMode),
-                            tooltip = "执行模式：${modeDisplayLabel(state.selectedMode)}",
-                            subtitle = "${modeDescription(state.selectedMode)}（点击切换）",
-                            idleTint = modeColor,
-                            hoverTint = modeColor,
-                            size = 28.dp,
-                            iconSize = 16.dp,
-                            testTag = "composer_mode_btn",
-                            onClick = onCycleMode,
-                        )
                     }
 
                     Spacer(Modifier.width(8.dp))
