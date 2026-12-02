@@ -4741,7 +4741,7 @@ class ConsoleStore(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "请检查连接后重试"
+                val errMsg = queuedActionErrorText(t)
                 _state.update { s ->
                     s.copy(
                         promptErrorText = if (s.activeSessionId == sessionId) {
@@ -4828,7 +4828,7 @@ class ConsoleStore(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "请检查连接后重试"
+                val errMsg = queuedActionErrorText(t)
                 _state.update { s ->
                     s.copy(
                         promptErrorText = if (s.activeSessionId == sessionId) {
@@ -7241,4 +7241,12 @@ internal fun findRemappedHostSession(
     }
 
     return null
+}
+
+/** 排队消息操作失败文案；Hub 版本过旧（不认识该方法）时给出可执行的指引。 */
+private fun queuedActionErrorText(t: Throwable): String {
+    if (t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND) {
+        return "当前 Lework Hub 主机版本过旧，暂不支持该操作，请升级并重启 Hub 后重试"
+    }
+    return t.message?.takeIf { it.isNotBlank() } ?: "请检查连接后重试"
 }
