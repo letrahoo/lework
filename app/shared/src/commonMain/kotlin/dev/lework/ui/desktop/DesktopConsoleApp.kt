@@ -62,6 +62,7 @@ internal fun DesktopConsoleApp(
     var globalSearchOpenNonce by remember { mutableIntStateOf(0) }
     var inSessionFindOpenNonce by remember { mutableIntStateOf(0) }
     var activeInspectorTab by remember { mutableStateOf<DesktopInspectorTab?>(null) }
+    var lastInspectorTab by remember { mutableStateOf<DesktopInspectorTab?>(null) }
     var sidebarExpanded by remember { mutableStateOf(true) }
     var savedSidebarWidthDp by remember {
         mutableFloatStateOf(sanitizeDesktopSidebarWidthDp(loadDesktopSidebarWidthDp()))
@@ -84,6 +85,10 @@ internal fun DesktopConsoleApp(
         if (state.activeSessionId == null && activeInspectorTab == DesktopInspectorTab.ARTIFACTS) {
             activeInspectorTab = null
         }
+    }
+
+    LaunchedEffect(activeInspectorTab) {
+        activeInspectorTab?.let { lastInspectorTab = it }
     }
 
     LaunchedEffect(
@@ -364,54 +369,80 @@ internal fun DesktopConsoleApp(
                             }
                             .testTag("desktop_permanent_sidebar"),
                     ) {
-                        DesktopSidebar(
-                            state = state,
-                            onNewSession = {
-                                store.startNewDraftSession()
-                                focusComposerNonce++
-                            },
-                            onNewSessionInWorkspace = { path ->
-                                store.startNewDraftInWorkspace(path)
-                                focusComposerNonce++
-                            },
-                            onOpenUsage = {
-                                store.refreshUsageDashboard()
-                                showUsageDialog = true
-                            },
-                            onOpenSettings = { showSettingsDialog = true },
-                            onCollapseSidebar = {
-                                sidebarDragState = null
-                                sidebarExpanded = false
-                            },
-                            onSelectFilter = store::setDrawerEngineFilter,
-                            onSelectSession = { sid ->
-                                store.selectSession(sid)
-                                focusComposerNonce++
-                            },
-                            onRefresh = store::refreshHostSessions,
-                            onSwitchHost = store::switchPairedHost,
-                            onRenameHost = store::renamePairedHost,
-                            onPairAnotherHost = store::preparePairAnotherHost,
-                            onSearchQueryChange = store::setDrawerSearchQuery,
-                            onOpenGlobalSearch = { query -> openGlobalSearchPalette(query) },
-                            onToggleArchivedView = store::setDrawerShowArchived,
-                            onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
-                            onTogglePinnedCollapsed = store::togglePinnedSectionCollapsed,
-                            onToggleGroupingMode = store::toggleSidebarGroupingMode,
-                            onToggleProjectGroupCollapsed = store::toggleProjectGroupCollapsed,
-                            onSetAllProjectGroupsCollapsed = store::setAllProjectGroupsCollapsed,
-                            onTogglePinSession = store::togglePinSession,
-                            onRequestRenameSession = { sess -> renamingSessionId = sess.id },
-                            onToggleArchiveSession = store::archiveSession,
-                            onOpenAppUpdate = store::openAppUpdateDialog,
-                            onDismissAppUpdate = store::dismissAppUpdateReminder,
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            DesktopSidebarTopChrome(
+                                canNavigateBack = state.canNavigateSessionHistoryBack,
+                                canNavigateForward = state.canNavigateSessionHistoryForward,
+                                onCollapseSidebar = {
+                                    sidebarDragState = null
+                                    sidebarExpanded = false
+                                },
+                                onNavigateBack = {
+                                    store.navigateSessionHistory(-1)
+                                    focusComposerNonce++
+                                },
+                                onNavigateForward = {
+                                    store.navigateSessionHistory(+1)
+                                    focusComposerNonce++
+                                },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                            ) {
+                                DesktopSidebar(
+                                    state = state,
+                                    showCollapseButton = false,
+                                    topPadding = 2.dp,
+                                    onNewSession = {
+                                        store.startNewDraftSession()
+                                        focusComposerNonce++
+                                    },
+                                    onNewSessionInWorkspace = { path ->
+                                        store.startNewDraftInWorkspace(path)
+                                        focusComposerNonce++
+                                    },
+                                    onOpenUsage = {
+                                        store.refreshUsageDashboard()
+                                        showUsageDialog = true
+                                    },
+                                    onOpenSettings = { showSettingsDialog = true },
+                                    onCollapseSidebar = {
+                                        sidebarDragState = null
+                                        sidebarExpanded = false
+                                    },
+                                    onSelectFilter = store::setDrawerEngineFilter,
+                                    onSelectSession = { sid ->
+                                        store.selectSession(sid)
+                                        focusComposerNonce++
+                                    },
+                                    onRefresh = store::refreshHostSessions,
+                                    onSwitchHost = store::switchPairedHost,
+                                    onRenameHost = store::renamePairedHost,
+                                    onPairAnotherHost = store::preparePairAnotherHost,
+                                    onSearchQueryChange = store::setDrawerSearchQuery,
+                                    onOpenGlobalSearch = { query -> openGlobalSearchPalette(query) },
+                                    onToggleArchivedView = store::setDrawerShowArchived,
+                                    onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
+                                    onTogglePinnedCollapsed = store::togglePinnedSectionCollapsed,
+                                    onToggleGroupingMode = store::toggleSidebarGroupingMode,
+                                    onToggleProjectGroupCollapsed = store::toggleProjectGroupCollapsed,
+                                    onSetAllProjectGroupsCollapsed = store::setAllProjectGroupsCollapsed,
+                                    onTogglePinSession = store::togglePinSession,
+                                    onRequestRenameSession = { sess -> renamingSessionId = sess.id },
+                                    onToggleArchiveSession = store::archiveSession,
+                                    onOpenAppUpdate = store::openAppUpdateDialog,
+                                    onDismissAppUpdate = store::dismissAppUpdateReminder,
+                                )
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(Everforest.Bg2),
+                            .background(Everforest.Bg2.copy(alpha = 0.65f)),
                     )
                 }
 
@@ -428,35 +459,37 @@ internal fun DesktopConsoleApp(
                         activeSession = topActiveSess,
                         showExpandSidebarButton = !showSidebar,
                         activeInspectorTab = activeInspectorTab,
+                        showInspectorToggle = !(activeInspectorTab != null && canDockInspector),
                         onExpandSidebar = {
                             sidebarDragState = null
                             sidebarExpanded = true
                         },
+                        onToggleInspector = {
+                            if (activeInspectorTab != null) {
+                                activeInspectorTab = null
+                            } else {
+                                val hasArtifacts = state.activeSessionId != null &&
+                                    (state.activeSessionArtifacts.isNotEmpty() ||
+                                        ((topActiveSess?.artifactCount ?: 0) > 0))
+                                val next = lastInspectorTab
+                                    ?: if (hasArtifacts) DesktopInspectorTab.ARTIFACTS else DesktopInspectorTab.FILES
+                                when (next) {
+                                    DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
+                                    DesktopInspectorTab.FILES -> store.browseDirectory()
+                                    DesktopInspectorTab.ARTIFACTS -> store.refreshSessionArtifacts()
+                                }
+                                activeInspectorTab = next
+                            }
+                        },
+                        onSelectSession = { sid ->
+                            store.selectSession(sid)
+                            focusComposerNonce++
+                        },
+                        onNewSession = {
+                            store.startNewDraftSession()
+                            focusComposerNonce++
+                        },
                         onOpenWorkspaceDialog = { showWorkspaceDialog = true },
-                        onToggleDiffInspector = {
-                            if (activeInspectorTab == DesktopInspectorTab.DIFF) {
-                                activeInspectorTab = null
-                            } else {
-                                store.refreshDiffAndCheckpoints()
-                                activeInspectorTab = DesktopInspectorTab.DIFF
-                            }
-                        },
-                        onToggleFilesInspector = {
-                            if (activeInspectorTab == DesktopInspectorTab.FILES) {
-                                activeInspectorTab = null
-                            } else {
-                                store.browseDirectory()
-                                activeInspectorTab = DesktopInspectorTab.FILES
-                            }
-                        },
-                        onToggleArtifactsInspector = {
-                            if (activeInspectorTab == DesktopInspectorTab.ARTIFACTS) {
-                                activeInspectorTab = null
-                            } else {
-                                store.refreshSessionArtifacts()
-                                activeInspectorTab = DesktopInspectorTab.ARTIFACTS
-                            }
-                        },
                         onRenameSession = {
                             if (topActiveSess != null) renamingSessionId = topActiveSess.id
                         },
@@ -907,14 +940,14 @@ internal fun DesktopConsoleApp(
                     }
                 }
 
-                // ── Right Docked Inspector Pane (Diff / Files, T3 Code-Style Side Panel!) ──
+                // ── Right Docked Inspector Pane (Unified Top Chrome Side Drawer) ──
                 val inspectorTab = activeInspectorTab
                 if (inspectorTab != null && canDockInspector) {
                     Box(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(Everforest.Bg2),
+                            .background(Everforest.Bg2.copy(alpha = 0.65f)),
                     )
                     DesktopRightInspectorPane(
                         tab = inspectorTab,
@@ -1259,82 +1292,92 @@ private fun DesktopRightInspectorPane(
             .fillMaxHeight()
             .testTag("desktop_right_inspector_pane"),
     ) {
+        val dragArea = LocalWindowDragArea.current
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
+            dragArea(
+                Modifier
                     .fillMaxWidth()
-                    .height(DesktopHeaderHeight)
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .height(DesktopHeaderHeight),
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    if (state.activeSessionId != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        if (state.activeSessionId != null) {
+                            LeworkIconActionButton(
+                                icon = Icons.Rounded.Description,
+                                tooltip = "会话产物",
+                                shortcut = "⇧⌘A",
+                                active = tab == DesktopInspectorTab.ARTIFACTS,
+                                activeTint = Everforest.BoldGold,
+                                showBadgeDot = state.activeSessionArtifacts.isNotEmpty(),
+                                badgeColor = Everforest.BoldGold,
+                                size = DesktopControlSize,
+                                iconSize = 16.dp,
+                                testTag = "inspector_tab_artifacts",
+                                onClick = { onSelectTab(DesktopInspectorTab.ARTIFACTS) },
+                            )
+                        }
                         LeworkIconActionButton(
-                            icon = Icons.Rounded.Description,
-                            tooltip = "会话产物",
-                            shortcut = "⇧⌘A",
-                            active = tab == DesktopInspectorTab.ARTIFACTS,
-                            activeTint = Everforest.BoldGold,
-                            showBadgeDot = state.activeSessionArtifacts.isNotEmpty(),
-                            badgeColor = Everforest.BoldGold,
+                            icon = Icons.AutoMirrored.Rounded.CompareArrows,
+                            tooltip = "代码变更与快照",
+                            shortcut = "⇧⌘D",
+                            active = tab == DesktopInspectorTab.DIFF,
+                            activeTint = Everforest.Green,
+                            size = DesktopControlSize,
+                            iconSize = 16.5.dp,
+                            testTag = "inspector_tab_diff",
+                            onClick = { onSelectTab(DesktopInspectorTab.DIFF) },
+                        )
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.FolderOpen,
+                            tooltip = "工作区文件",
+                            active = tab == DesktopInspectorTab.FILES,
+                            activeTint = Everforest.Aqua,
                             size = DesktopControlSize,
                             iconSize = 16.dp,
-                            testTag = "inspector_tab_artifacts",
-                            onClick = { onSelectTab(DesktopInspectorTab.ARTIFACTS) },
+                            testTag = "inspector_tab_files",
+                            onClick = { onSelectTab(DesktopInspectorTab.FILES) },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = when (tab) {
+                                DesktopInspectorTab.ARTIFACTS -> "会话产物"
+                                DesktopInspectorTab.DIFF -> "代码变更与快照"
+                                DesktopInspectorTab.FILES -> "工作区文件"
+                            },
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Fg,
                         )
                     }
+
+                    // Mirrors `topbar_btn_inspector` at the exact same far top-right window pixel.
                     LeworkIconActionButton(
-                        icon = Icons.AutoMirrored.Rounded.CompareArrows,
-                        tooltip = "代码变更与快照",
-                        shortcut = "⇧⌘D",
-                        active = tab == DesktopInspectorTab.DIFF,
-                        activeTint = Everforest.Green,
-                        size = DesktopControlSize,
-                        iconSize = 16.5.dp,
-                        onClick = { onSelectTab(DesktopInspectorTab.DIFF) },
-                    )
-                    LeworkIconActionButton(
-                        icon = Icons.Rounded.FolderOpen,
-                        tooltip = "工作区文件",
-                        active = tab == DesktopInspectorTab.FILES,
-                        activeTint = Everforest.Aqua,
+                        icon = LeworkPanelRightIcon,
+                        tooltip = "收起右侧面板",
+                        active = true,
+                        activeTint = Everforest.Fg,
                         size = DesktopControlSize,
                         iconSize = 16.dp,
-                        onClick = { onSelectTab(DesktopInspectorTab.FILES) },
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = when (tab) {
-                            DesktopInspectorTab.ARTIFACTS -> "会话产物"
-                            DesktopInspectorTab.DIFF -> "代码变更与快照"
-                            DesktopInspectorTab.FILES -> "工作区文件"
-                        },
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Everforest.Fg,
+                        testTag = "desktop_inspector_close_btn",
+                        onClick = onClose,
                     )
                 }
-
-                LeworkIconActionButton(
-                    icon = Icons.Rounded.Close,
-                    tooltip = "关闭右侧面板",
-                    size = DesktopControlSize,
-                    iconSize = 16.dp,
-                    testTag = "desktop_inspector_close_btn",
-                    onClick = onClose,
-                )
             }
-            HorizontalDivider(color = Everforest.Bg2.copy(alpha = 0.65f))
 
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(top = 10.dp),
+                    .padding(top = 6.dp),
             ) {
                 when (tab) {
                     DesktopInspectorTab.DIFF -> DiffAndCheckpointsSheet(

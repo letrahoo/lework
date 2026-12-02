@@ -330,7 +330,7 @@ class SlashCommandAndUxPolishTest {
     }
 
     @Test
-    fun workspaceHeaderHidesArtifactsButtonWhenNoActiveSession() = runComposeUiTest {
+    fun workspaceHeaderShowsSessionSwitcherAndInspectorToggle() = runComposeUiTest {
         val state = ConsoleUiState(selectedWorkspacePath = "/workspace/lework")
         val sess = SessionMeta(
             id = "sess_1",
@@ -353,10 +353,9 @@ class SlashCommandAndUxPolishTest {
                         showExpandSidebarButton = false,
                         activeInspectorTab = null,
                         onExpandSidebar = {},
-                        onOpenWorkspaceDialog = {},
-                        onToggleDiffInspector = {},
-                        onToggleFilesInspector = {},
-                        onToggleArtifactsInspector = {},
+                        onToggleInspector = {},
+                        onSelectSession = {},
+                        onNewSession = {},
                         onRenameSession = {},
                         onToggleArchiveSession = {},
                     )
@@ -364,9 +363,11 @@ class SlashCommandAndUxPolishTest {
             }
         }
 
-        onNodeWithTag("topbar_btn_artifacts").assertDoesNotExist()
+        onNodeWithTag("topbar_session_switcher").assertIsDisplayed()
+        onNodeWithTag("topbar_btn_inspector").assertIsDisplayed()
         currentSession = sess
         waitForIdle()
-        onNodeWithTag("topbar_btn_artifacts").assertIsDisplayed()
+        onNodeWithTag("topbar_session_switcher").assertIsDisplayed()
+        onNodeWithTag("topbar_btn_inspector").assertIsDisplayed()
     }
 }

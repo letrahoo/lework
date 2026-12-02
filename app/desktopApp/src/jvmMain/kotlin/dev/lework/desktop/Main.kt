@@ -1,5 +1,6 @@
 package dev.lework.desktop
 
+import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +38,8 @@ import dev.lework.ui.ModalEscapeDispatcher
 import dev.lework.ui.rememberLeworkBrandPainter
 import java.awt.Desktop
 import java.awt.Dimension
+import dev.lework.ui.desktop.LocalWindowChromeLeadingInset
+import dev.lework.ui.desktop.LocalWindowDragArea
 import java.awt.Frame
 import java.awt.desktop.AppReopenedEvent
 import java.awt.desktop.AppReopenedListener
@@ -249,6 +252,13 @@ fun main(args: Array<String>) {
             DisposableEffect(window) {
                 windowRef = window
                 window.minimumSize = Dimension(760, 520)
+                if (MacGlobalHotkeyBridge.isMacOs) {
+                    // Unified title strip: drop the native title bar line, keep the traffic lights floating
+                    // over Lework's own top bar (sidebar entry / session switcher / inspector drawer).
+                    window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
+                    window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
+                    window.rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
+                }
                 val listener = object : WindowFocusListener {
                     override fun windowGainedFocus(e: WindowEvent?) {
                         JvmDesktopRuntime.onWindowFocusChanged(true)
@@ -378,7 +388,15 @@ fun main(args: Array<String>) {
                 }
             }
 
-            CompositionLocalProvider(LocalModalEscapeDispatcher provides modalEscapeDispatcher) {
+            CompositionLocalProvider(
+                LocalModalEscapeDispatcher provides modalEscapeDispatcher,
+                LocalWindowChromeLeadingInset provides if (MacGlobalHotkeyBridge.isMacOs) 68.dp else 0.dp,
+                LocalWindowDragArea provides { mod, content ->
+                    WindowDraggableArea(modifier = mod) {
+                        content()
+                    }
+                },
+            ) {
                 ConsoleApp(
                     externalStore = store,
                     openSettingsSignal = openSettingsSignal,

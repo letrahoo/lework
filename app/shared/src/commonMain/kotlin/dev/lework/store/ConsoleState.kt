@@ -442,6 +442,8 @@ data class ConsoleUiState(
     val sessions: List<SessionMeta> = emptyList(),
     val sessionsRefreshing: Boolean = false,
     val activeSessionId: String? = null,
+    val canNavigateSessionHistoryBack: Boolean = false,
+    val canNavigateSessionHistoryForward: Boolean = false,
     val loadingSessionId: String? = null,
     val cancellingSessionId: String? = null,
     val sendingQueuedPromptSessionId: String? = null,

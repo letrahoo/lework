@@ -80,6 +80,36 @@ internal val LeworkPanelLeftIcon: ImageVector by lazy {
     }.build()
 }
 
+internal val LeworkPanelRightIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "LeworkPanelRight",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 1.85f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(5.5f, 4f)
+            lineTo(18.5f, 4f)
+            quadTo(21f, 4f, 21f, 6.5f)
+            lineTo(21f, 17.5f)
+            quadTo(21f, 20f, 18.5f, 20f)
+            lineTo(5.5f, 20f)
+            quadTo(3f, 20f, 3f, 17.5f)
+            lineTo(3f, 6.5f)
+            quadTo(3f, 4f, 5.5f, 4f)
+            close()
+            moveTo(14.8f, 4f)
+            lineTo(14.8f, 20f)
+        }
+    }.build()
+}
+
 internal val LeworkSquarePenIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "LeworkSquarePen",

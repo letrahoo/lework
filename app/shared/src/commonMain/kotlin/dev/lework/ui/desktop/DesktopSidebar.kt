@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.PairedHost
@@ -71,6 +72,8 @@ internal fun DesktopSidebar(
     onOpenUsage: () -> Unit,
     onOpenSettings: () -> Unit,
     onCollapseSidebar: () -> Unit,
+    showCollapseButton: Boolean = true,
+    topPadding: Dp = 10.dp,
     onSelectFilter: (String?) -> Unit,
     onSelectSession: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -125,7 +128,7 @@ internal fun DesktopSidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = 12.dp, top = topPadding, bottom = 10.dp),
         ) {
         // ── Row 1 (Height = 30.dp): Host Switcher + Collapse Sidebar (⌘B) ──
         Row(
@@ -188,18 +191,20 @@ internal fun DesktopSidebar(
                 }
             }
 
-            LeworkIconActionButton(
-                icon = LeworkPanelLeftIcon,
-                tooltip = "收起侧边栏",
-                shortcut = "⌘B",
-                size = DesktopControlSize,
-                iconSize = 16.dp,
-                testTag = "drawer_btn_collapse_sidebar",
-                onClick = {
-                    showHostSwitcher = false
-                    onCollapseSidebar()
-                },
-            )
+            if (showCollapseButton) {
+                LeworkIconActionButton(
+                    icon = LeworkPanelLeftIcon,
+                    tooltip = "收起侧边栏",
+                    shortcut = "⌘B",
+                    size = DesktopControlSize,
+                    iconSize = 16.dp,
+                    testTag = "drawer_btn_collapse_sidebar",
+                    onClick = {
+                        showHostSwitcher = false
+                        onCollapseSidebar()
+                    },
+                )
+            }
         }
 
         if (showHostSwitcher) {
