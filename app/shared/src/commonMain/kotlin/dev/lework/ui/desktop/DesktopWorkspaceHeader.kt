@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import dev.lework.protocol.SessionMeta
 import dev.lework.store.ConsoleUiState
 import dev.lework.ui.Everforest
+import dev.lework.ui.ExternalAppOpenerButton
+import dev.lework.ui.isLocalHubHost
 
 internal enum class DesktopInspectorTab {
     DIFF,
@@ -56,6 +58,9 @@ internal fun DesktopWorkspaceHeader(
         ?: activeSession?.workspaces?.firstOrNull()
         ?: activeSession?.cwd
         ?: state.selectedWorkspacePath
+    val externalOpenPath = activeSession?.worktree?.worktreePath?.takeIf { it.isNotBlank() }
+        ?: activeSession?.cwd?.takeIf { it.isNotBlank() }
+        ?: primaryPath
     val wsShort = primaryPath.trimEnd('/').substringAfterLast('/').ifBlank { "默认工作区" }
     val wsHoverSource = remember { MutableInteractionSource() }
     val wsHovered by wsHoverSource.collectIsHoveredAsState()
@@ -276,6 +281,15 @@ internal fun DesktopWorkspaceHeader(
                         iconSize = 16.5.dp,
                         testTag = "topbar_btn_artifacts",
                         onClick = onToggleArtifactsInspector,
+                    )
+                }
+
+                if (externalOpenPath.isNotBlank()) {
+                    ExternalAppOpenerButton(
+                        targetPath = externalOpenPath,
+                        isLocalHost = isLocalHubHost(state),
+                        compact = false,
+                        testTag = "topbar_btn_open_external_app",
                     )
                 }
 

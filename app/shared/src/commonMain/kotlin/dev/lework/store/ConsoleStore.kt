@@ -6144,10 +6144,15 @@ class ConsoleStore(
     // Workspace Git Diff & Snapshot Checkpoints Actions
     // -----------------------------------------------------------------------
 
-    fun refreshDiffAndCheckpoints(workspacePath: String? = null) {
-        val resolvedPath = (workspacePath ?: _state.value.currentDiffWorkspacePath)
+    private var nextReviewCommentSeq: Int = 1
+
+    private fun resolveDiffWorkspacePath(explicitPath: String? = null): String =
+        (explicitPath ?: _state.value.currentDiffWorkspacePath)
             .ifBlank { _state.value.activeWorkspaces.firstOrNull().orEmpty() }
             .ifBlank { _state.value.selectedWorkspacePath }
+
+    fun refreshDiffAndCheckpoints(workspacePath: String? = null) {
+        val resolvedPath = resolveDiffWorkspacePath(workspacePath)
         if (resolvedPath.isBlank()) return
         val activeSid = _state.value.activeSessionId
         _state.update {
@@ -6155,6 +6160,7 @@ class ConsoleStore(
                 currentDiffWorkspacePath = resolvedPath,
                 gitLoading = true,
                 checkpointNotice = null,
+                gitActionError = null,
             )
         }
         scope.launch {
@@ -6175,20 +6181,21 @@ class ConsoleStore(
         _state.update {
             it.copy(
                 currentDiffWorkspacePath = path,
+                openedDiffFilePath = null,
                 openedDiffContent = null,
                 openedDiffTitle = null,
                 openedDiffTruncated = false,
+                gitActionError = null,
+                lastCreatedPrUrl = null,
             )
         }
         refreshDiffAndCheckpoints(path)
     }
 
     fun openGitDiff(filePath: String?, baseCommitSha: String?, title: String) {
-        val wsPath = _state.value.currentDiffWorkspacePath
-            .ifBlank { _state.value.activeWorkspaces.firstOrNull().orEmpty() }
-            .ifBlank { _state.value.selectedWorkspacePath }
+        val wsPath = resolveDiffWorkspacePath()
         if (wsPath.isBlank()) return
-        _state.update { it.copy(gitLoading = true) }
+        _state.update { it.copy(gitLoading = true, gitActionError = null) }
         scope.launch {
             runCatching {
                 val res = rpc.fetchGitDiff(
@@ -6199,6 +6206,7 @@ class ConsoleStore(
                 _state.update {
                     it.copy(
                         gitLoading = false,
+                        openedDiffFilePath = filePath ?: res.filePath,
                         openedDiffTitle = title,
                         openedDiffContent = res.diff,
                         openedDiffTruncated = res.truncated,
@@ -6208,6 +6216,7 @@ class ConsoleStore(
                 _state.update {
                     it.copy(
                         gitLoading = false,
+                        openedDiffFilePath = filePath,
                         openedDiffTitle = title,
                         openedDiffContent = "无法读取对比差异: ${err.message}",
                         openedDiffTruncated = false,
@@ -6220,10 +6229,336 @@ class ConsoleStore(
     fun closeGitDiff() {
         _state.update {
             it.copy(
+                openedDiffFilePath = null,
                 openedDiffTitle = null,
                 openedDiffContent = null,
                 openedDiffTruncated = false,
             )
+        }
+    }
+
+    fun clearGitFeedback() {
+        _state.update { it.copy(checkpointNotice = null, gitActionError = null) }
+    }
+
+    fun stageGitFiles(filePath: String? = null, all: Boolean = false) {
+        val wsPath = resolveDiffWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { it.copy(gitActionBusy = true, gitActionError = null, checkpointNotice = null) }
+        scope.launch {
+            runCatching {
+                rpc.stageGitFiles(
+                    path = wsPath,
+                    filePath = if (all) null else filePath,
+                    all = if (all) true else null,
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitStatus = res.status,
+                        checkpointNotice = if (all) "已暂存全部变更" else "已暂存 ${filePath.orEmpty()}",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitActionError = err.message ?: "暂存失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun unstageGitFiles(filePath: String? = null, all: Boolean = false) {
+        val wsPath = resolveDiffWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { it.copy(gitActionBusy = true, gitActionError = null, checkpointNotice = null) }
+        scope.launch {
+            runCatching {
+                rpc.unstageGitFiles(
+                    path = wsPath,
+                    filePath = if (all) null else filePath,
+                    all = if (all) true else null,
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitStatus = res.status,
+                        checkpointNotice = if (all) "已取消全部暂存" else "已取消暂存 ${filePath.orEmpty()}",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitActionError = err.message ?: "取消暂存失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun discardGitFile(filePath: String) {
+        val wsPath = resolveDiffWorkspacePath()
+        if (wsPath.isBlank() || filePath.isBlank()) return
+        _state.update { it.copy(gitActionBusy = true, gitActionError = null, checkpointNotice = null) }
+        scope.launch {
+            runCatching {
+                rpc.discardGitFile(path = wsPath, filePath = filePath)
+            }.onSuccess { res ->
+                _state.update { s ->
+                    val shouldCloseDiff = s.openedDiffFilePath == filePath
+                    s.copy(
+                        gitActionBusy = false,
+                        gitStatus = res.status,
+                        openedDiffFilePath = if (shouldCloseDiff) null else s.openedDiffFilePath,
+                        openedDiffTitle = if (shouldCloseDiff) null else s.openedDiffTitle,
+                        openedDiffContent = if (shouldCloseDiff) null else s.openedDiffContent,
+                        openedDiffTruncated = if (shouldCloseDiff) false else s.openedDiffTruncated,
+                        diffReviewComments = s.diffReviewComments.filterNot { it.filePath == filePath },
+                        checkpointNotice = "已放弃 $filePath 的未提交改动",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitActionError = err.message ?: "放弃改动失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun commitGitChanges(
+        message: String,
+        stageAll: Boolean = false,
+        onSuccess: (() -> Unit)? = null,
+    ) {
+        val wsPath = resolveDiffWorkspacePath()
+        val trimmed = message.trim()
+        if (wsPath.isBlank() || trimmed.isEmpty()) return
+        _state.update { it.copy(gitActionBusy = true, gitActionError = null, checkpointNotice = null) }
+        scope.launch {
+            runCatching {
+                rpc.commitGitChanges(
+                    path = wsPath,
+                    message = trimmed,
+                    stageAll = if (stageAll) true else null,
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitStatus = res.status,
+                        openedDiffFilePath = null,
+                        openedDiffTitle = null,
+                        openedDiffContent = null,
+                        openedDiffTruncated = false,
+                        checkpointNotice = "已提交 ${res.commitSha} · ${res.summary}",
+                    )
+                }
+                onSuccess?.invoke()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitActionError = err.message ?: "提交失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun pushGitBranch(setUpstream: Boolean = false) {
+        val wsPath = resolveDiffWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { it.copy(gitActionBusy = true, gitActionError = null, checkpointNotice = null) }
+        scope.launch {
+            runCatching {
+                val pushRes = rpc.pushGitBranch(
+                    path = wsPath,
+                    setUpstream = if (setUpstream) true else null,
+                )
+                val nextStatus = runCatching { rpc.fetchGitStatus(wsPath) }.getOrNull()
+                pushRes to nextStatus
+            }.onSuccess { (pushRes, nextStatus) ->
+                _state.update { s ->
+                    s.copy(
+                        gitActionBusy = false,
+                        gitStatus = nextStatus ?: s.gitStatus,
+                        checkpointNotice = "已推送分支 ${pushRes.branch}",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitActionError = err.message ?: "推送分支失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun createPullRequest(
+        title: String,
+        body: String = "",
+        base: String? = null,
+        draft: Boolean = false,
+        onSuccess: (() -> Unit)? = null,
+    ) {
+        val wsPath = resolveDiffWorkspacePath()
+        val trimmedTitle = title.trim()
+        if (wsPath.isBlank() || trimmedTitle.isEmpty()) return
+        _state.update { it.copy(gitActionBusy = true, gitActionError = null, checkpointNotice = null) }
+        scope.launch {
+            runCatching {
+                rpc.createPullRequest(
+                    path = wsPath,
+                    title = trimmedTitle,
+                    body = body.trim().ifEmpty { null },
+                    base = base?.trim()?.ifEmpty { null },
+                    draft = if (draft) true else null,
+                )
+            }.onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        lastCreatedPrUrl = res.url,
+                        checkpointNotice = "已创建 PR：${res.title}",
+                    )
+                }
+                onSuccess?.invoke()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitActionError = err.message ?: "创建 PR 失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyActiveWorktreeToBase(mode: GitApplyWorktreeMode = GitApplyWorktreeMode.MERGE) {
+        val sid = _state.value.activeSessionId ?: return
+        _state.update { it.copy(gitActionBusy = true, gitActionError = null, checkpointNotice = null) }
+        scope.launch {
+            runCatching {
+                val result = rpc.applySessionWorktree(sessionId = sid, mode = mode)
+                val wsPath = resolveDiffWorkspacePath()
+                val nextStatus = wsPath.takeIf { it.isNotBlank() }?.let {
+                    runCatching { rpc.fetchGitStatus(it) }.getOrNull()
+                }
+                result to nextStatus
+            }.onSuccess { (result, nextStatus) ->
+                _state.update { s ->
+                    if (result.ok) {
+                        s.copy(
+                            gitActionBusy = false,
+                            gitStatus = nextStatus ?: s.gitStatus,
+                            checkpointNotice = result.message,
+                        )
+                    } else {
+                        val conflictSuffix = result.conflictFiles
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.joinToString("、")
+                            ?.let { "（冲突文件：$it）" }
+                            .orEmpty()
+                        s.copy(
+                            gitActionBusy = false,
+                            gitStatus = nextStatus ?: s.gitStatus,
+                            gitActionError = "${result.message}$conflictSuffix",
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        gitActionBusy = false,
+                        gitActionError = err.message ?: "合并独立分支失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun addDiffReviewComment(
+        filePath: String,
+        lineNumber: Int,
+        side: DiffReviewSide,
+        codeSnippet: String,
+        comment: String,
+    ) {
+        val cleanComment = comment.trim()
+        if (filePath.isBlank() || cleanComment.isEmpty()) return
+        val id = "rev_${nextReviewCommentSeq++}"
+        val entry = DiffReviewComment(
+            id = id,
+            filePath = filePath,
+            lineNumber = lineNumber,
+            side = side,
+            codeSnippet = codeSnippet,
+            comment = cleanComment,
+        )
+        _state.update { it.copy(diffReviewComments = it.diffReviewComments + entry) }
+    }
+
+    fun updateDiffReviewComment(commentId: String, comment: String) {
+        val cleanComment = comment.trim()
+        if (cleanComment.isEmpty()) return
+        _state.update { s ->
+            s.copy(
+                diffReviewComments = s.diffReviewComments.map {
+                    if (it.id == commentId) it.copy(comment = cleanComment) else it
+                },
+            )
+        }
+    }
+
+    fun removeDiffReviewComment(commentId: String) {
+        _state.update { s ->
+            s.copy(diffReviewComments = s.diffReviewComments.filterNot { it.id == commentId })
+        }
+    }
+
+    fun clearDiffReviewComments() {
+        _state.update { it.copy(diffReviewComments = emptyList()) }
+    }
+
+    fun submitDiffReviewComments(sendImmediately: Boolean): Boolean {
+        val comments = _state.value.diffReviewComments
+        if (comments.isEmpty()) return false
+        val formatted = formatDiffReviewCommentsPrompt(comments)
+        if (formatted.isBlank()) return false
+        val count = comments.size
+        val hasActiveSession = _state.value.activeSessionId != null
+        return if (sendImmediately && hasActiveSession) {
+            _state.update {
+                it.copy(
+                    diffReviewComments = emptyList(),
+                    checkpointNotice = "已发送 $count 条代码评审意见",
+                    gitActionError = null,
+                )
+            }
+            sendPrompt(formatted)
+            true
+        } else {
+            val existingDraft = _state.value.activeDraftText.trim()
+            val mergedDraft = if (existingDraft.isEmpty()) formatted else "$existingDraft\n\n$formatted"
+            updateSessionDraft(mergedDraft, mergedDraft.length, updateMentions = false)
+            _state.update {
+                it.copy(
+                    diffReviewComments = emptyList(),
+                    checkpointNotice = "已将 $count 条代码评审意见填入输入框",
+                    gitActionError = null,
+                )
+            }
+            true
         }
     }
 

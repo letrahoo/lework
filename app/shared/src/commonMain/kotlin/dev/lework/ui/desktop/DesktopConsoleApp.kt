@@ -909,6 +909,28 @@ internal fun DesktopConsoleApp(
                             onCloseDiff = store::closeGitDiff,
                             onCreateCheckpoint = store::createManualCheckpoint,
                             onRestoreCheckpoint = store::restoreCheckpoint,
+                            onStageFiles = store::stageGitFiles,
+                            onUnstageFiles = store::unstageGitFiles,
+                            onDiscardFile = store::discardGitFile,
+                            onCommitChanges = store::commitGitChanges,
+                            onPushBranch = store::pushGitBranch,
+                            onCreatePullRequest = store::createPullRequest,
+                            onApplyWorktree = store::applyActiveWorktreeToBase,
+                            onAddReviewComment = store::addDiffReviewComment,
+                            onUpdateReviewComment = store::updateDiffReviewComment,
+                            onRemoveReviewComment = store::removeDiffReviewComment,
+                            onClearReviewComments = store::clearDiffReviewComments,
+                            onSendReviewComments = {
+                                if (store.submitDiffReviewComments(sendImmediately = true)) {
+                                    activeInspectorTab = null
+                                }
+                            },
+                            onFillReviewComments = {
+                                if (store.submitDiffReviewComments(sendImmediately = false)) {
+                                    activeInspectorTab = null
+                                }
+                            },
+                            onDismissGitError = store::clearGitFeedback,
                         )
                         DesktopInspectorTab.FILES -> WorkspaceFileTreeSheet(
                             state = state,
@@ -1227,6 +1249,21 @@ private fun DesktopRightInspectorPane(
                         onCreateCheckpoint = store::createManualCheckpoint,
                         onRestoreCheckpoint = store::restoreCheckpoint,
                         showHeaderTitle = false,
+                        fillHeight = true,
+                        onStageFiles = store::stageGitFiles,
+                        onUnstageFiles = store::unstageGitFiles,
+                        onDiscardFile = store::discardGitFile,
+                        onCommitChanges = store::commitGitChanges,
+                        onPushBranch = store::pushGitBranch,
+                        onCreatePullRequest = store::createPullRequest,
+                        onApplyWorktree = store::applyActiveWorktreeToBase,
+                        onAddReviewComment = store::addDiffReviewComment,
+                        onUpdateReviewComment = store::updateDiffReviewComment,
+                        onRemoveReviewComment = store::removeDiffReviewComment,
+                        onClearReviewComments = store::clearDiffReviewComments,
+                        onSendReviewComments = { store.submitDiffReviewComments(sendImmediately = true) },
+                        onFillReviewComments = { store.submitDiffReviewComments(sendImmediately = false) },
+                        onDismissGitError = store::clearGitFeedback,
                     )
                     DesktopInspectorTab.FILES -> WorkspaceFileTreeSheet(
                         state = state,

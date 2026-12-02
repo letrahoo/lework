@@ -1430,3 +1430,9 @@ actual suspend fun installAndroidApkUpdate(
     checksumsUrl: String?,
     onProgress: (fraction: Float?, statusText: String) -> Unit,
 ): Result<String> = Result.failure(UnsupportedOperationException("iOS 不支持 APK 自更新"))
+
+actual fun detectInstalledExternalApps(): List<ExternalAppOption> = emptyList()
+
+actual fun canOpenPathInExternalApp(path: String): Boolean = false
+
+actual fun openPathInExternalApp(path: String, appId: String, lineNumber: Int?): Boolean = false

@@ -236,6 +236,40 @@ interface HubTransport {
         filePath: String? = null,
         baseCommitSha: String? = null,
     ): GitDiffResult
+    suspend fun stageGitFiles(
+        path: String,
+        filePath: String? = null,
+        all: Boolean? = null,
+    ): GitMutationStatusResult = throw UnsupportedOperationException("git.stage not implemented in this transport")
+    suspend fun unstageGitFiles(
+        path: String,
+        filePath: String? = null,
+        all: Boolean? = null,
+    ): GitMutationStatusResult = throw UnsupportedOperationException("git.unstage not implemented in this transport")
+    suspend fun discardGitFile(
+        path: String,
+        filePath: String,
+    ): GitMutationStatusResult = throw UnsupportedOperationException("git.discard not implemented in this transport")
+    suspend fun commitGitChanges(
+        path: String,
+        message: String,
+        stageAll: Boolean? = null,
+    ): GitCommitResult = throw UnsupportedOperationException("git.commit not implemented in this transport")
+    suspend fun pushGitBranch(
+        path: String,
+        setUpstream: Boolean? = null,
+    ): GitPushResult = throw UnsupportedOperationException("git.push not implemented in this transport")
+    suspend fun createPullRequest(
+        path: String,
+        title: String,
+        body: String? = null,
+        base: String? = null,
+        draft: Boolean? = null,
+    ): GitCreatePrResult = throw UnsupportedOperationException("git.createPr not implemented in this transport")
+    suspend fun applySessionWorktree(
+        sessionId: String,
+        mode: GitApplyWorktreeMode? = null,
+    ): GitApplyWorktreeResult = throw UnsupportedOperationException("git.applyWorktree not implemented in this transport")
     suspend fun disconnect()
 }
 
@@ -974,6 +1008,87 @@ class HubRpcClient(
         call(
             "git.diff",
             encodeParams(GitDiffParams(path = path, filePath = filePath, baseCommitSha = baseCommitSha)),
+        )
+
+    override suspend fun stageGitFiles(
+        path: String,
+        filePath: String?,
+        all: Boolean?,
+    ): GitMutationStatusResult =
+        call(
+            "git.stage",
+            encodeParams(GitStageParams(path = path, filePath = filePath, all = all)),
+        )
+
+    override suspend fun unstageGitFiles(
+        path: String,
+        filePath: String?,
+        all: Boolean?,
+    ): GitMutationStatusResult =
+        call(
+            "git.unstage",
+            encodeParams(GitUnstageParams(path = path, filePath = filePath, all = all)),
+        )
+
+    override suspend fun discardGitFile(
+        path: String,
+        filePath: String,
+    ): GitMutationStatusResult =
+        call(
+            "git.discard",
+            encodeParams(GitDiscardParams(path = path, filePath = filePath)),
+        )
+
+    override suspend fun commitGitChanges(
+        path: String,
+        message: String,
+        stageAll: Boolean?,
+    ): GitCommitResult =
+        call(
+            "git.commit",
+            encodeParams(GitCommitParams(path = path, message = message, stageAll = stageAll)),
+            timeoutMs = 30_000L,
+        )
+
+    override suspend fun pushGitBranch(
+        path: String,
+        setUpstream: Boolean?,
+    ): GitPushResult =
+        call(
+            "git.push",
+            encodeParams(GitPushParams(path = path, setUpstream = setUpstream)),
+            timeoutMs = 45_000L,
+        )
+
+    override suspend fun createPullRequest(
+        path: String,
+        title: String,
+        body: String?,
+        base: String?,
+        draft: Boolean?,
+    ): GitCreatePrResult =
+        call(
+            "git.createPr",
+            encodeParams(
+                GitCreatePrParams(
+                    path = path,
+                    title = title,
+                    body = body,
+                    base = base,
+                    draft = draft,
+                ),
+            ),
+            timeoutMs = 45_000L,
+        )
+
+    override suspend fun applySessionWorktree(
+        sessionId: String,
+        mode: GitApplyWorktreeMode?,
+    ): GitApplyWorktreeResult =
+        call(
+            "git.applyWorktree",
+            encodeParams(GitApplyWorktreeParams(sessionId = sessionId, mode = mode)),
+            timeoutMs = 35_000L,
         )
 
     override suspend fun disconnect() {

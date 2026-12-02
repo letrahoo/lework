@@ -2022,6 +2022,462 @@
       ],
       "additionalProperties": false
     },
+    "GitChangedFileEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "modified",
+            "added",
+            "deleted",
+            "renamed",
+            "untracked"
+          ]
+        },
+        "additions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deletions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "staged": {
+          "type": "boolean"
+        },
+        "unstaged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "status",
+        "additions",
+        "deletions"
+      ],
+      "additionalProperties": false
+    },
+    "GitStatusResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "isGitRepo": {
+          "type": "boolean"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "totalAdditions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "totalDeletions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "modified",
+                  "added",
+                  "deleted",
+                  "renamed",
+                  "untracked"
+                ]
+              },
+              "additions": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "deletions": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "staged": {
+                "type": "boolean"
+              },
+              "unstaged": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "ahead": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "behind": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hasUpstream": {
+          "type": "boolean"
+        },
+        "ghAvailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "isGitRepo",
+        "totalAdditions",
+        "totalDeletions",
+        "files"
+      ],
+      "additionalProperties": false
+    },
+    "GitDiffResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "filePath": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "diff",
+        "truncated"
+      ],
+      "additionalProperties": false
+    },
+    "GitMutationStatusResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "isGitRepo": {
+              "type": "boolean"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "headSha": {
+              "type": "string"
+            },
+            "totalAdditions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "totalDeletions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "modified",
+                      "added",
+                      "deleted",
+                      "renamed",
+                      "untracked"
+                    ]
+                  },
+                  "additions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deletions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "staged": {
+                    "type": "boolean"
+                  },
+                  "unstaged": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "status",
+                  "additions",
+                  "deletions"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "ahead": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "behind": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hasUpstream": {
+              "type": "boolean"
+            },
+            "ghAvailable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "isGitRepo",
+            "totalAdditions",
+            "totalDeletions",
+            "files"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "GitCommitResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "commitSha": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "status": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "isGitRepo": {
+              "type": "boolean"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "headSha": {
+              "type": "string"
+            },
+            "totalAdditions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "totalDeletions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "modified",
+                      "added",
+                      "deleted",
+                      "renamed",
+                      "untracked"
+                    ]
+                  },
+                  "additions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deletions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "staged": {
+                    "type": "boolean"
+                  },
+                  "unstaged": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "status",
+                  "additions",
+                  "deletions"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "ahead": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "behind": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hasUpstream": {
+              "type": "boolean"
+            },
+            "ghAvailable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "isGitRepo",
+            "totalAdditions",
+            "totalDeletions",
+            "files"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "commitSha",
+        "summary",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "GitPushResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "branch",
+        "output"
+      ],
+      "additionalProperties": false
+    },
+    "GitCreatePrResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "GitApplyWorktreeMode": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "merge",
+        "squash"
+      ]
+    },
+    "GitApplyWorktreeResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "baseBranch": {
+          "type": "string"
+        },
+        "mergedCommitSha": {
+          "type": "string"
+        },
+        "conflictFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "branch",
+        "baseBranch",
+        "message"
+      ],
+      "additionalProperties": false
+    },
     "AgentEvent": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "oneOf": [
@@ -10354,6 +10810,12 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "staged": {
+                    "type": "boolean"
+                  },
+                  "unstaged": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -10364,6 +10826,22 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "ahead": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "behind": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hasUpstream": {
+              "type": "boolean"
+            },
+            "ghAvailable": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -10419,6 +10897,674 @@
             "path",
             "diff",
             "truncated"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "git.stage": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "filePath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "all": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "isGitRepo": {
+                  "type": "boolean"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "headSha": {
+                  "type": "string"
+                },
+                "totalAdditions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "totalDeletions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "modified",
+                          "added",
+                          "deleted",
+                          "renamed",
+                          "untracked"
+                        ]
+                      },
+                      "additions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "deletions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "staged": {
+                        "type": "boolean"
+                      },
+                      "unstaged": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "status",
+                      "additions",
+                      "deletions"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "ahead": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "behind": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "hasUpstream": {
+                  "type": "boolean"
+                },
+                "ghAvailable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "isGitRepo",
+                "totalAdditions",
+                "totalDeletions",
+                "files"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "git.unstage": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "filePath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "all": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "isGitRepo": {
+                  "type": "boolean"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "headSha": {
+                  "type": "string"
+                },
+                "totalAdditions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "totalDeletions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "modified",
+                          "added",
+                          "deleted",
+                          "renamed",
+                          "untracked"
+                        ]
+                      },
+                      "additions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "deletions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "staged": {
+                        "type": "boolean"
+                      },
+                      "unstaged": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "status",
+                      "additions",
+                      "deletions"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "ahead": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "behind": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "hasUpstream": {
+                  "type": "boolean"
+                },
+                "ghAvailable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "isGitRepo",
+                "totalAdditions",
+                "totalDeletions",
+                "files"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "git.discard": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "filePath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "path",
+            "filePath"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "isGitRepo": {
+                  "type": "boolean"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "headSha": {
+                  "type": "string"
+                },
+                "totalAdditions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "totalDeletions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "modified",
+                          "added",
+                          "deleted",
+                          "renamed",
+                          "untracked"
+                        ]
+                      },
+                      "additions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "deletions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "staged": {
+                        "type": "boolean"
+                      },
+                      "unstaged": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "status",
+                      "additions",
+                      "deletions"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "ahead": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "behind": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "hasUpstream": {
+                  "type": "boolean"
+                },
+                "ghAvailable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "isGitRepo",
+                "totalAdditions",
+                "totalDeletions",
+                "files"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "git.commit": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "stageAll": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "commitSha": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "status": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "isGitRepo": {
+                  "type": "boolean"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "headSha": {
+                  "type": "string"
+                },
+                "totalAdditions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "totalDeletions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "modified",
+                          "added",
+                          "deleted",
+                          "renamed",
+                          "untracked"
+                        ]
+                      },
+                      "additions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "deletions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "staged": {
+                        "type": "boolean"
+                      },
+                      "unstaged": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "status",
+                      "additions",
+                      "deletions"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "ahead": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "behind": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "hasUpstream": {
+                  "type": "boolean"
+                },
+                "ghAvailable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "isGitRepo",
+                "totalAdditions",
+                "totalDeletions",
+                "files"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "commitSha",
+            "summary",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "git.push": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "setUpstream": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "branch": {
+              "type": "string"
+            },
+            "output": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "branch",
+            "output"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "git.createPr": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "body": {
+              "type": "string",
+              "maxLength": 16000
+            },
+            "base": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "draft": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url",
+            "title"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "git.applyWorktree": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "merge",
+                "squash"
+              ]
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "baseBranch": {
+              "type": "string"
+            },
+            "mergedCommitSha": {
+              "type": "string"
+            },
+            "conflictFiles": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "branch",
+            "baseBranch",
+            "message"
           ],
           "additionalProperties": false
         }

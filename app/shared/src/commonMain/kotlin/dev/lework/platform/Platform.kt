@@ -232,6 +232,16 @@ expect fun saveSessionPrefs(prefs: SavedSessionPrefs)
 expect fun openExternalUrl(url: String)
 expect fun canOpenLocalFileExternally(path: String): Boolean
 expect fun openLocalFileExternally(path: String): Boolean
+
+@Serializable
+data class ExternalAppOption(
+    val id: String,
+    val name: String,
+)
+
+expect fun detectInstalledExternalApps(): List<ExternalAppOption>
+expect fun canOpenPathInExternalApp(path: String): Boolean
+expect fun openPathInExternalApp(path: String, appId: String, lineNumber: Int? = null): Boolean
 expect fun copyTextToClipboard(text: String): Boolean
 expect fun readTextFromClipboard(): String?
 expect fun readImagesFromClipboard(maxCount: Int = 4): List<PickedImagePayload>

@@ -1120,3 +1120,9 @@ actual suspend fun installAndroidApkUpdate(
         checksumsUrl = checksumsUrl,
         onProgress = onProgress,
     )
+
+actual fun detectInstalledExternalApps(): List<ExternalAppOption> = emptyList()
+
+actual fun canOpenPathInExternalApp(path: String): Boolean = false
+
+actual fun openPathInExternalApp(path: String, appId: String, lineNumber: Int?): Boolean = false
