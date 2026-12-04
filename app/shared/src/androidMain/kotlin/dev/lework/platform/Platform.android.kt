@@ -21,6 +21,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.ClipEntry
 import dev.lework.protocol.ProtocolJson
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -803,6 +804,17 @@ actual fun copyTextToClipboard(text: String): Boolean {
         cm.setPrimaryClip(ClipData.newPlainText("Lework", text))
     }.isSuccess
 }
+
+actual fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolean {
+    val ctx = AndroidPlatformRuntime.appContext ?: return false
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+    return runCatching {
+        cm.setPrimaryClip(ClipData.newHtmlText("Lework", plainTsv, htmlTable))
+    }.isSuccess
+}
+
+actual fun createPlainTextClipEntry(text: String): ClipEntry? =
+    ClipEntry(ClipData.newPlainText("Lework", text))
 
 actual fun loadPinnedHubFingerprints(): Set<String> {
     val raw = AndroidKeyStoreVault.get("pinned_fps") ?: return memPins

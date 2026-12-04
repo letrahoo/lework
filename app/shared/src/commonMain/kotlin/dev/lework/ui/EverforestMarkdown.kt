@@ -4,6 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,7 +16,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -33,6 +42,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -46,9 +56,14 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.copyTextToClipboard
+import dev.lework.platform.isDesktopPlatform
 import dev.lework.platform.openExternalUrl
 import dev.lework.security.isSafeExternalLink
 import dev.lework.store.parseLocalFileLink
+import dev.lework.ui.desktop.LeworkTooltip
+import dev.lework.ui.desktop.LocalCopyFeedbackController
+import dev.lework.ui.desktop.MarkdownContextTarget
+import dev.lework.ui.desktop.registerMarkdownContextTarget
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -88,14 +103,23 @@ internal fun EverforestMarkdownContent(
     modifier: Modifier = Modifier,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val managedConversationSelection = LocalConversationSelectionController.current != null
 
-    SelectionContainer {
+    val renderBlocks: @Composable () -> Unit = {
         Column(modifier = modifier.fillMaxWidth()) {
             for ((index, block) in blocks.withIndex()) {
                 // Layout spacing alone is lost when Compose joins selected Text nodes.
                 if (index > 0) MarkdownSelectionSeparator("\n", Modifier.height(9.dp).width(1.dp))
-                MarkdownBlockItemView(block, wrapInSelectionContainer = false)
+                MarkdownBlockItemView(block = block, blockIndex = index, wrapInSelectionContainer = false)
             }
+        }
+    }
+
+    if (managedConversationSelection) {
+        renderBlocks()
+    } else {
+        SelectionContainer {
+            renderBlocks()
         }
     }
 }
@@ -118,23 +142,57 @@ internal fun MarkdownSelectionSeparator(
 @Composable
 internal fun MarkdownBlockItemView(
     block: MdBlock,
+    blockIndex: Int = 0,
     wrapInSelectionContainer: Boolean = false,
 ) {
+    val managedConversationSelection = LocalConversationSelectionController.current != null
+    val scope = LocalMarkdownSelectionScope.current
+    val resolvedBlockIdx = (scope?.blockIndexOffset ?: 0) + blockIndex
+    val msgId = scope?.messageId
+
     val renderContent: @Composable () -> Unit = {
         when (block) {
-            is MdBlock.Heading -> HeadingBlockView(block)
-            is MdBlock.Paragraph -> ParagraphBlockView(block.text)
+            is MdBlock.Heading -> HeadingBlockView(
+                heading = block,
+                selectionNodeKey = msgId?.let { ConversationSelectionKeys.mdHeading(it, resolvedBlockIdx) },
+            )
+            is MdBlock.Paragraph -> ParagraphBlockView(
+                text = block.text,
+                selectionNodeKey = msgId?.let { ConversationSelectionKeys.mdParagraph(it, resolvedBlockIdx) },
+            )
             is MdBlock.CodeFence -> {
                 if (block.lang.trim().lowercase() == "mermaid") {
-                    MermaidDiagramBlockView(code = block.code)
+                    MermaidDiagramBlockView(
+                        code = block.code,
+                        selectionNodeKey = msgId?.let { ConversationSelectionKeys.mdCode(it, resolvedBlockIdx) },
+                    )
                 } else {
-                    CodeFenceBlockView(block.lang, block.code)
+                    CodeFenceBlockView(
+                        lang = block.lang,
+                        code = block.code,
+                        selectionNodeKey = msgId?.let { ConversationSelectionKeys.mdCode(it, resolvedBlockIdx) },
+                    )
                 }
             }
-            is MdBlock.MathBlock -> MathBlockView(latex = block.latex)
-            is MdBlock.Quote -> QuoteBlockView(block)
-            is MdBlock.ListGroup -> ListGroupBlockView(block.items)
-            is MdBlock.Table -> TableBlockView(block)
+            is MdBlock.MathBlock -> MathBlockView(
+                latex = block.latex,
+                selectionNodeKey = msgId?.let { ConversationSelectionKeys.mdMath(it, resolvedBlockIdx) },
+            )
+            is MdBlock.Quote -> QuoteBlockView(
+                quote = block,
+                alertNodeKey = msgId?.let { ConversationSelectionKeys.mdQuoteAlert(it, resolvedBlockIdx) },
+                bodyNodeKey = msgId?.let { ConversationSelectionKeys.mdQuoteBody(it, resolvedBlockIdx) },
+            )
+            is MdBlock.ListGroup -> ListGroupBlockView(
+                items = block.items,
+                msgId = msgId,
+                blockIndex = resolvedBlockIdx,
+            )
+            is MdBlock.Table -> TableBlockView(
+                table = block,
+                msgId = msgId,
+                blockIndex = resolvedBlockIdx,
+            )
             MdBlock.ThematicBreak -> HorizontalDivider(
                 color = Everforest.Bg2,
                 thickness = 1.dp,
@@ -142,7 +200,7 @@ internal fun MarkdownBlockItemView(
             )
         }
     }
-    if (wrapInSelectionContainer && block !is MdBlock.ThematicBreak) {
+    if (wrapInSelectionContainer && !managedConversationSelection && block !is MdBlock.ThematicBreak) {
         SelectionContainer {
             renderContent()
         }
@@ -152,7 +210,10 @@ internal fun MarkdownBlockItemView(
 }
 
 @Composable
-private fun HeadingBlockView(heading: MdBlock.Heading) {
+private fun HeadingBlockView(
+    heading: MdBlock.Heading,
+    selectionNodeKey: String? = null,
+) {
     val (fontSize, lineHeight) = when (heading.level) {
         1 -> 18.5.sp to 25.sp
         2 -> 16.5.sp to 23.sp
@@ -176,6 +237,7 @@ private fun HeadingBlockView(heading: MdBlock.Heading) {
             primary = highlightPrimary,
         )
     }
+    val layoutResult = remember(selectionNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -187,12 +249,21 @@ private fun HeadingBlockView(heading: MdBlock.Heading) {
             lineHeight = lineHeight,
             fontWeight = FontWeight.SemiBold,
             color = headingColor,
+            onTextLayout = { layoutResult.value = it },
+            modifier = Modifier.conversationSelectableText(
+                nodeKey = selectionNodeKey,
+                text = annotated.text,
+                layoutResultState = layoutResult,
+            ),
         )
     }
 }
 
 @Composable
-private fun ParagraphBlockView(text: String) {
+private fun ParagraphBlockView(
+    text: String,
+    selectionNodeKey: String? = null,
+) {
     val highlightQuery = LocalSearchHighlightQuery.current
     val highlightPrimary = LocalSearchHighlightPrimary.current
     val onFileLinkClick = LocalFileLinkClickHandler.current
@@ -203,16 +274,27 @@ private fun ParagraphBlockView(text: String) {
             primary = highlightPrimary,
         )
     }
+    val layoutResult = remember(selectionNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = annotated,
         fontSize = 15.sp,
         lineHeight = 23.sp,
         color = Everforest.Fg,
+        onTextLayout = { layoutResult.value = it },
+        modifier = Modifier.conversationSelectableText(
+            nodeKey = selectionNodeKey,
+            text = annotated.text,
+            layoutResultState = layoutResult,
+        ),
     )
 }
 
 @Composable
-private fun ListGroupBlockView(items: List<MdListItem>) {
+private fun ListGroupBlockView(
+    items: List<MdListItem>,
+    msgId: String? = null,
+    blockIndex: Int = 0,
+) {
     Column(modifier = Modifier.fillMaxWidth()) {
         for ((index, item) in items.withIndex()) {
             if (index > 0) MarkdownSelectionSeparator("\n", Modifier.height(5.dp).width(1.dp))
@@ -232,6 +314,10 @@ private fun ListGroupBlockView(items: List<MdListItem>) {
                             modifier = Modifier
                                 .padding(top = 3.dp, end = 7.dp)
                                 .size(16.dp),
+                        )
+                        MarkdownSelectionSeparator(
+                            text = if (item.taskChecked) "[x] " else "[ ] ",
+                            modifier = Modifier.width(1.dp).height(1.dp),
                         )
                     }
                     item.orderedNumber != null -> {
@@ -266,12 +352,21 @@ private fun ListGroupBlockView(items: List<MdListItem>) {
                         primary = highlightPrimary,
                     )
                 }
+                val itemNodeKey = msgId?.let { ConversationSelectionKeys.mdListItem(it, blockIndex, index) }
+                val layoutResult = remember(itemNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
                 Text(
                     text = annotated,
                     fontSize = 15.sp,
                     lineHeight = 23.sp,
                     color = if (item.taskChecked == true) Everforest.CommentGrey else Everforest.Fg,
-                    modifier = Modifier.weight(1f),
+                    onTextLayout = { layoutResult.value = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .conversationSelectableText(
+                            nodeKey = itemNodeKey,
+                            text = annotated.text,
+                            layoutResultState = layoutResult,
+                        ),
                 )
             }
         }
@@ -279,7 +374,11 @@ private fun ListGroupBlockView(items: List<MdListItem>) {
 }
 
 @Composable
-private fun QuoteBlockView(quote: MdBlock.Quote) {
+private fun QuoteBlockView(
+    quote: MdBlock.Quote,
+    alertNodeKey: String? = null,
+    bodyNodeKey: String? = null,
+) {
     val accent = when (quote.alertKind) {
         "WARNING", "IMPORTANT" -> Everforest.SoftSand
         "CAUTION" -> Everforest.SoftRed
@@ -290,7 +389,8 @@ private fun QuoteBlockView(quote: MdBlock.Quote) {
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
-            .padding(vertical = 2.dp),
+            .padding(vertical = 2.dp)
+            .registerMarkdownContextTarget(MarkdownContextTarget.QuoteBlock(quote)),
     ) {
         Box(
             modifier = Modifier
@@ -302,11 +402,18 @@ private fun QuoteBlockView(quote: MdBlock.Quote) {
             modifier = Modifier.padding(start = 11.dp, top = 2.dp, bottom = 2.dp),
         ) {
             if (quote.alertKind != null) {
+                val alertLayout = remember(alertNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
                 Text(
                     text = quote.alertKind,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (accent == Everforest.Bg4) Everforest.CommentGrey else accent,
+                    onTextLayout = { alertLayout.value = it },
+                    modifier = Modifier.conversationSelectableText(
+                        nodeKey = alertNodeKey,
+                        text = quote.alertKind,
+                        layoutResultState = alertLayout,
+                    ),
                 )
                 if (quote.lines.isNotEmpty()) {
                     MarkdownSelectionSeparator("\n", Modifier.height(4.dp).width(1.dp))
@@ -327,11 +434,18 @@ private fun QuoteBlockView(quote: MdBlock.Quote) {
                     primary = highlightPrimary,
                 )
             }
+            val bodyLayout = remember(bodyNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
             Text(
                 text = annotated,
                 fontSize = 14.sp,
                 lineHeight = 21.sp,
                 color = Everforest.Grey2,
+                onTextLayout = { bodyLayout.value = it },
+                modifier = Modifier.conversationSelectableText(
+                    nodeKey = bodyNodeKey,
+                    text = annotated.text,
+                    layoutResultState = bodyLayout,
+                ),
             )
         }
     }
@@ -343,13 +457,37 @@ private class TableGridMetrics {
 }
 
 @Composable
-private fun TableBlockView(table: MdBlock.Table) {
-    val colCount = maxOf(
-        table.headers.size,
-        table.rows.maxOfOrNull { it.size } ?: 0,
-    ).coerceAtLeast(1)
+private fun TableBlockView(
+    table: MdBlock.Table,
+    msgId: String? = null,
+    blockIndex: Int = 0,
+) {
+    val colCount = normalizedTableColumnCount(table)
     val rowCount = 1 + table.rows.size
     val metrics = remember { TableGridMetrics() }
+    val isDesktop = isDesktopPlatform()
+    val copyFeedback = LocalCopyFeedbackController.current
+    var copiedLabel by remember(table) { mutableStateOf<String?>(null) }
+    var copiedNonce by remember(table) { mutableIntStateOf(0) }
+    var formatMenuExpanded by remember(table) { mutableStateOf(false) }
+    LaunchedEffect(table, copiedNonce) {
+        if (copiedLabel != null) {
+            delay(1_600L)
+            copiedLabel = null
+        }
+    }
+
+    fun triggerTableCopy(format: MarkdownTableCopyFormat) {
+        if (copyMarkdownTable(table, format)) {
+            copiedLabel = when (format) {
+                MarkdownTableCopyFormat.UNIVERSAL -> "已复制"
+                MarkdownTableCopyFormat.MARKDOWN -> "已复制 MD"
+                MarkdownTableCopyFormat.CSV -> "已复制 CSV"
+            }
+            copiedNonce++
+            copyFeedback?.showCopied(format.toastLabel)
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -357,115 +495,263 @@ private fun TableBlockView(table: MdBlock.Table) {
         border = BorderStroke(1.dp, Everforest.Bg2),
         modifier = Modifier
             .fillMaxWidth()
+            .registerMarkdownContextTarget(MarkdownContextTarget.Table(table))
             .testTag("md_table"),
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val minTableWidthPx = constraints.maxWidth.takeIf { it != Constraints.Infinity } ?: 0
+        Column(modifier = Modifier.fillMaxWidth()) {
+            DisableSelection {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Everforest.Bg1.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "表格 · ${table.rows.size} 行 × $colCount 列",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.CommentGrey,
+                        modifier = Modifier.testTag("md_table_meta"),
+                    )
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-            ) {
-                Layout(
-                    modifier = Modifier.drawBehind {
-                        val cx = metrics.colX
-                        val ry = metrics.rowY
-                        if (cx.size < 2 || ry.size < 2) return@drawBehind
-                        val totalW = cx.last().toFloat()
-                        val totalH = ry.last().toFloat()
-
-                        // 1. Header background
-                        drawRect(
-                            color = Everforest.Bg1,
-                            topLeft = Offset.Zero,
-                            size = Size(totalW, ry[1].toFloat()),
-                        )
-
-                        // 2. Subtle alternating body row tint for easy horizontal scanning
-                        for (r in 1 until ry.size - 1) {
-                            if (r % 2 == 0) {
-                                drawRect(
-                                    color = Everforest.Bg1.copy(alpha = 0.28f),
-                                    topLeft = Offset(0f, ry[r].toFloat()),
-                                    size = Size(totalW, (ry[r + 1] - ry[r]).toFloat()),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val copyHover = remember { MutableInteractionSource() }
+                        val copyHovered by copyHover.collectIsHoveredAsState()
+                        val isCopied = copiedLabel != null
+                        LeworkTooltip(
+                            label = "复制表格",
+                            subtitle = "通用格式，可直接粘贴到 Excel、飞书文档/表格、Notion",
+                            enabled = isDesktop,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (copyHovered) Everforest.Bg2.copy(alpha = 0.8f) else Color.Transparent)
+                                    .hoverable(copyHover)
+                                    .clickable { triggerTableCopy(MarkdownTableCopyFormat.UNIVERSAL) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("md_table_copy_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "复制表格",
+                                    tint = when {
+                                        isCopied -> Everforest.SoftSage
+                                        copyHovered -> Everforest.Fg
+                                        else -> Everforest.CommentGrey
+                                    },
+                                    modifier = Modifier.size(12.5.dp),
+                                )
+                                Text(
+                                    text = copiedLabel ?: "复制表格",
+                                    fontSize = 11.sp,
+                                    color = when {
+                                        isCopied -> Everforest.SoftSage
+                                        copyHovered -> Everforest.Fg
+                                        else -> Everforest.CommentGrey
+                                    },
                                 )
                             }
                         }
 
-                        // 3. Horizontal row dividers (stronger below header, subtle between body rows)
-                        drawLine(
-                            color = Everforest.Bg3,
-                            start = Offset(0f, ry[1].toFloat()),
-                            end = Offset(totalW, ry[1].toFloat()),
-                            strokeWidth = 1.dp.toPx(),
-                        )
-                        val bodyStroke = 0.75.dp.toPx()
-                        for (r in 2 until ry.size - 1) {
-                            val y = ry[r].toFloat()
-                            drawLine(
-                                color = Everforest.Bg2,
-                                start = Offset(0f, y),
-                                end = Offset(totalW, y),
-                                strokeWidth = bodyStroke,
-                            )
-                        }
-
-                        // 4. Vertical column dividers so columns never visually run into each other
-                        for (c in 1 until cx.size - 1) {
-                            val x = cx[c].toFloat()
-                            drawLine(
-                                color = Everforest.Bg2.copy(alpha = 0.85f),
-                                start = Offset(x, 0f),
-                                end = Offset(x, totalH),
-                                strokeWidth = bodyStroke,
-                            )
-                        }
-                    },
-                    content = {
-                        // Row 0: Headers (emit invisible TSV/newline separators between cells in composition order)
-                        val highlightQuery = LocalSearchHighlightQuery.current
-                        val highlightPrimary = LocalSearchHighlightPrimary.current
-                        val onFileLinkClick = LocalFileLinkClickHandler.current
-                        for (c in 0 until colCount) {
-                            if (c > 0) MarkdownSelectionSeparator("\t")
-                            val align = table.alignments.getOrElse(c) { MdTableAlign.START }
-                            val cellText = table.headers.getOrElse(c) { "" }
-                            val annotated = remember(cellText, highlightQuery, highlightPrimary, onFileLinkClick) {
-                                applySearchTermHighlights(
-                                    source = parseEverforestInline(
-                                        text = cellText,
-                                        baseColor = Everforest.BoldFg,
-                                        baseWeight = FontWeight.SemiBold,
-                                        codeFontSizeSp = 12f,
-                                        onFileLinkClick = onFileLinkClick,
-                                    ),
-                                    query = highlightQuery,
-                                    primary = highlightPrimary,
+                        Box {
+                            val moreHover = remember { MutableInteractionSource() }
+                            val moreHovered by moreHover.collectIsHoveredAsState()
+                            LeworkTooltip(
+                                label = "更多表格复制格式",
+                                subtitle = "支持通用表格、Markdown、CSV",
+                                enabled = isDesktop && !formatMenuExpanded,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (moreHovered || formatMenuExpanded) {
+                                                Everforest.Bg2.copy(alpha = 0.85f)
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        )
+                                        .hoverable(moreHover)
+                                        .clickable { formatMenuExpanded = !formatMenuExpanded }
+                                        .padding(horizontal = 3.dp, vertical = 2.dp)
+                                        .testTag("md_table_copy_format_btn"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "更多表格复制格式",
+                                        tint = if (moreHovered || formatMenuExpanded) Everforest.Fg else Everforest.CommentGrey,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = formatMenuExpanded,
+                                onDismissRequest = { formatMenuExpanded = false },
+                                containerColor = Everforest.Bg1,
+                                border = BorderStroke(1.dp, Everforest.Bg3),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = MarkdownTableCopyFormat.UNIVERSAL.menuLabel,
+                                            fontSize = 12.sp,
+                                            color = Everforest.Fg,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.TableChart,
+                                            contentDescription = null,
+                                            tint = Everforest.Green,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        formatMenuExpanded = false
+                                        triggerTableCopy(MarkdownTableCopyFormat.UNIVERSAL)
+                                    },
+                                    modifier = Modifier.testTag("md_table_copy_opt_universal"),
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = MarkdownTableCopyFormat.MARKDOWN.menuLabel,
+                                            fontSize = 12.sp,
+                                            color = Everforest.Fg,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Code,
+                                            contentDescription = null,
+                                            tint = Everforest.Grey2,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        formatMenuExpanded = false
+                                        triggerTableCopy(MarkdownTableCopyFormat.MARKDOWN)
+                                    },
+                                    modifier = Modifier.testTag("md_table_copy_opt_markdown"),
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = MarkdownTableCopyFormat.CSV.menuLabel,
+                                            fontSize = 12.sp,
+                                            color = Everforest.Fg,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GridOn,
+                                            contentDescription = null,
+                                            tint = Everforest.Grey2,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        formatMenuExpanded = false
+                                        triggerTableCopy(MarkdownTableCopyFormat.CSV)
+                                    },
+                                    modifier = Modifier.testTag("md_table_copy_opt_csv"),
                                 )
                             }
-                            Text(
-                                text = annotated,
-                                fontSize = 13.sp,
-                                lineHeight = 18.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Everforest.BoldFg,
-                                textAlign = align.toTextAlign(),
-                                modifier = Modifier.testTag("md_table_cell_0_$c"),
-                            )
                         }
+                    }
+                }
+            }
 
-                        // Rows 1..N: Body cells
-                        table.rows.forEachIndexed { rIdx, row ->
+            HorizontalDivider(color = Everforest.Bg2, thickness = 0.5.dp)
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val minTableWidthPx = constraints.maxWidth.takeIf { it != Constraints.Infinity } ?: 0
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    Layout(
+                        modifier = Modifier.drawBehind {
+                            val cx = metrics.colX
+                            val ry = metrics.rowY
+                            if (cx.size < 2 || ry.size < 2) return@drawBehind
+                            val totalW = cx.last().toFloat()
+                            val totalH = ry.last().toFloat()
+
+                            // 1. Header background
+                            drawRect(
+                                color = Everforest.Bg1,
+                                topLeft = Offset.Zero,
+                                size = Size(totalW, ry[1].toFloat()),
+                            )
+
+                            // 2. Subtle alternating body row tint for easy horizontal scanning
+                            for (r in 1 until ry.size - 1) {
+                                if (r % 2 == 0) {
+                                    drawRect(
+                                        color = Everforest.Bg1.copy(alpha = 0.28f),
+                                        topLeft = Offset(0f, ry[r].toFloat()),
+                                        size = Size(totalW, (ry[r + 1] - ry[r]).toFloat()),
+                                    )
+                                }
+                            }
+
+                            // 3. Horizontal row dividers (stronger below header, subtle between body rows)
+                            drawLine(
+                                color = Everforest.Bg3,
+                                start = Offset(0f, ry[1].toFloat()),
+                                end = Offset(totalW, ry[1].toFloat()),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                            val bodyStroke = 0.75.dp.toPx()
+                            for (r in 2 until ry.size - 1) {
+                                val y = ry[r].toFloat()
+                                drawLine(
+                                    color = Everforest.Bg2,
+                                    start = Offset(0f, y),
+                                    end = Offset(totalW, y),
+                                    strokeWidth = bodyStroke,
+                                )
+                            }
+
+                            // 4. Vertical column dividers so columns never visually run into each other
+                            for (c in 1 until cx.size - 1) {
+                                val x = cx[c].toFloat()
+                                drawLine(
+                                    color = Everforest.Bg2.copy(alpha = 0.85f),
+                                    start = Offset(x, 0f),
+                                    end = Offset(x, totalH),
+                                    strokeWidth = bodyStroke,
+                                )
+                            }
+                        },
+                        content = {
+                            // Row 0: Headers (emit invisible TSV/newline separators between cells in composition order)
+                            val highlightQuery = LocalSearchHighlightQuery.current
+                            val highlightPrimary = LocalSearchHighlightPrimary.current
+                            val onFileLinkClick = LocalFileLinkClickHandler.current
                             for (c in 0 until colCount) {
-                                MarkdownSelectionSeparator(if (c == 0) "\n" else "\t")
+                                if (c > 0) MarkdownSelectionSeparator("\t")
                                 val align = table.alignments.getOrElse(c) { MdTableAlign.START }
-                                val cellText = row.getOrElse(c) { "" }
+                                val cellText = table.headers.getOrElse(c) { "" }
                                 val annotated = remember(cellText, highlightQuery, highlightPrimary, onFileLinkClick) {
                                     applySearchTermHighlights(
                                         source = parseEverforestInline(
                                             text = cellText,
-                                            baseColor = Everforest.Fg,
+                                            baseColor = Everforest.BoldFg,
+                                            baseWeight = FontWeight.SemiBold,
                                             codeFontSizeSp = 12f,
                                             onFileLinkClick = onFileLinkClick,
                                         ),
@@ -473,108 +759,172 @@ private fun TableBlockView(table: MdBlock.Table) {
                                         primary = highlightPrimary,
                                     )
                                 }
+                                val cellKey = msgId?.let { ConversationSelectionKeys.mdTableCell(it, blockIndex, 0, c) }
+                                val cellLayout = remember(cellKey) { mutableStateOf<TextLayoutResult?>(null) }
                                 Text(
                                     text = annotated,
                                     fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                    color = Everforest.Fg,
+                                    lineHeight = 18.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Everforest.BoldFg,
                                     textAlign = align.toTextAlign(),
-                                    modifier = Modifier.testTag("md_table_cell_${rIdx + 1}_$c"),
+                                    onTextLayout = { cellLayout.value = it },
+                                    modifier = Modifier
+                                        .registerMarkdownContextTarget(
+                                            MarkdownContextTarget.TableCell(
+                                                table = table,
+                                                rowIndex = 0,
+                                                colIndex = c,
+                                                rawCellText = cellText,
+                                            ),
+                                        )
+                                        .conversationSelectableText(
+                                            nodeKey = cellKey,
+                                            text = annotated.text,
+                                            layoutResultState = cellLayout,
+                                        )
+                                        .testTag("md_table_cell_0_$c"),
                                 )
                             }
-                        }
-                    },
-                ) { measurables, _ ->
-                    val padH = 11.dp.roundToPx()
-                    val padV = 8.dp.roundToPx()
-                    val minColW = 40.dp.roundToPx()
-                    val defaultMaxColW = 284.dp.roundToPx()
-                    val maxColW = if (colCount >= 2 && minTableWidthPx > 0) {
-                        (minTableWidthPx * 0.58f)
-                            .roundToInt()
-                            .coerceIn(136.dp.roundToPx(), defaultMaxColW)
-                    } else {
-                        defaultMaxColW
-                    }
-                    val minRowH = 32.dp.roundToPx()
-                    val totalCells = rowCount * colCount
 
-                    // Step 1: query each cell's single-line intrinsic width (cells occupy even indices 2 * cellIdx)
-                    val colWidths = IntArray(colCount) { minColW }
-                    for (r in 0 until rowCount) {
-                        for (c in 0 until colCount) {
-                            val cellIdx = r * colCount + c
-                            val intrinsicW = measurables[cellIdx * 2].maxIntrinsicWidth(Constraints.Infinity)
-                            val desired = (intrinsicW + padH * 2).coerceIn(minColW, maxColW)
-                            if (desired > colWidths[c]) colWidths[c] = desired
-                        }
-                    }
-
-                    // Step 2: if narrower than viewport card, expand wider columns preferentially so `#` stays compact
-                    val naturalSum = colWidths.sum()
-                    if (minTableWidthPx > naturalSum && naturalSum > 0) {
-                        val extra = minTableWidthPx - naturalSum
-                        val flexBase = 6.dp.roundToPx()
-                        val weights = LongArray(colCount) { c ->
-                            (colWidths[c] - minColW + flexBase).coerceAtLeast(1).toLong()
-                        }
-                        val weightSum = weights.sum().coerceAtLeast(1L)
-                        var distributed = 0
-                        for (c in 0 until colCount) {
-                            val add = if (c == colCount - 1) {
-                                extra - distributed
-                            } else {
-                                ((extra.toLong() * weights[c]) / weightSum).toInt()
+                            // Rows 1..N: Body cells
+                            table.rows.forEachIndexed { rIdx, row ->
+                                for (c in 0 until colCount) {
+                                    MarkdownSelectionSeparator(if (c == 0) "\n" else "\t")
+                                    val align = table.alignments.getOrElse(c) { MdTableAlign.START }
+                                    val cellText = row.getOrElse(c) { "" }
+                                    val annotated = remember(cellText, highlightQuery, highlightPrimary, onFileLinkClick) {
+                                        applySearchTermHighlights(
+                                            source = parseEverforestInline(
+                                                text = cellText,
+                                                baseColor = Everforest.Fg,
+                                                codeFontSizeSp = 12f,
+                                                onFileLinkClick = onFileLinkClick,
+                                            ),
+                                            query = highlightQuery,
+                                            primary = highlightPrimary,
+                                        )
+                                    }
+                                    val cellKey = msgId?.let { ConversationSelectionKeys.mdTableCell(it, blockIndex, rIdx + 1, c) }
+                                    val cellLayout = remember(cellKey) { mutableStateOf<TextLayoutResult?>(null) }
+                                    Text(
+                                        text = annotated,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        color = Everforest.Fg,
+                                        textAlign = align.toTextAlign(),
+                                        onTextLayout = { cellLayout.value = it },
+                                        modifier = Modifier
+                                            .registerMarkdownContextTarget(
+                                                MarkdownContextTarget.TableCell(
+                                                    table = table,
+                                                    rowIndex = rIdx + 1,
+                                                    colIndex = c,
+                                                    rawCellText = cellText,
+                                                ),
+                                            )
+                                            .conversationSelectableText(
+                                                nodeKey = cellKey,
+                                                text = annotated.text,
+                                                layoutResultState = cellLayout,
+                                            )
+                                            .testTag("md_table_cell_${rIdx + 1}_$c"),
+                                    )
+                                }
                             }
-                            colWidths[c] += add
-                            distributed += add
+                        },
+                    ) { measurables, _ ->
+                        val padH = 11.dp.roundToPx()
+                        val padV = 8.dp.roundToPx()
+                        val minColW = 40.dp.roundToPx()
+                        val defaultMaxColW = 284.dp.roundToPx()
+                        val maxColW = if (colCount >= 2 && minTableWidthPx > 0) {
+                            (minTableWidthPx * 0.58f)
+                                .roundToInt()
+                                .coerceIn(136.dp.roundToPx(), defaultMaxColW)
+                        } else {
+                            defaultMaxColW
                         }
-                    }
+                        val minRowH = 32.dp.roundToPx()
+                        val totalCells = rowCount * colCount
 
-                    // Step 3: measure each cell ONCE at its exact column inner width so wrapping & alignment are exact
-                    val cellPlaceables = Array(totalCells) { cellIdx ->
-                        val c = cellIdx % colCount
-                        val innerW = (colWidths[c] - padH * 2).coerceAtLeast(1)
-                        measurables[cellIdx * 2].measure(Constraints(minWidth = innerW, maxWidth = innerW))
-                    }
-                    val sepConstraints = Constraints.fixed(1, 1)
-                    val sepPlaceables = Array((totalCells - 1).coerceAtLeast(0)) { sepIdx ->
-                        measurables[sepIdx * 2 + 1].measure(sepConstraints)
-                    }
-
-                    val rowHeights = IntArray(rowCount) { minRowH }
-                    for (r in 0 until rowCount) {
-                        for (c in 0 until colCount) {
-                            val p = cellPlaceables[r * colCount + c]
-                            val h = p.height + padV * 2
-                            if (h > rowHeights[r]) rowHeights[r] = h
-                        }
-                    }
-
-                    val colX = IntArray(colCount + 1)
-                    for (c in 0 until colCount) {
-                        colX[c + 1] = colX[c] + colWidths[c]
-                    }
-                    val rowY = IntArray(rowCount + 1)
-                    for (r in 0 until rowCount) {
-                        rowY[r + 1] = rowY[r] + rowHeights[r]
-                    }
-                    metrics.colX = colX
-                    metrics.rowY = rowY
-
-                    val totalWidth = colX[colCount]
-                    val totalHeight = rowY[rowCount]
-
-                    layout(totalWidth, totalHeight) {
+                        // Step 1: query each cell's single-line intrinsic width (cells occupy even indices 2 * cellIdx)
+                        val colWidths = IntArray(colCount) { minColW }
                         for (r in 0 until rowCount) {
                             for (c in 0 until colCount) {
                                 val cellIdx = r * colCount + c
-                                if (cellIdx > 0) {
-                                    val sepX = if (c > 0) colX[c] else 0
-                                    val sepY = if (c > 0) rowY[r] + padV else rowY[r]
-                                    sepPlaceables[cellIdx - 1].placeRelative(sepX, sepY)
+                                val intrinsicW = measurables[cellIdx * 2].maxIntrinsicWidth(Constraints.Infinity)
+                                val desired = (intrinsicW + padH * 2).coerceIn(minColW, maxColW)
+                                if (desired > colWidths[c]) colWidths[c] = desired
+                            }
+                        }
+
+                        // Step 2: if narrower than viewport card, expand wider columns preferentially so `#` stays compact
+                        val naturalSum = colWidths.sum()
+                        if (minTableWidthPx > naturalSum && naturalSum > 0) {
+                            val extra = minTableWidthPx - naturalSum
+                            val flexBase = 6.dp.roundToPx()
+                            val weights = LongArray(colCount) { c ->
+                                (colWidths[c] - minColW + flexBase).coerceAtLeast(1).toLong()
+                            }
+                            val weightSum = weights.sum().coerceAtLeast(1L)
+                            var distributed = 0
+                            for (c in 0 until colCount) {
+                                val add = if (c == colCount - 1) {
+                                    extra - distributed
+                                } else {
+                                    ((extra.toLong() * weights[c]) / weightSum).toInt()
                                 }
-                                cellPlaceables[cellIdx].placeRelative(colX[c] + padH, rowY[r] + padV)
+                                colWidths[c] += add
+                                distributed += add
+                            }
+                        }
+
+                        // Step 3: measure each cell ONCE at its exact column inner width so wrapping & alignment are exact
+                        val cellPlaceables = Array(totalCells) { cellIdx ->
+                            val c = cellIdx % colCount
+                            val innerW = (colWidths[c] - padH * 2).coerceAtLeast(1)
+                            measurables[cellIdx * 2].measure(Constraints(minWidth = innerW, maxWidth = innerW))
+                        }
+                        val sepConstraints = Constraints.fixed(1, 1)
+                        val sepPlaceables = Array((totalCells - 1).coerceAtLeast(0)) { sepIdx ->
+                            measurables[sepIdx * 2 + 1].measure(sepConstraints)
+                        }
+
+                        val rowHeights = IntArray(rowCount) { minRowH }
+                        for (r in 0 until rowCount) {
+                            for (c in 0 until colCount) {
+                                val p = cellPlaceables[r * colCount + c]
+                                val h = p.height + padV * 2
+                                if (h > rowHeights[r]) rowHeights[r] = h
+                            }
+                        }
+
+                        val colX = IntArray(colCount + 1)
+                        for (c in 0 until colCount) {
+                            colX[c + 1] = colX[c] + colWidths[c]
+                        }
+                        val rowY = IntArray(rowCount + 1)
+                        for (r in 0 until rowCount) {
+                            rowY[r + 1] = rowY[r] + rowHeights[r]
+                        }
+                        metrics.colX = colX
+                        metrics.rowY = rowY
+
+                        val totalWidth = colX[colCount]
+                        val totalHeight = rowY[rowCount]
+
+                        layout(totalWidth, totalHeight) {
+                            for (r in 0 until rowCount) {
+                                for (c in 0 until colCount) {
+                                    val cellIdx = r * colCount + c
+                                    if (cellIdx > 0) {
+                                        val sepX = if (c > 0) colX[c] else 0
+                                        val sepY = if (c > 0) rowY[r] + padV else rowY[r]
+                                        sepPlaceables[cellIdx - 1].placeRelative(sepX, sepY)
+                                    }
+                                    cellPlaceables[cellIdx].placeRelative(colX[c] + padH, rowY[r] + padV)
+                                }
                             }
                         }
                     }
@@ -597,6 +947,7 @@ private const val CODE_PREVIEW_LINES = 20
 internal fun CodeFenceBlockView(
     lang: String,
     code: String,
+    selectionNodeKey: String? = null,
 ) {
     var copies by remember(code) { mutableIntStateOf(0) }
     val copied = copies != 0
@@ -636,12 +987,15 @@ internal fun CodeFenceBlockView(
             primary = highlightPrimary,
         )
     }
+    val codeLayout = remember(selectionNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = Everforest.BgDim,
         border = BorderStroke(1.dp, Everforest.Bg2),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .registerMarkdownContextTarget(MarkdownContextTarget.CodeBlock(lang = lang, code = code)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             DisableSelection {
@@ -660,11 +1014,15 @@ internal fun CodeFenceBlockView(
                         color = Everforest.CommentGrey,
                     )
 
+                    val copyHover = remember { MutableInteractionSource() }
+                    val isCopyHovered by copyHover.collectIsHoveredAsState()
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
+                            .background(if (isCopyHovered) Everforest.Bg2.copy(alpha = 0.8f) else Color.Transparent)
+                            .hoverable(copyHover)
                             .clickable {
                                 if (copyTextToClipboard(code)) {
                                     copies++
@@ -675,13 +1033,21 @@ internal fun CodeFenceBlockView(
                         Icon(
                             imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                             contentDescription = "复制代码",
-                            tint = if (copied) Everforest.SoftSage else Everforest.CommentGrey,
+                            tint = when {
+                                copied -> Everforest.SoftSage
+                                isCopyHovered -> Everforest.Fg
+                                else -> Everforest.CommentGrey
+                            },
                             modifier = Modifier.size(12.5.dp),
                         )
                         Text(
                             text = if (copied) "已复制" else "复制",
                             fontSize = 11.sp,
-                            color = if (copied) Everforest.SoftSage else Everforest.CommentGrey,
+                            color = when {
+                                copied -> Everforest.SoftSage
+                                isCopyHovered -> Everforest.Fg
+                                else -> Everforest.CommentGrey
+                            },
                         )
                     }
                 }
@@ -701,6 +1067,12 @@ internal fun CodeFenceBlockView(
                     lineHeight = 19.sp,
                     fontFamily = FontFamily.Monospace,
                     color = Everforest.Fg,
+                    onTextLayout = { codeLayout.value = it },
+                    modifier = Modifier.conversationSelectableText(
+                        nodeKey = selectionNodeKey,
+                        text = highlighted.text,
+                        layoutResultState = codeLayout,
+                    ),
                 )
             }
 

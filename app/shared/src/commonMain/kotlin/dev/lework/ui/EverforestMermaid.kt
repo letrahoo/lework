@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.lework.platform.copyTextToClipboard
+import dev.lework.ui.desktop.MarkdownContextTarget
+import dev.lework.ui.desktop.registerMarkdownContextTarget
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
@@ -2160,9 +2162,14 @@ internal fun highlightMermaidSource(code: String): AnnotatedString = buildAnnota
 internal fun MermaidDiagramBlockView(
     code: String,
     modifier: Modifier = Modifier,
+    selectionNodeKey: String? = null,
 ) {
     val diagram = remember(code) { parseMermaidDiagram(code) }
     val isSupported = diagram !is MermaidDiagram.Unsupported
+    val selectionController = LocalConversationSelectionController.current
+    val isSelectedInConversation = selectionController != null &&
+        selectionNodeKey != null &&
+        selectionController.isAtomicBlockSelected(selectionNodeKey)
     var showSource by remember(isSupported) { mutableStateOf(!isSupported) }
     var showFullscreen by remember { mutableStateOf(false) }
     var copies by remember(code) { mutableIntStateOf(0) }
@@ -2181,9 +2188,13 @@ internal fun MermaidDiagramBlockView(
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = Everforest.BgDim,
-        border = BorderStroke(1.dp, Everforest.Bg2),
+        border = BorderStroke(
+            1.dp,
+            if (isSelectedInConversation && !showSource) Everforest.Blue.copy(alpha = 0.65f) else Everforest.Bg2,
+        ),
         modifier = modifier
             .fillMaxWidth()
+            .registerMarkdownContextTarget(MarkdownContextTarget.MermaidDiagram(code))
             .testTag("mermaid_diagram_card"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2278,9 +2289,9 @@ internal fun MermaidDiagramBlockView(
                 DisableSelection {
                     MermaidUnsupportedBanner()
                 }
-                MermaidSourceCodeView(code = code)
+                MermaidSourceCodeView(code = code, selectionNodeKey = selectionNodeKey)
             } else if (showSource) {
-                MermaidSourceCodeView(code = code)
+                MermaidSourceCodeView(code = code, selectionNodeKey = selectionNodeKey)
             } else {
                 DisableSelection {
                     BoxWithConstraints(
@@ -2401,8 +2412,12 @@ private fun MermaidUnsupportedBanner() {
 }
 
 @Composable
-private fun MermaidSourceCodeView(code: String) {
+private fun MermaidSourceCodeView(
+    code: String,
+    selectionNodeKey: String? = null,
+) {
     val highlighted = remember(code) { highlightMermaidSource(code) }
+    val layoutState = remember(selectionNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -2416,6 +2431,12 @@ private fun MermaidSourceCodeView(code: String) {
             lineHeight = 19.sp,
             fontFamily = FontFamily.Monospace,
             color = Everforest.Fg,
+            onTextLayout = { layoutState.value = it },
+            modifier = Modifier.conversationSelectableText(
+                nodeKey = selectionNodeKey,
+                text = highlighted.text,
+                layoutResultState = layoutState,
+            ),
         )
     }
 }

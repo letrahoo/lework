@@ -35,6 +35,7 @@ import dev.lework.platform.isDesktopPlatform
 import dev.lework.protocol.*
 import dev.lework.store.*
 import dev.lework.ui.desktop.DesktopConsoleApp
+import dev.lework.ui.desktop.ProvideEverforestContextMenu
 import kotlinx.coroutines.launch
 
 /**
@@ -64,25 +65,27 @@ fun ConsoleApp(
 
     MaterialTheme(colorScheme = EverforestColorScheme) {
         CompositionLocalProvider(LocalTextSelectionColors provides EverforestTextSelectionColors) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = Everforest.Bg0,
-            ) {
-                if (isDesktop) {
-                    DesktopConsoleApp(
-                        store = store,
-                        state = state,
-                        openSettingsSignal = openSettingsSignal,
-                        toggleSidebarSignal = toggleSidebarSignal,
-                        openGlobalSearchSignal = openGlobalSearchSignal,
-                        openInSessionFindSignal = openInSessionFindSignal,
-                        registerGlobalCliSignal = registerGlobalCliSignal,
-                    )
-                } else {
-                    MobileConsoleApp(
-                        store = store,
-                        state = state,
-                    )
+            ProvideEverforestContextMenu {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Everforest.Bg0,
+                ) {
+                    if (isDesktop) {
+                        DesktopConsoleApp(
+                            store = store,
+                            state = state,
+                            openSettingsSignal = openSettingsSignal,
+                            toggleSidebarSignal = toggleSidebarSignal,
+                            openGlobalSearchSignal = openGlobalSearchSignal,
+                            openInSessionFindSignal = openInSessionFindSignal,
+                            registerGlobalCliSignal = registerGlobalCliSignal,
+                        )
+                    } else {
+                        MobileConsoleApp(
+                            store = store,
+                            state = state,
+                        )
+                    }
                 }
             }
         }

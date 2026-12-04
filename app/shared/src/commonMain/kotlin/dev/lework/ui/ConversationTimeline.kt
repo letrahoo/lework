@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -16,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -26,16 +29,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.isCtrlPressed as isPointerCtrlPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed as isPointerShiftPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -47,15 +66,27 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.copyTextToClipboard
+import dev.lework.platform.createPlainTextClipEntry
 import dev.lework.platform.epochMillis
 import dev.lework.platform.isDesktopPlatform
 import dev.lework.platform.logRuntimeEvent
+import dev.lework.platform.platformName
 import dev.lework.protocol.*
 import dev.lework.store.*
+import dev.lework.ui.desktop.LeworkContextMenuEntry
+import dev.lework.ui.desktop.LeworkDesktopContextMenuHost
 import dev.lework.ui.desktop.LeworkTooltip
+import dev.lework.ui.desktop.LocalCopyFeedbackController
+import dev.lework.ui.desktop.LocalMarkdownContextTargetRegistry
+import dev.lework.ui.desktop.buildContextMenuEntriesForTarget
+import dev.lework.ui.desktop.desktopPrimaryShortcutSymbol
+import kotlin.math.hypot
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,6 +105,7 @@ private sealed interface TimelineSegment {
     data class AssistantBlock(
         override val key: String,
         val messageId: String,
+        val blockIndex: Int,
         val fullText: String,
         val timestampMs: Long,
         override val seq: Int,
@@ -130,6 +162,7 @@ private fun groupTimelineSegments(
                         TimelineSegment.AssistantBlock(
                             key = "${item.id}_b$idx",
                             messageId = item.id,
+                            blockIndex = idx,
                             fullText = item.text,
                             timestampMs = item.ts,
                             seq = item.seq,
@@ -382,12 +415,451 @@ internal fun ConversationStreamView(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Desktop unified cross-conversation & Shift+Scroll selection engine (zero-recomposition draw-phase)
+    val selectionController = remember(sessionKey, isDesktop) {
+        if (isDesktop) ConversationSelectionController() else null
+    }
+    val markdownParseCache = remember(sessionKey, isDesktop) {
+        if (isDesktop) HashMap<String, MarkdownBlockParseCacheEntry>() else null
+    }
+    val selectableDoc = remember(transcript.items, transcript.planEntries, queuedPrompts, isDesktop) {
+        if (isDesktop) {
+            buildConversationSelectableDoc(
+                items = transcript.items,
+                planEntries = transcript.planEntries,
+                queuedPrompts = queuedPrompts,
+                parseCache = markdownParseCache,
+            )
+        } else {
+            ConversationSelectableDoc.EMPTY
+        }
+    }
+    if (selectionController != null) {
+        SideEffect {
+            selectionController.updateDocument(selectableDoc)
+        }
+    }
+
+    val conversationFocusRequester = remember(sessionKey) { FocusRequester() }
+    val composeClipboard = LocalClipboard.current
+    val copyFeedback = LocalCopyFeedbackController.current
+    val targetRegistry = LocalMarkdownContextTargetRegistry.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val modKey = remember { desktopPrimaryShortcutSymbol() }
+    val isMacDesktop = remember { platformName().contains("mac", ignoreCase = true) }
+
+    var streamContainerCoords by remember(sessionKey) { mutableStateOf<LayoutCoordinates?>(null) }
+    var autoScrollVelocityPx by remember(sessionKey) { mutableFloatStateOf(0f) }
+    var activeDragRootPos by remember(sessionKey) { mutableStateOf<Offset?>(null) }
+    var activeDragShiftMode by remember(sessionKey) { mutableStateOf(false) }
+
+    fun writeToClipboards(text: String, toastMessage: String? = null): Boolean {
+        if (text.isEmpty()) return false
+        val ok = copyTextToClipboard(text)
+        createPlainTextClipEntry(text)?.let { entry ->
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { composeClipboard.setClipEntry(entry) }
+            }
+        }
+        if (ok && toastMessage != null) {
+            copyFeedback?.showCopied(toastMessage)
+        }
+        return ok
+    }
+
+    fun copyActiveConversationSelection(format: ConversationCopyFormat): Boolean {
+        val controller = selectionController ?: return false
+        val text = controller.buildSelectedText(format)
+        if (text.isEmpty()) return false
+        val stats = controller.summaryStats()
+        val toast = when {
+            format == ConversationCopyFormat.MARKDOWN -> "已复制为 Markdown"
+            stats != null && stats.spansMultipleMessages -> "已复制 ${stats.messageCount} 条对话（${stats.charCount} 字）"
+            else -> "已复制"
+        }
+        return writeToClipboards(text, toast)
+    }
+
+    ModalEscapeEffect(enabled = selectionController?.hasSelection == true) {
+        selectionController?.clearSelection()
+    }
+
+    // Smooth 60fps edge auto-scroll when drag-selecting past the top or bottom of the conversation list.
+    // Keyed only on active state (Boolean) so smooth speed adjustments never cancel/restart the loop.
+    val isEdgeAutoScrolling = autoScrollVelocityPx != 0f
+    LaunchedEffect(sessionKey, isEdgeAutoScrolling) {
+        val controller = selectionController ?: return@LaunchedEffect
+        if (!isEdgeAutoScrolling) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos {}
+            val delta = autoScrollVelocityPx
+            if (delta == 0f) break
+            listState.scrollBy(delta)
+            val rootPos = activeDragRootPos
+            if (rootPos != null) {
+                val target = controller.hitTestPosition(rootPos)
+                if (target != null) {
+                    if (activeDragShiftMode) {
+                        controller.extendSelectionWithShift(target)
+                    } else {
+                        controller.updateDragFocus(target)
+                    }
+                }
+            }
+        }
+    }
+
+    val desktopKeyboardModifier = if (selectionController != null) {
+        Modifier
+            .focusRequester(conversationFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val cmdOrCtrl = ev.isMetaPressed || ev.isCtrlPressed
+                when {
+                    cmdOrCtrl && ev.key == Key.C && !ev.isShiftPressed && selectionController.hasSelection -> {
+                        copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT)
+                        true
+                    }
+                    cmdOrCtrl && ev.key == Key.C && ev.isShiftPressed && selectionController.hasSelection -> {
+                        copyActiveConversationSelection(ConversationCopyFormat.MARKDOWN)
+                        true
+                    }
+                    cmdOrCtrl && ev.key == Key.A && !ev.isShiftPressed -> {
+                        selectionController.selectAllConversation()
+                        true
+                    }
+                    ev.key == Key.Escape && selectionController.hasSelection -> {
+                        selectionController.clearSelection()
+                        true
+                    }
+                    else -> false
+                }
+            }
+    } else {
+        Modifier
+    }
+
+    val desktopPointerSelectionModifier = if (selectionController != null) {
+        Modifier
+            .onGloballyPositioned { coords -> streamContainerCoords = coords }
+            .pointerInput(sessionKey, density.density) {
+                val dragSlopPx = 4f * density.density.coerceAtLeast(1f)
+                val edgeScrollZonePx = 38f * density.density.coerceAtLeast(1f)
+                val maxEdgeScrollSpeedPx = 18f * density.density.coerceAtLeast(1f)
+                val doubleClickSlopPx = 14f * density.density.coerceAtLeast(1f)
+                var lastTapUptimeMs = -1L
+                var lastTapRoot = Offset.Zero
+                var consecutiveTapCount = 0
+
+                fun toRoot(local: Offset): Offset {
+                    val coords = streamContainerCoords
+                    return if (coords != null && coords.isAttached) {
+                        coords.localToRoot(local)
+                    } else {
+                        local
+                    }
+                }
+
+                fun updateEdgeScrollVelocity(localY: Float) {
+                    val h = size.height.toFloat()
+                    if (h <= 0f) {
+                        autoScrollVelocityPx = 0f
+                        return
+                    }
+                    // reverseLayout = true: positive scrollBy advances toward older items (visually UP)
+                    autoScrollVelocityPx = when {
+                        localY < edgeScrollZonePx -> {
+                            val ratio = ((edgeScrollZonePx - localY) / edgeScrollZonePx).coerceIn(0.2f, 2.2f)
+                            maxEdgeScrollSpeedPx * ratio
+                        }
+                        localY > h - edgeScrollZonePx -> {
+                            val ratio = ((localY - (h - edgeScrollZonePx)) / edgeScrollZonePx).coerceIn(0.2f, 2.2f)
+                            -maxEdgeScrollSpeedPx * ratio
+                        }
+                        else -> 0f
+                    }
+                }
+
+                awaitPointerEventScope {
+                    while (true) {
+                        val pressEvent = awaitPointerEvent(PointerEventPass.Initial)
+                        if (pressEvent.type != PointerEventType.Press) continue
+                        val isSecondary = pressEvent.buttons.isSecondaryPressed ||
+                            (isMacDesktop && pressEvent.buttons.isPrimaryPressed && pressEvent.keyboardModifiers.isPointerCtrlPressed)
+                        if (!pressEvent.buttons.isPrimaryPressed || isSecondary) continue
+                        val down = pressEvent.changes.firstOrNull() ?: continue
+                        val downRoot = toRoot(down.position)
+                        val shiftPressed = pressEvent.keyboardModifiers.isPointerShiftPressed
+
+                        if (shiftPressed) {
+                            val target = selectionController.hitTestPosition(downRoot)
+                            if (target != null) {
+                                down.consume()
+                                selectionController.extendSelectionWithShift(target)
+                                runCatching { conversationFocusRequester.requestFocus() }
+                                activeDragShiftMode = true
+                                activeDragRootPos = downRoot
+                                try {
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull() ?: break
+                                        if (ch.changedToUpIgnoreConsumed() || !ch.pressed) {
+                                            ch.consume()
+                                            break
+                                        }
+                                        val curRoot = toRoot(ch.position)
+                                        activeDragRootPos = curRoot
+                                        updateEdgeScrollVelocity(ch.position.y)
+                                        val nextTarget = selectionController.hitTestPosition(curRoot)
+                                        if (nextTarget != null) {
+                                            selectionController.extendSelectionWithShift(nextTarget)
+                                        }
+                                        ch.consume()
+                                    }
+                                } finally {
+                                    autoScrollVelocityPx = 0f
+                                    activeDragRootPos = null
+                                    activeDragShiftMode = false
+                                }
+                            }
+                            continue
+                        }
+
+                        // Non-Shift primary press: do NOT consume press so links, copy buttons,
+                        // and expandable headers continue working natively on single click.
+                        val directDown = selectionController.hitTestPosition(downRoot, strictDirectHitOnly = true)
+                        val anchorCandidate = directDown ?: selectionController.hitTestPosition(downRoot, strictDirectHitOnly = false)
+                        var dragStarted = false
+                        val downPos = down.position
+                        val downTime = down.uptimeMillis
+
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull() ?: break
+                                if (ch.changedToUpIgnoreConsumed() || !ch.pressed) {
+                                    if (dragStarted) {
+                                        ch.consume()
+                                    } else {
+                                        // Inspect PointerEventPass.Final so clicks already handled by buttons
+                                        // or links inside messages do not clear an active selection.
+                                        val finalEv = awaitPointerEvent(PointerEventPass.Final)
+                                        val finalCh = finalEv.changes.firstOrNull { it.id == down.id } ?: ch
+                                        if (!finalCh.isConsumed) {
+                                            val elapsed = downTime - lastTapUptimeMs
+                                            val moved = hypot(downRoot.x - lastTapRoot.x, downRoot.y - lastTapRoot.y)
+                                            consecutiveTapCount = if (
+                                                lastTapUptimeMs >= 0L &&
+                                                elapsed in 0L..viewConfiguration.doubleTapTimeoutMillis &&
+                                                moved <= doubleClickSlopPx
+                                            ) {
+                                                consecutiveTapCount + 1
+                                            } else {
+                                                1
+                                            }
+                                            lastTapUptimeMs = ch.uptimeMillis
+                                            lastTapRoot = downRoot
+
+                                            when {
+                                                directDown != null && consecutiveTapCount == 2 -> {
+                                                    selectionController.selectWordAt(directDown)
+                                                    runCatching { conversationFocusRequester.requestFocus() }
+                                                }
+                                                directDown != null && consecutiveTapCount >= 3 -> {
+                                                    selectionController.selectBlockAt(directDown)
+                                                    runCatching { conversationFocusRequester.requestFocus() }
+                                                    consecutiveTapCount = 0
+                                                }
+                                                else -> {
+                                                    if (selectionController.hasSelection) {
+                                                        selectionController.clearSelection()
+                                                    }
+                                                    selectionController.recordClickAnchor(directDown)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    break
+                                }
+
+                                val dist = hypot(ch.position.x - downPos.x, ch.position.y - downPos.y)
+                                if (!dragStarted && anchorCandidate != null && dist >= dragSlopPx) {
+                                    // Require either direct text start or meaningful drag when starting in padding
+                                    val curRoot = toRoot(ch.position)
+                                    val curTarget = selectionController.hitTestPosition(curRoot)
+                                    if (directDown != null || (curTarget != null && curTarget != anchorCandidate)) {
+                                        dragStarted = true
+                                        consecutiveTapCount = 0
+                                        activeDragShiftMode = false
+                                        selectionController.startDragSelection(
+                                            anchor = anchorCandidate,
+                                            focus = curTarget ?: anchorCandidate,
+                                        )
+                                        runCatching { conversationFocusRequester.requestFocus() }
+                                    }
+                                }
+                                if (dragStarted) {
+                                    val curRoot = toRoot(ch.position)
+                                    activeDragRootPos = curRoot
+                                    updateEdgeScrollVelocity(ch.position.y)
+                                    val curTarget = selectionController.hitTestPosition(curRoot)
+                                    if (curTarget != null) {
+                                        selectionController.updateDragFocus(curTarget)
+                                    }
+                                    ch.consume()
+                                }
+                            }
+                        } finally {
+                            autoScrollVelocityPx = 0f
+                            activeDragRootPos = null
+                            activeDragShiftMode = false
+                        }
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
+
+    val buildDesktopContextMenuEntries: (Offset) -> List<LeworkContextMenuEntry> = { rootOffset ->
+        val controller = selectionController
+        if (controller == null) {
+            emptyList()
+        } else {
+            buildList {
+                if (controller.hasSelection) {
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "copy_selection",
+                            label = "复制",
+                            shortcut = "${modKey}C",
+                            icon = Icons.Rounded.ContentCopy,
+                            accent = true,
+                            onClick = { copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT) },
+                        ),
+                    )
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "copy_selection_md",
+                            label = "复制为 Markdown",
+                            shortcut = "⇧${modKey}C",
+                            icon = Icons.Rounded.Code,
+                            onClick = { copyActiveConversationSelection(ConversationCopyFormat.MARKDOWN) },
+                        ),
+                    )
+                }
+
+                // Block-specific actions (Markdown tables/rows/cells, code blocks, math, mermaid, quotes)
+                val blockTarget = targetRegistry?.hitTest(rootOffset)
+                if (blockTarget != null) {
+                    val blockEntries = buildContextMenuEntriesForTarget(blockTarget) { toast ->
+                        copyFeedback?.showCopied(toast)
+                    }
+                    if (blockEntries.isNotEmpty()) {
+                        add(LeworkContextMenuEntry.Divider)
+                        addAll(blockEntries)
+                    }
+                }
+
+                // Message-level actions
+                val hitMsgKey = controller.hitTestMessageKey(rootOffset)
+                val hitMsg = hitMsgKey?.let { key -> controller.doc.messages.firstOrNull { it.messageKey == key } }
+                if (hitMsg != null && hitMsg.rawMarkdown.isNotBlank()) {
+                    add(LeworkContextMenuEntry.Divider)
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "copy_message",
+                            label = when (hitMsg.role) {
+                                ConversationMessageRole.USER -> "复制我的消息"
+                                ConversationMessageRole.ASSISTANT -> "复制整条回复"
+                                ConversationMessageRole.NOTICE -> "复制提示内容"
+                                else -> "复制整条内容"
+                            },
+                            icon = Icons.Rounded.Description,
+                            onClick = {
+                                writeToClipboards(hitMsg.rawMarkdown, "已复制整条内容")
+                            },
+                        ),
+                    )
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "select_message",
+                            label = "选中整条消息",
+                            icon = Icons.Rounded.SelectAll,
+                            onClick = {
+                                controller.selectEntireMessage(hitMsg.messageKey)
+                                runCatching { conversationFocusRequester.requestFocus() }
+                            },
+                        ),
+                    )
+                }
+
+                // Discoverable Shift-extend shortcut when an anchor/selection already exists
+                val hitPos = controller.hitTestPosition(rootOffset)
+                if (controller.hasSelection && hitPos != null) {
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "extend_selection_here",
+                            label = "扩展选择到此处",
+                            shortcut = "⇧点击",
+                            icon = Icons.Rounded.UnfoldMore,
+                            onClick = {
+                                controller.extendSelectionWithShift(hitPos)
+                                runCatching { conversationFocusRequester.requestFocus() }
+                            },
+                        ),
+                    )
+                }
+
+                if (controller.doc.messages.isNotEmpty()) {
+                    add(LeworkContextMenuEntry.Divider)
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "select_all_conversation",
+                            label = "全选当前会话",
+                            shortcut = "${modKey}A",
+                            icon = Icons.Rounded.SelectAll,
+                            onClick = {
+                                controller.selectAllConversation()
+                                runCatching { conversationFocusRequester.requestFocus() }
+                            },
+                        ),
+                    )
+                }
+
+                if (controller.hasSelection) {
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "clear_selection",
+                            label = "取消选择",
+                            shortcut = "Esc",
+                            icon = Icons.Rounded.Close,
+                            onClick = { controller.clearSelection() },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalConversationSelectionController provides selectionController,
+    ) {
+        LeworkDesktopContextMenuHost(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(desktopKeyboardModifier),
+            entriesProvider = buildDesktopContextMenuEntries,
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         reverseLayout = true,
         modifier = Modifier
             .fillMaxSize()
+            .then(desktopPointerSelectionModifier)
             .then(
                 if (!isDesktop) {
                     Modifier.clickable(
@@ -486,21 +958,45 @@ internal fun ConversationStreamView(
                             isSessionRunning = isSessionRunning,
                         )
                         is TimelineSegment.AssistantBlock -> {
-                            if (segment.isLastBlockOfMessage) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    MarkdownBlockItemView(segment.block, wrapInSelectionContainer = true)
-                                    MessageTimestampCaption(
-                                        prefix = "回复",
-                                        timestampMs = segment.timestampMs,
-                                        nowMs = nowMs,
-                                        alignEnd = false,
-                                        tag = "msg_time_assistant_${segment.messageId}",
-                                        copyableText = segment.fullText.takeIf { it.isNotBlank() },
-                                        copyTag = "msg_copy_assistant_${segment.messageId}",
-                                    )
+                            val msgKey = ConversationSelectionKeys.assistantMessageId(segment.messageId)
+                            DisposableEffect(selectionController, segment.key) {
+                                onDispose { selectionController?.unregisterMountedMessageBounds(segment.key) }
+                            }
+                            CompositionLocalProvider(
+                                LocalMarkdownSelectionScope provides MarkdownSelectionScope(
+                                    messageId = segment.messageId,
+                                    blockIndexOffset = segment.blockIndex,
+                                ),
+                            ) {
+                                val blockModifier = if (selectionController != null) {
+                                    Modifier.onGloballyPositioned { coords ->
+                                        selectionController.updateMountedMessageBounds(
+                                            instanceKey = segment.key,
+                                            messageKey = msgKey,
+                                            coords = coords,
+                                        )
+                                    }
+                                } else {
+                                    Modifier
                                 }
-                            } else {
-                                MarkdownBlockItemView(segment.block, wrapInSelectionContainer = true)
+                                if (segment.isLastBlockOfMessage) {
+                                    Column(modifier = Modifier.fillMaxWidth().then(blockModifier)) {
+                                        MarkdownBlockItemView(segment.block, wrapInSelectionContainer = true)
+                                        MessageTimestampCaption(
+                                            prefix = "回复",
+                                            timestampMs = segment.timestampMs,
+                                            nowMs = nowMs,
+                                            alignEnd = false,
+                                            tag = "msg_time_assistant_${segment.messageId}",
+                                            copyableText = segment.fullText.takeIf { it.isNotBlank() },
+                                            copyTag = "msg_copy_assistant_${segment.messageId}",
+                                        )
+                                    }
+                                } else {
+                                    Box(modifier = Modifier.fillMaxWidth().then(blockModifier)) {
+                                        MarkdownBlockItemView(segment.block, wrapInSelectionContainer = true)
+                                    }
+                                }
                             }
                         }
                         is TimelineSegment.Single -> MessageTimelineRow(
@@ -578,39 +1074,69 @@ internal fun ConversationStreamView(
             }
         }
     }
-    if (transcript.hasMoreAfter && onJumpToLatest != null) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Everforest.Bg2,
-            border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.6f)),
-            shadowElevation = 6.dp,
+    val showJumpLatest = transcript.hasMoreAfter && onJumpToLatest != null
+    val activeSelectionStats = remember(selectionController?.selection, selectableDoc) {
+        selectionController?.summaryStats()?.takeIf { it.spansMultipleMessages || it.hasOffScreenEndpoint }
+    }
+    if (activeSelectionStats != null || showJumpLatest) {
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 14.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .clickable(onClick = onJumpToLatest)
-                .testTag("timeline_btn_jump_latest"),
+                .padding(bottom = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDownward,
-                    contentDescription = null,
-                    tint = Everforest.BoldGold,
-                    modifier = Modifier.size(14.dp),
+            if (activeSelectionStats != null) {
+                ConversationSelectionActionBar(
+                    stats = activeSelectionStats,
+                    onCopySmart = {
+                        val ok = copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT)
+                        runCatching { conversationFocusRequester.requestFocus() }
+                        ok
+                    },
+                    onCopyMarkdown = {
+                        val ok = copyActiveConversationSelection(ConversationCopyFormat.MARKDOWN)
+                        runCatching { conversationFocusRequester.requestFocus() }
+                        ok
+                    },
+                    onClear = { selectionController?.clearSelection() },
                 )
-                Text(
-                    text = "回到最新消息",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Everforest.Fg,
-                )
+            }
+            if (showJumpLatest) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Everforest.Bg2,
+                    border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.6f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onJumpToLatest?.invoke() }
+                        .testTag("timeline_btn_jump_latest"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = null,
+                            tint = Everforest.BoldGold,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "回到最新消息",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Fg,
+                        )
+                    }
+                }
             }
         }
     }
+            }
+        }
     }
 }
 
@@ -826,15 +1352,38 @@ private fun QueuedPromptRow(
         } else {
             Modifier
         }
-        SelectionContainer(modifier = Modifier.weight(1f).then(expandOnTapModifier)) {
-            Text(
-                text = if (totalCount > 1) "${index + 1}. $cleanText" else cleanText,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-                maxLines = if (isExpanded) 12 else 2,
-                overflow = TextOverflow.Ellipsis,
-                color = Everforest.Fg,
-            )
+        val managedConversationSelection = LocalConversationSelectionController.current != null
+        val displayPromptText = if (totalCount > 1) "${index + 1}. $cleanText" else cleanText
+        val queuedNodeKey = ConversationSelectionKeys.queuedPrompt(index)
+        val queuedLayout = remember(queuedNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
+        if (managedConversationSelection) {
+            Box(modifier = Modifier.weight(1f).then(expandOnTapModifier)) {
+                Text(
+                    text = displayPromptText,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    maxLines = if (isExpanded) 12 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = Everforest.Fg,
+                    onTextLayout = { queuedLayout.value = it },
+                    modifier = Modifier.conversationSelectableText(
+                        nodeKey = queuedNodeKey,
+                        text = displayPromptText,
+                        layoutResultState = queuedLayout,
+                    ),
+                )
+            }
+        } else {
+            SelectionContainer(modifier = Modifier.weight(1f).then(expandOnTapModifier)) {
+                Text(
+                    text = displayPromptText,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    maxLines = if (isExpanded) 12 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = Everforest.Fg,
+                )
+            }
         }
         if (canModify) {
             LeworkTooltip(
@@ -1244,8 +1793,28 @@ private fun MessageTimelineRow(
                 else -> 316.dp
             }
 
+            val selectionController = LocalConversationSelectionController.current
+            val userMsgKey = ConversationSelectionKeys.userMessageId(item.id)
+            DisposableEffect(selectionController, userMsgKey) {
+                onDispose { selectionController?.unregisterMountedMessageBounds(userMsgKey) }
+            }
+
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (selectionController != null) {
+                            Modifier.onGloballyPositioned { coords ->
+                                selectionController.updateMountedMessageBounds(
+                                    instanceKey = userMsgKey,
+                                    messageKey = userMsgKey,
+                                    coords = coords,
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 horizontalAlignment = Alignment.End,
             ) {
                 Surface(
@@ -1351,13 +1920,30 @@ private fun MessageTimelineRow(
                                     primary = highlightPrimary,
                                 )
                             }
-                            SelectionContainer {
+                            val userNodeKey = ConversationSelectionKeys.userText(item.id)
+                            val userLayout = remember(userNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
+                            if (selectionController != null) {
                                 Text(
                                     text = styledUserText,
                                     fontSize = 15.sp,
                                     lineHeight = 22.sp,
                                     color = Everforest.Fg,
+                                    onTextLayout = { userLayout.value = it },
+                                    modifier = Modifier.conversationSelectableText(
+                                        nodeKey = userNodeKey,
+                                        text = styledUserText.text,
+                                        layoutResultState = userLayout,
+                                    ),
                                 )
+                            } else {
+                                SelectionContainer {
+                                    Text(
+                                        text = styledUserText,
+                                        fontSize = 15.sp,
+                                        lineHeight = 22.sp,
+                                        color = Everforest.Fg,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1374,31 +1960,61 @@ private fun MessageTimelineRow(
             }
 
             if (lightboxIdx != null && hasPreviews) {
-                ImageLightboxDialog(
-                    imagesBase64 = item.imagePreviews,
-                    initialIndex = lightboxIdx ?: 0,
-                    onDismiss = { lightboxIdx = null },
-                )
+                DisableSelection {
+                    ImageLightboxDialog(
+                        imagesBase64 = item.imagePreviews,
+                        initialIndex = lightboxIdx ?: 0,
+                        onDismiss = { lightboxIdx = null },
+                    )
+                }
             }
         }
         is ChatTimelineItem.Reasoning -> {
             ClaudeProcessTraceView(steps = listOf(item))
         }
         is ChatTimelineItem.Assistant -> {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                EverforestMarkdownContent(
-                    markdown = item.text,
-                    modifier = Modifier.padding(vertical = 2.dp),
-                )
-                MessageTimestampCaption(
-                    prefix = "回复",
-                    timestampMs = item.ts,
-                    nowMs = nowMs,
-                    alignEnd = false,
-                    tag = "msg_time_assistant_${item.id}",
-                    copyableText = item.text.takeIf { it.isNotBlank() },
-                    copyTag = "msg_copy_assistant_${item.id}",
-                )
+            val selectionController = LocalConversationSelectionController.current
+            val assistantMsgKey = ConversationSelectionKeys.assistantMessageId(item.id)
+            DisposableEffect(selectionController, assistantMsgKey) {
+                onDispose { selectionController?.unregisterMountedMessageBounds(assistantMsgKey) }
+            }
+            CompositionLocalProvider(
+                LocalMarkdownSelectionScope provides MarkdownSelectionScope(
+                    messageId = item.id,
+                    blockIndexOffset = 0,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (selectionController != null) {
+                                Modifier.onGloballyPositioned { coords ->
+                                    selectionController.updateMountedMessageBounds(
+                                        instanceKey = assistantMsgKey,
+                                        messageKey = assistantMsgKey,
+                                        coords = coords,
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    EverforestMarkdownContent(
+                        markdown = item.text,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
+                    MessageTimestampCaption(
+                        prefix = "回复",
+                        timestampMs = item.ts,
+                        nowMs = nowMs,
+                        alignEnd = false,
+                        tag = "msg_time_assistant_${item.id}",
+                        copyableText = item.text.takeIf { it.isNotBlank() },
+                        copyTag = "msg_copy_assistant_${item.id}",
+                    )
+                }
             }
         }
         is ChatTimelineItem.Tool -> {
@@ -1419,11 +2035,30 @@ private fun MessageTimelineRow(
         }
         is ChatTimelineItem.Notice -> {
             val isNetworkNotice = item.isError && isLikelyNetworkError(item.text)
+            val selectionController = LocalConversationSelectionController.current
+            val noticeMsgKey = ConversationSelectionKeys.noticeMessageId(item.id)
+            DisposableEffect(selectionController, noticeMsgKey) {
+                onDispose { selectionController?.unregisterMountedMessageBounds(noticeMsgKey) }
+            }
             Surface(
                 color = if (item.isError) Everforest.BgRed else Everforest.Bg1,
                 border = if (item.isError) BorderStroke(1.dp, Everforest.Red.copy(alpha = 0.35f)) else null,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (selectionController != null) {
+                            Modifier.onGloballyPositioned { coords ->
+                                selectionController.updateMountedMessageBounds(
+                                    instanceKey = noticeMsgKey,
+                                    messageKey = noticeMsgKey,
+                                    coords = coords,
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
@@ -1440,13 +2075,32 @@ private fun MessageTimelineRow(
                         tint = if (item.isError) Everforest.Red else Everforest.Grey2,
                         modifier = Modifier.size(16.dp),
                     )
-                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                    val noticeNodeKey = ConversationSelectionKeys.noticeText(item.id)
+                    val noticeLayout = remember(noticeNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
+                    if (selectionController != null) {
                         Text(
                             text = item.text,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             color = if (item.isError) Everforest.Red else Everforest.Fg,
+                            onTextLayout = { noticeLayout.value = it },
+                            modifier = Modifier
+                                .weight(1f)
+                                .conversationSelectableText(
+                                    nodeKey = noticeNodeKey,
+                                    text = item.text,
+                                    layoutResultState = noticeLayout,
+                                ),
                         )
+                    } else {
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.text,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = if (item.isError) Everforest.Red else Everforest.Fg,
+                            )
+                        }
                     }
                     if (onInlineRetry != null) {
                         TextButton(

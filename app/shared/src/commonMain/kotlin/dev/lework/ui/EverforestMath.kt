@@ -32,6 +32,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.copyTextToClipboard
+import dev.lework.ui.desktop.MarkdownContextTarget
+import dev.lework.ui.desktop.registerMarkdownContextTarget
 import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------------------
@@ -777,8 +779,13 @@ private fun isCompoundNode(node: MathNode): Boolean = when (node) {
 internal fun MathBlockView(
     latex: String,
     modifier: Modifier = Modifier,
+    selectionNodeKey: String? = null,
 ) {
     val ast = remember(latex) { parseLatexMath(latex) }
+    val selectionController = LocalConversationSelectionController.current
+    val isSelectedInConversation = selectionController != null &&
+        selectionNodeKey != null &&
+        selectionController.isAtomicBlockSelected(selectionNodeKey)
     var copies by remember(latex) { mutableIntStateOf(0) }
     val copied = copies != 0
     LaunchedEffect(latex, copies) {
@@ -790,10 +797,14 @@ internal fun MathBlockView(
 
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Everforest.BgDim,
-        border = BorderStroke(1.dp, Everforest.Bg2),
+        color = if (isSelectedInConversation) Everforest.BgBlue.copy(alpha = 0.45f) else Everforest.BgDim,
+        border = BorderStroke(
+            1.dp,
+            if (isSelectedInConversation) Everforest.Blue.copy(alpha = 0.65f) else Everforest.Bg2,
+        ),
         modifier = modifier
             .fillMaxWidth()
+            .registerMarkdownContextTarget(MarkdownContextTarget.MathBlock(latex))
             .testTag("md_math_block"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

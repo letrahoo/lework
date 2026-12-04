@@ -8,7 +8,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
@@ -456,7 +458,8 @@ internal fun ExecutionStepsCard(
                         }
                     }
 
-                    SelectionContainer {
+                    val managedConversationSelection = LocalConversationSelectionController.current != null
+                    val stepsContent: @Composable () -> Unit = {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -473,6 +476,13 @@ internal fun ExecutionStepsCard(
                                     pulseBright = pulseBright,
                                 )
                             }
+                        }
+                    }
+                    if (managedConversationSelection) {
+                        stepsContent()
+                    } else {
+                        SelectionContainer {
+                            stepsContent()
                         }
                     }
                 }
@@ -508,17 +518,19 @@ private fun ExecutionStepRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // Tree elbow connector on first step, aligned indent on following steps
-        Box(
-            modifier = Modifier.width(14.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (index == 0) {
-                Text(
-                    text = "└",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = Everforest.Bg4,
-                )
+        DisableSelection {
+            Box(
+                modifier = Modifier.width(14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (index == 0) {
+                    Text(
+                        text = "└",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.Bg4,
+                    )
+                }
             }
         }
 
@@ -599,6 +611,8 @@ private fun ExecutionStepRow(
             }
         }
 
+        val stepNodeKey = ConversationSelectionKeys.planStep(index)
+        val stepLayout = remember(stepNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
         Text(
             text = entry.content,
             fontSize = 12.5.sp,
@@ -614,7 +628,14 @@ private fun ExecutionStepRow(
                 isInactiveLifecycle -> Everforest.CommentGrey
                 else -> Everforest.Grey2
             },
-            modifier = Modifier.weight(1f),
+            onTextLayout = { stepLayout.value = it },
+            modifier = Modifier
+                .weight(1f)
+                .conversationSelectableText(
+                    nodeKey = stepNodeKey,
+                    text = entry.content,
+                    layoutResultState = stepLayout,
+                ),
         )
     }
 }

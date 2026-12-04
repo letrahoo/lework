@@ -6,6 +6,7 @@
 
 package dev.lework.platform
 
+import androidx.compose.ui.platform.ClipEntry
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
@@ -714,6 +715,13 @@ actual fun copyTextToClipboard(text: String): Boolean =
     runCatching {
         UIPasteboard.generalPasteboard.string = text
     }.isSuccess
+
+actual fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolean =
+    runCatching {
+        UIPasteboard.generalPasteboard.string = plainTsv
+    }.isSuccess
+
+actual fun createPlainTextClipEntry(text: String): ClipEntry? = null
 
 private fun iosTsnetStateDir(): String {
     val dirs = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true)
