@@ -40,6 +40,10 @@ object JvmPlatformTestHooks {
     val openedExternalAppRequests = mutableListOf<Triple<String, String, Int?>>()
     var canOpenExternalAppPaths: Boolean = true
     var openExternalAppSucceeds: Boolean = true
+    val remoteTunnelBaseUrls = mutableSetOf<String>()
+    var localDirectoryPickSupported: Boolean = true
+    var nextPickedLocalDirectory: String? = null
+    var localDirectoryPickCallCount: Int = 0
 
     var tsnetAvailable: Boolean = false
     var tsnetEnabled: Boolean = false
@@ -144,6 +148,10 @@ object JvmPlatformTestHooks {
         openedExternalAppRequests.clear()
         canOpenExternalAppPaths = true
         openExternalAppSucceeds = true
+        remoteTunnelBaseUrls.clear()
+        localDirectoryPickSupported = true
+        nextPickedLocalDirectory = null
+        localDirectoryPickCallCount = 0
         tsnetAvailable = false
         tsnetEnabled = false
         tsnetControlUrl = null
@@ -343,6 +351,26 @@ actual fun openPathInExternalApp(path: String, appId: String, lineNumber: Int?):
     } else {
         false
     }
+
+actual fun isRemoteTunnelEndpoint(baseUrl: String, hubId: String?): Boolean =
+    if (JvmDesktopRuntime.isEnabled) {
+        JvmDesktopRuntime.isRemoteTunnelEndpoint(baseUrl, hubId)
+    } else {
+        val clean = baseUrl.trim().trimEnd('/')
+        clean.isNotEmpty() && clean in JvmPlatformTestHooks.remoteTunnelBaseUrls
+    }
+
+actual fun canPickLocalDirectory(): Boolean =
+    if (JvmDesktopRuntime.isEnabled) true else (JvmPlatformTestHooks.simulateDesktopLayout && JvmPlatformTestHooks.localDirectoryPickSupported)
+
+actual fun requestLocalDirectoryPick(initialPath: String?, onResult: (String?) -> Unit) {
+    if (JvmDesktopRuntime.isEnabled) {
+        JvmDesktopRuntime.pickLocalDirectory(initialPath, onResult)
+    } else {
+        JvmPlatformTestHooks.localDirectoryPickCallCount++
+        onResult(JvmPlatformTestHooks.nextPickedLocalDirectory)
+    }
+}
 
 actual fun copyTextToClipboard(text: String): Boolean =
     if (JvmDesktopRuntime.isEnabled) {

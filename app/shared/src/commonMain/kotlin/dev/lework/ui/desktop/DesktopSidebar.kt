@@ -55,11 +55,13 @@ import dev.lework.ui.Everforest
 import dev.lework.ui.LocalSidebarAnimationPhase
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.ProvideSidebarAnimationPhase
+import dev.lework.ui.RemoveProjectDirectoryDialog
 import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
 import dev.lework.ui.SidebarRunningFilterPill
 import dev.lework.ui.SidebarSessionLeadingIndicator
+import dev.lework.ui.WorkspaceActionFeedbackBanner
 import dev.lework.ui.buildSidebarSessionSubtitle
 import dev.lework.ui.connectionChannelLabel
 import dev.lework.ui.shortEngineLabel
@@ -88,6 +90,9 @@ internal fun DesktopSidebar(
     onToggleGroupingMode: () -> Unit = {},
     onToggleProjectGroupCollapsed: (String) -> Unit = {},
     onSetAllProjectGroupsCollapsed: (Boolean) -> Unit = {},
+    onAddDirectory: () -> Unit = {},
+    onRemoveProjectDirectory: (String) -> Unit = {},
+    onDismissWorkspaceFeedback: () -> Unit = {},
     onTogglePinSession: (String) -> Unit,
     onRequestRenameSession: (SessionMeta) -> Unit,
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit,
@@ -96,6 +101,7 @@ internal fun DesktopSidebar(
 ) {
     var showHostSwitcher by remember { mutableStateOf(false) }
     var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
+    var removingProjectGroup by remember { mutableStateOf<SessionProjectGroup?>(null) }
     var showFilterMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val hostName = state.activeHostDisplayName
@@ -713,10 +719,29 @@ internal fun DesktopSidebar(
             onlyRunning = state.drawerOnlyRunning,
             showRunningFilter = !state.drawerShowArchived &&
                 (state.totalActiveRunningCount > 0 || state.drawerOnlyRunning),
+            showAddDirectory = !state.drawerShowArchived,
+            addDirectorySubtitle = if (state.isLocalHubHost) {
+                "从本机选择文件夹加入左侧项目"
+            } else {
+                "浏览 $hostName 上的目录加入左侧项目"
+            },
             onToggleOnlyRunning = onToggleOnlyRunning,
             onToggleGroupingMode = onToggleGroupingMode,
             onToggleCollapseAll = { onSetAllProjectGroupsCollapsed(anyGroupExpanded) },
+            onAddDirectory = {
+                showHostSwitcher = false
+                onAddDirectory()
+            },
         )
+
+        if (!state.workspaceActionError.isNullOrBlank() || !state.workspaceActionNotice.isNullOrBlank()) {
+            WorkspaceActionFeedbackBanner(
+                errorText = state.workspaceActionError,
+                noticeText = state.workspaceActionNotice,
+                onDismiss = onDismissWorkspaceFeedback,
+                modifier = Modifier.padding(top = 5.dp),
+            )
+        }
 
         Spacer(Modifier.height(6.dp))
 
@@ -949,8 +974,16 @@ internal fun DesktopSidebar(
                                 group = group,
                                 collapsed = collapsed,
                                 showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
-                                onToggleCollapse = { onToggleProjectGroupCollapsed(group.key) },
+                                showRemoveButton = group.isPinnedProject && group.fullPath.isNotEmpty(),
+                                onToggleCollapse = {
+                                    if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
+                                        onNewSessionInWorkspace(group.fullPath)
+                                    } else {
+                                        onToggleProjectGroupCollapsed(group.key)
+                                    }
+                                },
                                 onNewSessionInProject = { onNewSessionInWorkspace(group.fullPath) },
+                                onRemoveProject = { removingProjectGroup = group },
                             )
                         }
                         if (!collapsed) {
@@ -1136,6 +1169,19 @@ internal fun DesktopSidebar(
             },
         )
     }
+
+    val pendingRemoveGroup = removingProjectGroup
+    if (pendingRemoveGroup != null) {
+        RemoveProjectDirectoryDialog(
+            displayName = pendingRemoveGroup.displayName,
+            fullPath = pendingRemoveGroup.fullPath,
+            onDismiss = { removingProjectGroup = null },
+            onConfirm = {
+                removingProjectGroup = null
+                onRemoveProjectDirectory(pendingRemoveGroup.fullPath)
+            },
+        )
+    }
 }
 
 @Composable
@@ -1279,9 +1325,12 @@ private fun DesktopSidebarViewBar(
     runningCount: Int,
     onlyRunning: Boolean,
     showRunningFilter: Boolean,
+    showAddDirectory: Boolean = true,
+    addDirectorySubtitle: String = "选择目录加入左侧项目",
     onToggleOnlyRunning: () -> Unit,
     onToggleGroupingMode: () -> Unit,
     onToggleCollapseAll: () -> Unit,
+    onAddDirectory: () -> Unit = {},
 ) {
     val toggleHoverSource = remember { MutableInteractionSource() }
     val toggleHovered by toggleHoverSource.collectIsHoveredAsState()
@@ -1359,6 +1408,19 @@ private fun DesktopSidebarViewBar(
                     onClick = onToggleCollapseAll,
                 )
             }
+            if (showAddDirectory) {
+                LeworkIconActionButton(
+                    icon = Icons.Rounded.CreateNewFolder,
+                    tooltip = "添加项目目录",
+                    subtitle = addDirectorySubtitle,
+                    idleTint = Everforest.CommentGrey,
+                    hoverTint = Everforest.CodeGreen,
+                    size = 22.dp,
+                    iconSize = 14.dp,
+                    testTag = "drawer_btn_add_directory",
+                    onClick = onAddDirectory,
+                )
+            }
         }
     }
 }
@@ -1368,11 +1430,14 @@ private fun DesktopProjectGroupHeader(
     group: SessionProjectGroup,
     collapsed: Boolean,
     showNewSessionButton: Boolean,
+    showRemoveButton: Boolean = false,
     onToggleCollapse: () -> Unit,
     onNewSessionInProject: () -> Unit,
+    onRemoveProject: () -> Unit = {},
 ) {
     val hoverSource = remember { MutableInteractionSource() }
     val hovered by hoverSource.collectIsHoveredAsState()
+    val hasSessions = group.sessions.isNotEmpty()
 
     Row(
         modifier = Modifier
@@ -1388,14 +1453,18 @@ private fun DesktopProjectGroupHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (hasSessions) {
+            Icon(
+                imageVector = if (collapsed) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (collapsed) "展开项目" else "折叠项目",
+                tint = Everforest.CommentGrey,
+                modifier = Modifier.size(14.dp),
+            )
+        } else {
+            Spacer(Modifier.size(14.dp))
+        }
         Icon(
-            imageVector = if (collapsed) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
-            contentDescription = if (collapsed) "展开项目" else "折叠项目",
-            tint = Everforest.CommentGrey,
-            modifier = Modifier.size(14.dp),
-        )
-        Icon(
-            imageVector = if (collapsed) Icons.Rounded.Folder else Icons.Rounded.FolderOpen,
+            imageVector = if (collapsed || !hasSessions) Icons.Rounded.Folder else Icons.Rounded.FolderOpen,
             contentDescription = null,
             tint = if (group.isFallback) Everforest.Grey1 else Everforest.Aqua.copy(alpha = 0.88f),
             modifier = Modifier.size(13.5.dp),
@@ -1437,17 +1506,36 @@ private fun DesktopProjectGroupHeader(
                 .widthIn(min = 20.dp),
             contentAlignment = Alignment.CenterEnd,
         ) {
-            if (showNewSessionButton && hovered) {
-                LeworkIconActionButton(
-                    icon = Icons.Rounded.Add,
-                    tooltip = "在 ${group.displayName} 中新建会话",
-                    idleTint = Everforest.Grey1,
-                    hoverTint = Everforest.Green,
-                    size = 20.dp,
-                    iconSize = 13.5.dp,
-                    testTag = "project_group_new_${group.key}",
-                    onClick = onNewSessionInProject,
-                )
+            if (hovered && (showNewSessionButton || showRemoveButton)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (showRemoveButton) {
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.Close,
+                            tooltip = "移除项目目录",
+                            idleTint = Everforest.CommentGrey,
+                            hoverTint = Everforest.SoftRed,
+                            size = 20.dp,
+                            iconSize = 12.5.dp,
+                            testTag = "project_group_remove_${group.key}",
+                            onClick = onRemoveProject,
+                        )
+                    }
+                    if (showNewSessionButton) {
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.Add,
+                            tooltip = "在 ${group.displayName} 中新建会话",
+                            idleTint = Everforest.Grey1,
+                            hoverTint = Everforest.Green,
+                            size = 20.dp,
+                            iconSize = 13.5.dp,
+                            testTag = "project_group_new_${group.key}",
+                            onClick = onNewSessionInProject,
+                        )
+                    }
+                }
             } else {
                 Text(
                     text = "${group.sessions.size}",

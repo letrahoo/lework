@@ -35,6 +35,10 @@ sealed interface IncomingRpcFrame {
         val session: SessionMeta,
     ) : IncomingRpcFrame
 
+    data class WorkspacesNotification(
+        val workspaces: List<Workspace>,
+    ) : IncomingRpcFrame
+
     data object Unknown : IncomingRpcFrame
 }
 
@@ -86,6 +90,12 @@ fun decodeIncomingRpcFrame(raw: String): IncomingRpcFrame {
                 ProtocolJson.decodeFromJsonElement<SessionUpdatedNotification>(params)
             }.getOrNull()
             if (n != null) IncomingRpcFrame.SessionNotification(n.session) else IncomingRpcFrame.Unknown
+        }
+        "workspaces.updated" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<WorkspacesUpdatedNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.WorkspacesNotification(n.workspaces) else IncomingRpcFrame.Unknown
         }
         else -> IncomingRpcFrame.Unknown
     }

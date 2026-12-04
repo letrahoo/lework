@@ -3,6 +3,7 @@ package dev.lework.store
 import dev.lework.platform.MobileTsnetStatus
 import dev.lework.platform.PairedHost
 import dev.lework.platform.isMobileTsnetAvailable
+import dev.lework.platform.isRemoteTunnelEndpoint
 import dev.lework.platform.listSshConfigHosts
 import dev.lework.platform.loadActiveHostId
 import dev.lework.platform.loadPairedHosts
@@ -420,6 +421,19 @@ data class ConsoleUiState(
     val providerActionError: String? = null,
     val providerActionNotice: String? = null,
     val workspaces: List<Workspace> = emptyList(),
+    val hostDirBrowserOpen: Boolean = false,
+    val hostDirBrowserSelectAfterAdd: Boolean = false,
+    val hostDirBrowserLoading: Boolean = false,
+    val hostDirBrowserPath: String = "",
+    val hostDirBrowserParentPath: String? = null,
+    val hostDirBrowserHomePath: String = "",
+    val hostDirBrowserIsGitRepo: Boolean = false,
+    val hostDirBrowserQuickPaths: List<HostDirEntry> = emptyList(),
+    val hostDirBrowserEntries: List<HostDirEntry> = emptyList(),
+    val hostDirBrowserError: String? = null,
+    val workspaceActionBusy: Boolean = false,
+    val workspaceActionError: String? = null,
+    val workspaceActionNotice: String? = null,
     val selectedEngineId: String = "claude",
     val selectedProviderId: String? = null,
     val selectedModelId: String? = null,
@@ -795,9 +809,16 @@ data class ConsoleUiState(
         }
     }
 
+    val isLocalHubHost: Boolean
+        get() = isLocalHubHostEndpoint(
+            baseUrl = discoveredBaseUrl,
+            tsnetStatus = tsnetStatus,
+            hubId = hub?.id,
+        )
+
     /**
      * Project-first groups containing both running and idle sessions for each project,
-     * with projects that have active/waiting sessions automatically floated to the top.
+     * plus explicitly added project directories even before their first session.
      */
     fun sidebarProjectGroups(
         excludePinned: Boolean = true,
@@ -817,6 +838,8 @@ data class ConsoleUiState(
             workspaces = workspaces,
             hasDraftForSession = { sid -> sid != activeSessionId && hasDraft(sid) },
             prioritizeActiveProjects = true,
+            includePinnedWorkspaces = !drawerOnlyRunning && drawerEngineFilter == null,
+            pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
         )
     }
 
@@ -878,6 +901,31 @@ data class ConsoleUiState(
             }
             return pinnedList + waitingList + mainList
         }
+}
+
+internal fun isLocalHubHostEndpoint(
+    baseUrl: String,
+    tsnetStatus: MobileTsnetStatus? = null,
+    hubId: String? = null,
+): Boolean {
+    if (isRemoteTunnelEndpoint(baseUrl, hubId)) return false
+    val trimmed = baseUrl.trim()
+    if (trimmed.isEmpty()) return true
+    if (tsnetStatus?.peers?.any { !it.localProxyUrl.isNullOrBlank() && trimmed.startsWith(it.localProxyUrl) } == true) {
+        return false
+    }
+    val authority = trimmed
+        .substringAfter("://", trimmed)
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+    val host = if (authority.startsWith("[")) {
+        val closeIdx = authority.indexOf(']')
+        if (closeIdx > 0) authority.substring(0, closeIdx + 1) else authority
+    } else {
+        authority.substringBefore(':')
+    }.lowercase()
+    return host == "127.0.0.1" || host == "localhost" || host == "[::1]"
 }
 
 private class PlanHygieneMutableState(

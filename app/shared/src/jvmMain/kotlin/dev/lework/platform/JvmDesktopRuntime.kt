@@ -22,6 +22,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import javax.imageio.ImageIO
 import javax.swing.ImageIcon
+import javax.swing.JFileChooser
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -473,6 +474,22 @@ object JvmDesktopRuntime {
                 listOf("https://127.0.0.1:64450")
         }
         return ordered.distinct()
+    }
+
+    fun isRemoteTunnelEndpoint(baseUrl: String, hubId: String? = null): Boolean = synchronized(stateLock) {
+        val cleanHubId = hubId?.trim().orEmpty()
+        if (cleanHubId.isNotEmpty() && !localMacHubId.isNullOrBlank()) {
+            return@synchronized cleanHubId != localMacHubId
+        }
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return@synchronized false
+        val port = trimmed.substringAfter("127.0.0.1:", "").substringBefore('/').toIntOrNull()
+            ?: trimmed.substringAfter("localhost:", "").substringBefore('/').toIntOrNull()
+        if (port != null) {
+            if (port in tsnetProxyPorts) return@synchronized true
+            if (sshTunnelProcesses.values.any { it.first == port }) return@synchronized true
+        }
+        false
     }
 
     fun candidateUrls(): List<String> = synchronized(stateLock) {
@@ -1033,6 +1050,61 @@ object JvmDesktopRuntime {
                 .take(maxCount.coerceIn(1, 4))
                 .mapNotNull { file -> encodePickedImageFile(file) }
             onResult(payloads)
+        }.apply { isDaemon = true }.start()
+    }
+
+    // --- Native Local Directory Picker (macOS Finder NSOpenPanel / Swing fallback) ---
+    private val directoryDialogLock = Any()
+
+    fun pickLocalDirectory(initialPath: String? = null, onResult: (String?) -> Unit) {
+        Thread {
+            val isMac = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+            val pickedPath = runCatching {
+                val initDir = initialPath
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { File(it) }
+                    ?.takeIf { it.isDirectory }
+                if (isMac) {
+                    synchronized(directoryDialogLock) {
+                        val prevProp = System.getProperty("apple.awt.fileDialogForDirectories")
+                        try {
+                            System.setProperty("apple.awt.fileDialogForDirectories", "true")
+                            val dialog = FileDialog(null as Frame?, "选择项目目录", FileDialog.LOAD).apply {
+                                if (initDir != null) {
+                                    directory = initDir.absolutePath
+                                }
+                            }
+                            dialog.isVisible = true
+                            val dir = dialog.directory
+                            val file = dialog.file
+                            if (!dir.isNullOrBlank() && !file.isNullOrBlank()) {
+                                File(dir, file).canonicalPath
+                            } else {
+                                null
+                            }
+                        } finally {
+                            if (prevProp == null) {
+                                System.clearProperty("apple.awt.fileDialogForDirectories")
+                            } else {
+                                System.setProperty("apple.awt.fileDialogForDirectories", prevProp)
+                            }
+                        }
+                    }
+                } else {
+                    val chooser = JFileChooser(initDir ?: File(System.getProperty("user.home"))).apply {
+                        dialogTitle = "选择项目目录"
+                        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                        isAcceptAllFileFilterUsed = false
+                    }
+                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                        chooser.selectedFile?.canonicalPath
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+            onResult(pickedPath)
         }.apply { isDaemon = true }.start()
     }
 

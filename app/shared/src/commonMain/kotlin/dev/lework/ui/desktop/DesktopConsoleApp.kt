@@ -76,7 +76,7 @@ internal fun DesktopConsoleApp(
     val escapeDispatcher = LocalModalEscapeDispatcher.current ?: remember { ModalEscapeDispatcher() }
     val anyModalBlockingComposerFocus =
         showGlobalSearchDialog || showModelPicker || showWorkspaceDialog ||
-            showUsageDialog || showSettingsDialog ||
+            showUsageDialog || showSettingsDialog || state.hostDirBrowserOpen ||
             state.inSessionFindOpen || state.inspectedSubagent != null ||
             state.activeFilePreview != null || state.pendingDeepLinkPairing != null ||
             state.appUpdate.showUpdateDialog || renamingSessionId != null
@@ -429,6 +429,9 @@ internal fun DesktopConsoleApp(
                                     onToggleGroupingMode = store::toggleSidebarGroupingMode,
                                     onToggleProjectGroupCollapsed = store::toggleProjectGroupCollapsed,
                                     onSetAllProjectGroupsCollapsed = store::setAllProjectGroupsCollapsed,
+                                    onAddDirectory = { store.openAddDirectoryFlow(selectAfterAdd = false) },
+                                    onRemoveProjectDirectory = store::removeWorkspaceDirectory,
+                                    onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                                     onTogglePinSession = store::togglePinSession,
                                     onRequestRenameSession = { sess -> renamingSessionId = sess.id },
                                     onToggleArchiveSession = store::archiveSession,
@@ -1150,7 +1153,39 @@ internal fun DesktopConsoleApp(
                         store.startNewDraftInWorkspace(path)
                         showWorkspaceDialog = false
                     },
+                    onAddDirectory = {
+                        store.openAddDirectoryFlow(selectAfterAdd = state.activeSessionId == null)
+                    },
+                    onRemoveWorkspace = { ws ->
+                        store.removeWorkspaceDirectory(ws.path)
+                    },
+                    onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                     onDone = { showWorkspaceDialog = false },
+                )
+            }
+        }
+
+        if (state.hostDirBrowserOpen) {
+            DesktopModalFrame(
+                onDismiss = store::closeHostDirectoryBrowser,
+                maxWidth = 580.dp,
+                testTag = "desktop_host_dir_browser_dialog",
+            ) {
+                HostDirectoryBrowserContent(
+                    state = state,
+                    onNavigateToPath = { target -> store.browseHostDirectories(target) },
+                    onNavigateUp = {
+                        state.hostDirBrowserParentPath?.let { parent ->
+                            store.browseHostDirectories(parent)
+                        }
+                    },
+                    onConfirmAddPath = { target ->
+                        store.addWorkspaceDirectory(
+                            path = target,
+                            selectAfterAdd = state.hostDirBrowserSelectAfterAdd,
+                        )
+                    },
+                    onDismiss = store::closeHostDirectoryBrowser,
                 )
             }
         }

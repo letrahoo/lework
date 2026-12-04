@@ -25,7 +25,7 @@ import {
   type SlaveInfo,
   type Workspace,
 } from '@lework/protocol'
-import { loadOrCreateConfig, type HubConfig } from './config.ts'
+import { loadOrCreateConfig, persistConfigPatch, type HubConfig } from './config.ts'
 import { BonjourAdvertiser, collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjour.ts'
 import { DeviceFlowAuth } from './auth/device-flow-auth.ts'
 import { PairingTicketManager } from './auth/pair-manager.ts'
@@ -52,16 +52,19 @@ import {
 import { SessionManager } from './session-manager.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
+  browseHostDirectories,
   commitWorkspaceChanges,
   createWorkspacePullRequest,
   discardWorkspaceFile,
   getManagedWorktreesRoot,
   getReadableFileRoots,
   inspectWorkspaceGitStatus,
+  isGitDirectory,
   listWorkspaceDirectory,
   pushWorkspaceBranch,
   readWorkspaceFile,
   readWorkspaceGitDiff,
+  resolveAddableProjectDirectory,
   searchWorkspaceFiles,
   stageWorkspaceFiles,
   unstageWorkspaceFiles,
@@ -90,6 +93,10 @@ export interface HubServerOptions {
   notificationDispatcher?: NotificationDispatcher
   /** TLS identity; defaults to the persistent self-signed identity under `~/.lework/tls`. */
   tls?: HubTlsMaterial
+  /** Optional override for config.json persistence (`null` disables disk writes in tests). */
+  configFilePath?: string | null
+  /** Optional home directory override for `host.browseDirs` / `~` expansion in tests. */
+  browseHomeDir?: string
 }
 
 const HELLO_DEADLINE_MS = 10_000
@@ -126,9 +133,13 @@ export class HubServer {
   private wsHeartbeatTimer: NodeJS.Timeout | null = null
   private boundPort = 0
   private readonly tls: HubTlsMaterial
+  private readonly configFilePath: string | null | undefined
+  private readonly browseHomeDir: string | undefined
 
   constructor(opts: HubServerOptions) {
     this.config = opts.config
+    this.configFilePath = opts.configFilePath
+    this.browseHomeDir = opts.browseHomeDir
     this.tls = opts.tls ?? loadOrCreateHubTls({ commonName: `lework-${opts.config.hubId}` })
     this.deviceAuth = new DeviceFlowAuth({ hubId: this.config.hubId })
     this.tsnetManager =
@@ -152,7 +163,7 @@ export class HubServer {
     ]
 
     this.sessionManager = new SessionManager(
-      this.effectiveWorkspaceRoots(),
+      () => this.effectiveWorkspaceRoots(),
       adapters,
       {
         onEvent: ev => this.broadcastSessionEvent(ev),
@@ -244,7 +255,23 @@ export class HubServer {
   }
 
   private effectiveWorkspaceRoots(): string[] {
-    return [...new Set([...this.config.workspaceRoots, getManagedWorktreesRoot()])]
+    return [
+      ...new Set([
+        ...this.config.workspaceRoots,
+        ...(this.config.projects ?? []),
+        getManagedWorktreesRoot(),
+      ]),
+    ]
+  }
+
+  private persistProjectsConfig(): void {
+    if (this.configFilePath === null) return
+    try {
+      const next = this.config.projects && this.config.projects.length > 0 ? this.config.projects : undefined
+      persistConfigPatch({ projects: next }, this.configFilePath)
+    } catch {
+      // ignore if read-only in test env
+    }
   }
 
   getHubInfo(): HubInfo {
@@ -352,25 +379,47 @@ export class HubServer {
   }
 
   discoverWorkspaces(): Workspace[] {
-    const out: Workspace[] = []
+    const pinnedOut: Workspace[] = []
+    const discoveredOut: Workspace[] = []
     const seen = new Set<string>()
-    const addDir = (p: string) => {
+    const allowedRoots = [...new Set([...this.config.workspaceRoots, ...(this.config.projects ?? [])])]
+
+    const buildWorkspaceItem = (real: string, pinned: boolean): Workspace => {
+      const id = `ws_${crypto.createHash('sha1').update(real).digest('hex').slice(0, 10)}`
+      const isGitRepo = isGitDirectory(real)
+      return {
+        id,
+        name: path.basename(real) || real,
+        path: real,
+        ...(pinned ? { pinned: true } : {}),
+        ...(isGitRepo ? { isGitRepo: true } : {}),
+      }
+    }
+
+    const addDir = (p: string, pinned: boolean) => {
       try {
-        const real = resolveAllowedWorkspacePath(p, this.config.workspaceRoots)
+        const real = resolveAllowedWorkspacePath(p, allowedRoots)
         if (seen.has(real)) return
         const st = fs.statSync(real)
         if (!st.isDirectory()) return
         seen.add(real)
-        const id = `ws_${crypto.createHash('sha1').update(real).digest('hex').slice(0, 10)}`
-        out.push({ id, name: path.basename(real) || real, path: real })
+        const item = buildWorkspaceItem(real, pinned)
+        if (pinned) pinnedOut.push(item)
+        else discoveredOut.push(item)
       } catch {
         // ignore out-of-root or inaccessible directories
       }
     }
 
-    addDir(process.cwd())
+    // 1. Explicitly registered project directories always come first and are never truncated or expanded.
+    for (const proj of this.config.projects ?? []) {
+      addDir(proj, true)
+    }
 
-    const home = os.homedir()
+    // 2. Discover workspaces from configured workspaceRoots (backward-compatible).
+    addDir(process.cwd(), false)
+
+    const home = this.browseHomeDir ?? os.homedir()
     let realHome = home
     try {
       realHome = fs.realpathSync(home)
@@ -388,12 +437,18 @@ export class HubServer {
     const projectParentDirs = this.config.workspaceRoots.filter(r => !isHomeRoot(r))
 
     for (const parent of projectParentDirs) {
+      // If a legacy workspaceRoot is already a Git repository itself, emit it directly without
+      // polluting the workspace list with its internal `src/` / `docs/` subdirectories.
+      if (isGitDirectory(parent)) {
+        addDir(parent, false)
+        continue
+      }
       try {
         const entries = fs.readdirSync(parent, { withFileTypes: true })
         for (const e of entries.slice(0, 40)) {
           if (e.name.startsWith('.')) continue
           if (e.isDirectory() || e.isSymbolicLink()) {
-            addDir(path.join(parent, e.name))
+            addDir(path.join(parent, e.name), false)
           }
         }
       } catch {
@@ -402,9 +457,9 @@ export class HubServer {
     }
 
     for (const root of this.config.workspaceRoots) {
-      addDir(root)
+      addDir(root, false)
     }
-    return out.slice(0, 35)
+    return [...pinnedOut, ...discoveredOut.slice(0, 35)]
   }
 
   private isValidToken(token: string): boolean {
@@ -939,6 +994,7 @@ export class HubServer {
             'workspace.checkpoint.v1',
             'workspace.worktree.v1',
             'workspace.git-workflow.v1',
+            'workspace.manage.v1',
             'usage.stats.v1',
             'session.organize.v1',
             'session.auto-title.v1',
@@ -1025,6 +1081,61 @@ export class HubServer {
       }
       case 'workspace.list': {
         return { workspaces: this.discoverWorkspaces() }
+      }
+      case 'workspace.add': {
+        const p = params as { path: string }
+        const { realPath, isGitRepo } = resolveAddableProjectDirectory(p.path, this.browseHomeDir)
+        const existing = this.config.projects ?? []
+        if (!existing.includes(realPath)) {
+          this.config.projects = [...existing, realPath]
+          this.persistProjectsConfig()
+        }
+        const workspaces = this.discoverWorkspaces()
+        const workspace = workspaces.find(w => w.path === realPath) ?? {
+          id: `ws_${crypto.createHash('sha1').update(realPath).digest('hex').slice(0, 10)}`,
+          name: path.basename(realPath) || realPath,
+          path: realPath,
+          pinned: true,
+          ...(isGitRepo ? { isGitRepo: true } : {}),
+        }
+        this.broadcastWorkspacesUpdated(workspaces)
+        return { workspace, workspaces }
+      }
+      case 'workspace.remove': {
+        const p = params as { path: string }
+        const raw = typeof p.path === 'string' ? p.path.trim() : ''
+        if (!raw) {
+          throw new HubRpcError(ErrorCode.InvalidParams, '请提供要移除的目录路径。')
+        }
+        let realTarget = raw
+        try {
+          realTarget = fs.realpathSync(raw)
+        } catch {
+          // directory may already be deleted on disk; still allow removing exact stored path
+        }
+        const prev = this.config.projects ?? []
+        const next = prev.filter(item => {
+          if (item === raw || item === realTarget) return false
+          try {
+            return fs.realpathSync(item) !== realTarget
+          } catch {
+            return true
+          }
+        })
+        if (next.length !== prev.length) {
+          this.config.projects = next
+          this.persistProjectsConfig()
+        }
+        const workspaces = this.discoverWorkspaces()
+        this.broadcastWorkspacesUpdated(workspaces)
+        return { workspaces }
+      }
+      case 'host.browseDirs': {
+        const p = (params ?? {}) as { path?: string }
+        return browseHostDirectories(p.path, {
+          workspaceRoots: this.config.workspaceRoots,
+          homeDir: this.browseHomeDir,
+        })
       }
       case 'workspace.files': {
         const p = params as { path: string; query?: string; limit?: number }
@@ -1344,6 +1455,19 @@ export class HubServer {
       jsonrpc: '2.0',
       method: 'session.updated',
       params: { session },
+    }
+    for (const c of this.clients) {
+      if (c.authenticated) {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastWorkspacesUpdated(workspaces: Workspace[]): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'workspaces.updated',
+      params: { workspaces },
     }
     for (const c of this.clients) {
       if (c.authenticated) {

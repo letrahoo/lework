@@ -86,7 +86,7 @@ class AutoTitleAndProjectGroupingTest {
     )
 
     @Test
-    fun groupsByProjectRollsUpSubdirsWorktreesDisambiguatesCollisionsAndOrdersByStableName() {
+    fun groupsByExactDirectorySplitsSubdirsKeepsWorktreesDisambiguatesCollisionsAndOrdersByStableName() {
         val sessions = listOf(
             sampleSession(
                 id = "s_lework_root",
@@ -136,24 +136,26 @@ class AutoTitleAndProjectGroupingTest {
         )
 
         val groups = buildSessionProjectGroups(sessions, workspaces)
-        assertEquals(4, groups.size)
+        assertEquals(5, groups.size)
 
-        // Projects are ordered by stable name (never by activity), so positions don't jump
-        assertEquals("/Users/dev/personal/lework", groups[0].key)
-        assertEquals("lework", groups[0].displayName)
-        assertEquals(
-            listOf("s_lework_wt", "s_lework_root", "s_lework_sub"),
-            groups[0].sessions.map { it.id },
-        )
+        // Subdirectory session splits into its own independent project group (`hub`), ordered alphabetically
+        assertEquals("/Users/dev/personal/lework/hub", groups[0].key)
+        assertEquals("hub", groups[0].displayName)
+        assertEquals(listOf("s_lework_sub"), groups[0].sessions.map { it.id })
+
+        // Git worktree sessions stay folded under their baseRepoPath (`lework`)
+        assertEquals("/Users/dev/personal/lework", groups[1].key)
+        assertEquals("lework", groups[1].displayName)
+        assertEquals(listOf("s_lework_wt", "s_lework_root"), groups[1].sessions.map { it.id })
 
         // Colliding basenames (`work/sdk` vs `personal/sdk`) are automatically disambiguated
-        assertEquals("personal/sdk", groups[1].displayName)
-        assertEquals("work/sdk", groups[2].displayName)
+        assertEquals("personal/sdk", groups[2].displayName)
+        assertEquals("work/sdk", groups[3].displayName)
 
         // Home/unassigned fallback group sorts after named projects
-        assertEquals(FALLBACK_PROJECT_GROUP_KEY, groups[3].key)
-        assertTrue(groups[3].isFallback)
-        assertEquals(listOf("s_home"), groups[3].sessions.map { it.id })
+        assertEquals(FALLBACK_PROJECT_GROUP_KEY, groups[4].key)
+        assertTrue(groups[4].isFallback)
+        assertEquals(listOf("s_home"), groups[4].sessions.map { it.id })
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

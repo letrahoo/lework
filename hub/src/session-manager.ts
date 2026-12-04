@@ -122,13 +122,16 @@ export class SessionManager {
   private claudeCliTitleBackoffUntil = 0
   private closedAll = false
 
+  private readonly workspaceRootsProvider: () => string[]
+
   constructor(
-    private readonly workspaceRoots: string[],
+    workspaceRoots: string[] | (() => string[]),
     adapters: EngineAdapter[],
     private readonly callbacks: SessionManagerCallbacks,
     private readonly registry?: ModelRegistry,
     customHostInspector?: HostTaskInspector,
   ) {
+    this.workspaceRootsProvider = typeof workspaceRoots === 'function' ? workspaceRoots : () => workspaceRoots
     const inspectorCallbacks = {
       onEvents: (events: AgentEvent[]) => {
         for (const ev of events) {
@@ -161,6 +164,10 @@ export class SessionManager {
     }
   }
 
+  private getWorkspaceRoots(): string[] {
+    return this.workspaceRootsProvider()
+  }
+
   async listEngines(): Promise<EngineInfo[]> {
     const out: EngineInfo[] = []
     for (const adapter of this.adapters.values()) {
@@ -178,7 +185,7 @@ export class SessionManager {
       const hasExternalRoute = models.some(m => isExternalProviderId(m.providerId))
       const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id)
       const slashCommands = status.installed
-        ? discoverEngineSlashCommands(adapter.id, { cwd: this.workspaceRoots[0] })
+        ? discoverEngineSlashCommands(adapter.id, { cwd: this.getWorkspaceRoots()[0] })
         : []
       out.push({
         id: adapter.id,
@@ -326,7 +333,7 @@ export class SessionManager {
       )
     }
 
-    const allowedRoots = [...new Set([...this.workspaceRoots, getManagedWorktreesRoot()])]
+    const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
     const requestedCwd = resolveAllowedWorkspacePath(params.cwd, allowedRoots)
     const sessionId = params.fixedSessionId ?? `sess_${crypto.randomBytes(8).toString('hex')}`
     const shortId = sessionId.replace(/^sess_/, '').slice(0, 6) || crypto.randomBytes(3).toString('hex')
@@ -1936,7 +1943,7 @@ export class SessionManager {
   }
 
   private resolveHostMaterializeCwd(hostMeta: SessionMeta): string {
-    const allowedRoots = [...new Set([...this.workspaceRoots, getManagedWorktreesRoot()])]
+    const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
     const candidates = [hostMeta.cwd, ...(hostMeta.workspaces ?? [])].filter(
       (p): p is string => typeof p === 'string' && p.trim().length > 0,
     )
@@ -1993,7 +2000,7 @@ export class SessionManager {
       (homeAliases.has(realCwd) && hasOnlyHomeWorkspaces)
 
     if (isGenericFallbackCwd) {
-      for (const root of this.workspaceRoots) {
+      for (const root of this.getWorkspaceRoots()) {
         try {
           return resolveAllowedWorkspacePath(root, allowedRoots)
         } catch {
@@ -2010,7 +2017,7 @@ export class SessionManager {
   }
 
   private resolveSessionWorkspaceCwd(sessionId: string): string {
-    const allowedRoots = [...new Set([...this.workspaceRoots, getManagedWorktreesRoot()])]
+    const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
     const managed = this.sessions.get(sessionId)
     if (managed) {
       return resolveAllowedWorkspacePath(managed.meta.cwd, allowedRoots)
@@ -2068,7 +2075,7 @@ export class SessionManager {
     if (!worktree) {
       throw new HubRpcError(ErrorCode.InvalidParams, '当前会话未使用独立分支工作区，无法执行合并')
     }
-    return applySessionWorktreeToBase(worktree, this.workspaceRoots, mode)
+    return applySessionWorktreeToBase(worktree, this.getWorkspaceRoots(), mode)
   }
 
   private buildArtifactContext(sessionId: string): ArtifactSessionContext {

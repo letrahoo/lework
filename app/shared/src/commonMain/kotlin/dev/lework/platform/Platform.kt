@@ -242,6 +242,9 @@ data class ExternalAppOption(
 expect fun detectInstalledExternalApps(): List<ExternalAppOption>
 expect fun canOpenPathInExternalApp(path: String): Boolean
 expect fun openPathInExternalApp(path: String, appId: String, lineNumber: Int? = null): Boolean
+expect fun isRemoteTunnelEndpoint(baseUrl: String, hubId: String? = null): Boolean
+expect fun canPickLocalDirectory(): Boolean
+expect fun requestLocalDirectoryPick(initialPath: String? = null, onResult: (String?) -> Unit)
 expect fun copyTextToClipboard(text: String): Boolean
 expect fun readTextFromClipboard(): String?
 expect fun readImagesFromClipboard(maxCount: Int = 4): List<PickedImagePayload>

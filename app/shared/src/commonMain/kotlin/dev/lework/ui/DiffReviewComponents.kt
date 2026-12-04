@@ -367,8 +367,7 @@ fun buildSideBySideRows(hunk: DiffHunk): List<SideBySideDiffRow> {
 // Desktop External App Opener ("在外部打开")
 // ---------------------------------------------------------------------------
 
-internal fun isLocalHubHost(state: ConsoleUiState): Boolean =
-    state.discoveredBaseUrl.isBlank() || isLoopbackEndpoint(state.discoveredBaseUrl, state.tsnetStatus)
+internal fun isLocalHubHost(state: ConsoleUiState): Boolean = state.isLocalHubHost
 
 @Composable
 internal fun ExternalAppOpenerButton(

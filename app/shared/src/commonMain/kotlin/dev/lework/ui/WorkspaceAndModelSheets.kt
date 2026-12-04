@@ -182,11 +182,15 @@ internal fun WorkspacePickerSheet(
     onChangeWorktreeBranch: (String) -> Unit = {},
     onBrowseWorkspaceFiles: (String) -> Unit,
     onStartNewInWorkspace: (String) -> Unit,
+    onAddDirectory: (() -> Unit)? = null,
+    onRemoveWorkspace: ((Workspace) -> Unit)? = null,
+    onDismissWorkspaceFeedback: () -> Unit = {},
     onDone: () -> Unit,
 ) {
     val activeSess = state.activeSession
     val activeWt = activeSess?.worktree
     val sessionWsList = state.activeWorkspaces
+    var removingWorkspace by remember { mutableStateOf<Workspace?>(null) }
 
     Column(
         modifier = Modifier
@@ -206,10 +210,51 @@ internal fun WorkspacePickerSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = Everforest.Fg,
             )
-            TextButton(onClick = onDone) {
-                Text("完成", color = Everforest.CodeGreen)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (onAddDirectory != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Everforest.BgGreen,
+                        border = BorderStroke(1.dp, Everforest.CodeGreen.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !state.workspaceActionBusy, onClick = onAddDirectory)
+                            .testTag("workspace_btn_add_directory"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CreateNewFolder,
+                                contentDescription = null,
+                                tint = Everforest.CodeGreen,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "添加目录",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.CodeGreen,
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = onDone) {
+                    Text("完成", color = Everforest.CodeGreen)
+                }
             }
         }
+
+        WorkspaceActionFeedbackBanner(
+            errorText = state.workspaceActionError,
+            noticeText = state.workspaceActionNotice,
+            onDismiss = onDismissWorkspaceFeedback,
+        )
 
         if (activeSess != null && sessionWsList.isNotEmpty()) {
             if (activeWt != null) {
@@ -490,12 +535,34 @@ internal fun WorkspacePickerSheet(
                             modifier = Modifier.size(20.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = ws.name,
-                                fontSize = 14.sp,
-                                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isPrimary) Everforest.BoldGold else Everforest.Fg,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = ws.name,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isPrimary) Everforest.BoldGold else Everforest.Fg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (ws.pinned) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = Everforest.Bg1,
+                                        border = BorderStroke(0.6.dp, Everforest.Aqua.copy(alpha = 0.45f)),
+                                    ) {
+                                        Text(
+                                            text = "已添加",
+                                            fontSize = 9.5.sp,
+                                            color = Everforest.Aqua,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = ws.path,
                                 fontSize = 11.sp,
@@ -503,6 +570,22 @@ internal fun WorkspacePickerSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (ws.pinned && onRemoveWorkspace != null) {
+                            IconButton(
+                                onClick = { removingWorkspace = ws },
+                                enabled = !state.workspaceActionBusy,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .testTag("workspace_remove_${ws.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "移除项目目录",
+                                    tint = Everforest.CommentGrey,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                         if (activeSess == null) {
                             if (isPrimary) {
@@ -542,6 +625,19 @@ internal fun WorkspacePickerSheet(
                 }
             }
         }
+    }
+
+    val pendingRemove = removingWorkspace
+    if (pendingRemove != null && onRemoveWorkspace != null) {
+        RemoveProjectDirectoryDialog(
+            displayName = pendingRemove.name,
+            fullPath = pendingRemove.path,
+            onDismiss = { removingWorkspace = null },
+            onConfirm = {
+                removingWorkspace = null
+                onRemoveWorkspace(pendingRemove)
+            },
+        )
     }
 }
 
