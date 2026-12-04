@@ -7160,13 +7160,24 @@ class ConsoleStore(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (t: Throwable) {
-                val unsupported = t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND
+            } catch (e: RpcCallException) {
+                val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
                 _state.update { s ->
                     s.copy(
                         automationsLoading = false,
                         automationSupported = if (unsupported) false else s.automationSupported,
                         automationError = if (silent || unsupported) {
+                            s.automationError
+                        } else {
+                            e.message.takeIf { it.isNotBlank() } ?: "加载定时任务失败，请重试"
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationsLoading = false,
+                        automationError = if (silent) {
                             s.automationError
                         } else {
                             t.message?.takeIf { it.isNotBlank() } ?: "加载定时任务失败，请重试"
@@ -7195,12 +7206,14 @@ class ConsoleStore(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (t: Throwable) {
-                if (t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND) {
+            } catch (e: RpcCallException) {
+                if (e.code == ErrorCode.METHOD_NOT_FOUND) {
                     _state.update { it.copy(automationSupported = false) }
                 } else {
-                    _state.update { it.copy(automationError = t.message ?: "刷新运行记录失败") }
+                    _state.update { it.copy(automationError = e.message.ifBlank { "刷新运行记录失败" }) }
                 }
+            } catch (t: Throwable) {
+                _state.update { it.copy(automationError = t.message ?: "刷新运行记录失败") }
             }
         }
     }
@@ -7226,8 +7239,8 @@ class ConsoleStore(
                 onSuccess()
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (t: Throwable) {
-                val unsupported = t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND
+            } catch (e: RpcCallException) {
+                val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
                 _state.update { s ->
                     s.copy(
                         automationActionBusyId = null,
@@ -7235,8 +7248,15 @@ class ConsoleStore(
                         automationError = if (unsupported) {
                             "当前 Lework Hub 主机版本过旧，暂不支持定时任务，请升级并重启 Hub"
                         } else {
-                            t.message?.takeIf { it.isNotBlank() } ?: "保存定时任务失败"
+                            e.message.takeIf { it.isNotBlank() } ?: "保存定时任务失败"
                         },
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = t.message?.takeIf { it.isNotBlank() } ?: "保存定时任务失败",
                     )
                 }
             }
