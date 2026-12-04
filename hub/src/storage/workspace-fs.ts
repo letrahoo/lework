@@ -9,6 +9,8 @@ import {
   type FsEntry,
   type GitApplyWorktreeMode,
   type GitApplyWorktreeResult,
+  type HostDirBrowseResult,
+  type HostDirEntry,
   type SessionWorktreeInfo,
 } from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
@@ -184,12 +186,183 @@ export function getReadableFileRoots(workspaceRoots: string[]): string[] {
   return [...new Set(roots)]
 }
 
-function expandHomeShortcut(filePath: string): string {
-  if (filePath === '~') return os.homedir()
-  if (filePath.startsWith('~/')) {
-    return path.join(os.homedir(), filePath.slice(2))
+function expandHomeShortcut(filePath: string, homeDir = os.homedir()): string {
+  if (filePath === '~') return homeDir
+  if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
+    return path.join(homeDir, filePath.slice(2))
   }
   return filePath
+}
+
+export function isGitDirectory(dirPath: string): boolean {
+  try {
+    return fs.existsSync(path.join(dirPath, '.git'))
+  } catch {
+    return false
+  }
+}
+
+function isFilesystemRootDir(dirPath: string): boolean {
+  const resolved = path.resolve(dirPath)
+  return path.parse(resolved).root === resolved
+}
+
+/**
+ * Validates and canonicalizes a host directory selected by the user to register as a project.
+ * Rejects relative paths, `..` traversal, filesystem roots, non-directories, and sensitive vaults.
+ */
+export function resolveAddableProjectDirectory(
+  rawPath: string,
+  homeDir = os.homedir(),
+): { realPath: string; isGitRepo: boolean } {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : ''
+  if (!trimmed || trimmed.includes('\0')) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '请提供有效的目录路径。')
+  }
+  const expanded = expandHomeShortcut(trimmed, homeDir)
+  if (!path.isAbsolute(expanded)) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '目录路径必须是绝对路径（或以 ~ 开头）。')
+  }
+  const segments = expanded.split(/[/\\]+/)
+  if (segments.includes('..')) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '目录路径不允许包含 ".." 上级跳转。')
+  }
+  let realPath: string
+  try {
+    const st = fs.statSync(expanded)
+    if (!st.isDirectory()) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `目标路径不是目录：${expanded}`)
+    }
+    realPath = fs.realpathSync(expanded)
+  } catch (err) {
+    if (err instanceof HubRpcError) throw err
+    throw new HubRpcError(ErrorCode.NotFound, `主机上不存在该目录：${expanded}`)
+  }
+  if (isFilesystemRootDir(realPath)) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '不能将系统根目录 "/" 添加为项目目录。')
+  }
+  let realHome = homeDir
+  try {
+    realHome = fs.realpathSync(homeDir)
+  } catch {
+    realHome = path.resolve(homeDir)
+  }
+  if (realPath === realHome || realPath === path.resolve(homeDir)) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '不能直接将用户主目录添加为项目，请选择其中的具体子目录。')
+  }
+  assertNotSensitive(realPath)
+  return { realPath, isGitRepo: isGitDirectory(realPath) }
+}
+
+const MAX_HOST_BROWSE_DIRS = 200
+const SKIP_BROWSE_DIR_NAMES = new Set(['node_modules', '__pycache__', '.git', '.DS_Store'])
+
+/**
+ * Lists subdirectories on the Hub host so remote clients (Desktop connecting to a cloud devbox,
+ * or iOS/Android) can pick a directory to register as a project without needing SSH.
+ * Never returns files or file contents, and strictly filters sensitive credential directories.
+ */
+export function browseHostDirectories(
+  requestedPath: string | undefined,
+  opts: { workspaceRoots?: string[]; homeDir?: string } = {},
+): HostDirBrowseResult {
+  const rawHome = opts.homeDir ?? os.homedir()
+  let homePath = rawHome
+  try {
+    homePath = fs.realpathSync(rawHome)
+  } catch {
+    homePath = path.resolve(rawHome)
+  }
+
+  const rawInput = typeof requestedPath === 'string' ? requestedPath.trim() : ''
+  const expanded = rawInput ? expandHomeShortcut(rawInput, homePath) : homePath
+  if (expanded.includes('\0') || !path.isAbsolute(expanded)) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '目录路径必须是绝对路径（或以 ~ 开头）。')
+  }
+  const segments = expanded.split(/[/\\]+/)
+  if (segments.includes('..')) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '目录路径不允许包含 ".." 上级跳转。')
+  }
+
+  let realDir: string
+  try {
+    const st = fs.statSync(expanded)
+    if (!st.isDirectory()) {
+      throw new HubRpcError(ErrorCode.InvalidParams, `目标路径不是目录：${expanded}`)
+    }
+    realDir = fs.realpathSync(expanded)
+  } catch (err) {
+    if (err instanceof HubRpcError) throw err
+    throw new HubRpcError(ErrorCode.NotFound, `主机上不存在该目录：${expanded}`)
+  }
+  assertNotSensitive(realDir)
+
+  let rawEntries: fs.Dirent[]
+  try {
+    rawEntries = fs.readdirSync(realDir, { withFileTypes: true })
+  } catch {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, `无权限读取目录：${realDir}`)
+  }
+
+  const entries: HostDirEntry[] = []
+  for (const d of rawEntries) {
+    if (d.name.startsWith('.') || SKIP_BROWSE_DIR_NAMES.has(d.name)) continue
+    const fullPath = path.join(realDir, d.name)
+    if (isSensitivePath(fullPath)) continue
+    try {
+      const realEntry = fs.realpathSync(fullPath)
+      if (isSensitivePath(realEntry)) continue
+      const st = fs.statSync(realEntry)
+      if (!st.isDirectory()) continue
+      entries.push({
+        name: d.name,
+        path: realEntry,
+        ...(isGitDirectory(realEntry) ? { isGitRepo: true } : {}),
+      })
+    } catch {
+      // ignore broken symlinks or inaccessible directories
+    }
+    if (entries.length >= MAX_HOST_BROWSE_DIRS) break
+  }
+
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+
+  let parentPath: string | undefined
+  const candidateParent = path.dirname(realDir)
+  if (candidateParent && candidateParent !== realDir && !isSensitivePath(candidateParent)) {
+    parentPath = candidateParent
+  }
+
+  const quickPaths: HostDirEntry[] = []
+  const seenQuick = new Set<string>()
+  const pushQuick = (name: string, candidate: string) => {
+    try {
+      const real = fs.realpathSync(candidate)
+      if (seenQuick.has(real) || isSensitivePath(real)) return
+      if (!fs.statSync(real).isDirectory()) return
+      seenQuick.add(real)
+      quickPaths.push({
+        name,
+        path: real,
+        ...(isGitDirectory(real) ? { isGitRepo: true } : {}),
+      })
+    } catch {
+      // ignore missing quick path
+    }
+  }
+  pushQuick('~', homePath)
+  for (const root of opts.workspaceRoots ?? []) {
+    pushQuick(path.basename(root) || root, root)
+  }
+
+  return {
+    path: realDir,
+    ...(parentPath ? { parentPath } : {}),
+    homePath,
+    ...(isGitDirectory(realDir) ? { isGitRepo: true } : {}),
+    ...(quickPaths.length > 0 ? { quickPaths } : {}),
+    entries,
+  }
 }
 
 /**

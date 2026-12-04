@@ -1138,3 +1138,11 @@ actual fun detectInstalledExternalApps(): List<ExternalAppOption> = emptyList()
 actual fun canOpenPathInExternalApp(path: String): Boolean = false
 
 actual fun openPathInExternalApp(path: String, appId: String, lineNumber: Int?): Boolean = false
+
+actual fun isRemoteTunnelEndpoint(baseUrl: String, hubId: String?): Boolean = false
+
+actual fun canPickLocalDirectory(): Boolean = false
+
+actual fun requestLocalDirectoryPick(initialPath: String?, onResult: (String?) -> Unit) {
+    onResult(null)
+}

@@ -120,6 +120,9 @@ class ConsoleStore(
     private var sshPairingJob: Job? = null
     private var pendingDeepLinkSessionId: String? = null
     private var mentionJob: Job? = null
+    private var hostDirBrowseJob: Job? = null
+    private var hostDirBrowseRequestToken: Long = 0L
+    private var workspaceNoticeAutoClearJob: Job? = null
     private var promptNoticeAutoClearJob: Job? = null
     private var filePreviewJob: Job? = null
     private var filePreviewRequestToken: Long = 0L
@@ -530,6 +533,23 @@ class ConsoleStore(
                         automationInboxCount = updated.inboxCount,
                         automationRunningCount = updated.runningCount,
                         automationSupported = true,
+                    )
+                }
+            }
+        }
+        scope.launch {
+            rpc.workspaceUpdates.collect { updatedWorkspaces ->
+                lastRealtimeActivityMs = epochMillis()
+                _state.update { s ->
+                    val nextSelected = s.selectedWorkspacePath.takeIf { cur ->
+                        cur.isNotBlank() && (updatedWorkspaces.any { it.path == cur } || s.activeSession?.cwd == cur)
+                    } ?: updatedWorkspaces.firstOrNull()?.path.orEmpty()
+                    s.copy(
+                        workspaces = updatedWorkspaces,
+                        selectedWorkspacePath = nextSelected,
+                        selectedExtraWorkspaces = s.selectedExtraWorkspaces.filter { ext ->
+                            updatedWorkspaces.any { it.path == ext }
+                        },
                     )
                 }
             }
@@ -2544,6 +2564,18 @@ class ConsoleStore(
                     automationRunningCount = if (switchedDifferentHost) 0 else it.automationRunningCount,
                     automationError = null,
                     automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                    hostDirBrowserOpen = if (switchedDifferentHost) false else it.hostDirBrowserOpen,
+                    hostDirBrowserLoading = if (switchedDifferentHost) false else it.hostDirBrowserLoading,
+                    hostDirBrowserPath = if (switchedDifferentHost) "" else it.hostDirBrowserPath,
+                    hostDirBrowserParentPath = if (switchedDifferentHost) null else it.hostDirBrowserParentPath,
+                    hostDirBrowserHomePath = if (switchedDifferentHost) "" else it.hostDirBrowserHomePath,
+                    hostDirBrowserIsGitRepo = if (switchedDifferentHost) false else it.hostDirBrowserIsGitRepo,
+                    hostDirBrowserQuickPaths = if (switchedDifferentHost) emptyList() else it.hostDirBrowserQuickPaths,
+                    hostDirBrowserEntries = if (switchedDifferentHost) emptyList() else it.hostDirBrowserEntries,
+                    hostDirBrowserError = if (switchedDifferentHost) null else it.hostDirBrowserError,
+                    workspaceActionBusy = if (switchedDifferentHost) false else it.workspaceActionBusy,
+                    workspaceActionError = if (switchedDifferentHost) null else it.workspaceActionError,
+                    workspaceActionNotice = if (switchedDifferentHost) null else it.workspaceActionNotice,
                 )
             }
             persistCurrentPrefs()
@@ -3406,6 +3438,218 @@ class ConsoleStore(
     fun switchBrowseWorkspace(path: String) {
         if (path.isBlank()) return
         browseDirectory(path)
+    }
+
+    /**
+     * Automatically selects the right directory-picking UX for the active Hub host:
+     * - Desktop connected to the local machine Hub -> native OS folder chooser (Finder / file dialog)
+     * - Remote / cloud Hub (Desktop over LAN / Tailscale / SSH tunnel / Relay, or iOS / Android) ->
+     *   in-app host directory browser backed by Hub RPC (`host.browseDirs`).
+     */
+    fun openAddDirectoryFlow(selectAfterAdd: Boolean = false) {
+        val cur = _state.value
+        if (canPickLocalDirectory() && cur.isLocalHubHost) {
+            val initialDir = cur.selectedWorkspacePath.takeIf { it.isNotBlank() }
+                ?: cur.workspaces.firstOrNull()?.path
+            _state.update { it.copy(workspaceActionError = null) }
+            requestLocalDirectoryPick(initialPath = initialDir) { picked ->
+                val clean = picked?.trim().orEmpty()
+                if (clean.isNotEmpty()) {
+                    addWorkspaceDirectory(clean, selectAfterAdd = selectAfterAdd)
+                }
+            }
+        } else {
+            openRemoteHostDirectoryBrowser(initialPath = null, selectAfterAdd = selectAfterAdd)
+        }
+    }
+
+    fun openRemoteHostDirectoryBrowser(
+        initialPath: String? = null,
+        selectAfterAdd: Boolean = false,
+    ) {
+        _state.update {
+            it.copy(
+                hostDirBrowserOpen = true,
+                hostDirBrowserSelectAfterAdd = selectAfterAdd,
+                hostDirBrowserError = null,
+                workspaceActionError = null,
+            )
+        }
+        browseHostDirectories(initialPath)
+    }
+
+    fun closeHostDirectoryBrowser() {
+        hostDirBrowseJob?.cancel()
+        hostDirBrowseJob = null
+        _state.update {
+            it.copy(
+                hostDirBrowserOpen = false,
+                hostDirBrowserLoading = false,
+                hostDirBrowserError = null,
+            )
+        }
+    }
+
+    fun browseHostDirectories(path: String? = null) {
+        val target = path?.trim()?.takeIf { it.isNotEmpty() }
+        val token = ++hostDirBrowseRequestToken
+        hostDirBrowseJob?.cancel()
+        _state.update {
+            it.copy(
+                hostDirBrowserLoading = true,
+                hostDirBrowserError = null,
+            )
+        }
+        hostDirBrowseJob = scope.launch {
+            try {
+                val res = rpc.browseHostDirectories(target)
+                if (token != hostDirBrowseRequestToken) return@launch
+                _state.update {
+                    it.copy(
+                        hostDirBrowserLoading = false,
+                        hostDirBrowserPath = res.path,
+                        hostDirBrowserParentPath = res.parentPath,
+                        hostDirBrowserHomePath = res.homePath,
+                        hostDirBrowserIsGitRepo = res.isGitRepo == true,
+                        hostDirBrowserQuickPaths = res.quickPaths,
+                        hostDirBrowserEntries = res.entries,
+                        hostDirBrowserError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (token != hostDirBrowseRequestToken) return@launch
+                _state.update {
+                    it.copy(
+                        hostDirBrowserLoading = false,
+                        hostDirBrowserError = workspaceManageErrorText(t),
+                    )
+                }
+            }
+        }
+    }
+
+    fun addWorkspaceDirectory(path: String, selectAfterAdd: Boolean = false) {
+        val clean = path.trim()
+        if (clean.isEmpty() || _state.value.workspaceActionBusy) return
+        _state.update {
+            it.copy(
+                workspaceActionBusy = true,
+                workspaceActionError = null,
+                workspaceActionNotice = null,
+                hostDirBrowserError = null,
+            )
+        }
+        scope.launch {
+            try {
+                val res = rpc.addWorkspace(clean)
+                val added = res.workspace
+                val shouldSelect = selectAfterAdd && _state.value.activeSessionId == null
+                val uncollapsedKey = normalizeProjectPath(added.path)
+                _state.update { s ->
+                    val nextSelected = if (shouldSelect || s.selectedWorkspacePath.isBlank()) {
+                        added.path
+                    } else {
+                        s.selectedWorkspacePath
+                    }
+                    s.copy(
+                        workspaces = res.workspaces,
+                        selectedWorkspacePath = nextSelected,
+                        currentBrowsePath = if (shouldSelect) added.path else s.currentBrowsePath,
+                        collapsedProjectGroupKeys = s.collapsedProjectGroupKeys - uncollapsedKey,
+                        hostDirBrowserOpen = false,
+                        hostDirBrowserLoading = false,
+                        hostDirBrowserError = null,
+                        workspaceActionBusy = false,
+                        workspaceActionError = null,
+                        workspaceActionNotice = "已添加项目目录「${added.name}」",
+                    )
+                }
+                if (shouldSelect) {
+                    persistCurrentPrefs()
+                    browseDirectory(added.path)
+                }
+                scheduleClearWorkspaceNotice()
+            } catch (ce: CancellationException) {
+                _state.update { it.copy(workspaceActionBusy = false) }
+                throw ce
+            } catch (t: Throwable) {
+                val msg = workspaceManageErrorText(t)
+                _state.update {
+                    it.copy(
+                        workspaceActionBusy = false,
+                        workspaceActionError = msg,
+                        hostDirBrowserError = if (it.hostDirBrowserOpen) msg else it.hostDirBrowserError,
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeWorkspaceDirectory(path: String) {
+        val clean = path.trim()
+        if (clean.isEmpty() || _state.value.workspaceActionBusy) return
+        val removedName = _state.value.workspaces.firstOrNull { it.path == clean }?.name
+            ?: clean.trimEnd('/').substringAfterLast('/').ifBlank { clean }
+        _state.update {
+            it.copy(
+                workspaceActionBusy = true,
+                workspaceActionError = null,
+                workspaceActionNotice = null,
+            )
+        }
+        scope.launch {
+            try {
+                val updatedWorkspaces = rpc.removeWorkspace(clean)
+                _state.update { s ->
+                    val nextSelected = if (s.selectedWorkspacePath == clean && s.activeSessionId == null) {
+                        updatedWorkspaces.firstOrNull()?.path.orEmpty()
+                    } else {
+                        s.selectedWorkspacePath
+                    }
+                    s.copy(
+                        workspaces = updatedWorkspaces,
+                        selectedWorkspacePath = nextSelected,
+                        selectedExtraWorkspaces = s.selectedExtraWorkspaces.filterNot { it == clean },
+                        workspaceActionBusy = false,
+                        workspaceActionError = null,
+                        workspaceActionNotice = "已移除项目目录「$removedName」",
+                    )
+                }
+                persistCurrentPrefs()
+                scheduleClearWorkspaceNotice()
+            } catch (ce: CancellationException) {
+                _state.update { it.copy(workspaceActionBusy = false) }
+                throw ce
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        workspaceActionBusy = false,
+                        workspaceActionError = workspaceManageErrorText(t),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearWorkspaceActionFeedback() {
+        workspaceNoticeAutoClearJob?.cancel()
+        workspaceNoticeAutoClearJob = null
+        _state.update {
+            it.copy(
+                workspaceActionError = null,
+                workspaceActionNotice = null,
+            )
+        }
+    }
+
+    private fun scheduleClearWorkspaceNotice() {
+        workspaceNoticeAutoClearJob?.cancel()
+        workspaceNoticeAutoClearJob = scope.launch {
+            delay(3_200L)
+            _state.update { it.copy(workspaceActionNotice = null) }
+        }
     }
 
     fun startNewDraftInWorkspace(path: String) {
@@ -7585,4 +7829,12 @@ private fun queuedActionErrorText(t: Throwable): String {
         return "当前 Lework Hub 主机版本过旧，暂不支持该操作，请升级并重启 Hub 后重试"
     }
     return t.message?.takeIf { it.isNotBlank() } ?: "请检查连接后重试"
+}
+
+/** 在线浏览/添加/移除项目目录失败文案；兼容旧版 Hub 主机并给出明确指引。 */
+private fun workspaceManageErrorText(t: Throwable): String {
+    if (t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND) {
+        return "当前 Lework Hub 主机版本过旧，暂不支持在线添加或浏览目录，请升级并重启 Hub（或暂在主机运行 lework config add-workspace <目录>）"
+    }
+    return t.message?.takeIf { it.isNotBlank() } ?: "操作失败，请检查与主机的连接后重试"
 }

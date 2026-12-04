@@ -86,6 +86,8 @@ interface HubTransport {
         get() = EmptyAutomationUpdatesFlow
     val automationRunUpdates: SharedFlow<AutomationRunUpdatedNotification>
         get() = EmptyAutomationRunUpdatesFlow
+    val workspaceUpdates: SharedFlow<List<Workspace>>
+        get() = EMPTY_WORKSPACE_UPDATES
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -132,6 +134,15 @@ interface HubTransport {
 
     suspend fun fetchStatus(): HubStatusResult
     suspend fun listWorkspaces(): List<Workspace>
+    suspend fun addWorkspace(path: String): WorkspaceAddResult {
+        throw UnsupportedOperationException("workspace.add not implemented in this transport")
+    }
+    suspend fun removeWorkspace(path: String): List<Workspace> {
+        throw UnsupportedOperationException("workspace.remove not implemented in this transport")
+    }
+    suspend fun browseHostDirectories(path: String? = null): HostDirBrowseResult {
+        throw UnsupportedOperationException("host.browseDirs not implemented in this transport")
+    }
     suspend fun searchWorkspaceFiles(
         path: String,
         query: String? = null,
@@ -345,6 +356,13 @@ class HubRpcClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val automationRunUpdates: SharedFlow<AutomationRunUpdatedNotification> = _automationRunUpdates.asSharedFlow()
+
+    private val _workspaceUpdates = MutableSharedFlow<List<Workspace>>(
+        replay = 0,
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val workspaceUpdates: SharedFlow<List<Workspace>> = _workspaceUpdates.asSharedFlow()
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -742,6 +760,15 @@ class HubRpcClient(
 
     override suspend fun listWorkspaces(): List<Workspace> =
         call<WorkspaceListResult>("workspace.list").workspaces
+
+    override suspend fun addWorkspace(path: String): WorkspaceAddResult =
+        call("workspace.add", encodeParams(WorkspaceAddParams(path = path)))
+
+    override suspend fun removeWorkspace(path: String): List<Workspace> =
+        call<WorkspaceListResult>("workspace.remove", encodeParams(WorkspaceRemoveParams(path = path))).workspaces
+
+    override suspend fun browseHostDirectories(path: String?): HostDirBrowseResult =
+        call("host.browseDirs", encodeParams(HostDirBrowseParams(path = path)))
 
     override suspend fun searchWorkspaceFiles(
         path: String,
@@ -1303,6 +1330,9 @@ class HubRpcClient(
                         is IncomingRpcFrame.AutomationRunUpdated -> {
                             _automationRunUpdates.tryEmit(decoded.notification)
                         }
+                        is IncomingRpcFrame.WorkspacesNotification -> {
+                            _workspaceUpdates.tryEmit(decoded.workspaces)
+                        }
                         IncomingRpcFrame.Unknown -> Unit
                     }
                 }
@@ -1342,3 +1372,5 @@ class HubRpcClient(
         }
     }
 }
+
+private val EMPTY_WORKSPACE_UPDATES: SharedFlow<List<Workspace>> = MutableSharedFlow<List<Workspace>>().asSharedFlow()

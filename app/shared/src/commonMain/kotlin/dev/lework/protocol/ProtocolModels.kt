@@ -267,6 +267,30 @@ data class Workspace(
     val id: String,
     val name: String,
     val path: String,
+    val pinned: Boolean = false,
+    val isGitRepo: Boolean? = null,
+)
+
+@Serializable
+data class HostDirEntry(
+    val name: String,
+    val path: String,
+    val isGitRepo: Boolean? = null,
+)
+
+@Serializable
+data class HostDirBrowseParams(
+    val path: String? = null,
+)
+
+@Serializable
+data class HostDirBrowseResult(
+    val path: String,
+    val parentPath: String? = null,
+    val homePath: String,
+    val isGitRepo: Boolean? = null,
+    val quickPaths: List<HostDirEntry> = emptyList(),
+    val entries: List<HostDirEntry> = emptyList(),
 )
 
 @Serializable
@@ -648,6 +672,22 @@ data class EngineListResult(
 @Serializable
 data class WorkspaceListResult(
     val workspaces: List<Workspace>,
+)
+
+@Serializable
+data class WorkspaceAddParams(
+    val path: String,
+)
+
+@Serializable
+data class WorkspaceAddResult(
+    val workspace: Workspace,
+    val workspaces: List<Workspace>,
+)
+
+@Serializable
+data class WorkspaceRemoveParams(
+    val path: String,
 )
 
 @Serializable
@@ -1504,4 +1544,9 @@ data class AutomationRunUpdatedNotification(
     val run: AutomationRun,
     val inboxCount: Int = 0,
     val runningCount: Int = 0,
+)
+
+@Serializable
+data class WorkspacesUpdatedNotification(
+    val workspaces: List<Workspace>,
 )

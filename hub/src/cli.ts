@@ -601,6 +601,10 @@ async function main(): Promise<void> {
       for (const w of cfg.workspaceRoots) {
         console.log(`    - ${w}`)
       }
+      if (cfg.projects?.length) {
+        console.log('  Projects:')
+        for (const p of cfg.projects) console.log(`    - ${p}`)
+      }
       if (cfg.relayUrls?.length) {
         console.log('  Relays:')
         for (const r of cfg.relayUrls) console.log(`    - ${r}`)
@@ -647,6 +651,36 @@ async function main(): Promise<void> {
       console.log(`Removed workspace root: ${realDir}`)
       return
     }
+    if (action === 'add-project') {
+      const rawDir = args[2]?.trim()
+      if (!rawDir) {
+        console.error('Usage: lework config add-project <directory>')
+        process.exit(1)
+      }
+      const absDir = path.resolve(rawDir)
+      if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+        console.error(`Directory does not exist: ${absDir}`)
+        process.exit(1)
+      }
+      const realDir = fs.realpathSync(absDir)
+      const nextProjects = [...new Set([...(cfg.projects ?? []), realDir])]
+      updateStoredConfig({ projects: nextProjects })
+      console.log(`Added project directory: ${realDir}`)
+      return
+    }
+    if (action === 'remove-project') {
+      const rawDir = args[2]?.trim()
+      if (!rawDir) {
+        console.error('Usage: lework config remove-project <directory>')
+        process.exit(1)
+      }
+      const absDir = path.resolve(rawDir)
+      const realDir = fs.existsSync(absDir) ? fs.realpathSync(absDir) : absDir
+      const nextProjects = (cfg.projects ?? []).filter(w => w !== absDir && w !== realDir)
+      updateStoredConfig({ projects: nextProjects })
+      console.log(`Removed project directory: ${realDir}`)
+      return
+    }
     if (action === 'add-relay') {
       const rawUrl = args[2]?.trim()
       if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
@@ -665,7 +699,7 @@ async function main(): Promise<void> {
       return
     }
     console.log(
-      'Usage: lework config <show | set-name <name> | add-workspace <dir> | remove-workspace <dir> | add-relay <https://...> | clear-relays>',
+      'Usage: lework config <show | set-name <name> | add-workspace <dir> | remove-workspace <dir> | add-project <dir> | remove-project <dir> | add-relay <https://...> | clear-relays>',
     )
     process.exit(1)
   }

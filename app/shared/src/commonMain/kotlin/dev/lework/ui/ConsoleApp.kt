@@ -253,6 +253,12 @@ private fun MobileConsoleApp(
                             onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
                             onToggleGroupingMode = store::toggleSidebarGroupingMode,
                             onToggleProjectGroupCollapsed = store::toggleProjectGroupCollapsed,
+                            onAddDirectory = {
+                                scope.launch { drawerState.close() }
+                                store.openAddDirectoryFlow(selectAfterAdd = false)
+                            },
+                            onRemoveProjectDirectory = store::removeWorkspaceDirectory,
+                            onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                             onTogglePinSession = store::togglePinSession,
                             onRequestRenameSession = { sess -> renamingSessionId = sess.id },
                             onRegenerateSessionTitle = store::regenerateSessionTitle,
@@ -898,7 +904,40 @@ private fun MobileConsoleApp(
                         store.startNewDraftInWorkspace(path)
                         showWorkspaceSheet = false
                     },
+                    onAddDirectory = {
+                        showWorkspaceSheet = false
+                        store.openAddDirectoryFlow(selectAfterAdd = state.activeSessionId == null)
+                    },
+                    onRemoveWorkspace = { ws ->
+                        store.removeWorkspaceDirectory(ws.path)
+                    },
+                    onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                     onDone = { showWorkspaceSheet = false },
+                )
+            }
+        }
+
+        if (state.hostDirBrowserOpen) {
+            ModalBottomSheet(
+                onDismissRequest = store::closeHostDirectoryBrowser,
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                HostDirectoryBrowserContent(
+                    state = state,
+                    onNavigateToPath = { target -> store.browseHostDirectories(target) },
+                    onNavigateUp = {
+                        state.hostDirBrowserParentPath?.let { parent ->
+                            store.browseHostDirectories(parent)
+                        }
+                    },
+                    onConfirmAddPath = { target ->
+                        store.addWorkspaceDirectory(
+                            path = target,
+                            selectAfterAdd = state.hostDirBrowserSelectAfterAdd,
+                        )
+                    },
+                    onDismiss = store::closeHostDirectoryBrowser,
                 )
             }
         }

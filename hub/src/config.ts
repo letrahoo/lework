@@ -143,6 +143,8 @@ export interface HubConfig {
   port: number
   token: string
   workspaceRoots: string[]
+  /** Explicitly registered project directories (always allowed & shown without expanding internal subdirs). */
+  projects?: string[]
   relayUrls?: string[]
   masterUrl?: string
   /** Separate credential that Slaves use to register with this Master (never the admin token). */
@@ -208,6 +210,9 @@ export function loadOrCreateConfig(
       overrides.workspaceRoots ??
       stored.workspaceRoots ??
       (defaultRoots.length > 0 ? defaultRoots : [fallbackRoot]),
+    ...(normalizeStringArray(overrides.projects ?? stored.projects)
+      ? { projects: normalizeStringArray(overrides.projects ?? stored.projects) }
+      : {}),
     relayUrls: overrides.relayUrls ?? stored.relayUrls ?? envRelays,
     masterUrl: overrides.masterUrl ?? stored.masterUrl,
     slaveJoinToken: overrides.slaveJoinToken ?? stored.slaveJoinToken ?? crypto.randomBytes(24).toString('base64url'),
@@ -229,4 +234,48 @@ export function loadOrCreateConfig(
     // ignore if read-only in test env
   }
   return cfg
+}
+
+function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed)
+  }
+  return out
+}
+
+/**
+ * Merges a partial patch into `~/.lework/config.json` (or custom `configFilePath`) while preserving
+ * all existing keys (including keys from newer/older Hub versions).
+ */
+export function persistConfigPatch(
+  patch: Partial<HubConfig>,
+  configFilePath: string = path.join(defaultDataDir(), 'config.json'),
+): void {
+  const dir = path.dirname(configFilePath)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  let stored: Record<string, unknown> = {}
+  if (fs.existsSync(configFilePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(configFilePath, 'utf8')) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        stored = parsed as Record<string, unknown>
+      }
+    } catch {
+      stored = {}
+    }
+  }
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) {
+      delete stored[k]
+    } else {
+      stored[k] = v
+    }
+  }
+  fs.writeFileSync(configFilePath, JSON.stringify(stored, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
+  fs.chmodSync(configFilePath, 0o600)
+  fs.chmodSync(dir, 0o700)
 }
