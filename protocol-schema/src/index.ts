@@ -273,12 +273,20 @@ export const SubagentSummary = z.object({
 })
 export type SubagentSummary = z.infer<typeof SubagentSummary>
 
+export const AutomationSessionRef = z.object({
+  automationId: z.string(),
+  automationName: z.string(),
+  runId: z.string(),
+})
+export type AutomationSessionRef = z.infer<typeof AutomationSessionRef>
+
 export const SessionMeta = z.object({
   id: z.string(),
   engineId: z.string(),
   cwd: z.string(),
   workspaces: z.array(z.string()).optional(),
   worktree: SessionWorktreeInfo.optional(),
+  automation: AutomationSessionRef.optional(),
   title: z.string(),
   autoTitle: z.string().optional(),
   customTitle: z.string().optional(),
@@ -766,6 +774,151 @@ export const SessionSearchResult = z.object({
 })
 export type SessionSearchResult = z.infer<typeof SessionSearchResult>
 
+// ---------------------------------------------------------------------------
+// Scheduled Automations & Smart Triage Inbox models
+// ---------------------------------------------------------------------------
+
+export const AutomationScheduleKind = z.enum(['recurring', 'once'])
+export type AutomationScheduleKind = z.infer<typeof AutomationScheduleKind>
+
+export const AutomationWorkspaceStrategy = z.enum(['worktree', 'direct'])
+export type AutomationWorkspaceStrategy = z.infer<typeof AutomationWorkspaceStrategy>
+
+export const AutomationSessionStrategy = z.enum(['fresh', 'reuse'])
+export type AutomationSessionStrategy = z.infer<typeof AutomationSessionStrategy>
+
+export const AutomationPermissionPolicy = z.enum(['remote_approval', 'reject'])
+export type AutomationPermissionPolicy = z.infer<typeof AutomationPermissionPolicy>
+
+export const AutomationOverlapPolicy = z.enum(['skip', 'queue', 'cancel_previous'])
+export type AutomationOverlapPolicy = z.infer<typeof AutomationOverlapPolicy>
+
+export const AutomationMissedRunPolicy = z.enum(['skip', 'run_once'])
+export type AutomationMissedRunPolicy = z.infer<typeof AutomationMissedRunPolicy>
+
+export const AutomationNotifyPolicy = z.enum(['needs_attention', 'always', 'never'])
+export type AutomationNotifyPolicy = z.infer<typeof AutomationNotifyPolicy>
+
+export const AutomationTriggerSource = z.enum(['schedule', 'manual', 'catch_up'])
+export type AutomationTriggerSource = z.infer<typeof AutomationTriggerSource>
+
+export const AutomationRunStatus = z.enum([
+  'queued',
+  'running',
+  'waiting_permission',
+  'needs_attention',
+  'no_action',
+  'succeeded',
+  'failed',
+  'timed_out',
+  'skipped',
+  'cancelled',
+])
+export type AutomationRunStatus = z.infer<typeof AutomationRunStatus>
+
+export const AutomationSchedule = z.object({
+  kind: AutomationScheduleKind,
+  /** 5-field standard cron expression (`min hour dom mon dow`), required when `kind === 'recurring'`. */
+  cron: z.string().min(1).max(120).optional(),
+  /** Target epoch ms for single-shot execution, required when `kind === 'once'`. */
+  runAt: z.number().int().positive().optional(),
+  /** Optional IANA timezone identifier (e.g. `Asia/Shanghai`); defaults to Hub local timezone. */
+  timezone: z.string().min(1).max(80).optional(),
+  /** Optional random jitter (seconds, 0..600) for recurring runs to avoid top-of-hour API spikes. */
+  jitterSeconds: z.number().int().min(0).max(600).optional(),
+})
+export type AutomationSchedule = z.infer<typeof AutomationSchedule>
+
+export const AutomationInput = z.object({
+  id: z.string().min(1).max(64).optional(),
+  name: z.string().min(1).max(120),
+  prompt: z.string().min(1).max(200_000),
+  enabled: z.boolean().optional(),
+  schedule: AutomationSchedule,
+  cwd: z.string().min(1).max(4096),
+  workspaces: z.array(z.string().min(1).max(4096)).max(12).optional(),
+  engineId: z.string().min(1).max(32).optional(),
+  providerId: z.string().min(1).max(64).optional(),
+  modelId: z.string().min(1).max(160).optional(),
+  reasoningEffort: ReasoningEffort.optional(),
+  mode: SessionMode.optional(),
+  workspaceStrategy: AutomationWorkspaceStrategy.optional(),
+  autoCleanupCleanWorktree: z.boolean().optional(),
+  sessionStrategy: AutomationSessionStrategy.optional(),
+  permissionPolicy: AutomationPermissionPolicy.optional(),
+  approvalTimeoutSec: z.number().int().min(30).max(7200).optional(),
+  timeoutSec: z.number().int().min(30).max(14_400).optional(),
+  overlapPolicy: AutomationOverlapPolicy.optional(),
+  missedRunPolicy: AutomationMissedRunPolicy.optional(),
+  smartTriage: z.boolean().optional(),
+  notifyPolicy: AutomationNotifyPolicy.optional(),
+  maxConsecutiveFailures: z.number().int().min(0).max(20).optional(),
+})
+export type AutomationInput = z.infer<typeof AutomationInput>
+
+export const AutomationDefinition = z.object({
+  id: z.string(),
+  name: z.string(),
+  prompt: z.string(),
+  enabled: z.boolean(),
+  schedule: AutomationSchedule,
+  cwd: z.string(),
+  workspaces: z.array(z.string()).optional(),
+  engineId: z.string().optional(),
+  providerId: z.string().optional(),
+  modelId: z.string().optional(),
+  reasoningEffort: ReasoningEffort.optional(),
+  mode: SessionMode,
+  workspaceStrategy: AutomationWorkspaceStrategy,
+  autoCleanupCleanWorktree: z.boolean(),
+  sessionStrategy: AutomationSessionStrategy,
+  persistentSessionId: z.string().optional(),
+  permissionPolicy: AutomationPermissionPolicy,
+  approvalTimeoutSec: z.number().int(),
+  timeoutSec: z.number().int(),
+  overlapPolicy: AutomationOverlapPolicy,
+  missedRunPolicy: AutomationMissedRunPolicy,
+  smartTriage: z.boolean(),
+  notifyPolicy: AutomationNotifyPolicy,
+  maxConsecutiveFailures: z.number().int(),
+  consecutiveFailures: z.number().int().nonnegative(),
+  pausedReason: z.string().optional(),
+  nextRunAt: z.number().int().optional(),
+  lastRunAt: z.number().int().optional(),
+  lastRunId: z.string().optional(),
+  lastRunStatus: AutomationRunStatus.optional(),
+  lastRunSummary: z.string().optional(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+})
+export type AutomationDefinition = z.infer<typeof AutomationDefinition>
+
+export const AutomationRun = z.object({
+  id: z.string(),
+  automationId: z.string(),
+  automationName: z.string(),
+  trigger: AutomationTriggerSource,
+  status: AutomationRunStatus,
+  sessionId: z.string().optional(),
+  engineId: z.string().optional(),
+  modelId: z.string().optional(),
+  cwd: z.string(),
+  worktreeBranch: z.string().optional(),
+  worktreeCleanedUp: z.boolean().optional(),
+  changedFilesCount: z.number().int().nonnegative().optional(),
+  summary: z.string().optional(),
+  error: z.string().optional(),
+  inputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+  needsReview: z.boolean(),
+  reviewedAt: z.number().int().optional(),
+  scheduledFor: z.number().int().optional(),
+  startedAt: z.number().int(),
+  finishedAt: z.number().int().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+})
+export type AutomationRun = z.infer<typeof AutomationRun>
+
 export const Methods = {
   'hub.hello': {
     params: z.object({ protocolVersion: z.number().int(), token: z.string().min(8).max(1024), client: ClientInfo }),
@@ -1074,6 +1227,82 @@ export const Methods = {
     }),
     result: GitApplyWorktreeResult,
   },
+  'automation.list': {
+    params: z.object({}).optional(),
+    result: z.object({
+      automations: z.array(AutomationDefinition),
+      inboxCount: z.number().int().nonnegative(),
+      runningCount: z.number().int().nonnegative(),
+      hostTimezone: z.string(),
+    }),
+  },
+  'automation.upsert': {
+    params: z.object({
+      automation: AutomationInput,
+    }),
+    result: z.object({
+      automation: AutomationDefinition,
+      automations: z.array(AutomationDefinition),
+    }),
+  },
+  'automation.delete': {
+    params: z.object({
+      automationId: z.string().min(1).max(64),
+    }),
+    result: z.object({
+      ok: z.literal(true),
+      automations: z.array(AutomationDefinition),
+    }),
+  },
+  'automation.toggle': {
+    params: z.object({
+      automationId: z.string().min(1).max(64),
+      enabled: z.boolean(),
+    }),
+    result: z.object({
+      automation: AutomationDefinition,
+    }),
+  },
+  'automation.runNow': {
+    params: z.object({
+      automationId: z.string().min(1).max(64),
+    }),
+    result: z.object({
+      run: AutomationRun,
+    }),
+  },
+  'automation.cancelRun': {
+    params: z.object({
+      runId: z.string().min(1).max(64),
+    }),
+    result: z.object({
+      run: AutomationRun,
+    }),
+  },
+  'automation.runs': {
+    params: z
+      .object({
+        automationId: z.string().min(1).max(64).optional(),
+        onlyInbox: z.boolean().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      })
+      .optional(),
+    result: z.object({
+      runs: z.array(AutomationRun),
+      inboxCount: z.number().int().nonnegative(),
+    }),
+  },
+  'automation.markReviewed': {
+    params: z.object({
+      runId: z.string().min(1).max(64).optional(),
+      all: z.boolean().optional(),
+    }),
+    result: z.object({
+      ok: z.literal(true),
+      inboxCount: z.number().int().nonnegative(),
+      updatedRunIds: z.array(z.string()),
+    }),
+  },
 } as const
 
 export type MethodName = keyof typeof Methods
@@ -1089,6 +1318,18 @@ export const Notifications = {
   'stream.event': z.object({ event: AgentEvent }),
   /** Session metadata changed (title/state/model). Sent to all authenticated clients. */
   'session.updated': z.object({ session: SessionMeta }),
+  /** Scheduled automations list / inbox counters updated. */
+  'automation.updated': z.object({
+    automations: z.array(AutomationDefinition),
+    inboxCount: z.number().int().nonnegative(),
+    runningCount: z.number().int().nonnegative(),
+  }),
+  /** A single automation run progressed or completed. */
+  'automation.runUpdated': z.object({
+    run: AutomationRun,
+    inboxCount: z.number().int().nonnegative(),
+    runningCount: z.number().int().nonnegative(),
+  }),
 } as const
 
 export type NotificationName = keyof typeof Notifications

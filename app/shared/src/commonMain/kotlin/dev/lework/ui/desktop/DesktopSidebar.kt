@@ -70,6 +70,7 @@ internal fun DesktopSidebar(
     onNewSession: () -> Unit,
     onNewSessionInWorkspace: (String) -> Unit = { onNewSession() },
     onOpenUsage: () -> Unit,
+    onOpenAutomations: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onCollapseSidebar: () -> Unit,
     showCollapseButton: Boolean = true,
@@ -1091,6 +1092,25 @@ internal fun DesktopSidebar(
                     onClick = {
                         showHostSwitcher = false
                         onOpenUsage()
+                    },
+                )
+                LeworkIconActionButton(
+                    icon = Icons.Rounded.Schedule,
+                    tooltip = when {
+                        state.automationInboxCount > 0 -> "定时任务（${state.automationInboxCount} 条待查看）"
+                        state.automationRunningCount > 0 -> "定时任务（${state.automationRunningCount} 个运行中）"
+                        else -> "定时任务"
+                    },
+                    shortcut = "⇧⌘T",
+                    subtitle = "${state.automations.count { it.enabled }} 个已启用 · 后台定时调度与降噪收件箱",
+                    showBadgeDot = state.automationInboxCount > 0 || state.automationRunningCount > 0,
+                    badgeColor = if (state.automationInboxCount > 0) Everforest.BoldGold else Everforest.Green,
+                    size = DesktopControlSize,
+                    iconSize = 17.dp,
+                    testTag = "drawer_btn_automations",
+                    onClick = {
+                        showHostSwitcher = false
+                        onOpenAutomations()
                     },
                 )
             }

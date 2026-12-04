@@ -7,6 +7,7 @@ import {
   type AgentEventBody,
   type ArtifactContentResult,
   type ArtifactInfo,
+  type AutomationSessionRef,
   type CheckpointInfo,
   type EngineInfo,
   type GitApplyWorktreeMode,
@@ -290,6 +291,7 @@ export class SessionManager {
     modelId?: string
     reasoningEffort?: ReasoningEffort
     mode?: SessionMode
+    automation?: AutomationSessionRef
     fixedSessionId?: string
     resumeNativeId?: string
     seedEvents?: AgentEvent[]
@@ -365,6 +367,7 @@ export class SessionManager {
       cwd: realCwd,
       workspaces: resolvedWorkspaces,
       ...(worktreeInfo ? { worktree: worktreeInfo } : {}),
+      ...(params.automation ? { automation: params.automation } : {}),
       title: initialAutoTitle,
       state: 'idle',
       createdAt: now,
@@ -379,6 +382,9 @@ export class SessionManager {
 
     if (worktreeInfo) {
       this.metaStore.setWorktree(sessionId, worktreeInfo, { baseMeta: meta })
+    }
+    if (params.automation) {
+      this.metaStore.setAutomation(sessionId, params.automation, { baseMeta: meta })
     }
 
     const managed: ManagedSession = {
@@ -458,6 +464,24 @@ export class SessionManager {
     managed.meta = this.decorateManagedMeta(managed)
     this.callbacks.onSessionUpdated(managed.meta)
     return managed.meta
+  }
+
+  markWorktreeCleanedUp(sessionId: string, worktree: SessionWorktreeInfo): void {
+    const managed = this.sessions.get(sessionId)
+    const aliasId =
+      managed?.nativeId && !sessionId.startsWith('host:')
+        ? `host:${managed.meta.engineId}:${managed.nativeId}`
+        : undefined
+    this.metaStore.setWorktree(sessionId, worktree, {
+      hostAliasId: aliasId,
+      nativeId: managed?.nativeId,
+      baseMeta: managed ? { ...managed.meta, title: managed.autoTitle } : undefined,
+    })
+    if (managed) {
+      managed.meta.worktree = worktree
+      managed.meta = this.decorateManagedMeta(managed)
+      this.callbacks.onSessionUpdated(managed.meta)
+    }
   }
 
   async prompt(

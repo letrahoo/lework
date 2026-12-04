@@ -56,6 +56,7 @@ internal fun DesktopConsoleApp(
     var showModelPicker by remember { mutableStateOf(false) }
     var showWorkspaceDialog by remember { mutableStateOf(false) }
     var showUsageDialog by remember { mutableStateOf(false) }
+    var showAutomationsDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var autoInstallGlobalCliNonce by remember { mutableIntStateOf(0) }
     var showGlobalSearchDialog by remember { mutableStateOf(false) }
@@ -76,7 +77,7 @@ internal fun DesktopConsoleApp(
     val escapeDispatcher = LocalModalEscapeDispatcher.current ?: remember { ModalEscapeDispatcher() }
     val anyModalBlockingComposerFocus =
         showGlobalSearchDialog || showModelPicker || showWorkspaceDialog ||
-            showUsageDialog || showSettingsDialog ||
+            showUsageDialog || showAutomationsDialog || showSettingsDialog ||
             state.inSessionFindOpen || state.inspectedSubagent != null ||
             state.activeFilePreview != null || state.pendingDeepLinkPairing != null ||
             state.appUpdate.showUpdateDialog || renamingSessionId != null
@@ -336,6 +337,15 @@ internal fun DesktopConsoleApp(
                             }
                             true
                         }
+                        ev.key == Key.T && ev.isShiftPressed -> {
+                            if (showAutomationsDialog) {
+                                showAutomationsDialog = false
+                            } else {
+                                store.refreshAutomations()
+                                showAutomationsDialog = true
+                            }
+                            true
+                        }
                         else -> false
                     }
                 },
@@ -406,6 +416,10 @@ internal fun DesktopConsoleApp(
                                     onOpenUsage = {
                                         store.refreshUsageDashboard()
                                         showUsageDialog = true
+                                    },
+                                    onOpenAutomations = {
+                                        store.refreshAutomations()
+                                        showAutomationsDialog = true
                                     },
                                     onOpenSettings = { showSettingsDialog = true },
                                     onCollapseSidebar = {
@@ -852,6 +866,10 @@ internal fun DesktopConsoleApp(
                                     store.refreshUsageDashboard()
                                     showUsageDialog = true
                                 },
+                                onOpenAutomations = {
+                                    store.refreshAutomations()
+                                    showAutomationsDialog = true
+                                },
                                 onOpenSearch = { q -> openGlobalSearchPalette(q.ifBlank { null }) },
                                 onRenameSession = { title ->
                                     val sid = state.activeSessionId
@@ -1165,6 +1183,31 @@ internal fun DesktopConsoleApp(
                     state = state,
                     onSelectDays = store::refreshUsageDashboard,
                     onRefresh = { store.refreshUsageDashboard() },
+                )
+            }
+        }
+
+        if (showAutomationsDialog) {
+            DesktopModalFrame(
+                onDismiss = { showAutomationsDialog = false },
+                maxWidth = 760.dp,
+                testTag = "desktop_automations_dialog",
+            ) {
+                AutomationsSheet(
+                    state = state,
+                    onRefresh = { store.refreshAutomations() },
+                    onUpsertAutomation = store::upsertAutomation,
+                    onDeleteAutomation = store::deleteAutomation,
+                    onToggleAutomation = store::toggleAutomation,
+                    onRunNow = store::runAutomationNow,
+                    onCancelRun = store::cancelAutomationRun,
+                    onMarkRunReviewed = { runId, all -> store.markAutomationRunReviewed(runId, all) },
+                    onOpenRunSession = { sid ->
+                        showAutomationsDialog = false
+                        store.selectSession(sid)
+                        focusComposerNonce++
+                    },
+                    onClearError = store::clearAutomationError,
                 )
             }
         }

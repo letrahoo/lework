@@ -509,7 +509,14 @@ internal fun buildSidebarSessionSubtitle(
             }
             inProjectGroup -> {
                 var hasSegment = false
+                if (session.automation != null) {
+                    withStyle(SpanStyle(color = Everforest.BoldGold, fontWeight = FontWeight.Medium)) {
+                        append("定时")
+                    }
+                    hasSegment = true
+                }
                 if (branchLabel != null) {
+                    if (hasSegment) withStyle(SpanStyle(color = Everforest.Grey0)) { append(" · ") }
                     withStyle(SpanStyle(color = Everforest.InlineCode)) { append(branchLabel) }
                     hasSegment = true
                 }
@@ -531,6 +538,12 @@ internal fun buildSidebarSessionSubtitle(
                 }
             }
             else -> {
+                if (session.automation != null) {
+                    withStyle(SpanStyle(color = Everforest.BoldGold, fontWeight = FontWeight.Medium)) {
+                        append("定时")
+                    }
+                    withStyle(SpanStyle(color = Everforest.Grey0)) { append(" · ") }
+                }
                 withStyle(SpanStyle(color = Everforest.Grey0)) {
                     append("$wsShort$multiSuffix")
                 }

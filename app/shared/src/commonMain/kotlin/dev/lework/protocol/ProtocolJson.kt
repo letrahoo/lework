@@ -35,6 +35,14 @@ sealed interface IncomingRpcFrame {
         val session: SessionMeta,
     ) : IncomingRpcFrame
 
+    data class AutomationUpdated(
+        val notification: AutomationUpdatedNotification,
+    ) : IncomingRpcFrame
+
+    data class AutomationRunUpdated(
+        val notification: AutomationRunUpdatedNotification,
+    ) : IncomingRpcFrame
+
     data object Unknown : IncomingRpcFrame
 }
 
@@ -86,6 +94,18 @@ fun decodeIncomingRpcFrame(raw: String): IncomingRpcFrame {
                 ProtocolJson.decodeFromJsonElement<SessionUpdatedNotification>(params)
             }.getOrNull()
             if (n != null) IncomingRpcFrame.SessionNotification(n.session) else IncomingRpcFrame.Unknown
+        }
+        "automation.updated" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<AutomationUpdatedNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.AutomationUpdated(n) else IncomingRpcFrame.Unknown
+        }
+        "automation.runUpdated" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<AutomationRunUpdatedNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.AutomationRunUpdated(n) else IncomingRpcFrame.Unknown
         }
         else -> IncomingRpcFrame.Unknown
     }

@@ -82,6 +82,10 @@ data class DiscoveredEndpoint(
 interface HubTransport {
     val events: SharedFlow<AgentEvent>
     val sessionUpdates: SharedFlow<SessionMeta>
+    val automationUpdates: SharedFlow<AutomationUpdatedNotification>
+        get() = EmptyAutomationUpdatesFlow
+    val automationRunUpdates: SharedFlow<AutomationRunUpdatedNotification>
+        get() = EmptyAutomationRunUpdatesFlow
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -270,8 +274,34 @@ interface HubTransport {
         sessionId: String,
         mode: GitApplyWorktreeMode? = null,
     ): GitApplyWorktreeResult = throw UnsupportedOperationException("git.applyWorktree not implemented in this transport")
+    suspend fun listAutomations(): AutomationListResult = AutomationListResult()
+    suspend fun upsertAutomation(input: AutomationInput): AutomationUpsertResult =
+        throw UnsupportedOperationException("automation.upsert not implemented in this transport")
+    suspend fun deleteAutomation(automationId: String): AutomationDeleteResult =
+        throw UnsupportedOperationException("automation.delete not implemented in this transport")
+    suspend fun toggleAutomation(automationId: String, enabled: Boolean): AutomationToggleResult =
+        throw UnsupportedOperationException("automation.toggle not implemented in this transport")
+    suspend fun runAutomationNow(automationId: String): AutomationRunResult =
+        throw UnsupportedOperationException("automation.runNow not implemented in this transport")
+    suspend fun cancelAutomationRun(runId: String): AutomationRunResult =
+        throw UnsupportedOperationException("automation.cancelRun not implemented in this transport")
+    suspend fun listAutomationRuns(
+        automationId: String? = null,
+        onlyInbox: Boolean? = null,
+        limit: Int? = null,
+    ): AutomationRunsResult = AutomationRunsResult()
+    suspend fun markAutomationRunReviewed(
+        runId: String? = null,
+        all: Boolean? = null,
+    ): AutomationMarkReviewedResult = AutomationMarkReviewedResult()
     suspend fun disconnect()
 }
+
+private val EmptyAutomationUpdatesFlow: SharedFlow<AutomationUpdatedNotification> =
+    MutableSharedFlow<AutomationUpdatedNotification>().asSharedFlow()
+
+private val EmptyAutomationRunUpdatesFlow: SharedFlow<AutomationRunUpdatedNotification> =
+    MutableSharedFlow<AutomationRunUpdatedNotification>().asSharedFlow()
 
 class HubRpcClient(
     private val scope: CoroutineScope,
@@ -301,6 +331,20 @@ class HubRpcClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val sessionUpdates: SharedFlow<SessionMeta> = _sessionUpdates.asSharedFlow()
+
+    private val _automationUpdates = MutableSharedFlow<AutomationUpdatedNotification>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val automationUpdates: SharedFlow<AutomationUpdatedNotification> = _automationUpdates.asSharedFlow()
+
+    private val _automationRunUpdates = MutableSharedFlow<AutomationRunUpdatedNotification>(
+        replay = 0,
+        extraBufferCapacity = 128,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val automationRunUpdates: SharedFlow<AutomationRunUpdatedNotification> = _automationRunUpdates.asSharedFlow()
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -1091,6 +1135,68 @@ class HubRpcClient(
             timeoutMs = 35_000L,
         )
 
+    override suspend fun listAutomations(): AutomationListResult =
+        call("automation.list")
+
+    override suspend fun upsertAutomation(input: AutomationInput): AutomationUpsertResult =
+        call(
+            "automation.upsert",
+            encodeParams(AutomationUpsertParams(automation = input)),
+        )
+
+    override suspend fun deleteAutomation(automationId: String): AutomationDeleteResult =
+        call(
+            "automation.delete",
+            encodeParams(AutomationDeleteParams(automationId = automationId)),
+        )
+
+    override suspend fun toggleAutomation(
+        automationId: String,
+        enabled: Boolean,
+    ): AutomationToggleResult =
+        call(
+            "automation.toggle",
+            encodeParams(AutomationToggleParams(automationId = automationId, enabled = enabled)),
+        )
+
+    override suspend fun runAutomationNow(automationId: String): AutomationRunResult =
+        call(
+            "automation.runNow",
+            encodeParams(AutomationRunNowParams(automationId = automationId)),
+            timeoutMs = 35_000L,
+        )
+
+    override suspend fun cancelAutomationRun(runId: String): AutomationRunResult =
+        call(
+            "automation.cancelRun",
+            encodeParams(AutomationCancelRunParams(runId = runId)),
+        )
+
+    override suspend fun listAutomationRuns(
+        automationId: String?,
+        onlyInbox: Boolean?,
+        limit: Int?,
+    ): AutomationRunsResult =
+        call(
+            "automation.runs",
+            encodeParams(
+                AutomationRunsParams(
+                    automationId = automationId,
+                    onlyInbox = onlyInbox,
+                    limit = limit,
+                ),
+            ),
+        )
+
+    override suspend fun markAutomationRunReviewed(
+        runId: String?,
+        all: Boolean?,
+    ): AutomationMarkReviewedResult =
+        call(
+            "automation.markReviewed",
+            encodeParams(AutomationMarkReviewedParams(runId = runId, all = all)),
+        )
+
     override suspend fun disconnect() {
         val s = wsSession
         if (s != null) {
@@ -1190,6 +1296,12 @@ class HubRpcClient(
                         }
                         is IncomingRpcFrame.SessionNotification -> {
                             _sessionUpdates.tryEmit(decoded.session)
+                        }
+                        is IncomingRpcFrame.AutomationUpdated -> {
+                            _automationUpdates.tryEmit(decoded.notification)
+                        }
+                        is IncomingRpcFrame.AutomationRunUpdated -> {
+                            _automationRunUpdates.tryEmit(decoded.notification)
                         }
                         IncomingRpcFrame.Unknown -> Unit
                     }
