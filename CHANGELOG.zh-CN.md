@@ -12,6 +12,222 @@
 
 ---
 
+
+## [v0.9.14] - 2026-12-04
+
+### 新增
+- **desktop cross-message Shift selection, universal Markdown table copy & Everforest context menu**（[#78](https://github.com/letrahoo/lework/pull/78)）
+
+---
+
+## [v0.9.13] - 2026-12-04
+
+### 新增
+- **add scheduled automations with worktree isolation and smart triage inbox**（[#77](https://github.com/letrahoo/lework/pull/77)）
+
+---
+
+## [v0.9.12] - 2026-12-02
+
+### 新增
+- **move execution mode menu from model picker to composer bar**（[#76](https://github.com/letrahoo/lework/pull/76)）
+
+---
+
+## [v0.9.11] - 2026-12-02
+
+### 新增
+- **unified desktop top chrome, zero-jump drawer toggles & session switcher**（[#75](https://github.com/letrahoo/lework/pull/75)）
+
+---
+
+## [v0.9.10] - 2026-12-02
+
+### 新增
+- **add lightweight session pinning to mobile drawer**（[#69](https://github.com/letrahoo/lework/pull/69)）
+- **structured diff review, inline comments, git/worktree workflow & desktop external opener**（[#70](https://github.com/letrahoo/lework/pull/70)）
+- **support desktop resizable left sidebar with minimum-width auto-collapse**（[#73](https://github.com/letrahoo/lework/pull/73)）
+
+### 修复
+- **keep sidebar project groups in a stable name order**（[#72](https://github.com/letrahoo/lework/pull/72)）
+- **挂载式主目录(/data00/home/<user>)归入「通用 / 主目录」分组**（[#71](https://github.com/letrahoo/lework/pull/71)）
+- **hint to upgrade Hub when queued prompt actions hit an older Hub**（[#74](https://github.com/letrahoo/lework/pull/74)）
+
+---
+
+## [v0.9.9] - 2026-11-30
+
+### 修复
+- **check updates inline inside mobile drawer without closing it**（[#68](https://github.com/letrahoo/lework/pull/68)）
+
+---
+
+## [v0.9.8] - 2026-11-30
+
+### 新增
+- **switch auto session titles to concise Claude-style AI naming without prefixes**（[#67](https://github.com/letrahoo/lework/pull/67)）
+
+---
+
+## [v0.9.7] - 2026-11-30
+
+### 新增
+- **support editing and immediate send for queued prompts**（[#65](https://github.com/letrahoo/lework/pull/65)）
+
+---
+
+## [v0.9.6] - 2026-11-29
+
+### 修复
+- **harden narrow mobile update dialog layout and Markdown table backtick parsing**（[#64](https://github.com/letrahoo/lework/pull/64)）
+
+---
+
+## [v0.9.5] - 2026-11-29
+
+### 变更
+- **stamp latest git release version in ios-install.sh**（[#63](https://github.com/letrahoo/lework/pull/63)）
+
+---
+
+## [v0.9.4] - 2026-11-29
+
+### 新增
+- **support in-app APK self-update**（[#62](https://github.com/letrahoo/lework/pull/62)）
+
+---
+
+## [v0.9.3] - 2026-11-28
+
+### 新增
+- **support picking and sending local file attachments**（[#61](https://github.com/letrahoo/lework/pull/61)）
+
+---
+
+## [v0.9.2] - 2026-11-27
+
+### 新增
+- **simplify mobile composer action icons and context-aware placeholder**（[#60](https://github.com/letrahoo/lework/pull/60)）
+
+### 变更
+- **pin Android release signing across CI and local builds**（[#57](https://github.com/letrahoo/lework/pull/57)）
+
+### 修复
+- **align sidebar controls and declutter mobile drawer chrome**（[#59](https://github.com/letrahoo/lework/pull/59)）
+
+---
+
+## [v0.9.1] - 2026-11-27
+
+### 新增
+- **persist tsnet device identity across reinstalls and self-heal state**（[#58](https://github.com/letrahoo/lework/pull/58)）
+
+---
+
+## [v0.9.0] - 2026-11-27
+
+### 新增
+- **support read-only /skills and /skill inspection in embedded Pi sessions**（[#52](https://github.com/letrahoo/lework/pull/52)）
+- **allow unrestricted host file preview and multi-language syntax highlighting**（[#53](https://github.com/letrahoo/lework/pull/53)）
+- **structured auto titles, spinning sidebar loading indicators & project-first sidebar UX**（[#54](https://github.com/letrahoo/lework/pull/54)）
+- **Lework Hub host switcher, non-destructive pairing & 8-principle UX polish**（[#55](https://github.com/letrahoo/lework/pull/55)）
+
+### 变更
+- **bump Lework milestone to v0.9.0**（[#56](https://github.com/letrahoo/lework/pull/56)）
+
+---
+
+## [v0.8.23] - 2026-11-27
+
+### 新增
+- **native AGY ACP parity, slash commands, 8-principle UX overhaul & strict session isolation**（[#51](https://github.com/letrahoo/lework/pull/51)）
+
+---
+
+## [v0.8.22] - 2026-11-27
+
+### 修复
+- **hide draft badge and preview for the currently active session**（[#50](https://github.com/letrahoo/lework/pull/50)）
+
+---
+
+## [v0.8.21] - 2026-11-27
+
+### 修复
+- **enforce strict AGY session isolation across terminal bridge, stream-json & desktop warm subscriptions**（[#49](https://github.com/letrahoo/lework/pull/49)）
+
+---
+
+## [v0.8.20] - 2026-11-27
+
+### 新增
+- **add GitHub Release update notifier and Desktop one-click DMG updater**（[#48](https://github.com/letrahoo/lework/pull/48)）
+
+---
+
+## [v0.8.19] - 2026-11-27
+
+### 新增
+- **per-session drafts, in-app local file preview, auto-focus composer & session shortcuts**（[#47](https://github.com/letrahoo/lework/pull/47)）
+
+---
+
+## [v0.8.18] - 2026-11-27
+
+### 变更
+- **add bilingual system architecture diagrams and overview**（[#46](https://github.com/letrahoo/lework/pull/46)）
+
+---
+
+## [v0.8.17] - 2026-11-27
+
+### 新增
+- **add explicit multi-host picker for Tailscale tsnet discovery**（[#45](https://github.com/letrahoo/lework/pull/45)）
+
+---
+
+## [v0.8.16] - 2026-11-27
+
+### 新增
+- **upgrade tailscale.com to v1.104.7 and add Desktop global lework CLI registration**（[#43](https://github.com/letrahoo/lework/pull/43)）
+
+---
+
+## [v0.8.15] - 2026-11-27
+
+### 修复
+- **model execution steps card lifecycle, clear stale plans across turns, and serialize cancel/prompt**（[#44](https://github.com/letrahoo/lework/pull/44)）
+
+---
+
+## [v0.8.14] - 2026-11-27
+
+### 修复
+- **修复桌面端导入本机 Hub TLS 证书路径导致无法免配直连**（[#42](https://github.com/letrahoo/lework/pull/42)）
+
+---
+
+## [v0.8.13] - 2026-11-27
+
+### 新增
+- **redesign InlineApprovalBanner with refined Everforest adaptive options**（[#41](https://github.com/letrahoo/lework/pull/41)）
+
+---
+
+## [v0.8.12] - 2026-11-27
+
+### 修复
+- **sort model reasoning efforts in canonical low-to-max order**（[#40](https://github.com/letrahoo/lework/pull/40)）
+
+---
+
+## [v0.8.11] - 2026-11-27
+
+### 修复
+- **support multi-term model search, strip namespace prefix in family chips, and auto-refresh filter dialog**（[#39](https://github.com/letrahoo/lework/pull/39)）
+
+---
+
 ## [v0.8.10] - 2026-11-26
 
 ### 修复
@@ -295,7 +511,35 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.8.10...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.14...HEAD
+[v0.9.14]: https://github.com/letrahoo/lework/compare/v0.9.13...v0.9.14
+[v0.9.13]: https://github.com/letrahoo/lework/compare/v0.9.12...v0.9.13
+[v0.9.12]: https://github.com/letrahoo/lework/compare/v0.9.11...v0.9.12
+[v0.9.11]: https://github.com/letrahoo/lework/compare/v0.9.10...v0.9.11
+[v0.9.10]: https://github.com/letrahoo/lework/compare/v0.9.9...v0.9.10
+[v0.9.9]: https://github.com/letrahoo/lework/compare/v0.9.8...v0.9.9
+[v0.9.8]: https://github.com/letrahoo/lework/compare/v0.9.7...v0.9.8
+[v0.9.7]: https://github.com/letrahoo/lework/compare/v0.9.6...v0.9.7
+[v0.9.6]: https://github.com/letrahoo/lework/compare/v0.9.5...v0.9.6
+[v0.9.5]: https://github.com/letrahoo/lework/compare/v0.9.4...v0.9.5
+[v0.9.4]: https://github.com/letrahoo/lework/compare/v0.9.3...v0.9.4
+[v0.9.3]: https://github.com/letrahoo/lework/compare/v0.9.2...v0.9.3
+[v0.9.2]: https://github.com/letrahoo/lework/compare/v0.9.1...v0.9.2
+[v0.9.1]: https://github.com/letrahoo/lework/compare/v0.9.0...v0.9.1
+[v0.9.0]: https://github.com/letrahoo/lework/compare/v0.8.23...v0.9.0
+[v0.8.23]: https://github.com/letrahoo/lework/compare/v0.8.22...v0.8.23
+[v0.8.22]: https://github.com/letrahoo/lework/compare/v0.8.21...v0.8.22
+[v0.8.21]: https://github.com/letrahoo/lework/compare/v0.8.20...v0.8.21
+[v0.8.20]: https://github.com/letrahoo/lework/compare/v0.8.19...v0.8.20
+[v0.8.19]: https://github.com/letrahoo/lework/compare/v0.8.18...v0.8.19
+[v0.8.18]: https://github.com/letrahoo/lework/compare/v0.8.17...v0.8.18
+[v0.8.17]: https://github.com/letrahoo/lework/compare/v0.8.16...v0.8.17
+[v0.8.16]: https://github.com/letrahoo/lework/compare/v0.8.15...v0.8.16
+[v0.8.15]: https://github.com/letrahoo/lework/compare/v0.8.14...v0.8.15
+[v0.8.14]: https://github.com/letrahoo/lework/compare/v0.8.13...v0.8.14
+[v0.8.13]: https://github.com/letrahoo/lework/compare/v0.8.12...v0.8.13
+[v0.8.12]: https://github.com/letrahoo/lework/compare/v0.8.11...v0.8.12
+[v0.8.11]: https://github.com/letrahoo/lework/compare/v0.8.10...v0.8.11
 [v0.8.10]: https://github.com/letrahoo/lework/compare/v0.8.9...v0.8.10
 [v0.8.9]: https://github.com/letrahoo/lework/compare/v0.8.8...v0.8.9
 [v0.8.8]: https://github.com/letrahoo/lework/compare/v0.8.7...v0.8.8
