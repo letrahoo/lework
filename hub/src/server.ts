@@ -12,6 +12,9 @@ import {
   PROTOCOL_VERSION,
   RpcRequest,
   type AgentEvent,
+  type AutomationDefinition,
+  type AutomationInput,
+  type AutomationRun,
   type GitApplyWorktreeMode,
   type HubInfo,
   type MethodName,
@@ -50,6 +53,7 @@ import {
   type HubTlsMaterial,
 } from './security/tls.ts'
 import { SessionManager } from './session-manager.ts'
+import { AutomationManager } from './automation/scheduler.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
   commitWorkspaceChanges,
@@ -88,6 +92,8 @@ export interface HubServerOptions {
   usageService?: UsageService
   tsnetManager?: TsnetManager
   notificationDispatcher?: NotificationDispatcher
+  /** Optional isolated directory for automation persistence (used in tests). */
+  automationDataDir?: string
   /** TLS identity; defaults to the persistent self-signed identity under `~/.lework/tls`. */
   tls?: HubTlsMaterial
 }
@@ -121,6 +127,7 @@ export class HubServer {
   private readonly pairManager = new PairingTicketManager()
   private readonly tsnetManager: TsnetManager
   private readonly notifier: NotificationDispatcher
+  private readonly automationManager: AutomationManager
   private readonly config: HubConfig
   private bonjour: BonjourAdvertiser | null = null
   private wsHeartbeatTimer: NodeJS.Timeout | null = null
@@ -198,7 +205,20 @@ export class HubServer {
         getHubInfo: () => this.getHubInfo(),
         getSessionMeta: sid => this.sessionManager.getSessionMeta(sid),
         getActiveSubscriberCount: sid => this.countSubscribers(sid),
+        isAutomationSession: sid => this.automationManager?.isAutomationSession(sid) ?? false,
+        shouldSuppressPermissionNotification: sid =>
+          this.automationManager?.shouldSuppressPermissionNotification(sid) ?? false,
       })
+
+    this.automationManager = new AutomationManager({
+      workspaceRoots: () => this.effectiveWorkspaceRoots(),
+      sessionBridge: this.sessionManager,
+      getHubInfo: () => this.getHubInfo(),
+      notifier: this.notifier,
+      onAutomationsUpdated: payload => this.broadcastAutomationUpdated(payload),
+      onRunUpdated: payload => this.broadcastAutomationRunUpdated(payload),
+      ...(opts.automationDataDir ? { dataDir: opts.automationDataDir } : {}),
+    })
 
     // TLS terminates here (end-to-end): relays / SSH tunnels only forward ciphertext.
     this.httpServer = https.createServer(
@@ -277,6 +297,7 @@ export class HubServer {
     })
     this.bonjour.start()
     await this.tsnetManager.startIfConfigured(port)
+    this.automationManager.start()
     if (!this.wsHeartbeatTimer) {
       this.wsHeartbeatTimer = setInterval(() => {
         for (const c of this.clients) {
@@ -307,6 +328,7 @@ export class HubServer {
       clearInterval(this.wsHeartbeatTimer)
       this.wsHeartbeatTimer = null
     }
+    await this.automationManager.stop()
     this.notifier.dispose()
     this.bonjour?.stop()
     this.bonjour = null
@@ -944,6 +966,7 @@ export class HubServer {
             'session.auto-title.v1',
             'feature.artifacts.v1',
             'feature.search.v1',
+            'feature.automations.v1',
           ],
         }
       }
@@ -1312,6 +1335,37 @@ export class HubServer {
         const p = params as { sessionId: string; mode?: GitApplyWorktreeMode }
         return this.sessionManager.applySessionWorktree(p.sessionId, p.mode)
       }
+      case 'automation.list': {
+        return this.automationManager.listState()
+      }
+      case 'automation.upsert': {
+        const p = params as { automation: AutomationInput }
+        return this.automationManager.upsert(p.automation)
+      }
+      case 'automation.delete': {
+        const p = params as { automationId: string }
+        return this.automationManager.delete(p.automationId)
+      }
+      case 'automation.toggle': {
+        const p = params as { automationId: string; enabled: boolean }
+        return this.automationManager.toggle(p.automationId, p.enabled)
+      }
+      case 'automation.runNow': {
+        const p = params as { automationId: string }
+        return await this.automationManager.runNow(p.automationId)
+      }
+      case 'automation.cancelRun': {
+        const p = params as { runId: string }
+        return await this.automationManager.cancelRun(p.runId)
+      }
+      case 'automation.runs': {
+        const p = (params ?? {}) as { automationId?: string; onlyInbox?: boolean; limit?: number }
+        return this.automationManager.listRuns(p)
+      }
+      case 'automation.markReviewed': {
+        const p = (params ?? {}) as { runId?: string; all?: boolean }
+        return this.automationManager.markReviewed(p)
+      }
     }
   }
 
@@ -1326,6 +1380,7 @@ export class HubServer {
   }
 
   private broadcastSessionEvent(event: AgentEvent): void {
+    this.automationManager?.onAgentEvent(event)
     this.notifier.onEvent(event)
     const msg = {
       jsonrpc: '2.0',
@@ -1344,6 +1399,40 @@ export class HubServer {
       jsonrpc: '2.0',
       method: 'session.updated',
       params: { session },
+    }
+    for (const c of this.clients) {
+      if (c.authenticated) {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastAutomationUpdated(payload: {
+    automations: AutomationDefinition[]
+    inboxCount: number
+    runningCount: number
+  }): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'automation.updated',
+      params: payload,
+    }
+    for (const c of this.clients) {
+      if (c.authenticated) {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastAutomationRunUpdated(payload: {
+    run: AutomationRun
+    inboxCount: number
+    runningCount: number
+  }): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'automation.runUpdated',
+      params: payload,
     }
     for (const c of this.clients) {
       if (c.authenticated) {

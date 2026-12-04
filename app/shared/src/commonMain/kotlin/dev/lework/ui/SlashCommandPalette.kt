@@ -57,6 +57,7 @@ internal sealed interface LocalSlashAction {
     data object OpenFiles : LocalSlashAction
     data object OpenArtifacts : LocalSlashAction
     data object OpenUsage : LocalSlashAction
+    data object OpenAutomations : LocalSlashAction
     data class OpenSearch(val query: String) : LocalSlashAction
     data class RenameSession(val newTitle: String?) : LocalSlashAction
     data class SwitchMode(val mode: SessionMode?) : LocalSlashAction
@@ -229,6 +230,15 @@ internal fun buildAvailableSlashCommands(
                 executeImmediatelyOnSelect = true,
             ),
         )
+        add(
+            ResolvedSlashCommand(
+                name = "automations",
+                description = "管理定时任务与待查看运行结果",
+                category = SlashCommandCategory.LOCAL,
+                isLocal = true,
+                executeImmediatelyOnSelect = true,
+            ),
+        )
         if (includeDesktopOnly) {
             add(
                 ResolvedSlashCommand(
@@ -308,6 +318,7 @@ internal fun parseLocalSlashAction(
         "files" -> LocalSlashAction.OpenFiles
         "artifacts" -> if (hasActiveSession) LocalSlashAction.OpenArtifacts else null
         "usage" -> LocalSlashAction.OpenUsage
+        "automations", "auto" -> LocalSlashAction.OpenAutomations
         "search" -> LocalSlashAction.OpenSearch(arg)
         "rename" -> if (hasActiveSession) LocalSlashAction.RenameSession(arg.takeIf { it.isNotEmpty() }) else null
         "mode" -> LocalSlashAction.SwitchMode(parseModeArg(arg))
@@ -365,6 +376,7 @@ internal fun executeLocalSlashAction(
     onOpenFiles: () -> Unit,
     onOpenArtifacts: () -> Unit,
     onOpenUsage: () -> Unit,
+    onOpenAutomations: () -> Unit = {},
     onOpenSearch: (String) -> Unit,
     onRenameSession: (String?) -> Unit,
     onSelectMode: (SessionMode) -> Unit,
@@ -378,6 +390,7 @@ internal fun executeLocalSlashAction(
         LocalSlashAction.OpenFiles -> onOpenFiles()
         LocalSlashAction.OpenArtifacts -> onOpenArtifacts()
         LocalSlashAction.OpenUsage -> onOpenUsage()
+        LocalSlashAction.OpenAutomations -> onOpenAutomations()
         is LocalSlashAction.OpenSearch -> onOpenSearch(action.query)
         is LocalSlashAction.RenameSession -> onRenameSession(action.newTitle)
         is LocalSlashAction.SwitchMode -> {

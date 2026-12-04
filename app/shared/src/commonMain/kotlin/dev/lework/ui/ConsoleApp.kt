@@ -102,6 +102,7 @@ private fun MobileConsoleApp(
     var showWorkspaceSheet by remember { mutableStateOf(false) }
     var showFilesSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
+    var showAutomationsSheet by remember { mutableStateOf(false) }
     var showDiffSheet by remember { mutableStateOf(false) }
     var showArtifactsSheet by remember { mutableStateOf(false) }
     var renamingSessionId by remember { mutableStateOf<String?>(null) }
@@ -153,8 +154,8 @@ private fun MobileConsoleApp(
 
     // Automatically resign software keyboard before any modal bottom sheet or pairing dialog appears
     val anyOverlaySheetOpen =
-        showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showDiffSheet ||
-            showArtifactsSheet || state.pendingDeepLinkPairing != null ||
+        showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showAutomationsSheet ||
+            showDiffSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
             state.inspectedSubagent != null || state.activeFilePreview != null ||
             state.appUpdate.showUpdateDialog
     LaunchedEffect(anyOverlaySheetOpen) {
@@ -220,6 +221,11 @@ private fun MobileConsoleApp(
                             onOpenUsage = {
                                 store.refreshUsageDashboard()
                                 showUsageSheet = true
+                                scope.launch { drawerState.close() }
+                            },
+                            onOpenAutomations = {
+                                store.refreshAutomations()
+                                showAutomationsSheet = true
                                 scope.launch { drawerState.close() }
                             },
                             onSelectFilter = store::setDrawerEngineFilter,
@@ -405,6 +411,10 @@ private fun MobileConsoleApp(
                                         onOpenUsage = {
                                             store.refreshUsageDashboard()
                                             showUsageSheet = true
+                                        },
+                                        onOpenAutomations = {
+                                            store.refreshAutomations()
+                                            showAutomationsSheet = true
                                         },
                                         onOpenSearch = { q ->
                                             store.setDrawerSearchQuery(q)
@@ -657,6 +667,10 @@ private fun MobileConsoleApp(
                         onOpenUsage = {
                             store.refreshUsageDashboard()
                             showUsageSheet = true
+                        },
+                        onOpenAutomations = {
+                            store.refreshAutomations()
+                            showAutomationsSheet = true
                         },
                         onOpenSearch = { q ->
                             store.setDrawerSearchQuery(q)
@@ -917,6 +931,30 @@ private fun MobileConsoleApp(
                     state = state,
                     onSelectDays = store::refreshUsageDashboard,
                     onRefresh = { store.refreshUsageDashboard() },
+                )
+            }
+        }
+
+        if (showAutomationsSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showAutomationsSheet = false },
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                AutomationsSheet(
+                    state = state,
+                    onRefresh = { store.refreshAutomations() },
+                    onUpsertAutomation = store::upsertAutomation,
+                    onDeleteAutomation = store::deleteAutomation,
+                    onToggleAutomation = store::toggleAutomation,
+                    onRunNow = store::runAutomationNow,
+                    onCancelRun = store::cancelAutomationRun,
+                    onMarkRunReviewed = { runId, all -> store.markAutomationRunReviewed(runId, all) },
+                    onOpenRunSession = { sid ->
+                        showAutomationsSheet = false
+                        store.selectSession(sid)
+                    },
+                    onClearError = store::clearAutomationError,
                 )
             }
         }

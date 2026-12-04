@@ -537,6 +537,16 @@ data class ConsoleUiState(
     val inSessionFindLoading: Boolean = false,
     // In-app Local File Link Preview Stack (Markdown, Code with line anchors, HTML dashboards)
     val filePreviewStack: List<LinkedFilePreviewEntry> = emptyList(),
+    // Scheduled Automations & Smart Triage Inbox
+    val automations: List<AutomationDefinition> = emptyList(),
+    val automationRuns: List<AutomationRun> = emptyList(),
+    val automationInboxCount: Int = 0,
+    val automationRunningCount: Int = 0,
+    val automationHostTimezone: String = "UTC",
+    val automationsLoading: Boolean = false,
+    val automationActionBusyId: String? = null,
+    val automationError: String? = null,
+    val automationSupported: Boolean = true,
     // GitHub Release update checker & Desktop one-click DMG installer state
     val appUpdate: AppUpdateState = AppUpdateState(),
 ) {

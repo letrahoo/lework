@@ -1,6 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { ReasoningEffort, SessionMeta, SessionMode, SessionWorktreeInfo } from '@lework/protocol'
+import type {
+  AutomationSessionRef,
+  ReasoningEffort,
+  SessionMeta,
+  SessionMode,
+  SessionWorktreeInfo,
+} from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
 
 export type AutoTitleSource = 'llm' | 'heuristic'
@@ -26,6 +32,7 @@ export interface SessionMetadataRecord {
   archived?: boolean
   archivedAt?: number
   worktree?: SessionWorktreeInfo
+  automation?: AutomationSessionRef
   preferredProviderId?: string
   preferredModel?: string
   preferredEffort?: ReasoningEffort
@@ -101,6 +108,7 @@ export class SessionMetadataStore {
     const cleanAuto = (hasCurrentAutoTitle(rec) ? rec?.autoTitle?.trim() : undefined) || meta.autoTitle?.trim()
     const isArchived = rec?.archived === true
     const persistedWorktree = rec?.worktree ?? meta.worktree
+    const persistedAutomation = rec?.automation ?? meta.automation
     const diskModelChangedSinceOverride =
       Boolean(rec?.preferredModel) &&
       Boolean(meta.model) &&
@@ -125,6 +133,7 @@ export class SessionMetadataStore {
       !cleanAuto &&
       !isArchived &&
       !persistedWorktree &&
+      !persistedAutomation &&
       effectiveProviderId === meta.providerId &&
       effectiveModel === meta.model &&
       effectiveEffort === meta.reasoningEffort &&
@@ -135,7 +144,8 @@ export class SessionMetadataStore {
         !meta.autoTitle &&
         !meta.archived &&
         meta.archivedAt === undefined &&
-        !meta.worktree
+        !meta.worktree &&
+        !meta.automation
       ) {
         return meta
       }
@@ -145,6 +155,7 @@ export class SessionMetadataStore {
       delete copy.archived
       delete copy.archivedAt
       delete copy.worktree
+      delete copy.automation
       return copy
     }
     const copy: SessionMeta = {
@@ -177,6 +188,11 @@ export class SessionMetadataStore {
     } else {
       delete copy.worktree
     }
+    if (persistedAutomation) {
+      copy.automation = persistedAutomation
+    } else {
+      delete copy.automation
+    }
     return copy
   }
 
@@ -186,11 +202,48 @@ export class SessionMetadataStore {
         hasCurrentAutoTitle(rec) ||
         rec.archived ||
         rec.worktree ||
+        rec.automation ||
         rec.preferredProviderId ||
         rec.preferredModel ||
         rec.preferredEffort ||
         rec.preferredMode,
     )
+  }
+
+  setAutomation(
+    sessionId: string,
+    automation: AutomationSessionRef | undefined,
+    ctx?: {
+      hostAliasId?: string
+      filePath?: string
+      nativeId?: string
+      baseMeta?: SessionMeta
+    },
+  ): void {
+    this.ensureLoaded()
+    const now = Date.now()
+    const ids = [sessionId, ctx?.hostAliasId].filter((v): v is string => Boolean(v && v.trim()))
+    for (const id of new Set(ids)) {
+      const prev = this.records.get(id)
+      const next: SessionMetadataRecord = {
+        ...prev,
+        updatedAt: now,
+        ...(ctx?.filePath ? { filePath: ctx.filePath } : {}),
+        ...(ctx?.nativeId ? { nativeId: ctx.nativeId } : {}),
+        ...(ctx?.baseMeta ? { snapshotMeta: stripOverrides(ctx.baseMeta, id) } : {}),
+      }
+      if (automation) {
+        next.automation = automation
+      } else {
+        delete next.automation
+      }
+      if (!this.hasPersistedFields(next)) {
+        this.records.delete(id)
+      } else {
+        this.records.set(id, next)
+      }
+    }
+    this.persist()
   }
 
   setWorktree(
@@ -431,6 +484,7 @@ export class SessionMetadataStore {
       archived: hubRec?.archived ?? hostRec?.archived,
       archivedAt: hubRec?.archivedAt ?? hostRec?.archivedAt,
       worktree: hubRec?.worktree ?? hostRec?.worktree,
+      automation: hubRec?.automation ?? hostRec?.automation,
       preferredProviderId: hubRec?.preferredProviderId ?? hostRec?.preferredProviderId,
       preferredModel: hubRec?.preferredModel ?? hostRec?.preferredModel,
       preferredEffort: hubRec?.preferredEffort ?? hostRec?.preferredEffort,

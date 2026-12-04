@@ -328,12 +328,20 @@ data class SubagentSummary(
 )
 
 @Serializable
+data class AutomationSessionRef(
+    val automationId: String,
+    val automationName: String,
+    val runId: String,
+)
+
+@Serializable
 data class SessionMeta(
     val id: String,
     val engineId: String,
     val cwd: String,
     val workspaces: List<String>? = null,
     val worktree: SessionWorktreeInfo? = null,
+    val automation: AutomationSessionRef? = null,
     val title: String,
     val autoTitle: String? = null,
     val customTitle: String? = null,
@@ -1236,4 +1244,264 @@ data class StreamEventNotification(
 @Serializable
 data class SessionUpdatedNotification(
     val session: SessionMeta,
+)
+
+@Serializable
+enum class AutomationScheduleKind {
+    @SerialName("recurring") RECURRING,
+    @SerialName("once") ONCE,
+}
+
+@Serializable
+enum class AutomationWorkspaceStrategy {
+    @SerialName("worktree") WORKTREE,
+    @SerialName("direct") DIRECT,
+}
+
+@Serializable
+enum class AutomationSessionStrategy {
+    @SerialName("fresh") FRESH,
+    @SerialName("reuse") REUSE,
+}
+
+@Serializable
+enum class AutomationPermissionPolicy {
+    @SerialName("remote_approval") REMOTE_APPROVAL,
+    @SerialName("reject") REJECT,
+}
+
+@Serializable
+enum class AutomationOverlapPolicy {
+    @SerialName("skip") SKIP,
+    @SerialName("queue") QUEUE,
+    @SerialName("cancel_previous") CANCEL_PREVIOUS,
+}
+
+@Serializable
+enum class AutomationMissedRunPolicy {
+    @SerialName("skip") SKIP,
+    @SerialName("run_once") RUN_ONCE,
+}
+
+@Serializable
+enum class AutomationNotifyPolicy {
+    @SerialName("needs_attention") NEEDS_ATTENTION,
+    @SerialName("always") ALWAYS,
+    @SerialName("never") NEVER,
+}
+
+@Serializable
+enum class AutomationTriggerSource {
+    @SerialName("schedule") SCHEDULE,
+    @SerialName("manual") MANUAL,
+    @SerialName("catch_up") CATCH_UP,
+}
+
+@Serializable
+enum class AutomationRunStatus {
+    @SerialName("queued") QUEUED,
+    @SerialName("running") RUNNING,
+    @SerialName("waiting_permission") WAITING_PERMISSION,
+    @SerialName("needs_attention") NEEDS_ATTENTION,
+    @SerialName("no_action") NO_ACTION,
+    @SerialName("succeeded") SUCCEEDED,
+    @SerialName("failed") FAILED,
+    @SerialName("timed_out") TIMED_OUT,
+    @SerialName("skipped") SKIPPED,
+    @SerialName("cancelled") CANCELLED,
+}
+
+@Serializable
+data class AutomationSchedule(
+    val kind: AutomationScheduleKind,
+    val cron: String? = null,
+    val runAt: Long? = null,
+    val timezone: String? = null,
+    val jitterSeconds: Int? = null,
+)
+
+@Serializable
+data class AutomationInput(
+    val id: String? = null,
+    val name: String,
+    val prompt: String,
+    val enabled: Boolean? = null,
+    val schedule: AutomationSchedule,
+    val cwd: String,
+    val workspaces: List<String>? = null,
+    val engineId: String? = null,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val reasoningEffort: ReasoningEffort? = null,
+    val mode: SessionMode? = null,
+    val workspaceStrategy: AutomationWorkspaceStrategy? = null,
+    val autoCleanupCleanWorktree: Boolean? = null,
+    val sessionStrategy: AutomationSessionStrategy? = null,
+    val permissionPolicy: AutomationPermissionPolicy? = null,
+    val approvalTimeoutSec: Int? = null,
+    val timeoutSec: Int? = null,
+    val overlapPolicy: AutomationOverlapPolicy? = null,
+    val missedRunPolicy: AutomationMissedRunPolicy? = null,
+    val smartTriage: Boolean? = null,
+    val notifyPolicy: AutomationNotifyPolicy? = null,
+    val maxConsecutiveFailures: Int? = null,
+)
+
+@Serializable
+data class AutomationDefinition(
+    val id: String,
+    val name: String,
+    val prompt: String,
+    val enabled: Boolean,
+    val schedule: AutomationSchedule,
+    val cwd: String,
+    val workspaces: List<String>? = null,
+    val engineId: String? = null,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val reasoningEffort: ReasoningEffort? = null,
+    val mode: SessionMode = SessionMode.AUTO,
+    val workspaceStrategy: AutomationWorkspaceStrategy = AutomationWorkspaceStrategy.WORKTREE,
+    val autoCleanupCleanWorktree: Boolean = true,
+    val sessionStrategy: AutomationSessionStrategy = AutomationSessionStrategy.FRESH,
+    val persistentSessionId: String? = null,
+    val permissionPolicy: AutomationPermissionPolicy = AutomationPermissionPolicy.REMOTE_APPROVAL,
+    val approvalTimeoutSec: Int = 600,
+    val timeoutSec: Int = 900,
+    val overlapPolicy: AutomationOverlapPolicy = AutomationOverlapPolicy.SKIP,
+    val missedRunPolicy: AutomationMissedRunPolicy = AutomationMissedRunPolicy.SKIP,
+    val smartTriage: Boolean = true,
+    val notifyPolicy: AutomationNotifyPolicy = AutomationNotifyPolicy.NEEDS_ATTENTION,
+    val maxConsecutiveFailures: Int = 3,
+    val consecutiveFailures: Int = 0,
+    val pausedReason: String? = null,
+    val nextRunAt: Long? = null,
+    val lastRunAt: Long? = null,
+    val lastRunId: String? = null,
+    val lastRunStatus: AutomationRunStatus? = null,
+    val lastRunSummary: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class AutomationRun(
+    val id: String,
+    val automationId: String,
+    val automationName: String,
+    val trigger: AutomationTriggerSource,
+    val status: AutomationRunStatus,
+    val sessionId: String? = null,
+    val engineId: String? = null,
+    val modelId: String? = null,
+    val cwd: String,
+    val worktreeBranch: String? = null,
+    val worktreeCleanedUp: Boolean? = null,
+    val changedFilesCount: Int? = null,
+    val summary: String? = null,
+    val error: String? = null,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val needsReview: Boolean = false,
+    val reviewedAt: Long? = null,
+    val scheduledFor: Long? = null,
+    val startedAt: Long = 0L,
+    val finishedAt: Long? = null,
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class AutomationListResult(
+    val automations: List<AutomationDefinition> = emptyList(),
+    val inboxCount: Int = 0,
+    val runningCount: Int = 0,
+    val hostTimezone: String = "UTC",
+)
+
+@Serializable
+data class AutomationUpsertParams(
+    val automation: AutomationInput,
+)
+
+@Serializable
+data class AutomationUpsertResult(
+    val automation: AutomationDefinition,
+    val automations: List<AutomationDefinition> = emptyList(),
+)
+
+@Serializable
+data class AutomationDeleteParams(
+    val automationId: String,
+)
+
+@Serializable
+data class AutomationDeleteResult(
+    val ok: Boolean = true,
+    val automations: List<AutomationDefinition> = emptyList(),
+)
+
+@Serializable
+data class AutomationToggleParams(
+    val automationId: String,
+    val enabled: Boolean,
+)
+
+@Serializable
+data class AutomationToggleResult(
+    val automation: AutomationDefinition,
+)
+
+@Serializable
+data class AutomationRunNowParams(
+    val automationId: String,
+)
+
+@Serializable
+data class AutomationRunResult(
+    val run: AutomationRun,
+)
+
+@Serializable
+data class AutomationCancelRunParams(
+    val runId: String,
+)
+
+@Serializable
+data class AutomationRunsParams(
+    val automationId: String? = null,
+    val onlyInbox: Boolean? = null,
+    val limit: Int? = null,
+)
+
+@Serializable
+data class AutomationRunsResult(
+    val runs: List<AutomationRun> = emptyList(),
+    val inboxCount: Int = 0,
+)
+
+@Serializable
+data class AutomationMarkReviewedParams(
+    val runId: String? = null,
+    val all: Boolean? = null,
+)
+
+@Serializable
+data class AutomationMarkReviewedResult(
+    val ok: Boolean = true,
+    val inboxCount: Int = 0,
+    val updatedRunIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class AutomationUpdatedNotification(
+    val automations: List<AutomationDefinition> = emptyList(),
+    val inboxCount: Int = 0,
+    val runningCount: Int = 0,
+)
+
+@Serializable
+data class AutomationRunUpdatedNotification(
+    val run: AutomationRun,
+    val inboxCount: Int = 0,
+    val runningCount: Int = 0,
 )

@@ -503,6 +503,38 @@ class ConsoleStore(
             }
         }
         scope.launch {
+            rpc.automationUpdates.collect { updated ->
+                lastRealtimeActivityMs = epochMillis()
+                _state.update { s ->
+                    s.copy(
+                        automations = updated.automations,
+                        automationInboxCount = updated.inboxCount,
+                        automationRunningCount = updated.runningCount,
+                        automationSupported = true,
+                    )
+                }
+            }
+        }
+        scope.launch {
+            rpc.automationRunUpdates.collect { updated ->
+                lastRealtimeActivityMs = epochMillis()
+                _state.update { s ->
+                    val existingIdx = s.automationRuns.indexOfFirst { it.id == updated.run.id }
+                    val nextRuns = if (existingIdx >= 0) {
+                        s.automationRuns.toMutableList().also { it[existingIdx] = updated.run }
+                    } else {
+                        (listOf(updated.run) + s.automationRuns).take(120)
+                    }.sortedByDescending { it.startedAt }
+                    s.copy(
+                        automationRuns = nextRuns,
+                        automationInboxCount = updated.inboxCount,
+                        automationRunningCount = updated.runningCount,
+                        automationSupported = true,
+                    )
+                }
+            }
+        }
+        scope.launch {
             rpc.disconnected.collect { reason ->
                 val cur = _state.value
                 logRuntimeEvent(
@@ -2506,6 +2538,12 @@ class ConsoleStore(
                     promptNoticeUndoArchiveSessionId = if (switchedDifferentHost) null else it.promptNoticeUndoArchiveSessionId,
                     promptNoticeRestoreDraftText = if (switchedDifferentHost) null else it.promptNoticeRestoreDraftText,
                     promptNoticeRestoreDraftSessionId = if (switchedDifferentHost) null else it.promptNoticeRestoreDraftSessionId,
+                    automations = if (switchedDifferentHost) emptyList() else it.automations,
+                    automationRuns = if (switchedDifferentHost) emptyList() else it.automationRuns,
+                    automationInboxCount = if (switchedDifferentHost) 0 else it.automationInboxCount,
+                    automationRunningCount = if (switchedDifferentHost) 0 else it.automationRunningCount,
+                    automationError = null,
+                    automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
                 )
             }
             persistCurrentPrefs()
@@ -2513,6 +2551,9 @@ class ConsoleStore(
             subscribedSessionId = resolvedActiveId
             reconcileDesktopRunningWarmSubscriptions(sessions)
             checkForAppUpdates(manual = false)
+            if (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities) {
+                refreshAutomations(silent = true)
+            }
 
             if (resolvedActiveId != null) {
                 runCatching { subscribeAndCatchUp(resolvedActiveId) }
@@ -7086,6 +7127,278 @@ class ConsoleStore(
             )
         }
         return out.sortedBy { it.seq }
+    }
+
+    // -----------------------------------------------------------------------
+    // Scheduled Automations & Smart Triage Inbox
+    // -----------------------------------------------------------------------
+
+    fun clearAutomationError() {
+        _state.update { it.copy(automationError = null) }
+    }
+
+    fun refreshAutomations(silent: Boolean = false) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            if (!silent) {
+                _state.update { it.copy(automationsLoading = true, automationError = null) }
+            }
+            try {
+                val listRes = rpc.listAutomations()
+                val runsRes = runCatching { rpc.listAutomationRuns(limit = 80) }.getOrNull()
+                _state.update { s ->
+                    s.copy(
+                        automations = listRes.automations,
+                        automationRuns = runsRes?.runs ?: s.automationRuns,
+                        automationInboxCount = listRes.inboxCount,
+                        automationRunningCount = listRes.runningCount,
+                        automationHostTimezone = listRes.hostTimezone.ifBlank { s.automationHostTimezone },
+                        automationsLoading = false,
+                        automationError = null,
+                        automationSupported = true,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: RpcCallException) {
+                val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
+                _state.update { s ->
+                    s.copy(
+                        automationsLoading = false,
+                        automationSupported = if (unsupported) false else s.automationSupported,
+                        automationError = if (silent || unsupported) {
+                            s.automationError
+                        } else {
+                            e.message.takeIf { it.isNotBlank() } ?: "加载定时任务失败，请重试"
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationsLoading = false,
+                        automationError = if (silent) {
+                            s.automationError
+                        } else {
+                            t.message?.takeIf { it.isNotBlank() } ?: "加载定时任务失败，请重试"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshAutomationRuns(automationId: String? = null, onlyInbox: Boolean = false) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            try {
+                val res = rpc.listAutomationRuns(
+                    automationId = automationId,
+                    onlyInbox = onlyInbox.takeIf { it },
+                    limit = 100,
+                )
+                _state.update { s ->
+                    s.copy(
+                        automationRuns = res.runs,
+                        automationInboxCount = res.inboxCount,
+                        automationError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: RpcCallException) {
+                if (e.code == ErrorCode.METHOD_NOT_FOUND) {
+                    _state.update { it.copy(automationSupported = false) }
+                } else {
+                    _state.update { it.copy(automationError = e.message.ifBlank { "刷新运行记录失败" }) }
+                }
+            } catch (t: Throwable) {
+                _state.update { it.copy(automationError = t.message ?: "刷新运行记录失败") }
+            }
+        }
+    }
+
+    fun upsertAutomation(input: AutomationInput, onSuccess: () -> Unit = {}) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+            _state.update { it.copy(automationError = "当前未连接到 Lework Hub 主机，无法保存定时任务") }
+            return
+        }
+        scope.launch {
+            val busyKey = input.id ?: "__create__"
+            _state.update { it.copy(automationActionBusyId = busyKey, automationError = null) }
+            try {
+                val res = rpc.upsertAutomation(input)
+                _state.update { s ->
+                    s.copy(
+                        automations = res.automations,
+                        automationActionBusyId = null,
+                        automationError = null,
+                        automationSupported = true,
+                    )
+                }
+                onSuccess()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: RpcCallException) {
+                val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationSupported = if (unsupported) false else s.automationSupported,
+                        automationError = if (unsupported) {
+                            "当前 Lework Hub 主机版本过旧，暂不支持定时任务，请升级并重启 Hub"
+                        } else {
+                            e.message.takeIf { it.isNotBlank() } ?: "保存定时任务失败"
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = t.message?.takeIf { it.isNotBlank() } ?: "保存定时任务失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteAutomation(automationId: String) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            _state.update { it.copy(automationActionBusyId = automationId, automationError = null) }
+            try {
+                val res = rpc.deleteAutomation(automationId)
+                _state.update { s ->
+                    s.copy(
+                        automations = res.automations,
+                        automationActionBusyId = null,
+                        automationError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = t.message?.takeIf { it.isNotBlank() } ?: "删除定时任务失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleAutomation(automationId: String, enabled: Boolean) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            _state.update { it.copy(automationActionBusyId = automationId, automationError = null) }
+            try {
+                val res = rpc.toggleAutomation(automationId, enabled)
+                _state.update { s ->
+                    val nextList = s.automations.map { if (it.id == res.automation.id) res.automation else it }
+                    s.copy(
+                        automations = nextList,
+                        automationActionBusyId = null,
+                        automationError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = t.message?.takeIf { it.isNotBlank() } ?: "切换定时任务状态失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun runAutomationNow(automationId: String) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            _state.update { it.copy(automationActionBusyId = automationId, automationError = null) }
+            try {
+                val res = rpc.runAutomationNow(automationId)
+                _state.update { s ->
+                    val mergedRuns = (listOf(res.run) + s.automationRuns.filterNot { it.id == res.run.id })
+                        .sortedByDescending { it.startedAt }
+                        .take(120)
+                    s.copy(
+                        automationRuns = mergedRuns,
+                        automationActionBusyId = null,
+                        automationError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = t.message?.takeIf { it.isNotBlank() } ?: "立即运行失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAutomationRun(runId: String) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            _state.update { it.copy(automationActionBusyId = runId, automationError = null) }
+            try {
+                val res = rpc.cancelAutomationRun(runId)
+                _state.update { s ->
+                    val nextRuns = s.automationRuns.map { if (it.id == res.run.id) res.run else it }
+                    s.copy(
+                        automationRuns = nextRuns,
+                        automationActionBusyId = null,
+                        automationError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = t.message?.takeIf { it.isNotBlank() } ?: "停止运行失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun markAutomationRunReviewed(runId: String? = null, all: Boolean = false) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            try {
+                val res = rpc.markAutomationRunReviewed(runId = runId, all = all.takeIf { it })
+                val updatedIds = res.updatedRunIds.toSet()
+                val nowMs = epochMillis()
+                _state.update { s ->
+                    val nextRuns = s.automationRuns.map { r ->
+                        if (r.id in updatedIds || (all && r.needsReview)) {
+                            r.copy(needsReview = false, reviewedAt = r.reviewedAt ?: nowMs)
+                        } else {
+                            r
+                        }
+                    }
+                    s.copy(
+                        automationRuns = nextRuns,
+                        automationInboxCount = res.inboxCount,
+                        automationError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { it.copy(automationError = t.message?.takeIf { it.isNotBlank() } ?: "标记已处理失败") }
+            }
+        }
     }
 }
 

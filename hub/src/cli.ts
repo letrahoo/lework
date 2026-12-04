@@ -16,6 +16,8 @@ import { encodePairingDeepLink, type QrPairingPayload } from './auth/pair-manage
 import { IssuedTokenStore } from './auth/token-store.ts'
 import { TsnetManager, type TsnetStatusSnapshot } from './auth/tsnet-manager.ts'
 import { NotificationDispatcher, type NotificationConfig } from './notifications/notifier.ts'
+import { describeScheduleHumanZh } from './automation/cron.ts'
+import { AutomationStore } from './automation/store.ts'
 import {
   defaultDataDir,
   detectPlatform,
@@ -832,8 +834,75 @@ async function main(): Promise<void> {
     return
   }
 
+  if (sub === 'automations') {
+    const action = args[1] ?? 'list'
+    const store = new AutomationStore()
+    if (action === 'list') {
+      const items = store.listAutomations()
+      if (items.length === 0) {
+        console.log('暂无定时任务。请在 Lework 客户端中创建，或检查 ~/.lework/automations.json。')
+        return
+      }
+      console.log(`定时任务列表 (${items.length} 项，待查看 ${store.countInbox()} 条):`)
+      for (const item of items) {
+        const stateTag = item.enabled ? 'ENABLED ' : 'PAUSED  '
+        const sched = describeScheduleHumanZh(item.schedule)
+        const nextStr = item.nextRunAt ? new Date(item.nextRunAt).toLocaleString() : '—'
+        console.log(`  [${stateTag}] ${item.id} · ${item.name}`)
+        console.log(`              周期: ${sched} · 下次: ${nextStr} · 目录: ${item.cwd}`)
+        if (item.lastRunStatus) {
+          console.log(
+            `              上次: ${item.lastRunStatus}${item.lastRunSummary ? ` — ${item.lastRunSummary}` : ''}`,
+          )
+        }
+        if (item.pausedReason) {
+          console.log(`              暂停原因: ${item.pausedReason}`)
+        }
+      }
+      return
+    }
+    if (action === 'runs') {
+      const targetId = args[2]
+      const runs = store.listRuns({ automationId: targetId, limit: 25 })
+      if (runs.length === 0) {
+        console.log('暂无运行记录。')
+        return
+      }
+      for (const r of runs) {
+        const reviewTag = r.needsReview ? ' [待查看]' : ''
+        const time = new Date(r.startedAt).toLocaleString()
+        console.log(`  ${r.id} · [${r.status}]${reviewTag} ${r.automationName} (${time})`)
+        if (r.summary) console.log(`      ${r.summary}`)
+      }
+      return
+    }
+    if (action === 'pause' || action === 'resume') {
+      const id = args[2]
+      if (!id) {
+        console.error(`Usage: lework automations ${action} <automation-id>`)
+        process.exit(1)
+      }
+      const existing = store.getAutomation(id)
+      if (!existing) {
+        console.error(`Automation not found: ${id}`)
+        process.exit(1)
+      }
+      const enabled = action === 'resume'
+      store.saveAutomation({
+        ...existing,
+        enabled,
+        ...(enabled ? { consecutiveFailures: 0, pausedReason: undefined } : {}),
+        updatedAt: Date.now(),
+      })
+      console.log(`${enabled ? '已启用' : '已暂停'}定时任务：${existing.name} (${existing.id})`)
+      return
+    }
+    console.log('Usage: lework automations <list|runs [id]|pause <id>|resume <id>>')
+    process.exit(1)
+  }
+
   console.log(
-    'Usage: lework <serve|service|config|status|engines|slaves|pair|tsnet|notify|install-cli|token rotate|tokens|slave-token|join|service-config> [--role master|slave] [--port N]',
+    'Usage: lework <serve|service|config|status|engines|slaves|pair|tsnet|notify|automations|install-cli|token rotate|tokens|slave-token|join|service-config> [--role master|slave] [--port N]',
   )
 }
 

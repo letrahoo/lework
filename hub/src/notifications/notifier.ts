@@ -41,6 +41,10 @@ export interface NotificationDispatcherOptions {
   getHubInfo: () => HubInfo
   getSessionMeta: (sessionId: string) => SessionMeta | undefined
   getActiveSubscriberCount: (sessionId: string) => number
+  /** Return true when an automation run owns turn-completion/failure notifications for this session. */
+  isAutomationSession?: (sessionId: string) => boolean
+  /** Return true when permission requests for this session are auto-rejected and should not notify. */
+  shouldSuppressPermissionNotification?: (sessionId: string) => boolean
   fetchImpl?: typeof fetch
 }
 
@@ -86,6 +90,7 @@ export class NotificationDispatcher {
         break
       }
       case 'permission.requested': {
+        if (this.opts.shouldSuppressPermissionNotification?.(event.sessionId)) return
         if (this.notifiedRequestIds.has(event.requestId)) return
         this.clearApprovalTimer(event.sessionId)
         const subscribers = this.opts.getActiveSubscriberCount(event.sessionId)
@@ -127,6 +132,7 @@ export class NotificationDispatcher {
         const startedAt = this.turnStartedAtBySession.get(event.sessionId)
         this.turnStartedAtBySession.delete(event.sessionId)
         if (event.stopReason === 'cancelled') return
+        if (this.opts.isAutomationSession?.(event.sessionId)) return
 
         const hub = this.opts.getHubInfo()
         const meta = this.opts.getSessionMeta(event.sessionId)
@@ -165,6 +171,21 @@ export class NotificationDispatcher {
         break
       }
     }
+  }
+
+  async notifyCustom(
+    payload: Omit<NotificationPayload, 'hub' | 'timestamp'> & { timestamp?: number },
+  ): Promise<{ ok: boolean; error?: string }> {
+    const cfg = this.opts.getConfig()
+    if (!cfg?.enabled) {
+      return { ok: false, error: 'Notifications disabled' }
+    }
+    const hub = this.opts.getHubInfo()
+    return await this.dispatch(cfg, {
+      ...payload,
+      hub: { id: hub.id, name: hub.name },
+      timestamp: payload.timestamp ?? Date.now(),
+    })
   }
 
   async sendTestNotification(overrideCfg?: NotificationConfig): Promise<{ ok: boolean; error?: string }> {
