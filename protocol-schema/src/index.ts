@@ -221,8 +221,27 @@ export const Workspace = z.object({
   id: z.string(),
   name: z.string(),
   path: z.string(),
+  pinned: z.boolean().optional(),
+  isGitRepo: z.boolean().optional(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+export const HostDirEntry = z.object({
+  name: z.string(),
+  path: z.string(),
+  isGitRepo: z.boolean().optional(),
+})
+export type HostDirEntry = z.infer<typeof HostDirEntry>
+
+export const HostDirBrowseResult = z.object({
+  path: z.string(),
+  parentPath: z.string().optional(),
+  homePath: z.string(),
+  isGitRepo: z.boolean().optional(),
+  quickPaths: z.array(HostDirEntry).optional(),
+  entries: z.array(HostDirEntry),
+})
+export type HostDirBrowseResult = z.infer<typeof HostDirBrowseResult>
 
 export const FsEntry = z.object({
   name: z.string(),
@@ -838,6 +857,22 @@ export const Methods = {
     params: z.object({}).optional(),
     result: z.object({ workspaces: z.array(Workspace) }),
   },
+  'workspace.add': {
+    params: z.object({ path: z.string().min(1).max(4096) }),
+    result: z.object({ workspace: Workspace, workspaces: z.array(Workspace) }),
+  },
+  'workspace.remove': {
+    params: z.object({ path: z.string().min(1).max(4096) }),
+    result: z.object({ workspaces: z.array(Workspace) }),
+  },
+  'host.browseDirs': {
+    params: z
+      .object({
+        path: z.string().max(4096).optional(),
+      })
+      .optional(),
+    result: HostDirBrowseResult,
+  },
   'workspace.files': {
     params: z.object({
       path: z.string().min(1).max(4096),
@@ -1089,6 +1124,8 @@ export const Notifications = {
   'stream.event': z.object({ event: AgentEvent }),
   /** Session metadata changed (title/state/model). Sent to all authenticated clients. */
   'session.updated': z.object({ session: SessionMeta }),
+  /** Registered or discovered workspace directories changed. Sent to all authenticated clients. */
+  'workspaces.updated': z.object({ workspaces: z.array(Workspace) }),
 } as const
 
 export type NotificationName = keyof typeof Notifications

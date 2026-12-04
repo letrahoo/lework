@@ -25,6 +25,13 @@ class FakeHubTransport : HubTransport {
     )
     override val sessionUpdates: SharedFlow<SessionMeta> = _sessionUpdates.asSharedFlow()
 
+    private val _workspaceUpdates = MutableSharedFlow<List<Workspace>>(
+        replay = 0,
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val workspaceUpdates: SharedFlow<List<Workspace>> = _workspaceUpdates.asSharedFlow()
+
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
         extraBufferCapacity = 64,
@@ -259,14 +266,83 @@ class FakeHubTransport : HubTransport {
             profiles = emptyList(),
         )
 
-    override suspend fun listWorkspaces(): List<Workspace> =
-        listOf(
-            Workspace(
-                id = "ws_1",
-                name = "lework",
-                path = "/workspace/lework",
-            ),
+    var workspacesList: MutableList<Workspace> = mutableListOf(
+        Workspace(
+            id = "ws_1",
+            name = "lework",
+            path = "/workspace/lework",
+        ),
+    )
+    val addedWorkspacePaths = mutableListOf<String>()
+    val removedWorkspacePaths = mutableListOf<String>()
+    val browsedHostDirPaths = mutableListOf<String?>()
+    var addWorkspaceException: Throwable? = null
+    var removeWorkspaceException: Throwable? = null
+    var browseHostDirectoriesException: Throwable? = null
+    var browseHostDirectoriesHandler: ((String?) -> HostDirBrowseResult)? = null
+
+    fun emitWorkspaceUpdate(updated: List<Workspace>) {
+        workspacesList = updated.toMutableList()
+        _workspaceUpdates.tryEmit(updated)
+    }
+
+    override suspend fun listWorkspaces(): List<Workspace> = workspacesList.toList()
+
+    override suspend fun addWorkspace(path: String): WorkspaceAddResult {
+        addWorkspaceException?.let { throw it }
+        addedWorkspacePaths.add(path)
+        val clean = path.trimEnd('/').ifEmpty { path }
+        val existing = workspacesList.indexOfFirst { it.path == clean }
+        val item = Workspace(
+            id = "ws_pinned_${workspacesList.size + 1}",
+            name = clean.substringAfterLast('/').ifBlank { clean },
+            path = clean,
+            pinned = true,
+            isGitRepo = true,
         )
+        if (existing >= 0) {
+            workspacesList[existing] = workspacesList[existing].copy(pinned = true)
+        } else {
+            workspacesList.add(0, item)
+        }
+        val effective = workspacesList.first { it.path == clean }
+        return WorkspaceAddResult(workspace = effective, workspaces = workspacesList.toList())
+    }
+
+    override suspend fun removeWorkspace(path: String): List<Workspace> {
+        removeWorkspaceException?.let { throw it }
+        removedWorkspacePaths.add(path)
+        val clean = path.trimEnd('/').ifEmpty { path }
+        workspacesList.removeAll { it.path == clean }
+        return workspacesList.toList()
+    }
+
+    override suspend fun browseHostDirectories(path: String?): HostDirBrowseResult {
+        browseHostDirectoriesException?.let { throw it }
+        browsedHostDirPaths.add(path)
+        browseHostDirectoriesHandler?.let { return it(path) }
+        val current = path?.takeIf { it.isNotBlank() } ?: "/home/dev"
+        return HostDirBrowseResult(
+            path = current,
+            parentPath = current.substringBeforeLast('/', "").ifBlank { null },
+            homePath = "/home/dev",
+            isGitRepo = current.endsWith("/gecko") || current.endsWith("/hub"),
+            quickPaths = listOf(
+                HostDirEntry(name = "~", path = "/home/dev"),
+                HostDirEntry(name = "work", path = "/home/dev/work"),
+            ),
+            entries = when (current) {
+                "/home/dev" -> listOf(
+                    HostDirEntry(name = "work", path = "/home/dev/work"),
+                    HostDirEntry(name = "personal", path = "/home/dev/personal"),
+                )
+                "/home/dev/work" -> listOf(
+                    HostDirEntry(name = "gecko", path = "/home/dev/work/gecko", isGitRepo = true),
+                )
+                else -> emptyList()
+            },
+        )
+    }
 
     override suspend fun searchWorkspaceFiles(
         path: String,

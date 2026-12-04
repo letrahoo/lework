@@ -83,6 +83,9 @@ internal fun TasksSidebarContent(
     onToggleOnlyRunning: () -> Unit = {},
     onToggleGroupingMode: () -> Unit = {},
     onToggleProjectGroupCollapsed: (String) -> Unit = {},
+    onAddDirectory: () -> Unit = {},
+    onRemoveProjectDirectory: (String) -> Unit = {},
+    onDismissWorkspaceFeedback: () -> Unit = {},
     onTogglePinSession: (String) -> Unit = {},
     onRequestRenameSession: (SessionMeta) -> Unit = {},
     onRegenerateSessionTitle: (String) -> Unit = {},
@@ -94,6 +97,7 @@ internal fun TasksSidebarContent(
     var showHostSwitcher by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
     var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
+    var removingProjectGroup by remember { mutableStateOf<SessionProjectGroup?>(null) }
     var confirmingLogout by remember { mutableStateOf(false) }
     var copiedResignCount by remember { mutableIntStateOf(0) }
     var copiedResign by remember { mutableStateOf(false) }
@@ -1066,8 +1070,23 @@ internal fun TasksSidebarContent(
                             runningCount = state.totalActiveRunningCount,
                             onlyRunning = state.drawerOnlyRunning,
                             showRunningFilter = state.totalActiveRunningCount > 0 || state.drawerOnlyRunning,
+                            showAddDirectory = true,
                             onToggleOnlyRunning = onToggleOnlyRunning,
                             onToggleGroupingMode = onToggleGroupingMode,
+                            onAddDirectory = {
+                                dismissKeyboard()
+                                onAddDirectory()
+                            },
+                        )
+                    }
+                }
+                if (!state.workspaceActionError.isNullOrBlank() || !state.workspaceActionNotice.isNullOrBlank()) {
+                    item(key = "workspace_action_feedback") {
+                        WorkspaceActionFeedbackBanner(
+                            errorText = state.workspaceActionError,
+                            noticeText = state.workspaceActionNotice,
+                            onDismiss = onDismissWorkspaceFeedback,
+                            modifier = Modifier.padding(vertical = 2.dp),
                         )
                     }
                 }
@@ -1096,12 +1115,21 @@ internal fun TasksSidebarContent(
                                 group = group,
                                 collapsed = collapsed,
                                 showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
+                                showRemoveButton = group.isPinnedProject && group.fullPath.isNotEmpty(),
                                 reserveNewSessionSlot = anyGroupShowsNewButton,
-                                onToggleCollapse = { onToggleProjectGroupCollapsed(group.key) },
+                                onToggleCollapse = {
+                                    if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
+                                        dismissKeyboard()
+                                        onNewSessionInWorkspace(group.fullPath)
+                                    } else {
+                                        onToggleProjectGroupCollapsed(group.key)
+                                    }
+                                },
                                 onNewSessionInProject = {
                                     dismissKeyboard()
                                     onNewSessionInWorkspace(group.fullPath)
                                 },
+                                onRemoveProject = { removingProjectGroup = group },
                             )
                         }
                         if (!collapsed) {
@@ -1471,6 +1499,19 @@ internal fun TasksSidebarContent(
             },
         )
     }
+
+    val pendingRemoveGroup = removingProjectGroup
+    if (pendingRemoveGroup != null) {
+        RemoveProjectDirectoryDialog(
+            displayName = pendingRemoveGroup.displayName,
+            fullPath = pendingRemoveGroup.fullPath,
+            onDismiss = { removingProjectGroup = null },
+            onConfirm = {
+                removingProjectGroup = null
+                onRemoveProjectDirectory(pendingRemoveGroup.fullPath)
+            },
+        )
+    }
 }
 
 @Composable
@@ -1585,8 +1626,10 @@ private fun MobileSidebarSectionHeader(
     runningCount: Int = 0,
     onlyRunning: Boolean = false,
     showRunningFilter: Boolean = false,
+    showAddDirectory: Boolean = false,
     onToggleOnlyRunning: () -> Unit = {},
     onToggleGroupingMode: () -> Unit,
+    onAddDirectory: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -1615,6 +1658,27 @@ private fun MobileSidebarSectionHeader(
                     onClick = onToggleOnlyRunning,
                     modifier = Modifier.height(26.dp),
                 )
+            }
+            if (showAddDirectory) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Everforest.Bg1,
+                    border = BorderStroke(1.dp, Everforest.Bg2),
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onAddDirectory)
+                        .testTag("drawer_btn_add_directory"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.CreateNewFolder,
+                            contentDescription = "添加项目目录",
+                            tint = Everforest.CodeGreen,
+                            modifier = Modifier.size(13.5.dp),
+                        )
+                    }
+                }
             }
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -1660,10 +1724,13 @@ private fun MobileProjectGroupHeader(
     group: SessionProjectGroup,
     collapsed: Boolean,
     showNewSessionButton: Boolean,
+    showRemoveButton: Boolean = false,
     reserveNewSessionSlot: Boolean = false,
     onToggleCollapse: () -> Unit,
     onNewSessionInProject: () -> Unit,
+    onRemoveProject: () -> Unit = {},
 ) {
+    val hasSessions = group.sessions.isNotEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1677,14 +1744,18 @@ private fun MobileProjectGroupHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (hasSessions) {
+            Icon(
+                imageVector = if (collapsed) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (collapsed) "展开项目" else "折叠项目",
+                tint = Everforest.CommentGrey,
+                modifier = Modifier.size(15.dp),
+            )
+        } else {
+            Spacer(Modifier.size(15.dp))
+        }
         Icon(
-            imageVector = if (collapsed) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
-            contentDescription = if (collapsed) "展开项目" else "折叠项目",
-            tint = Everforest.CommentGrey,
-            modifier = Modifier.size(15.dp),
-        )
-        Icon(
-            imageVector = if (collapsed) Icons.Rounded.Folder else Icons.Rounded.FolderOpen,
+            imageVector = if (collapsed || !hasSessions) Icons.Rounded.Folder else Icons.Rounded.FolderOpen,
             contentDescription = null,
             tint = if (group.isFallback) Everforest.Grey1 else Everforest.Aqua.copy(alpha = 0.88f),
             modifier = Modifier.size(14.dp),
@@ -1725,6 +1796,21 @@ private fun MobileProjectGroupHeader(
                 .let { if (!showNewSessionButton && !reserveNewSessionSlot) it.padding(end = 4.dp) else it }
                 .testTag("project_group_count_${group.key}"),
         )
+        if (showRemoveButton) {
+            IconButton(
+                onClick = onRemoveProject,
+                modifier = Modifier
+                    .size(26.dp)
+                    .testTag("project_group_remove_${group.key}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "移除项目目录",
+                    tint = Everforest.CommentGrey,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
         if (showNewSessionButton) {
             IconButton(
                 onClick = onNewSessionInProject,
