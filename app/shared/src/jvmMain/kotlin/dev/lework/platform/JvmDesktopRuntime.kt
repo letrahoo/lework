@@ -12,6 +12,7 @@ import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
+import java.awt.datatransfer.UnsupportedFlavorException
 import java.awt.image.BufferedImage
 import java.awt.image.MultiResolutionImage
 import java.io.BufferedReader
@@ -800,6 +801,37 @@ object JvmDesktopRuntime {
         runCatching {
             val selection = StringSelection(text)
             Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
+        }.isSuccess
+
+    fun copyRichHtmlAndTextToClipboard(plainText: String, html: String): Boolean =
+        runCatching {
+            val htmlStringFlavor = DataFlavor("text/html;class=java.lang.String;charset=utf-8")
+            val htmlStreamFlavor = DataFlavor("text/html;class=java.io.InputStream;charset=utf-8")
+            val flavors = arrayOf(
+                htmlStringFlavor,
+                htmlStreamFlavor,
+                DataFlavor.stringFlavor,
+            )
+            val transferable = object : Transferable {
+                override fun getTransferDataFlavors(): Array<DataFlavor> = flavors
+
+                override fun isDataFlavorSupported(flavor: DataFlavor): Boolean =
+                    flavor.equals(DataFlavor.stringFlavor) ||
+                        (flavor.primaryType == "text" && flavor.subType == "html" &&
+                            (flavor.representationClass == String::class.java ||
+                                flavor.representationClass == InputStream::class.java))
+
+                override fun getTransferData(flavor: DataFlavor): Any = when {
+                    flavor.equals(DataFlavor.stringFlavor) -> plainText
+                    flavor.primaryType == "text" && flavor.subType == "html" &&
+                        flavor.representationClass == String::class.java -> html
+                    flavor.primaryType == "text" && flavor.subType == "html" &&
+                        flavor.representationClass == InputStream::class.java ->
+                        ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
+                    else -> throw UnsupportedFlavorException(flavor)
+                }
+            }
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(transferable, null)
         }.isSuccess
 
     fun readFromClipboard(): String? = runCatching {

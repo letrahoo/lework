@@ -29,8 +29,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lework.platform.copyTextToClipboard
 import dev.lework.protocol.*
 import dev.lework.store.*
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -617,8 +619,60 @@ internal fun WorkspaceFileTreeSheet(
                 }
             }
 
-            TextButton(onClick = onSwitchWorkspace) {
-                Text("切换目录", fontSize = 12.sp, color = Everforest.CodeGreen)
+            val openedPath = state.openedFilePath
+            val openedContent = state.openedFileContent
+            if (openedPath != null) {
+                var copiedKind by remember(openedPath) { mutableStateOf<String?>(null) }
+                var copiedNonce by remember(openedPath) { mutableIntStateOf(0) }
+                LaunchedEffect(openedPath, copiedNonce) {
+                    if (copiedKind != null) {
+                        delay(1_600L)
+                        copiedKind = null
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            if (copyTextToClipboard(openedPath)) {
+                                copiedKind = "path"
+                                copiedNonce++
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("files_inspector_copy_path_btn"),
+                    ) {
+                        Text(
+                            text = if (copiedKind == "path") "已复制路径" else "复制路径",
+                            fontSize = 11.5.sp,
+                            color = if (copiedKind == "path") Everforest.Green else Everforest.Grey2,
+                        )
+                    }
+                    if (!openedContent.isNullOrEmpty()) {
+                        TextButton(
+                            onClick = {
+                                if (copyTextToClipboard(openedContent)) {
+                                    copiedKind = "content"
+                                    copiedNonce++
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("files_inspector_copy_content_btn"),
+                        ) {
+                            Text(
+                                text = if (copiedKind == "content") "已复制内容" else "复制内容",
+                                fontSize = 11.5.sp,
+                                color = if (copiedKind == "content") Everforest.Green else Everforest.CodeGreen,
+                            )
+                        }
+                    }
+                }
+            } else {
+                TextButton(onClick = onSwitchWorkspace) {
+                    Text("切换目录", fontSize = 12.sp, color = Everforest.CodeGreen)
+                }
             }
         }
 

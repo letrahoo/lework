@@ -2,6 +2,8 @@ package dev.lework.platform
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.platform.ClipEntry
+import java.awt.datatransfer.StringSelection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +34,7 @@ object JvmPlatformTestHooks {
     var pinnedFingerprints: Set<String> = emptySet()
     var bonjourStartedCount: Int = 0
     var clipboardText: String = ""
+    var clipboardHtml: String? = null
     var clipboardWriteSucceeds: Boolean = true
     val openedUrls = mutableListOf<String>()
     val openedLocalFiles = mutableListOf<String>()
@@ -136,6 +139,7 @@ object JvmPlatformTestHooks {
         pinnedFingerprints = emptySet()
         bonjourStartedCount = 0
         clipboardText = ""
+        clipboardHtml = null
         clipboardWriteSucceeds = true
         openedUrls.clear()
         openedLocalFiles.clear()
@@ -349,10 +353,24 @@ actual fun copyTextToClipboard(text: String): Boolean =
         JvmDesktopRuntime.copyToClipboard(text)
     } else if (JvmPlatformTestHooks.clipboardWriteSucceeds) {
         JvmPlatformTestHooks.clipboardText = text
+        JvmPlatformTestHooks.clipboardHtml = null
         true
     } else {
         false
     }
+
+actual fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolean =
+    if (JvmDesktopRuntime.isEnabled) {
+        JvmDesktopRuntime.copyRichHtmlAndTextToClipboard(plainText = plainTsv, html = htmlTable)
+    } else if (JvmPlatformTestHooks.clipboardWriteSucceeds) {
+        JvmPlatformTestHooks.clipboardText = plainTsv
+        JvmPlatformTestHooks.clipboardHtml = htmlTable
+        true
+    } else {
+        false
+    }
+
+actual fun createPlainTextClipEntry(text: String): ClipEntry? = ClipEntry(StringSelection(text))
 
 actual fun readTextFromClipboard(): String? =
     if (JvmDesktopRuntime.isEnabled) {

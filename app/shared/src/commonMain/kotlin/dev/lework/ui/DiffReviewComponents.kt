@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.ExternalAppOption
 import dev.lework.platform.canOpenPathInExternalApp
+import dev.lework.platform.copyTextToClipboard
 import dev.lework.platform.detectInstalledExternalApps
 import dev.lework.platform.isDesktopPlatform
 import dev.lework.platform.openPathInExternalApp
@@ -39,8 +40,11 @@ import dev.lework.store.ConsoleUiState
 import dev.lework.store.DiffReviewComment
 import dev.lework.store.DiffReviewSide
 import dev.lework.ui.desktop.DesktopControlSize
+import dev.lework.ui.desktop.LeworkContextMenuEntry
+import dev.lework.ui.desktop.LeworkDesktopContextMenuHost
 import dev.lework.ui.desktop.LeworkIconActionButton
 import dev.lework.ui.desktop.LeworkTooltip
+import dev.lework.ui.desktop.LocalCopyFeedbackController
 
 // ---------------------------------------------------------------------------
 // Structured Unified Diff Data Model & Parser
@@ -928,11 +932,63 @@ private fun UnifiedDiffLineItem(
             .background(rowBg)
     }
 
+    val copyFeedback = LocalCopyFeedbackController.current
+    val isDesktop = isDesktopPlatform()
+    val lineContextMenuEntries: () -> List<LeworkContextMenuEntry> = {
+        buildList {
+            if (line.content.isNotEmpty()) {
+                add(
+                    LeworkContextMenuEntry.Action(
+                        id = "diff_copy_line",
+                        label = "复制当前行代码",
+                        icon = Icons.Rounded.ContentCopy,
+                        accent = true,
+                        onClick = {
+                            if (copyTextToClipboard(line.content)) {
+                                copyFeedback?.showCopied("已复制当前行")
+                            }
+                        },
+                    ),
+                )
+            }
+            val location = anchor?.let { "${it.filePath}:${it.lineNumber}" } ?: filePath
+            if (location.isNotBlank()) {
+                add(
+                    LeworkContextMenuEntry.Action(
+                        id = "diff_copy_location",
+                        label = if (anchor != null) "复制文件路径与行号" else "复制文件路径",
+                        icon = Icons.Rounded.Description,
+                        onClick = {
+                            if (copyTextToClipboard(location)) {
+                                copyFeedback?.showCopied("已复制位置")
+                            }
+                        },
+                    ),
+                )
+            }
+            if (anchor != null) {
+                add(LeworkContextMenuEntry.Divider)
+                add(
+                    LeworkContextMenuEntry.Action(
+                        id = "diff_add_comment",
+                        label = "在此行添加批注",
+                        icon = Icons.Rounded.AddComment,
+                        onClick = { onStartComment(anchor) },
+                    ),
+                )
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = rowModifier,
-            verticalAlignment = Alignment.Top,
+        LeworkDesktopContextMenuHost(
+            modifier = Modifier.fillMaxWidth(),
+            entriesProvider = { if (isDesktop) lineContextMenuEntries() else emptyList() },
         ) {
+            Row(
+                modifier = rowModifier,
+                verticalAlignment = Alignment.Top,
+            ) {
             // Line number gutter (old + new)
             Row(
                 modifier = Modifier
@@ -993,6 +1049,7 @@ private fun UnifiedDiffLineItem(
                     .horizontalScroll(rememberScrollState())
                     .padding(end = 8.dp, top = 2.dp, bottom = 2.dp),
             )
+            }
         }
 
         // Inline review comments anchored on this line

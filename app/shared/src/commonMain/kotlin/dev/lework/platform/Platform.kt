@@ -1,6 +1,7 @@
 package dev.lework.platform
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.ClipEntry
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
@@ -243,6 +244,8 @@ expect fun detectInstalledExternalApps(): List<ExternalAppOption>
 expect fun canOpenPathInExternalApp(path: String): Boolean
 expect fun openPathInExternalApp(path: String, appId: String, lineNumber: Int? = null): Boolean
 expect fun copyTextToClipboard(text: String): Boolean
+expect fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolean
+expect fun createPlainTextClipEntry(text: String): ClipEntry?
 expect fun readTextFromClipboard(): String?
 expect fun readImagesFromClipboard(maxCount: Int = 4): List<PickedImagePayload>
 

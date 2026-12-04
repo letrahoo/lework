@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -576,18 +577,23 @@ private fun CodeFilePreviewBody(
                         .padding(horizontal = 10.dp, vertical = 1.5.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        text = lineNo.toString(),
-                        fontSize = 11.5.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (isHighlighted) Everforest.BoldGold else Everforest.CommentGrey.copy(alpha = 0.7f),
-                        fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier
-                            .width(gutterWidthDp)
-                            .padding(end = 12.dp),
-                    )
+                    if (idx > 0) {
+                        MarkdownSelectionSeparator("\n", Modifier.width(1.dp).height(1.dp))
+                    }
+                    DisableSelection {
+                        Text(
+                            text = lineNo.toString(),
+                            fontSize = 11.5.sp,
+                            lineHeight = 18.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isHighlighted) Everforest.BoldGold else Everforest.CommentGrey.copy(alpha = 0.7f),
+                            fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier
+                                .width(gutterWidthDp)
+                                .padding(end = 12.dp),
+                        )
+                    }
                     Text(
                         text = highlightedLine,
                         fontSize = 12.sp,
