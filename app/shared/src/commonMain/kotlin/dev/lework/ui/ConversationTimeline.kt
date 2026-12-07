@@ -37,6 +37,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -512,10 +513,9 @@ internal fun ConversationStreamView(
 
     val desktopKeyboardModifier = if (selectionController != null) {
         Modifier
-            .focusRequester(conversationFocusRequester)
-            .focusable()
-            .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            .onKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (selectionController.hasFocusedEmbeddedEditor) return@onKeyEvent false
                 val cmdOrCtrl = ev.isMetaPressed || ev.isCtrlPressed
                 when {
                     cmdOrCtrl && ev.key == Key.C && !ev.isShiftPressed && selectionController.hasSelection -> {
@@ -537,6 +537,8 @@ internal fun ConversationStreamView(
                     else -> false
                 }
             }
+            .focusRequester(conversationFocusRequester)
+            .focusable()
     } else {
         Modifier
     }
@@ -591,6 +593,7 @@ internal fun ConversationStreamView(
                         if (!pressEvent.buttons.isPrimaryPressed || isSecondary) continue
                         val down = pressEvent.changes.firstOrNull() ?: continue
                         val downRoot = toRoot(down.position)
+                        if (selectionController.isPointInExcludedRegion(downRoot)) continue
                         val shiftPressed = pressEvent.keyboardModifiers.isPointerShiftPressed
 
                         if (shiftPressed) {
@@ -725,7 +728,7 @@ internal fun ConversationStreamView(
 
     val buildDesktopContextMenuEntries: (Offset) -> List<LeworkContextMenuEntry> = { rootOffset ->
         val controller = selectionController
-        if (controller == null) {
+        if (controller == null || controller.isPointInExcludedRegion(rootOffset)) {
             emptyList()
         } else {
             buildList {
@@ -1153,6 +1156,7 @@ private fun QueuedPromptsCard(
     onCancelAll: () -> Unit,
 ) {
     val isDesktop = isDesktopPlatform()
+    val selectionController = LocalConversationSelectionController.current
     var expanded by remember { mutableStateOf(false) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var editingOriginalText by remember { mutableStateOf<String?>(null) }
@@ -1291,6 +1295,7 @@ private fun QueuedPromptsCard(
                         actionsEnabled = !isBusySending,
                         onExpand = { expanded = true },
                         onStartEdit = {
+                            selectionController?.clearSelection()
                             if (hasLongContent) expanded = true
                             editingIndex = idx
                             editingOriginalText = prompt
@@ -1492,6 +1497,7 @@ private fun QueuedPromptInlineEditor(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .conversationSelectionExcludedRegion()
             .clip(RoundedCornerShape(8.dp))
             .background(Everforest.Bg0)
             .border(1.dp, Everforest.Aqua.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
@@ -1511,6 +1517,7 @@ private fun QueuedPromptInlineEditor(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
+                .conversationEmbeddedTextInput()
                 .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.type != KeyEventType.KeyDown || value.composition != null) {
                         return@onPreviewKeyEvent false

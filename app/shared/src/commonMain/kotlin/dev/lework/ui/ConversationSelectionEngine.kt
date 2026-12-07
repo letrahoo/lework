@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -542,6 +543,15 @@ internal class ConversationSelectionController {
     /** Mounted text nodes currently inside the LazyColumn viewport. */
     private val mountedNodes = LinkedHashMap<String, MountedTextNode>()
 
+    /** Interactive/editable regions (e.g. inline queued prompt editor) excluded from conversation selection. */
+    private val excludedRegions = LinkedHashMap<Any, LayoutCoordinates>()
+
+    /** Active focused embedded text inputs inside the conversation stream. */
+    private val focusedEmbeddedEditors = LinkedHashSet<Any>()
+
+    val hasFocusedEmbeddedEditor: Boolean
+        get() = focusedEmbeddedEditors.isNotEmpty()
+
     val hasSelection: Boolean
         get() {
             val sel = selection ?: return false
@@ -605,6 +615,34 @@ internal class ConversationSelectionController {
 
     fun unregisterMountedMessageBounds(instanceKey: String) {
         mountedMessageCoords.remove(instanceKey)
+    }
+
+    fun updateExcludedRegionBounds(token: Any, coords: LayoutCoordinates) {
+        excludedRegions[token] = coords
+    }
+
+    fun unregisterExcludedRegionBounds(token: Any) {
+        excludedRegions.remove(token)
+    }
+
+    fun isPointInExcludedRegion(rootOffset: Offset): Boolean {
+        for (coords in excludedRegions.values) {
+            if (!coords.isAttached) continue
+            val bounds = runCatching { coords.boundsInRoot() }.getOrNull() ?: continue
+            if (bounds.contains(rootOffset)) return true
+        }
+        return false
+    }
+
+    fun setEmbeddedEditorFocused(token: Any, focused: Boolean) {
+        if (focused) {
+            focusedEmbeddedEditors.add(token)
+            if (hasSelection) {
+                clearSelection()
+            }
+        } else {
+            focusedEmbeddedEditors.remove(token)
+        }
     }
 
     fun hitTestMessageKey(rootOffset: Offset): String? {
@@ -1284,6 +1322,38 @@ internal fun Modifier.conversationSelectableText(
                 }
             }
         }
+}
+
+/**
+ * Excludes an interactive subtree (such as an inline queued-prompt editor) from the enclosing
+ * conversation pointer selection and conversation-level context menu.
+ */
+@Composable
+internal fun Modifier.conversationSelectionExcludedRegion(): Modifier {
+    val controller = LocalConversationSelectionController.current ?: return this
+    val token = remember { Any() }
+    DisposableEffect(controller, token) {
+        onDispose { controller.unregisterExcludedRegionBounds(token) }
+    }
+    return this.onGloballyPositioned { coords ->
+        controller.updateExcludedRegionBounds(token, coords)
+    }
+}
+
+/**
+ * Tracks focus of an embedded text input inside the conversation stream so conversation-level
+ * keyboard shortcuts (`⌘A` / `⌘C` / `Esc`) yield completely to native text-field editing.
+ */
+@Composable
+internal fun Modifier.conversationEmbeddedTextInput(): Modifier {
+    val controller = LocalConversationSelectionController.current ?: return this
+    val token = remember { Any() }
+    DisposableEffect(controller, token) {
+        onDispose { controller.setEmbeddedEditorFocused(token, false) }
+    }
+    return this.onFocusChanged { focusState ->
+        controller.setEmbeddedEditorFocused(token, focusState.hasFocus)
+    }
 }
 
 // ---------------------------------------------------------------------------
