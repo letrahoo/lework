@@ -11,6 +11,15 @@ import { defaultDataDir } from '../platform/index.ts'
 
 export type AutoTitleSource = 'llm' | 'heuristic'
 
+export interface PersistedCancelledTurnMark {
+  /** Number of raw host transcript events present when the user explicitly cancelled the turn. */
+  afterRawCount: number
+  /** Epoch ms when the cancellation was triggered. */
+  ts: number
+  /** Deterministic turnId emitted in the synthetic `turn.done(stopReason: 'cancelled')` event. */
+  turnId: string
+}
+
 /**
  * Schema version for persisted `autoTitle`.
  * - v1 (implicit/missing): legacy `<Scope>-<Module>-<Feature>` prefixed titles
@@ -38,6 +47,7 @@ export interface SessionMetadataRecord {
   preferredEffort?: ReasoningEffort
   preferredMode?: SessionMode
   diskModelAtOverride?: string
+  cancelledMarks?: PersistedCancelledTurnMark[]
   updatedAt: number
   filePath?: string
   nativeId?: string
@@ -206,8 +216,55 @@ export class SessionMetadataStore {
         rec.preferredProviderId ||
         rec.preferredModel ||
         rec.preferredEffort ||
-        rec.preferredMode,
+        rec.preferredMode ||
+        (rec.cancelledMarks && rec.cancelledMarks.length > 0),
     )
+  }
+
+  getCancelledMarks(sessionId: string): PersistedCancelledTurnMark[] {
+    this.ensureLoaded()
+    const raw = this.records.get(sessionId)?.cancelledMarks
+    if (!Array.isArray(raw) || raw.length === 0) return []
+    return raw.filter(
+      m =>
+        m &&
+        typeof m.afterRawCount === 'number' &&
+        Number.isFinite(m.afterRawCount) &&
+        m.afterRawCount > 0 &&
+        typeof m.ts === 'number' &&
+        typeof m.turnId === 'string' &&
+        m.turnId.length > 0,
+    )
+  }
+
+  recordCancelledMark(
+    sessionId: string,
+    mark: PersistedCancelledTurnMark,
+    ctx?: {
+      hostAliasId?: string
+      filePath?: string
+      nativeId?: string
+      baseMeta?: SessionMeta
+    },
+  ): void {
+    if (!Number.isFinite(mark.afterRawCount) || mark.afterRawCount <= 0 || !mark.turnId) return
+    this.ensureLoaded()
+    const now = Date.now()
+    const ids = [sessionId, ctx?.hostAliasId].filter((v): v is string => Boolean(v && v.trim()))
+    for (const id of new Set(ids)) {
+      const prev = this.records.get(id)
+      const mergedMarks = mergeCancelledMarks(prev?.cancelledMarks, [mark])
+      const next: SessionMetadataRecord = {
+        ...prev,
+        cancelledMarks: mergedMarks,
+        updatedAt: now,
+        ...(ctx?.filePath ? { filePath: ctx.filePath } : {}),
+        ...(ctx?.nativeId ? { nativeId: ctx.nativeId } : {}),
+        ...(ctx?.baseMeta ? { snapshotMeta: stripOverrides(ctx.baseMeta, id) } : {}),
+      }
+      this.records.set(id, next)
+    }
+    this.persist()
   }
 
   setAutomation(
@@ -490,6 +547,7 @@ export class SessionMetadataStore {
       preferredEffort: hubRec?.preferredEffort ?? hostRec?.preferredEffort,
       preferredMode: hubRec?.preferredMode ?? hostRec?.preferredMode,
       diskModelAtOverride: hubRec?.diskModelAtOverride ?? hostRec?.diskModelAtOverride,
+      cancelledMarks: mergeCancelledMarks(hostRec?.cancelledMarks, hubRec?.cancelledMarks),
       updatedAt: Math.max(hubRec?.updatedAt ?? 0, hostRec?.updatedAt ?? 0, Date.now()),
     }
     this.records.set(hubSessionId, merged)
@@ -524,6 +582,36 @@ export class SessionMetadataStore {
     }
     return out
   }
+}
+
+function mergeCancelledMarks(
+  a?: PersistedCancelledTurnMark[],
+  b?: PersistedCancelledTurnMark[],
+): PersistedCancelledTurnMark[] | undefined {
+  const byAnchor = new Map<number, PersistedCancelledTurnMark>()
+  for (const list of [a, b]) {
+    if (!Array.isArray(list)) continue
+    for (const m of list) {
+      if (
+        !m ||
+        typeof m.afterRawCount !== 'number' ||
+        !Number.isFinite(m.afterRawCount) ||
+        m.afterRawCount <= 0 ||
+        typeof m.ts !== 'number' ||
+        typeof m.turnId !== 'string' ||
+        !m.turnId
+      ) {
+        continue
+      }
+      const existing = byAnchor.get(m.afterRawCount)
+      if (!existing || m.ts < existing.ts) {
+        byAnchor.set(m.afterRawCount, { afterRawCount: m.afterRawCount, ts: m.ts, turnId: m.turnId })
+      }
+    }
+  }
+  if (byAnchor.size === 0) return undefined
+  const sorted = [...byAnchor.values()].sort((x, y) => x.afterRawCount - y.afterRawCount || x.ts - y.ts)
+  return sorted.length > 64 ? sorted.slice(sorted.length - 64) : sorted
 }
 
 function stripOverrides(meta: SessionMeta, overrideId: string): SessionMeta {

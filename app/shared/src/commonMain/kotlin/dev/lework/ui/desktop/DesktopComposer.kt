@@ -422,11 +422,18 @@ internal fun DesktopComposer(
                 ) {
                     if (text.isEmpty()) {
                         val imageHint = if (imageSupported) " · ⌘V 贴图" else ""
+                        val lastTurnCancelled = !isSessionRunning && state.activeTranscript.endsWithCancelledTurn
+                        val showCancelledHint = lastTurnCancelled && !state.composerHasAttachments
                         Text(
-                            text = "发消息给 ${shortEngineLabel(state.selectedEngineId)}（/ 命令 · @ 文件$imageHint · Enter 发送）…",
-                            color = Everforest.CommentGrey,
+                            text = if (showCancelledHint) {
+                                "上一轮任务已手动取消，输入新指令（/ 命令 · @ 文件$imageHint · Enter 发送）…"
+                            } else {
+                                "发消息给 ${shortEngineLabel(state.selectedEngineId)}（/ 命令 · @ 文件$imageHint · Enter 发送）…"
+                            },
+                            color = if (showCancelledHint) Everforest.SoftSand.copy(alpha = 0.82f) else Everforest.CommentGrey,
                             fontSize = 14.5.sp,
                             lineHeight = 20.sp,
+                            modifier = Modifier.testTag("desktop_composer_placeholder"),
                         )
                     }
                     key(draftKey) {

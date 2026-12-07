@@ -226,6 +226,7 @@ class AgyAcpSession implements EngineSession {
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private turnSeq = 0
   private activeTurnToken = 0
+  private cancelled = false
   private starting = false
   private syncingInitialConfig = false
   private closed = false
@@ -473,6 +474,7 @@ class AgyAcpSession implements EngineSession {
     files?: StagedPromptFile[],
   ): Promise<void> {
     const myToken = ++this.turnSeq
+    this.cancelled = false
     this.currentMsgId = `msg_${turnId}`
     this.suppressedPlanToolIds.clear()
     this.canonicalToolTitles.clear()
@@ -522,8 +524,9 @@ class AgyAcpSession implements EngineSession {
       }
 
       const rawStop = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
-      const stopReason =
-        rawStop === 'cancelled' || rawStop === 'max_tokens' || rawStop === 'refusal'
+      const stopReason = this.cancelled
+        ? 'cancelled'
+        : rawStop === 'cancelled' || rawStop === 'max_tokens' || rawStop === 'refusal'
           ? rawStop
           : 'end_turn'
 
@@ -540,10 +543,15 @@ class AgyAcpSession implements EngineSession {
           // ignore
         }
       }
-      const msg = formatEngineTurnError(err, stderr)
-      this.init.emit({ type: 'error', message: msg })
-      this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
-      this.init.emit({ type: 'session.state', state: 'idle' })
+      if (this.cancelled) {
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      } else {
+        const msg = formatEngineTurnError(err, stderr)
+        this.init.emit({ type: 'error', message: msg })
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      }
     } finally {
       if (this.activeTurnToken === myToken) {
         this.activeTurnToken = 0
@@ -552,6 +560,7 @@ class AgyAcpSession implements EngineSession {
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true
     if (!this.rpc || !this.acpSessionId) return
     this.clearPendingInteractions(true, true)
     try {
@@ -1522,6 +1531,7 @@ class AgyStreamSession implements EngineSession {
     resolve: () => void
     reject: (err: Error) => void
   } | null = null
+  private cancelled = false
   private closed = false
 
   constructor(
@@ -1739,6 +1749,7 @@ class AgyStreamSession implements EngineSession {
     files?: StagedPromptFile[],
   ): Promise<void> {
     this.currentMsgId = `msg_${turnId}`
+    this.cancelled = false
     this.emittedDeltaInTurn = false
     this.emittedPlanStepKeys.clear()
     this.init.emit({ type: 'session.state', state: 'running' })
@@ -1802,18 +1813,24 @@ class AgyStreamSession implements EngineSession {
         })
         this.proc!.stdin.write(payload + '\n')
       })
-      this.init.emit({ type: 'turn.done', turnId, stopReason: 'end_turn' })
+      this.init.emit({ type: 'turn.done', turnId, stopReason: this.cancelled ? 'cancelled' : 'end_turn' })
       this.init.emit({ type: 'session.state', state: 'idle' })
     } catch (err) {
       this.pendingTurn = null
-      const msg = formatEngineTurnError(err, this.stderrTail)
-      this.init.emit({ type: 'error', message: msg })
-      this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
-      this.init.emit({ type: 'session.state', state: 'idle' })
+      if (this.cancelled) {
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      } else {
+        const msg = formatEngineTurnError(err, this.stderrTail)
+        this.init.emit({ type: 'error', message: msg })
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      }
     }
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true
     if (this.pendingTurn) {
       const pending = this.pendingTurn
       this.pendingTurn = null

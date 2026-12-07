@@ -130,6 +130,7 @@ class CodexAppServerSession implements EngineSession {
     reject: (err: Error) => void
   } | null = null
   private activeTurn = false
+  private cancelled = false
   private closed = false
 
   constructor(
@@ -277,6 +278,7 @@ class CodexAppServerSession implements EngineSession {
   ): Promise<void> {
     this.currentMsgId = `msg_${turnId}`
     this.activeTurn = true
+    this.cancelled = false
     this.init.emit({ type: 'session.state', state: 'running' })
 
     const inputItems: Array<Record<string, unknown>> = []
@@ -324,7 +326,7 @@ class CodexAppServerSession implements EngineSession {
 
       await completionPromise
       this.activeTurnId = null
-      this.init.emit({ type: 'turn.done', turnId, stopReason: 'end_turn' })
+      this.init.emit({ type: 'turn.done', turnId, stopReason: this.cancelled ? 'cancelled' : 'end_turn' })
       this.init.emit({ type: 'session.state', state: 'idle' })
     } catch (err) {
       const stderr = this.rpc?.getStderrTail()
@@ -339,16 +341,22 @@ class CodexAppServerSession implements EngineSession {
           outcome: 'cancelled',
         })
       }
-      const msg = formatEngineTurnError(err, stderr)
-      this.init.emit({ type: 'error', message: msg })
-      this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
-      this.init.emit({ type: 'session.state', state: 'idle' })
+      if (this.cancelled) {
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      } else {
+        const msg = formatEngineTurnError(err, stderr)
+        this.init.emit({ type: 'error', message: msg })
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      }
     } finally {
       this.activeTurn = false
     }
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true
     if (this.rpc && this.threadId && this.activeTurnId) {
       try {
         await this.rpc.request(

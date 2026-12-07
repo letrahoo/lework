@@ -145,7 +145,7 @@ class DshChannelSession implements EngineSession {
       text: `[DSH · ${this.selectedModel}] 已通过本机 DSH 通道 (${carrierLabel}) 处理指令：「${text}」。\n工作区路径：\`${this.cwd}\`。`,
     })
     this.init.emit({ type: 'usage', inputTokens: text.length, outputTokens: 42 })
-    this.init.emit({ type: 'turn.done', turnId, stopReason: 'end_turn' })
+    this.init.emit({ type: 'turn.done', turnId, stopReason: this.cancelled ? 'cancelled' : 'end_turn' })
     this.init.emit({ type: 'session.state', state: 'idle' })
   }
 

@@ -73,6 +73,7 @@ class PiEmbeddedSession implements EngineSession {
   private pendingApprovalResolve: ((opt: string | null) => void) | null = null
   private pendingRequestId: string | null = null
   private abortController: AbortController | null = null
+  private cancelled = false
 
   constructor(
     private readonly init: EngineSessionInit,
@@ -107,6 +108,7 @@ class PiEmbeddedSession implements EngineSession {
     files?: StagedPromptFile[],
   ): Promise<void> {
     this.abortController = new AbortController()
+    this.cancelled = false
     const msgId = `msg_${turnId}`
     this.init.emit({ type: 'session.state', state: 'running' })
 
@@ -259,16 +261,26 @@ class PiEmbeddedSession implements EngineSession {
         this.history.push({ role: 'user', content: textPrompt })
       }
       const streamedFromCpa = await this.tryStreamFromCpa(msgId, this.abortController.signal)
+      if (this.cancelled || this.abortController.signal.aborted) {
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+        return
+      }
       if (!streamedFromCpa) throw new Error('本机代理未返回模型回复，请在主机上检查连接和授权')
 
       this.init.emit({ type: 'usage', inputTokens: text.length + 60, outputTokens: 96 })
       this.init.emit({ type: 'turn.done', turnId, stopReason: 'end_turn' })
       this.init.emit({ type: 'session.state', state: 'idle' })
     } catch (err) {
-      const msg = formatEngineTurnError(err)
-      this.init.emit({ type: 'error', message: msg })
-      this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
-      this.init.emit({ type: 'session.state', state: 'idle' })
+      if (this.cancelled || this.abortController?.signal.aborted) {
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      } else {
+        const msg = formatEngineTurnError(err)
+        this.init.emit({ type: 'error', message: msg })
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      }
     } finally {
       this.abortController = null
     }
@@ -370,6 +382,7 @@ class PiEmbeddedSession implements EngineSession {
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true
     this.abortController?.abort()
     if (this.pendingApprovalResolve && this.pendingRequestId) {
       const resolve = this.pendingApprovalResolve
