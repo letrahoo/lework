@@ -726,6 +726,15 @@ data class ConsoleUiState(
         return if (isMultiHostActive) scoped else raw
     }
 
+    internal fun draftKeyFor(sessionId: String?, hostId: String? = effectiveActiveHostId): String =
+        resolveDraftLookupKey(sessionId, hostId)
+
+    internal fun draftKeysFor(sessionId: String?, hostId: String? = effectiveActiveHostId): List<String> {
+        val raw = sessionDraftKey(sessionId)
+        val scoped = hostId?.takeIf { it.isNotBlank() }?.let { hostScopedKey(it, raw) }
+        return if (scoped != null && scoped != raw) listOf(scoped, raw) else listOf(raw)
+    }
+
     val activeDraftKey: String
         get() = resolveDraftLookupKey(activeSessionId, effectiveActiveHostId)
 

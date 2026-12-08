@@ -787,9 +787,10 @@ internal fun DesktopConsoleApp(
                             onOpenModelPicker = { showModelPicker = true },
                             onSelectMode = store::selectMode,
                             onSend = {
-                                val raw = state.activeDraftText
-                                val localAct = if (!state.composerHasAttachments) {
-                                    parseLocalSlashAction(raw, state)
+                                val latestState = store.state.value
+                                val raw = latestState.activeDraftText
+                                val localAct = if (!latestState.composerHasAttachments) {
+                                    parseLocalSlashAction(raw, latestState)
                                 } else {
                                     null
                                 }

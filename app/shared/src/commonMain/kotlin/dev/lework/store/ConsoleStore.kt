@@ -4187,12 +4187,7 @@ class ConsoleStore(
         val restoreText = current.promptNoticeRestoreDraftText?.takeIf { it.isNotBlank() } ?: return
         val targetSessionId = current.promptNoticeRestoreDraftSessionId
         _state.update { s ->
-            val rawKey = sessionDraftKey(targetSessionId ?: s.activeSessionId)
-            val key = if (s.isMultiHostActive && !s.effectiveActiveHostId.isNullOrBlank()) {
-                hostScopedKey(s.effectiveActiveHostId, rawKey)
-            } else {
-                rawKey
-            }
+            val key = s.draftKeyFor(targetSessionId ?: s.activeSessionId)
             val existing = s.sessionDrafts[key].orEmpty()
             val merged = if (existing.isBlank()) restoreText else "$existing\n$restoreText"
             s.copy(
@@ -5317,7 +5312,7 @@ class ConsoleStore(
             }
             applied = true
             val nextDrafts = if (text.isEmpty()) {
-                s.sessionDrafts - key
+                s.sessionDrafts - s.draftKeysFor(s.activeSessionId, s.effectiveActiveHostId)
             } else {
                 s.sessionDrafts + (key to text)
             }
@@ -5328,11 +5323,12 @@ class ConsoleStore(
         }
     }
 
-    fun clearSessionDraft(sessionId: String? = _state.value.activeSessionId) {
-        val rawKey = sessionDraftKey(sessionId)
-        val scopedKey = _state.value.effectiveActiveHostId?.let { hostScopedKey(it, rawKey) }
+    fun clearSessionDraft(
+        sessionId: String? = _state.value.activeSessionId,
+        hostId: String? = _state.value.effectiveActiveHostId,
+    ) {
         _state.update { s ->
-            val keysToRemove = listOfNotNull(rawKey, scopedKey)
+            val keysToRemove = s.draftKeysFor(sessionId, hostId)
             s.copy(
                 sessionDrafts = s.sessionDrafts - keysToRemove,
                 sessionAttachedImages = s.sessionAttachedImages - keysToRemove,
@@ -5489,7 +5485,7 @@ class ConsoleStore(
             } else {
                 val remainingImages = current.filterIndexed { i, _ -> i != index }
                 val nextMap = if (remainingImages.isEmpty()) {
-                    s.sessionAttachedImages - key
+                    s.sessionAttachedImages - s.draftKeysFor(s.activeSessionId, s.effectiveActiveHostId)
                 } else {
                     s.sessionAttachedImages + (key to remainingImages)
                 }
@@ -5632,7 +5628,7 @@ class ConsoleStore(
             } else {
                 val remainingFiles = current.filterIndexed { i, _ -> i != index }
                 val nextMap = if (remainingFiles.isEmpty()) {
-                    s.sessionAttachedFiles - key
+                    s.sessionAttachedFiles - s.draftKeysFor(s.activeSessionId, s.effectiveActiveHostId)
                 } else {
                     s.sessionAttachedFiles + (key to remainingFiles)
                 }
@@ -5648,7 +5644,7 @@ class ConsoleStore(
     fun dismissTurnRecoveryBanner() {
         _state.update { s ->
             val banner = s.turnRecoveryBanner
-            val targetKey = sessionDraftKey(banner?.sessionId ?: s.activeSessionId)
+            val targetKey = s.draftKeyFor(banner?.sessionId ?: s.activeSessionId)
             val restoreText = banner?.failedPromptText?.takeIf { it.isNotBlank() }
             val restoreImages = banner?.failedImages.orEmpty()
             val restoreFiles = banner?.failedFiles.orEmpty()
@@ -6016,9 +6012,10 @@ class ConsoleStore(
         val trimmed = text.trim()
         val s = _state.value
         val originatingSessionId = s.activeSessionId
-        val originatingDraftKey = sessionDraftKey(originatingSessionId)
-        val attachedImages = s.attachedImagesFor(originatingSessionId)
-        val attachedFiles = s.attachedFilesFor(originatingSessionId)
+        val originatingHostId = s.effectiveActiveHostId
+        val originatingDraftKeys = s.draftKeysFor(originatingSessionId, originatingHostId)
+        val attachedImages = s.attachedImagesFor(originatingSessionId, originatingHostId)
+        val attachedFiles = s.attachedFilesFor(originatingSessionId, originatingHostId)
         if (trimmed.isEmpty() && attachedImages.isEmpty() && attachedFiles.isEmpty()) return
         val dispatchSnapshot = capturePromptDispatchSnapshot(s, originatingSessionId)
         logRuntimeEvent(
@@ -6028,9 +6025,9 @@ class ConsoleStore(
         mentionJob?.cancel()
         _state.update {
             it.copy(
-                sessionDrafts = it.sessionDrafts - originatingDraftKey,
-                sessionAttachedImages = it.sessionAttachedImages - originatingDraftKey,
-                sessionAttachedFiles = it.sessionAttachedFiles - originatingDraftKey,
+                sessionDrafts = it.sessionDrafts - originatingDraftKeys,
+                sessionAttachedImages = it.sessionAttachedImages - originatingDraftKeys,
+                sessionAttachedFiles = it.sessionAttachedFiles - originatingDraftKeys,
                 mentionQuery = null,
                 workspaceFileSuggestions = emptyList(),
                 promptErrorText = null,
@@ -6221,18 +6218,24 @@ class ConsoleStore(
                     } else {
                         st.transcripts
                     }
-                    val retryDraftKey = sessionDraftKey(preSendSessionId)
-                    val nextAttachedImages = if (
-                        hasUnsentPrompt && st.sessionAttachedImages[retryDraftKey] == failedImages
-                    ) {
-                        st.sessionAttachedImages - retryDraftKey
+                    val retryDraftKeys = st.draftKeysFor(preSendSessionId, dispatchSnapshot.targetHostId)
+                    val matchingImageKeys = if (hasUnsentPrompt) {
+                        retryDraftKeys.filter { st.sessionAttachedImages[it] == failedImages }
+                    } else {
+                        emptyList()
+                    }
+                    val nextAttachedImages = if (matchingImageKeys.isNotEmpty()) {
+                        st.sessionAttachedImages - matchingImageKeys
                     } else {
                         st.sessionAttachedImages
                     }
-                    val nextAttachedFiles = if (
-                        hasUnsentPrompt && st.sessionAttachedFiles[retryDraftKey] == failedFiles
-                    ) {
-                        st.sessionAttachedFiles - retryDraftKey
+                    val matchingFileKeys = if (hasUnsentPrompt) {
+                        retryDraftKeys.filter { st.sessionAttachedFiles[it] == failedFiles }
+                    } else {
+                        emptyList()
+                    }
+                    val nextAttachedFiles = if (matchingFileKeys.isNotEmpty()) {
+                        st.sessionAttachedFiles - matchingFileKeys
                     } else {
                         st.sessionAttachedFiles
                     }
