@@ -12,6 +12,7 @@ import {
   mergeUniqueWorkspaces,
   readFirstAndLastLines,
   readFullSessionLines,
+  resolveStableFileCreatedAt,
   sortAndCapSubagents,
   subagentActivity,
   type TailSignal,
@@ -51,17 +52,27 @@ export function scanClaudeSessions(
       let customTitle = ''
       let aiTitle = ''
       let summaryTitle = ''
+      let firstCreatedAt: number | undefined
       let model: string | undefined
       const cwds: string[] = []
-      for (const l of [...first, ...last]) {
+      const sampleLines = [...first, ...last]
+      for (let i = 0; i < sampleLines.length; i++) {
+        const l = sampleLines[i]!
         try {
           const o = JSON.parse(l) as {
             type?: string
+            timestamp?: string
             customTitle?: string
             aiTitle?: string
             summary?: string
             cwd?: string
             message?: { role?: string; model?: string; content?: unknown }
+          }
+          if (i < first.length && firstCreatedAt === undefined && typeof o.timestamp === 'string') {
+            const parsedTs = Date.parse(o.timestamp)
+            if (Number.isFinite(parsedTs) && parsedTs > 0) {
+              firstCreatedAt = Math.floor(parsedTs)
+            }
           }
           if (typeof o.cwd === 'string' && o.cwd.trim()) {
             cwds.push(o.cwd.trim())
@@ -143,7 +154,7 @@ export function scanClaudeSessions(
           title,
           state,
           liveStatusText: state === 'waiting_permission' ? '等待终端执行审批…' : undefined,
-          createdAt: Math.floor(f.birthtimeMs || f.mtimeMs),
+          createdAt: resolveStableFileCreatedAt(f.birthtimeMs, f.mtimeMs, firstCreatedAt),
           updatedAt: Math.floor(Math.max(f.mtimeMs, rt?.updatedAt ?? 0)),
           lastSeq: 0,
           model: resolveClaudeEffectiveModel(model, claudeDefaults.env) ?? claudeDefaults.model,

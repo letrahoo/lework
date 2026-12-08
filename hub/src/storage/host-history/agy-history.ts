@@ -10,6 +10,7 @@ import {
   mergeUniqueWorkspaces,
   readFirstAndLastLines,
   readFullSessionLines,
+  resolveStableFileCreatedAt,
   sortAndCapSubagents,
   subagentActivity,
   type TailSignal,
@@ -255,9 +256,12 @@ export function scanAgySessions(
     try {
       const { first, last } = readFirstAndLastLines(c.path, 25, 12)
       let firstPromptTitle = ''
+      let firstCreatedAt: number | undefined
       let rawModelSelection: string | undefined
       const inferredPaths: string[] = []
-      for (const l of [...first, ...last]) {
+      const sampleLines = [...first, ...last]
+      for (let i = 0; i < sampleLines.length; i++) {
+        const l = sampleLines[i]!
         try {
           const o = JSON.parse(l) as {
             type?: string
@@ -265,6 +269,12 @@ export function scanAgySessions(
             content?: string
             media?: AgyMediaItem[]
             tool_calls?: Array<{ args?: Record<string, unknown>; arguments?: Record<string, unknown> }>
+          }
+          if (i < first.length && firstCreatedAt === undefined && typeof o.created_at === 'string') {
+            const parsedTs = Date.parse(o.created_at)
+            if (Number.isFinite(parsedTs) && parsedTs > 0) {
+              firstCreatedAt = Math.floor(parsedTs)
+            }
           }
           if (o.type === 'USER_INPUT' && (typeof o.content === 'string' || Array.isArray(o.media))) {
             const rawContent = typeof o.content === 'string' ? o.content : ''
@@ -370,7 +380,7 @@ export function scanAgySessions(
           title,
           state: isRunning ? 'running' : 'idle',
           queuedPrompts: queued.length > 0 ? queued : undefined,
-          createdAt: Math.floor(c.birthtimeMs || c.mtimeMs),
+          createdAt: resolveStableFileCreatedAt(c.birthtimeMs, c.mtimeMs, firstCreatedAt),
           updatedAt: Math.floor(c.mtimeMs),
           lastSeq: 0,
           model: cached?.model ?? parsedModel.modelId ?? agyDefaults.model,

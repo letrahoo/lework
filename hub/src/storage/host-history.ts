@@ -839,6 +839,12 @@ export class HostTaskInspector {
     const fallbackCwd = isFilesystemRoot(entry.meta.cwd) ? this.homeDir : entry.meta.cwd
     const primaryCwd = mergedWorkspaces[0] ?? fallbackCwd
 
+    const claudeRtForMeta =
+      !isSubagent && entry.meta.engineId === 'claude'
+        ? this.claudeRuntimeMap.get(entry.nativeId)
+        : undefined
+    const resolvedUpdatedAt = Math.floor(Math.max(st.mtimeMs, claudeRtForMeta?.updatedAt ?? 0))
+
     const updatedMeta: SessionMeta = {
       ...entry.meta,
       cwd: primaryCwd,
@@ -853,7 +859,7 @@ export class HostTaskInspector {
       turnStartedAt: liveState === 'running' ? (turnStartedAt ?? Math.floor(st.mtimeMs)) : undefined,
       queuedPrompts: queuedPrompts && queuedPrompts.length > 0 ? queuedPrompts : undefined,
       queuedPromptsEditable: queuedPrompts && queuedPrompts.length > 0 ? false : undefined,
-      updatedAt: Math.floor(st.mtimeMs),
+      updatedAt: resolvedUpdatedAt,
       lastSeq,
     }
     entry.meta = updatedMeta

@@ -958,10 +958,7 @@ data class ConsoleUiState(
                 !it.session.archived &&
                     (it.session.state == SessionState.RUNNING || it.session.state == SessionState.WAITING_PERMISSION)
             }
-            .sortedWith(
-                compareBy<SidebarSessionItem> { if (it.session.state == SessionState.WAITING_PERMISSION) 0 else 1 }
-                    .thenByDescending { it.session.updatedAt },
-            )
+            .sortedWith(sidebarItemComparator)
 
     val runningSessions: List<SessionMeta>
         get() = unifiedRunningSessions.map { it.session }
@@ -999,7 +996,11 @@ data class ConsoleUiState(
                     (drawerEngineFilter == null || it.session.engineId == drawerEngineFilter) &&
                     it.session.matchesDrawerQuery(drawerSearchQuery, it.hostDisplayName)
             }
-            .sortedByDescending { it.session.archivedAt ?: it.session.updatedAt }
+            .sortedWith(
+                compareByDescending<SidebarSessionItem> { it.session.archivedAt ?: it.session.updatedAt }
+                    .thenByDescending { it.session.createdAt }
+                    .thenBy { it.compositeId },
+            )
 
     val filteredArchivedSessions: List<SessionMeta>
         get() = unifiedArchivedSessions().map { it.session }
@@ -1141,10 +1142,7 @@ data class ConsoleUiState(
             .filter { item ->
                 (!excludePinned || !item.isPinnedInState()) && item.compositeId !in waitingComposite
             }
-            .sortedWith(
-                compareBy<SidebarSessionItem> { sidebarSessionStatePriority(it.session.state) }
-                    .thenByDescending { it.session.updatedAt },
-            )
+            .sortedWith(sidebarItemComparator)
     }
 
     fun flatTimeSidebarSessions(

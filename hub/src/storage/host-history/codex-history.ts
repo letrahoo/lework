@@ -11,6 +11,7 @@ import {
   mergeUniqueWorkspaces,
   readFirstAndLastLines,
   readFullSessionLines,
+  resolveStableFileCreatedAt,
   type HostTranscriptEntry,
   type ParsedHostTranscript,
 } from './common.ts'
@@ -55,11 +56,21 @@ export function scanCodexSessions(
       const sessionId = `host:codex:${nativeId}`
       const headAndTail = readFirstAndLastLines(f.path, 10, 10)
       const wsCandidates: string[] = []
-      for (const l of [...headAndTail.first, ...headAndTail.last]) {
+      let firstCreatedAt: number | undefined
+      const sampleLines = [...headAndTail.first, ...headAndTail.last]
+      for (let i = 0; i < sampleLines.length; i++) {
+        const l = sampleLines[i]!
         try {
           const o = JSON.parse(l) as {
             type?: string
+            timestamp?: string
             payload?: { cwd?: string; writable_roots?: string[] }
+          }
+          if (i < headAndTail.first.length && firstCreatedAt === undefined && typeof o.timestamp === 'string') {
+            const parsedTs = Date.parse(o.timestamp)
+            if (Number.isFinite(parsedTs) && parsedTs > 0) {
+              firstCreatedAt = Math.floor(parsedTs)
+            }
           }
           if (typeof o.payload?.cwd === 'string') {
             wsCandidates.push(o.payload.cwd)
@@ -94,7 +105,7 @@ export function scanCodexSessions(
           workspaces: workspaces.length > 0 ? workspaces : [cwd],
           title,
           state: isRunning ? 'running' : 'idle',
-          createdAt: Math.floor(f.birthtimeMs || f.mtimeMs),
+          createdAt: resolveStableFileCreatedAt(f.birthtimeMs, f.mtimeMs, firstCreatedAt),
           updatedAt: Math.floor(f.mtimeMs),
           lastSeq: 0,
           model: codexDefaults.model,
