@@ -285,7 +285,15 @@ export class SessionManager {
       const aActive = !a.archived && (a.state === 'running' || a.state === 'waiting_permission') ? 1 : 0
       const bActive = !b.archived && (b.state === 'running' || b.state === 'waiting_permission') ? 1 : 0
       if (aActive !== bActive) return bActive - aActive
-      return b.updatedAt - a.updatedAt
+      if (aActive && bActive) {
+        const aWaiting = a.state === 'waiting_permission' ? 0 : 1
+        const bWaiting = b.state === 'waiting_permission' ? 0 : 1
+        if (aWaiting !== bWaiting) return aWaiting - bWaiting
+        const aCreated = a.createdAt > 0 ? a.createdAt : a.updatedAt
+        const bCreated = b.createdAt > 0 ? b.createdAt : b.updatedAt
+        return (bCreated - aCreated) || a.id.localeCompare(b.id)
+      }
+      return (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt) || a.id.localeCompare(b.id)
     })
   }
 

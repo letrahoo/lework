@@ -406,3 +406,28 @@ export function describeToolActivity(rawName: string, rawInput?: string): string
       return '处理中…'
   }
 }
+
+/**
+ * Resolves an immutable session creation timestamp for host transcript files.
+ *
+ * Uses filesystem `birthtimeMs` when present and consistent with the transcript's first recorded
+ * timestamp; falls back to the transcript's header timestamp when `birthtimeMs` is missing (e.g.
+ * tmpfs/overlayfs on Linux) or was reset by an atomic rewrite/copy, and finally `mtimeMs`.
+ */
+export function resolveStableFileCreatedAt(
+  birthtimeMs: number,
+  mtimeMs: number,
+  firstEventTs?: number,
+): number {
+  const validBirth = Number.isFinite(birthtimeMs) && birthtimeMs > 0 ? Math.floor(birthtimeMs) : 0
+  const validFirst =
+    typeof firstEventTs === 'number' && Number.isFinite(firstEventTs) && firstEventTs > 0
+      ? Math.floor(firstEventTs)
+      : 0
+  if (validBirth > 0 && validFirst > 0) {
+    return validBirth - validFirst > 5_000 ? validFirst : validBirth
+  }
+  if (validBirth > 0) return validBirth
+  if (validFirst > 0) return validFirst
+  return Math.floor(mtimeMs)
+}

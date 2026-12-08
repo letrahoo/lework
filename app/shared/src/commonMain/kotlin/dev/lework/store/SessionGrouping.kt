@@ -179,11 +179,7 @@ internal fun buildSessionProjectGroups(
     return buckets.entries.map { (key, list) ->
         val isFallback = key == FALLBACK_PROJECT_GROUP_KEY
         val isPinnedProject = !isFallback && key in pinnedPaths
-        val sortedSessions = list.sortedWith(
-            compareBy<SessionMeta> { sidebarSessionStatePriority(it.state) }
-                .thenBy { if (hasDraftForSession(it.id)) 0 else 1 }
-                .thenByDescending { it.updatedAt },
-        )
+        val sortedSessions = list.sortedWith(sidebarSessionComparator)
         val displayName = if (isFallback) {
             FALLBACK_PROJECT_GROUP_NAME
         } else {
@@ -264,3 +260,28 @@ internal fun sidebarSessionStatePriority(state: SessionState): Int = when (state
     SessionState.RUNNING -> 1
     else -> 2
 }
+
+/**
+ * Returns a stable timestamp used to order sessions within the same state bucket.
+ *
+ * Active sessions (`RUNNING` / `WAITING_PERMISSION`) continuously advance `updatedAt` on the Hub
+ * while streaming deltas or reading transcripts, and clicking a running session fetches a fresher
+ * `updatedAt` than non-clicked running sessions. Ordering active sessions by their immutable
+ * `createdAt` prevents sessions from jumping to the top on click, streaming, or refresh.
+ */
+internal fun sidebarSessionSortTimestamp(session: SessionMeta): Long = when {
+    session.archived -> session.archivedAt ?: session.updatedAt
+    session.state == SessionState.RUNNING || session.state == SessionState.WAITING_PERMISSION ->
+        session.createdAt.takeIf { it > 0L } ?: session.updatedAt
+    else -> session.updatedAt
+}
+
+internal val sidebarSessionComparator: Comparator<SessionMeta> =
+    compareBy<SessionMeta> { sidebarSessionStatePriority(it.state) }
+        .thenByDescending { sidebarSessionSortTimestamp(it) }
+        .thenByDescending { it.createdAt }
+        .thenBy { it.id }
+
+internal val sidebarItemComparator: Comparator<SidebarSessionItem> =
+    compareBy<SidebarSessionItem, SessionMeta>(sidebarSessionComparator) { it.session }
+        .thenBy { it.compositeId }
