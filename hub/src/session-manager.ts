@@ -91,6 +91,8 @@ interface ManagedSession {
   baseSeq: number
   queuedTurns: QueuedTurnItem[]
   turnGeneration: number
+  activeTurnId?: string
+  activeTurnDoneEmitted?: boolean
   cancelInFlight?: Promise<void>
   cancelled?: boolean
   closed?: boolean
@@ -990,6 +992,8 @@ export class SessionManager {
 
     managed.turnGeneration++
     const myGen = managed.turnGeneration
+    managed.activeTurnId = turnId
+    managed.activeTurnDoneEmitted = false
     managed.cancelled = false
     managed.meta.state = 'running'
     managed.meta.liveStatusText = undefined
@@ -1089,6 +1093,11 @@ export class SessionManager {
       return
     }
     const req = this.requireSession(sessionId)
+    const hadActiveTurn =
+      Boolean(req.activeTurnId && !req.activeTurnDoneEmitted) ||
+      req.meta.state === 'running' ||
+      req.meta.state === 'waiting_permission'
+    const turnIdToCancel = req.activeTurnId ?? `cancel_${Date.now()}`
     req.cancelled = true
     const cancelGen = ++req.turnGeneration
     req.queuedTurns = []
@@ -1103,6 +1112,14 @@ export class SessionManager {
           return
         }
         this.syncManagedQueuedMeta(req)
+        this.failOpenToolsOnCancel(req)
+        if (hadActiveTurn && !req.activeTurnDoneEmitted) {
+          this.appendEvent(req, {
+            type: 'turn.done',
+            turnId: turnIdToCancel,
+            stopReason: 'cancelled',
+          })
+        }
         const lastEv = req.events[req.events.length - 1]
         if (!lastEv || lastEv.type !== 'session.state' || lastEv.state !== 'idle') {
           this.appendEvent(req, { type: 'session.state', state: 'idle' })
@@ -1301,6 +1318,8 @@ export class SessionManager {
 
       const prevGen = managed.turnGeneration
       const prevCancelled = managed.cancelled
+      const prevTurnId = managed.activeTurnId ?? `cancel_${Date.now()}`
+      const hadActiveTurn = Boolean(managed.activeTurnId && !managed.activeTurnDoneEmitted) || isBusy
       managed.cancelled = true
       const interruptGen = ++managed.turnGeneration
       let cancelSucceeded = false
@@ -1312,6 +1331,14 @@ export class SessionManager {
           cancelSucceeded = true
           if (managed.closed || !this.sessions.has(sessionId) || managed.turnGeneration !== interruptGen) {
             return
+          }
+          this.failOpenToolsOnCancel(managed)
+          if (hadActiveTurn && !managed.activeTurnDoneEmitted) {
+            this.appendEvent(managed, {
+              type: 'turn.done',
+              turnId: prevTurnId,
+              stopReason: 'cancelled',
+            })
           }
           managed.cancelled = false
           if (managed.handle.isAlive && !managed.handle.isAlive()) {
@@ -2318,6 +2345,27 @@ export class SessionManager {
     return managed
   }
 
+  private failOpenToolsOnCancel(managed: ManagedSession): void {
+    const toolStatus = new Map<string, string>()
+    for (const ev of managed.events) {
+      if (ev.type === 'tool.call') {
+        toolStatus.set(ev.toolCallId, ev.status)
+      } else if (ev.type === 'tool.update' && ev.status) {
+        toolStatus.set(ev.toolCallId, ev.status)
+      }
+    }
+    for (const [toolCallId, status] of toolStatus.entries()) {
+      if (status === 'pending' || status === 'in_progress') {
+        this.appendEvent(managed, {
+          type: 'tool.update',
+          toolCallId,
+          status: 'failed',
+          output: '已停止',
+        })
+      }
+    }
+  }
+
   private appendEvent(managed: ManagedSession, body: AgentEventBody): void {
     if (
       managed.cancelled &&
@@ -2326,8 +2374,24 @@ export class SessionManager {
     ) {
       return
     }
-    const normalizedBody: AgentEventBody =
+    if (managed.cancelled && body.type === 'error') {
+      return
+    }
+    let normalizedBody: AgentEventBody =
       body.type === 'error' ? { ...body, message: formatEngineTurnError(body.message) } : body
+    if (normalizedBody.type === 'turn.done') {
+      if (managed.cancelled) {
+        if (managed.activeTurnDoneEmitted) {
+          return
+        }
+        normalizedBody = {
+          type: 'turn.done',
+          turnId: normalizedBody.turnId,
+          stopReason: 'cancelled',
+        }
+      }
+      managed.activeTurnDoneEmitted = true
+    }
     const seq = managed.meta.lastSeq + 1
     managed.meta.lastSeq = seq
     managed.meta.updatedAt = Date.now()

@@ -122,6 +122,14 @@ data class DiscoveredTsnetHub(
         get() = hub.id.ifBlank { baseUrl }
 }
 
+enum class TimelineNoticeKind {
+    INFO,
+    ERROR,
+    CANCELLED,
+}
+
+internal const val TURN_CANCELLED_NOTICE_TEXT = "已手动取消本次任务"
+
 sealed interface ChatTimelineItem {
     val id: String
     val ts: Long
@@ -166,6 +174,7 @@ sealed interface ChatTimelineItem {
         override val id: String,
         val text: String,
         val isError: Boolean = false,
+        val kind: TimelineNoticeKind = if (isError) TimelineNoticeKind.ERROR else TimelineNoticeKind.INFO,
         val repeatCount: Int = 1,
         override val ts: Long = 0L,
         override val seq: Int = -1,
@@ -241,7 +250,27 @@ data class SessionTranscript(
     val planSeenPostUpdateUserTurn: Boolean = false,
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
-)
+) {
+    val endsWithCancelledTurn: Boolean
+        get() = items.lastOrNull()?.let {
+            it is ChatTimelineItem.Notice && it.kind == TimelineNoticeKind.CANCELLED
+        } == true
+}
+
+internal fun SessionTranscript.withOptimisticTurnCancelledNotice(nowMs: Long): SessionTranscript {
+    if (items.isEmpty() || endsWithCancelledTurn) return this
+    return copy(
+        items = items + ChatTimelineItem.Notice(
+            id = "cancel_local_${lastSeq}_$nowMs",
+            text = TURN_CANCELLED_NOTICE_TEXT,
+            isError = false,
+            kind = TimelineNoticeKind.CANCELLED,
+            repeatCount = 1,
+            ts = nowMs,
+            seq = lastSeq,
+        ),
+    )
+}
 
 internal fun PlanEntry.isTerminalStatus(): Boolean =
     status == "completed" || status == "skipped" || status == "failed"
@@ -1130,6 +1159,9 @@ fun reduceTranscript(current: SessionTranscript, event: AgentEvent): SessionTran
         }
         is AgentEvent.TurnDone -> {
             planHygiene.onTurnEnded()
+            if (event.stopReason == "cancelled") {
+                appendOrDedupCancelledNotice(items, event)
+            }
         }
     }
 
@@ -1301,6 +1333,9 @@ fun reduceTranscriptBatch(initial: SessionTranscript, events: List<AgentEvent>):
             }
             is AgentEvent.TurnDone -> {
                 planHygiene.onTurnEnded()
+                if (event.stopReason == "cancelled") {
+                    appendOrDedupCancelledNotice(items, event)
+                }
             }
             is AgentEvent.PermissionRequested,
             is AgentEvent.PermissionResolved -> Unit
@@ -1437,6 +1472,36 @@ private fun appendOrCollapseErrorNotice(
             id = "err_${event.seq}",
             text = cleanMsg,
             isError = true,
+            kind = TimelineNoticeKind.ERROR,
+            repeatCount = 1,
+            ts = event.ts,
+            seq = event.seq,
+        ),
+    )
+}
+
+private fun appendOrDedupCancelledNotice(
+    items: MutableList<ChatTimelineItem>,
+    event: AgentEvent.TurnDone,
+) {
+    val prev = items.lastOrNull() as? ChatTimelineItem.Notice
+    if (prev != null && prev.kind == TimelineNoticeKind.CANCELLED) {
+        items[items.lastIndex] = prev.copy(
+            id = "cancel_${event.seq}",
+            text = TURN_CANCELLED_NOTICE_TEXT,
+            isError = false,
+            kind = TimelineNoticeKind.CANCELLED,
+            ts = if (event.ts > 0L) maxOf(prev.ts, event.ts) else prev.ts,
+            seq = maxOf(prev.seq, event.seq),
+        )
+        return
+    }
+    items.add(
+        ChatTimelineItem.Notice(
+            id = "cancel_${event.seq}",
+            text = TURN_CANCELLED_NOTICE_TEXT,
+            isError = false,
+            kind = TimelineNoticeKind.CANCELLED,
             repeatCount = 1,
             ts = event.ts,
             seq = event.seq,

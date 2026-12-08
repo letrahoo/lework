@@ -109,6 +109,7 @@ class ClaudeAcpSession implements EngineSession {
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private readonly pendingPermissions = new Map<string, PendingPermission>()
   private activeTurn = false
+  private cancelled = false
   private closed = false
 
   constructor(
@@ -265,6 +266,7 @@ class ClaudeAcpSession implements EngineSession {
   ): Promise<void> {
     this.currentMsgId = `msg_${turnId}`
     this.activeTurn = true
+    this.cancelled = false
     this.init.emit({ type: 'session.state', state: 'running' })
 
     const promptBlocks: Array<Record<string, unknown>> = []
@@ -299,8 +301,9 @@ class ClaudeAcpSession implements EngineSession {
       )) as Record<string, unknown> | null
 
       const rawStop = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
-      const stopReason =
-        rawStop === 'cancelled' || rawStop === 'max_tokens' || rawStop === 'refusal'
+      const stopReason = this.cancelled
+        ? 'cancelled'
+        : rawStop === 'cancelled' || rawStop === 'max_tokens' || rawStop === 'refusal'
           ? rawStop
           : 'end_turn'
 
@@ -317,16 +320,22 @@ class ClaudeAcpSession implements EngineSession {
           outcome: 'cancelled',
         })
       }
-      const msg = formatEngineTurnError(err, stderr)
-      this.init.emit({ type: 'error', message: msg })
-      this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
-      this.init.emit({ type: 'session.state', state: 'idle' })
+      if (this.cancelled) {
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      } else {
+        const msg = formatEngineTurnError(err, stderr)
+        this.init.emit({ type: 'error', message: msg })
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+      }
     } finally {
       this.activeTurn = false
     }
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true
     if (!this.rpc || !this.acpSessionId) return
     // Fail-closed any pending permission requests on cancel
     for (const [reqId, pending] of this.pendingPermissions.entries()) {

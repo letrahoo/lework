@@ -353,14 +353,20 @@ internal fun ClaudeStyleComposer(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (text.isEmpty()) {
+                        val lastTurnCancelled = !isSessionRunning && state.activeTranscript.endsWithCancelledTurn
                         Text(
                             text = mobileComposerPlaceholder(
                                 engineId = state.selectedEngineId,
                                 hasAttachedImages = state.composerAttachedImages.isNotEmpty(),
                                 hasAttachedFiles = state.composerAttachedFiles.isNotEmpty(),
                                 canQueueFollowUp = isSessionRunning && activeSess?.state == SessionState.RUNNING,
+                                lastTurnCancelled = lastTurnCancelled,
                             ),
-                            color = Everforest.CommentGrey,
+                            color = if (lastTurnCancelled && !state.composerHasAttachments) {
+                                Everforest.SoftSand.copy(alpha = 0.82f)
+                            } else {
+                                Everforest.CommentGrey
+                            },
                             fontSize = 15.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -735,11 +741,13 @@ internal fun mobileComposerPlaceholder(
     hasAttachedImages: Boolean,
     canQueueFollowUp: Boolean,
     hasAttachedFiles: Boolean = false,
+    lastTurnCancelled: Boolean = false,
 ): String = when {
     hasAttachedImages && hasAttachedFiles -> "添加附件说明，或直接发送…"
     hasAttachedFiles -> "添加文件说明，或直接发送…"
     hasAttachedImages -> "添加图片说明，或直接发送…"
     canQueueFollowUp -> "补充下一条指令，结束后自动发送…"
+    lastTurnCancelled -> "上一轮任务已手动取消，输入新指令…"
     else -> "发消息给 ${shortEngineLabel(engineId)}…"
 }
 

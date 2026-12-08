@@ -413,6 +413,7 @@ export function parseClaudeTranscript(
   const planHygiene = new PlanTurnHygieneTracker()
   const queued: string[] = []
   let isRunning = false
+  let hasTurnActivitySinceCancel = false
   let turnStartedAt: number | undefined
   let latestModel: string | undefined
   const lines = readFullSessionLines(filePath)
@@ -489,6 +490,7 @@ export function parseClaudeTranscript(
           if (qIdx >= 0) queued.splice(qIdx, 1)
           if (planHygiene.onUserMessage()) emitPlanCleared(ts)
           isRunning = true
+          hasTurnActivitySinceCancel = true
           events.push({
             seq: seq++,
             sessionId,
@@ -502,6 +504,7 @@ export function parseClaudeTranscript(
       }
       if (o.type === 'api-request') {
         isRunning = true
+        hasTurnActivitySinceCancel = true
         if (!turnStartedAt) turnStartedAt = ts
         continue
       }
@@ -553,6 +556,17 @@ export function parseClaudeTranscript(
             })
           }
           openTools.clear()
+          if (hasTurnActivitySinceCancel) {
+            events.push({
+              seq: seq++,
+              sessionId,
+              ts,
+              type: 'turn.done',
+              turnId: o.uuid ?? `cancel_${seq}`,
+              stopReason: 'cancelled',
+            })
+            hasTurnActivitySinceCancel = false
+          }
           if (planHygiene.onTurnEnded()) emitPlanCleared(ts)
           continue
         }
@@ -588,6 +602,7 @@ export function parseClaudeTranscript(
             ...(mergedPreviews.length > 0 ? { imagePreviews: mergedPreviews } : {}),
             ...(stagedParsed.files?.length ? { files: stagedParsed.files } : {}),
           })
+          hasTurnActivitySinceCancel = true
         }
       } else if (
         o.type !== 'api-request-blob' &&
@@ -598,6 +613,7 @@ export function parseClaudeTranscript(
         let sawToolUse = false
         for (const part of o.message.content as Array<Record<string, unknown>>) {
           if (part.type === 'thinking' && typeof part.thinking === 'string' && part.thinking.trim()) {
+            hasTurnActivitySinceCancel = true
             events.push({
               seq: seq++,
               sessionId,
@@ -607,6 +623,7 @@ export function parseClaudeTranscript(
               text: part.thinking.trim().slice(0, 1800),
             })
           } else if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+            hasTurnActivitySinceCancel = true
             events.push({
               seq: seq++,
               sessionId,
@@ -617,6 +634,7 @@ export function parseClaudeTranscript(
             })
           } else if (part.type === 'tool_use' && typeof part.name === 'string') {
             sawToolUse = true
+            hasTurnActivitySinceCancel = true
             const callId = String(part.id ?? `tc_${seq}`)
             const stepKind = isPlanStepToolName(part.name)
             if (stepKind) {

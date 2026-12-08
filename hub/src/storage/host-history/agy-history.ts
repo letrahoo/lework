@@ -675,6 +675,7 @@ export function parseAgyTranscript(
     return next
   }
   let seq = 0
+  let hasTurnActivitySinceCancel = false
   const planHygiene = new PlanTurnHygieneTracker()
   const emitPlanCleared = (ts: number) => {
     events.push({
@@ -684,6 +685,18 @@ export function parseAgyTranscript(
       type: 'plan.updated',
       entries: [],
     })
+  }
+  const emitTurnCancelled = (ts: number, stepIndex?: number) => {
+    if (!hasTurnActivitySinceCancel) return
+    events.push({
+      seq: seq++,
+      sessionId,
+      ts,
+      type: 'turn.done',
+      turnId: `cancel_${stepIndex ?? seq}`,
+      stopReason: 'cancelled',
+    })
+    hasTurnActivitySinceCancel = false
   }
   const failOpenTools = (ts: number, output = '已停止') => {
     for (const callId of pendingToolIds) {
@@ -717,6 +730,7 @@ export function parseAgyTranscript(
         const nativeMedia = loadAgyNativeMedia(filePath, o.media, rawContent)
         if (reqs.length > 0) {
           isRunning = true
+          hasTurnActivitySinceCancel = true
           turnStartedAt = ts
           lastUserInputTs = ts
           reqs.forEach((txt, idx) => {
@@ -758,6 +772,7 @@ export function parseAgyTranscript(
         } else if (nativeMedia.count > 0) {
           if (planHygiene.onUserMessage()) emitPlanCleared(ts)
           isRunning = true
+          hasTurnActivitySinceCancel = true
           turnStartedAt = ts
           lastUserInputTs = ts
           events.push({
@@ -775,6 +790,7 @@ export function parseAgyTranscript(
           if (brief) {
             if (planHygiene.onUserMessage()) emitPlanCleared(ts)
             isRunning = true
+            hasTurnActivitySinceCancel = true
             turnStartedAt = ts
             events.push({
               seq: seq++,
@@ -796,6 +812,7 @@ export function parseAgyTranscript(
           failOpenTools(ts)
           isRunning = false
           turnStartedAt = undefined
+          emitTurnCancelled(ts, o.step_index)
           if (planHygiene.onTurnEnded()) emitPlanCleared(ts)
         }
       } else if (o.type === 'PLANNER_RESPONSE') {
@@ -806,6 +823,7 @@ export function parseAgyTranscript(
           pendingToolIds = []
         }
         if (typeof o.thinking === 'string' && o.thinking.trim()) {
+          hasTurnActivitySinceCancel = true
           events.push({
             seq: seq++,
             sessionId,
@@ -856,10 +874,12 @@ export function parseAgyTranscript(
                 input: normalized.input?.slice(0, 1600),
                 ...(plannerAborted ? { output: '已停止' } : {}),
               })
+              hasTurnActivitySinceCancel = true
             }
           }
         }
         if (typeof o.content === 'string' && o.content.trim()) {
+          hasTurnActivitySinceCancel = true
           events.push({
             seq: seq++,
             sessionId,
@@ -882,6 +902,7 @@ export function parseAgyTranscript(
         isRunning = plannerAborted ? false : hasTools
         if (!isRunning) {
           turnStartedAt = undefined
+          if (stepCancelled) emitTurnCancelled(ts, o.step_index)
           if (planHygiene.onTurnEnded()) emitPlanCleared(ts)
         }
       } else if (
@@ -905,6 +926,7 @@ export function parseAgyTranscript(
           failOpenTools(ts)
           isRunning = false
           turnStartedAt = undefined
+          emitTurnCancelled(ts, o.step_index)
           if (planHygiene.onTurnEnded()) emitPlanCleared(ts)
         } else {
           isRunning = true
@@ -913,6 +935,7 @@ export function parseAgyTranscript(
         failOpenTools(ts)
         isRunning = false
         turnStartedAt = undefined
+        emitTurnCancelled(ts, o.step_index)
         if (planHygiene.onTurnEnded()) emitPlanCleared(ts)
       }
     } catch {

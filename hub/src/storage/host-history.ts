@@ -52,7 +52,10 @@ import {
   TerminalBridge,
   type ClaudeLiveSessionMeta,
 } from './terminal-bridge.ts'
-import type { SessionMetadataStore } from './session-metadata.ts'
+import type {
+  PersistedCancelledTurnMark,
+  SessionMetadataStore,
+} from './session-metadata.ts'
 
 export { classifyRawToolCall, extractAgyUserRequests, filterAgyQueuedFromHistory, TerminalApprovalError }
 
@@ -132,6 +135,7 @@ export class HostTaskInspector {
   private lastTerminalModelKey = new Map<string, string>()
   private suppressedHostQueued = new Map<string, Set<string>>()
   private readonly cancelledWatermarks = new Map<string, HostCancelWatermark>()
+  private readonly memoryCancelledMarks = new Map<string, PersistedCancelledTurnMark[]>()
   private lastScanAt = 0
 
   constructor(callbacksOrOpts?: HostLiveCallbacks | HostTaskInspectorOptions) {
@@ -458,6 +462,41 @@ export class HostTaskInspector {
     return this.hostIndex.get(sessionId)?.meta.subagents
   }
 
+  private getCancelledMarksForSession(sessionId: string): PersistedCancelledTurnMark[] {
+    const persisted = this.metaStore?.getCancelledMarks(sessionId) ?? []
+    const mem = this.memoryCancelledMarks.get(sessionId) ?? []
+    if (persisted.length === 0) return mem
+    if (mem.length === 0) return persisted
+    const byAnchor = new Map<number, PersistedCancelledTurnMark>()
+    for (const m of [...persisted, ...mem]) {
+      const prev = byAnchor.get(m.afterRawCount)
+      if (!prev || m.ts < prev.ts) byAnchor.set(m.afterRawCount, m)
+    }
+    return [...byAnchor.values()].sort((a, b) => a.afterRawCount - b.afterRawCount || a.ts - b.ts)
+  }
+
+  private recordCancelledMarkForSession(
+    sessionId: string,
+    mark: PersistedCancelledTurnMark,
+    entry: HostTranscriptEntry,
+  ): void {
+    const existing = this.memoryCancelledMarks.get(sessionId) ?? []
+    if (!existing.some(m => m.afterRawCount === mark.afterRawCount)) {
+      const next = [...existing, mark].sort((a, b) => a.afterRawCount - b.afterRawCount || a.ts - b.ts)
+      this.memoryCancelledMarks.set(sessionId, next.length > 64 ? next.slice(next.length - 64) : next)
+    }
+    this.metaStore?.recordCancelledMark(sessionId, mark, {
+      filePath: entry.filePath,
+      nativeId: entry.nativeId,
+      baseMeta: entry.meta,
+    })
+  }
+
+  private getEffectiveEvents(sessionId: string, rawEvents: AgentEvent[]): AgentEvent[] {
+    const marks = this.getCancelledMarksForSession(sessionId)
+    return overlayHostCancelledMarks(sessionId, rawEvents, marks)
+  }
+
   private parseTranscriptForEntry(sessionId: string, entry: HostTranscriptEntry): ParsedHostTranscript {
     const claudeCfg =
       entry.meta.engineId === 'claude' ? readClaudeLocalSettings(this.homeDir) : undefined
@@ -585,7 +624,8 @@ export class HostTaskInspector {
         reasoningEffort: parsed.reasoningEffort,
       })
     }
-    if (this.hasPostCancelNewActivity(wm, events, parsedRunning, mtimeMs, now)) {
+    const effectiveEvents = this.getEffectiveEvents(sessionId, events)
+    if (this.hasPostCancelNewActivity(wm, effectiveEvents, parsedRunning, mtimeMs, now)) {
       this.cancelledWatermarks.delete(sessionId)
       return false
     }
@@ -725,7 +765,8 @@ export class HostTaskInspector {
       liveState = Date.now() - st.mtimeMs < 75_000 && parsedRunning ? 'running' : 'idle'
     }
 
-    const lastSeq = events.length > 0 ? events[events.length - 1]!.seq : -1
+    const effectiveEvents = this.getEffectiveEvents(sessionId, events)
+    const lastSeq = effectiveEvents.length > 0 ? effectiveEvents[effectiveEvents.length - 1]!.seq : -1
     const activeWatch = this.watched.get(sessionId)
     if (activeWatch && activeWatch.pendingPromptUntil > 0) {
       if (lastSeq > activeWatch.pendingPromptSeqBaseline || Date.now() > activeWatch.pendingPromptUntil) {
@@ -753,7 +794,7 @@ export class HostTaskInspector {
       if (now - wm.cancelledAt > CANCEL_WATERMARK_TTL_MS) {
         this.cancelledWatermarks.delete(sessionId)
         watermarkCleared = true
-      } else if (this.hasPostCancelNewActivity(wm, events, parsedRunning, st.mtimeMs, now)) {
+      } else if (this.hasPostCancelNewActivity(wm, effectiveEvents, parsedRunning, st.mtimeMs, now)) {
         this.cancelledWatermarks.delete(sessionId)
         watermarkCleared = true
       } else if (entry.meta.engineId === 'claude') {
@@ -816,7 +857,7 @@ export class HostTaskInspector {
       lastSeq,
     }
     entry.meta = updatedMeta
-    return { session: updatedMeta, events }
+    return { session: updatedMeta, events: effectiveEvents }
   }
 
   getActiveHostPermission(sessionId: string): Extract<AgentEvent, { type: 'permission.requested' }> | null {
@@ -1055,7 +1096,26 @@ export class HostTaskInspector {
       } catch {
         // ignore stat failure
       }
-      const lastSeq = snap?.session.lastSeq ?? entry.meta.lastSeq
+      const rawEvents = this.transcriptCache.get(sessionId)?.events ?? []
+      let emittedCancelEv: Extract<AgentEvent, { type: 'turn.done' }> | null = null
+      const priorEvents = snap?.events ?? []
+      const lastPriorEv = priorEvents[priorEvents.length - 1]
+      const alreadyEndedCancelled =
+        lastPriorEv?.type === 'turn.done' && lastPriorEv.stopReason === 'cancelled'
+      if (rawEvents.length > 0 && !alreadyEndedCancelled) {
+        const mark: PersistedCancelledTurnMark = {
+          afterRawCount: rawEvents.length,
+          ts: now,
+          turnId: `host_cancel_${now}`,
+        }
+        this.recordCancelledMarkForSession(sessionId, mark, entry)
+        const updatedEvents = this.getEffectiveEvents(sessionId, rawEvents)
+        const tailEv = updatedEvents[updatedEvents.length - 1]
+        if (tailEv?.type === 'turn.done' && tailEv.stopReason === 'cancelled') {
+          emittedCancelEv = tailEv
+        }
+      }
+      const lastSeq = emittedCancelEv?.seq ?? snap?.session.lastSeq ?? entry.meta.lastSeq
       this.cancelledWatermarks.set(sessionId, {
         cancelledAt: now,
         graceUntil: now + CANCEL_POLL_GRACE_MS,
@@ -1065,6 +1125,7 @@ export class HostTaskInspector {
       })
 
       const w = this.watched.get(sessionId)
+      const immediateEvents: AgentEvent[] = []
       if (w) {
         w.pendingPromptUntil = 0
         w.consecutiveIdleTerminalPolls = 0
@@ -1072,17 +1133,19 @@ export class HostTaskInspector {
           const prevPermId = w.activePermRequestId
           w.activePermRequestId = null
           w.activePermEvent = null
-          this.liveCallbacks?.onEvents([
-            {
-              seq: Math.max(0, lastSeq),
-              sessionId,
-              ts: now,
-              type: 'permission.resolved',
-              requestId: prevPermId,
-              optionId: null,
-              outcome: 'cancelled',
-            },
-          ])
+          immediateEvents.push({
+            seq: Math.max(0, lastSeq),
+            sessionId,
+            ts: now,
+            type: 'permission.resolved',
+            requestId: prevPermId,
+            optionId: null,
+            outcome: 'cancelled',
+          })
+        }
+        if (emittedCancelEv) {
+          immediateEvents.push(emittedCancelEv)
+          w.lastEmittedSeq = Math.max(w.lastEmittedSeq, emittedCancelEv.seq)
         }
         w.lastState = 'idle'
         w.lastLiveStatus = undefined
@@ -1090,6 +1153,11 @@ export class HostTaskInspector {
         w.lastNonEmptyLiveStatusAt = 0
         w.terminalActiveUntil = 0
         w.lastQueuedKey = ''
+      } else if (emittedCancelEv) {
+        immediateEvents.push(emittedCancelEv)
+      }
+      if (immediateEvents.length > 0) {
+        this.liveCallbacks?.onEvents(immediateEvents)
       }
 
       entry.meta = {
@@ -1098,6 +1166,7 @@ export class HostTaskInspector {
         liveStatusText: undefined,
         turnStartedAt: undefined,
         queuedPrompts: undefined,
+        lastSeq,
         updatedAt: now,
       }
       this.liveCallbacks?.onSessionUpdated(entry.meta)
@@ -1743,4 +1812,63 @@ export class HostTaskInspector {
 
 function normalizeQueuedPromptKey(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
+}
+
+export function overlayHostCancelledMarks(
+  sessionId: string,
+  rawEvents: AgentEvent[],
+  marks: PersistedCancelledTurnMark[],
+): AgentEvent[] {
+  if (marks.length === 0 || rawEvents.length === 0) return rawEvents
+  const validMarks = marks
+    .filter(m => Number.isFinite(m.afterRawCount) && m.afterRawCount > 0)
+    .sort((a, b) => a.afterRawCount - b.afterRawCount || a.ts - b.ts)
+  if (validMarks.length === 0) return rawEvents
+
+  const out: AgentEvent[] = []
+  let seq = 0
+  let markIdx = 0
+  let hasActivitySinceCancel = false
+
+  const emitMark = (mark: PersistedCancelledTurnMark) => {
+    if (!hasActivitySinceCancel) return
+    out.push({
+      seq: seq++,
+      sessionId,
+      ts: mark.ts,
+      type: 'turn.done',
+      turnId: mark.turnId,
+      stopReason: 'cancelled',
+    })
+    hasActivitySinceCancel = false
+  }
+
+  for (let i = 0; i < rawEvents.length; i++) {
+    const ev = rawEvents[i]!
+    const isNativeCancel = ev.type === 'turn.done' && ev.stopReason === 'cancelled'
+    if (isNativeCancel) {
+      if (hasActivitySinceCancel) {
+        out.push({ ...ev, seq: seq++ })
+        hasActivitySinceCancel = false
+      }
+    } else {
+      out.push({ ...ev, seq: seq++ })
+      if (
+        ev.type === 'message.user' ||
+        ev.type === 'message.assistant.delta' ||
+        ev.type === 'reasoning.delta' ||
+        ev.type === 'tool.call'
+      ) {
+        hasActivitySinceCancel = true
+      }
+    }
+
+    const rawCountSoFar = i + 1
+    while (markIdx < validMarks.length && validMarks[markIdx]!.afterRawCount <= rawCountSoFar) {
+      emitMark(validMarks[markIdx]!)
+      markIdx++
+    }
+  }
+
+  return out
 }

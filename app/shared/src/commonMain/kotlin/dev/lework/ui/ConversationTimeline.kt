@@ -226,6 +226,15 @@ internal fun ConversationStreamView(
     val latestErrorNoticeId = remember(transcript.items) {
         transcript.items.lastOrNull { it is ChatTimelineItem.Notice && it.isError }?.id
     }
+    val latestCancelledTailId = remember(transcript.items, isSessionRunning) {
+        if (isSessionRunning) {
+            null
+        } else {
+            (transcript.items.lastOrNull() as? ChatTimelineItem.Notice)
+                ?.takeIf { it.kind == TimelineNoticeKind.CANCELLED }
+                ?.id
+        }
+    }
     val nowMs = remember(sessionKey, transcript.lastSeq) { epochMillis() }
     val activeMatchesSession = activeSession != null && activeSession.id == sessionKey
     val hasPendingPermission = transcript.pendingPermissions.any {
@@ -1008,6 +1017,9 @@ internal fun ConversationStreamView(
                             isSessionRunning = isSessionRunning,
                             subagents = subagents,
                             onOpenSubagent = onOpenSubagent,
+                            isTailCancelledNotice = segment.item is ChatTimelineItem.Notice &&
+                                segment.item.kind == TimelineNoticeKind.CANCELLED &&
+                                segment.item.id == latestCancelledTailId,
                             onInlineRetry = if (
                                 showInlineErrorRetry &&
                                 !isSessionRunning &&
@@ -1782,6 +1794,7 @@ private fun MessageTimelineRow(
     isSessionRunning: Boolean = false,
     subagents: List<SubagentSummary> = emptyList(),
     onOpenSubagent: ((SubagentSummary) -> Unit)? = null,
+    isTailCancelledNotice: Boolean = false,
     onInlineRetry: (() -> Unit)? = null,
 ) {
     when (item) {
@@ -2041,88 +2054,276 @@ private fun MessageTimelineRow(
             }
         }
         is ChatTimelineItem.Notice -> {
-            val isNetworkNotice = item.isError && isLikelyNetworkError(item.text)
-            val selectionController = LocalConversationSelectionController.current
-            val noticeMsgKey = ConversationSelectionKeys.noticeMessageId(item.id)
-            DisposableEffect(selectionController, noticeMsgKey) {
-                onDispose { selectionController?.unregisterMountedMessageBounds(noticeMsgKey) }
-            }
-            Surface(
-                color = if (item.isError) Everforest.BgRed else Everforest.Bg1,
-                border = if (item.isError) BorderStroke(1.dp, Everforest.Red.copy(alpha = 0.35f)) else null,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (selectionController != null) {
-                            Modifier.onGloballyPositioned { coords ->
-                                selectionController.updateMountedMessageBounds(
-                                    instanceKey = noticeMsgKey,
-                                    messageKey = noticeMsgKey,
-                                    coords = coords,
-                                )
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (item.kind == TimelineNoticeKind.CANCELLED) {
+                CancelledTurnNoticeCard(
+                    item = item,
+                    nowMs = nowMs,
+                    isTailEmphasis = isTailCancelledNotice,
+                )
+            } else {
+                val isNetworkNotice = item.isError && isLikelyNetworkError(item.text)
+                val selectionController = LocalConversationSelectionController.current
+                val noticeMsgKey = ConversationSelectionKeys.noticeMessageId(item.id)
+                DisposableEffect(selectionController, noticeMsgKey) {
+                    onDispose { selectionController?.unregisterMountedMessageBounds(noticeMsgKey) }
+                }
+                Surface(
+                    color = if (item.isError) Everforest.BgRed else Everforest.Bg1,
+                    border = if (item.isError) BorderStroke(1.dp, Everforest.Red.copy(alpha = 0.35f)) else null,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (selectionController != null) {
+                                Modifier.onGloballyPositioned { coords ->
+                                    selectionController.updateMountedMessageBounds(
+                                        instanceKey = noticeMsgKey,
+                                        messageKey = noticeMsgKey,
+                                        coords = coords,
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
-                    Icon(
-                        imageVector = when {
-                            isNetworkNotice -> Icons.Rounded.WifiOff
-                            item.isError -> Icons.Rounded.ErrorOutline
-                            else -> Icons.Rounded.Info
-                        },
-                        contentDescription = null,
-                        tint = if (item.isError) Everforest.Red else Everforest.Grey2,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    val noticeNodeKey = ConversationSelectionKeys.noticeText(item.id)
-                    val noticeLayout = remember(noticeNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
-                    if (selectionController != null) {
-                        Text(
-                            text = item.text,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = if (item.isError) Everforest.Red else Everforest.Fg,
-                            onTextLayout = { noticeLayout.value = it },
-                            modifier = Modifier
-                                .weight(1f)
-                                .conversationSelectableText(
-                                    nodeKey = noticeNodeKey,
-                                    text = item.text,
-                                    layoutResultState = noticeLayout,
-                                ),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isNetworkNotice -> Icons.Rounded.WifiOff
+                                item.isError -> Icons.Rounded.ErrorOutline
+                                else -> Icons.Rounded.Info
+                            },
+                            contentDescription = null,
+                            tint = if (item.isError) Everforest.Red else Everforest.Grey2,
+                            modifier = Modifier.size(16.dp),
                         )
-                    } else {
-                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                        val noticeNodeKey = ConversationSelectionKeys.noticeText(item.id)
+                        val noticeLayout = remember(noticeNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
+                        if (selectionController != null) {
                             Text(
                                 text = item.text,
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                                 color = if (item.isError) Everforest.Red else Everforest.Fg,
+                                onTextLayout = { noticeLayout.value = it },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .conversationSelectableText(
+                                        nodeKey = noticeNodeKey,
+                                        text = item.text,
+                                        layoutResultState = noticeLayout,
+                                    ),
                             )
+                        } else {
+                            SelectionContainer(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.text,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = if (item.isError) Everforest.Red else Everforest.Fg,
+                                )
+                            }
+                        }
+                        if (onInlineRetry != null) {
+                            TextButton(
+                                onClick = onInlineRetry,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.heightIn(min = 26.dp),
+                            ) {
+                                Text(
+                                    text = "重试继续",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Everforest.Green,
+                                )
+                            }
                         }
                     }
-                    if (onInlineRetry != null) {
-                        TextButton(
-                            onClick = onInlineRetry,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.heightIn(min = 26.dp),
-                        ) {
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CancelledTurnNoticeCard(
+    item: ChatTimelineItem.Notice,
+    nowMs: Long,
+    isTailEmphasis: Boolean,
+) {
+    val selectionController = LocalConversationSelectionController.current
+    val noticeMsgKey = ConversationSelectionKeys.noticeMessageId(item.id)
+    val noticeNodeKey = ConversationSelectionKeys.noticeText(item.id)
+    val noticeLayout = remember(noticeNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
+    val formattedTime = remember(item.ts, nowMs) {
+        formatMessageTimestamp(epochMs = item.ts, nowMs = nowMs)
+    }
+
+    DisposableEffect(selectionController, noticeMsgKey) {
+        onDispose { selectionController?.unregisterMountedMessageBounds(noticeMsgKey) }
+    }
+
+    val boundsModifier = if (selectionController != null) {
+        Modifier.onGloballyPositioned { coords ->
+            selectionController.updateMountedMessageBounds(
+                instanceKey = noticeMsgKey,
+                messageKey = noticeMsgKey,
+                coords = coords,
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    if (isTailEmphasis) {
+        Surface(
+            color = Everforest.BgYellow.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, Everforest.Orange.copy(alpha = 0.48f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(boundsModifier)
+                .testTag("timeline_turn_cancelled_card"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Everforest.Orange.copy(alpha = 0.18f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.StopCircle,
+                        contentDescription = "已手动取消",
+                        tint = Everforest.Orange,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (selectionController != null) {
                             Text(
-                                text = "重试继续",
-                                fontSize = 11.5.sp,
+                                text = item.text,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Everforest.Green,
+                                color = Everforest.BoldGold,
+                                onTextLayout = { noticeLayout.value = it },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .conversationSelectableText(
+                                        nodeKey = noticeNodeKey,
+                                        text = item.text,
+                                        layoutResultState = noticeLayout,
+                                    ),
+                            )
+                        } else {
+                            SelectionContainer(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.text,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Everforest.BoldGold,
+                                )
+                            }
+                        }
+                        if (formattedTime.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formattedTime,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Everforest.CommentGrey,
+                                modifier = Modifier.testTag("timeline_turn_cancelled_time_${item.id}"),
                             )
                         }
                     }
+                    Text(
+                        text = "该轮任务由你主动停止；如需继续，请确认后再发送指令",
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = Everforest.Fg.copy(alpha = 0.85f),
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            color = Everforest.BgYellow.copy(alpha = 0.34f),
+            border = BorderStroke(0.8.dp, Everforest.Orange.copy(alpha = 0.28f)),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(boundsModifier)
+                .testTag("timeline_turn_cancelled_strip"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.StopCircle,
+                    contentDescription = "已手动取消",
+                    tint = Everforest.Orange.copy(alpha = 0.85f),
+                    modifier = Modifier.size(14.dp),
+                )
+                if (selectionController != null) {
+                    Text(
+                        text = item.text,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.SoftSand,
+                        onTextLayout = { noticeLayout.value = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .conversationSelectableText(
+                                nodeKey = noticeNodeKey,
+                                text = item.text,
+                                layoutResultState = noticeLayout,
+                            ),
+                    )
+                } else {
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.text,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.SoftSand,
+                        )
+                    }
+                }
+                if (formattedTime.isNotEmpty()) {
+                    Text(
+                        text = formattedTime,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.CommentGrey,
+                        modifier = Modifier.testTag("timeline_turn_cancelled_time_${item.id}"),
+                    )
                 }
             }
         }

@@ -130,6 +130,7 @@ export function parseDshTranscript(
   const workspaces: string[] = []
   const openTools = new Set<string>()
   let turnOpen = false
+  let hasTurnActivitySinceCancel = false
   let turnStartedAt: number | undefined
   const lines = readDshZstdLines(filePath)
   let seq = 0
@@ -165,11 +166,13 @@ export function parseDshTranscript(
         workspaces.push(o.cwd.trim())
       } else if (o.type === 'turn/start') {
         turnOpen = true
+        hasTurnActivitySinceCancel = true
         turnStartedAt = ts
       } else if (o.type === 'turn/end') {
         turnOpen = false
         turnStartedAt = undefined
-        if (o.data?.reason?.kind === 'error' && o.data.reason.error?.message) {
+        const reasonKind = typeof o.data?.reason?.kind === 'string' ? o.data.reason.kind.toLowerCase() : ''
+        if (reasonKind === 'error' && o.data?.reason?.error?.message) {
           events.push({
             seq: seq++,
             sessionId,
@@ -177,6 +180,35 @@ export function parseDshTranscript(
             type: 'error',
             message: o.data.reason.error.message.slice(0, 500),
           })
+        } else if (
+          reasonKind === 'cancelled' ||
+          reasonKind === 'canceled' ||
+          reasonKind === 'aborted' ||
+          reasonKind === 'interrupted'
+        ) {
+          for (const callId of openTools) {
+            events.push({
+              seq: seq++,
+              sessionId,
+              ts,
+              type: 'tool.update',
+              toolCallId: callId,
+              status: 'failed',
+              output: '已停止',
+            })
+          }
+          openTools.clear()
+          if (hasTurnActivitySinceCancel) {
+            events.push({
+              seq: seq++,
+              sessionId,
+              ts,
+              type: 'turn.done',
+              turnId: `cancel_${o.seq ?? seq}`,
+              stopReason: 'cancelled',
+            })
+            hasTurnActivitySinceCancel = false
+          }
         }
       } else if (o.type === 'user/message' && o.data?.source?.kind === 'user') {
         const txt = (o.data.content ?? [])
@@ -184,6 +216,7 @@ export function parseDshTranscript(
           .join('\n')
           .trim()
         if (txt && !txt.startsWith('<')) {
+          hasTurnActivitySinceCancel = true
           events.push({
             seq: seq++,
             sessionId,

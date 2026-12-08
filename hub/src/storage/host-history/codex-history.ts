@@ -189,6 +189,7 @@ export function parseCodexTranscript(
   const ignoredStepTools = new Set<string>()
   const planHygiene = new PlanTurnHygieneTracker()
   let activeTurn = false
+  let hasTurnActivitySinceCancel = false
   let turnStartedAt: number | undefined
   const lines = readFullSessionLines(filePath)
   let seq = 0
@@ -217,6 +218,7 @@ export function parseCodexTranscript(
           arguments?: string
           input?: string
           output?: string
+          reason?: string
           content?: CodexContentPart[]
         }
       }
@@ -229,6 +231,7 @@ export function parseCodexTranscript(
       }
       if (o.type === 'event_msg' && o.payload?.type === 'task_started') {
         activeTurn = true
+        hasTurnActivitySinceCancel = true
         turnStartedAt = ts
       } else if (
         o.type === 'event_msg' &&
@@ -245,6 +248,18 @@ export function parseCodexTranscript(
               status: 'failed',
               output: '已停止',
             })
+          }
+          const abortReason = typeof o.payload.reason === 'string' ? o.payload.reason.toLowerCase() : ''
+          if (abortReason !== 'error' && hasTurnActivitySinceCancel) {
+            events.push({
+              seq: seq++,
+              sessionId,
+              ts,
+              type: 'turn.done',
+              turnId: o.payload.id ?? `cancel_${seq}`,
+              stopReason: 'cancelled',
+            })
+            hasTurnActivitySinceCancel = false
           }
         }
         openTools.clear()
@@ -290,6 +305,7 @@ export function parseCodexTranscript(
           if (!finalText && totalImgs === 0 && !stagedParsed.files?.length) continue
           if (planHygiene.onUserMessage()) emitPlanCleared(ts)
           activeTurn = true
+          hasTurnActivitySinceCancel = true
           turnStartedAt = ts
           events.push({
             seq: seq++,
@@ -304,6 +320,7 @@ export function parseCodexTranscript(
           })
         } else if (role === 'assistant') {
           if (!text) continue
+          hasTurnActivitySinceCancel = true
           events.push({
             seq: seq++,
             sessionId,

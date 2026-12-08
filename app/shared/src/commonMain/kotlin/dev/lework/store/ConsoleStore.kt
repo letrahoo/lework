@@ -4912,6 +4912,7 @@ class ConsoleStore(
         scope.launch {
             try {
                 rpc.cancelSession(activeId)
+                val cancelTs = epochMillis()
                 _state.update { s ->
                     val prevTranscript = s.transcripts[activeId]
                     val nextTranscript = prevTranscript?.let { t ->
@@ -4920,7 +4921,9 @@ class ConsoleStore(
                         } else {
                             t
                         }
-                        withoutPerms.syncPlanLifecycleWithSessionState(SessionState.IDLE)
+                        withoutPerms
+                            .syncPlanLifecycleWithSessionState(SessionState.IDLE)
+                            .withOptimisticTurnCancelledNotice(cancelTs)
                     }
                     val updatedTranscripts = if (nextTranscript != null && nextTranscript !== prevTranscript) {
                         s.transcripts + (activeId to nextTranscript)
