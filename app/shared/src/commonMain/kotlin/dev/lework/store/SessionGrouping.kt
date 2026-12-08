@@ -39,6 +39,7 @@ data class SessionProjectGroup(
     val fullPath: String,
     val compactPath: String,
     val isFallback: Boolean,
+    val isPinnedProject: Boolean = false,
     val sessions: List<SessionMeta>,
     val latestUpdatedAt: Long,
     val runningCount: Int,
@@ -90,22 +91,18 @@ internal fun resolveSessionPrimaryProjectPath(session: SessionMeta): String {
 
 internal fun resolveSessionProjectGroupKey(
     session: SessionMeta,
-    knownProjectRoots: Set<String>,
+    knownProjectRoots: Set<String> = emptySet(),
 ): String {
     val normalized = resolveSessionPrimaryProjectPath(session)
     if (isGenericOrHomeProjectPath(normalized)) {
         return FALLBACK_PROJECT_GROUP_KEY
     }
-    // Roll subdirectories (e.g. `.../lework/hub`) up into the shortest specific known project root (`.../lework`)
-    val ancestor = knownProjectRoots
-        .asSequence()
-        .filter { root ->
-            root.length < normalized.length &&
-                normalized.startsWith("$root/") &&
-                !isGenericOrHomeProjectPath(root)
-        }
-        .minByOrNull { it.length }
-    return ancestor ?: normalized
+    // Keep exact launch directory per project so subdirectory sessions (e.g. `.../lework/hub`)
+    // form their own project group instead of being silently swallowed by an ancestor directory.
+    // (`knownProjectRoots` is preserved in the signature for API compatibility.)
+    @Suppress("UNUSED_EXPRESSION")
+    knownProjectRoots
+    return normalized
 }
 
 internal fun collectKnownProjectRoots(
@@ -133,14 +130,41 @@ internal fun buildSessionProjectGroups(
     workspaces: List<Workspace> = emptyList(),
     hasDraftForSession: (String) -> Boolean = { false },
     prioritizeActiveProjects: Boolean = true,
+    includePinnedWorkspaces: Boolean = false,
+    pinnedWorkspaceSearchQuery: String = "",
 ): List<SessionProjectGroup> {
-    if (sessions.isEmpty()) return emptyList()
+    val pinnedPaths = LinkedHashSet<String>()
+    for (ws in workspaces) {
+        if (!ws.pinned) continue
+        val norm = normalizeProjectPath(ws.path)
+        if (norm.isNotEmpty() && !isGenericOrHomeProjectPath(norm)) {
+            pinnedPaths.add(norm)
+        }
+    }
+    if (sessions.isEmpty() && (!includePinnedWorkspaces || pinnedPaths.isEmpty())) {
+        return emptyList()
+    }
     val knownRoots = collectKnownProjectRoots(sessions, workspaces)
     val buckets = LinkedHashMap<String, MutableList<SessionMeta>>()
     for (sess in sessions) {
         val key = resolveSessionProjectGroupKey(sess, knownRoots)
         buckets.getOrPut(key) { mutableListOf() }.add(sess)
     }
+    if (includePinnedWorkspaces && pinnedPaths.isNotEmpty()) {
+        val q = pinnedWorkspaceSearchQuery.trim().lowercase()
+        for (pinnedPath in pinnedPaths) {
+            if (pinnedPath in buckets) continue
+            if (q.isNotEmpty()) {
+                val base = pinnedPath.substringAfterLast('/').lowercase()
+                val compact = compactProjectDisplayPath(pinnedPath).lowercase()
+                if (!base.contains(q) && !pinnedPath.lowercase().contains(q) && !compact.contains(q)) {
+                    continue
+                }
+            }
+            buckets[pinnedPath] = mutableListOf()
+        }
+    }
+    if (buckets.isEmpty()) return emptyList()
 
     // Disambiguate colliding basenames across distinct project paths (e.g. `work/app` vs `personal/app`)
     val baseNameCounts = mutableMapOf<String, Int>()
@@ -152,6 +176,7 @@ internal fun buildSessionProjectGroups(
 
     return buckets.entries.map { (key, list) ->
         val isFallback = key == FALLBACK_PROJECT_GROUP_KEY
+        val isPinnedProject = !isFallback && key in pinnedPaths
         val sortedSessions = list.sortedWith(
             compareBy<SessionMeta> { sidebarSessionStatePriority(it.state) }
                 .thenBy { if (hasDraftForSession(it.id)) 0 else 1 }
@@ -178,6 +203,7 @@ internal fun buildSessionProjectGroups(
             fullPath = if (isFallback) "" else key,
             compactPath = if (isFallback) "" else compactProjectDisplayPath(key),
             isFallback = isFallback,
+            isPinnedProject = isPinnedProject,
             sessions = sortedSessions,
             latestUpdatedAt = sortedSessions.maxOfOrNull { it.updatedAt } ?: 0L,
             runningCount = runningCount,
