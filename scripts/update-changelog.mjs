@@ -386,7 +386,9 @@ export function insertReleaseSections(content, releasesDesc, opts = {}) {
   if (freshReleases.length === 0) return content
 
   const unreleasedLabel = isZh ? UNRELEASED_ZH : UNRELEASED_EN
-  const anchorPattern = new RegExp(`(## \\[${unreleasedLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\s*\\n\\s*---\\s*\\n)\\n*`)
+  const anchorPattern = new RegExp(
+    `(## \\[${unreleasedLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\][ \\t]*\\n(?:[ \\t]*\\n)*---[ \\t]*\\n)\\n*`,
+  )
   if (!anchorPattern.test(content)) {
     throw new Error(`Unable to locate "## [${unreleasedLabel}]" separator in changelog`)
   }

@@ -156,10 +156,12 @@ describe('scripts/update-changelog.mjs', () => {
       const en = fs.readFileSync(path.join(tmpDir, 'CHANGELOG.md'), 'utf8')
       const zh = fs.readFileSync(path.join(tmpDir, 'CHANGELOG.zh-CN.md'), 'utf8')
 
-      // Ordering: v0.1.2 before v0.1.1 before v0.1.0
+      // Ordering: v0.1.2 before v0.1.1 before v0.1.0, without double blank lines after separator
       expect(en.indexOf('## [v0.1.2]')).toBeLessThan(en.indexOf('## [v0.1.1]'))
       expect(en.indexOf('## [v0.1.1]')).toBeLessThan(en.indexOf('## [v0.1.0]'))
       expect(zh.indexOf('## [v0.1.2]')).toBeLessThan(zh.indexOf('## [v0.1.1]'))
+      expect(en).not.toContain('---\n\n\n## [')
+      expect(zh).not.toContain('---\n\n\n## [')
 
       // Classification & links
       expect(en).toContain('### Added\n- **add instant global search** ([#12](https://github.com/example/demo/pull/12))')

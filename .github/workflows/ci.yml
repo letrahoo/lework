@@ -21,32 +21,112 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changed Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.detect.outputs.code_changed }}
+    steps:
+      - name: Checkout repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine whether code or workflow files changed
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "Manual workflow_dispatch: running full CI suite."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          DIFF_FILES=""
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_SHA" && -n "$PR_HEAD_SHA" ]]; then
+            if git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+              DIFF_FILES="$(git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" || true)"
+            else
+              DIFF_FILES="$(git diff --name-only HEAD^1 HEAD || true)"
+            fi
+          elif [[ "$EVENT_NAME" == "push" && -n "$PUSH_BEFORE" && "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+            if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              DIFF_FILES="$(git diff --name-only "${PUSH_BEFORE}..${CURRENT_SHA}" || true)"
+            fi
+          fi
+
+          if [[ -z "$DIFF_FILES" ]]; then
+            echo "Unable to determine changed file list; defaulting to full CI suite."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Changed files:"
+          printf '%s\n' "$DIFF_FILES"
+
+          CODE_CHANGED="false"
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              *.md|docs/*|LICENSE|THIRD_PARTY_NOTICES.md)
+                ;;
+              *)
+                CODE_CHANGED="true"
+                break
+                ;;
+            esac
+          done <<< "$DIFF_FILES"
+
+          echo "code_changed=${CODE_CHANGED}" >> "$GITHUB_OUTPUT"
+          if [[ "$CODE_CHANGED" == "false" ]]; then
+            echo "Docs-only change detected: running lightweight metadata & changelog checks."
+          else
+            echo "Code or workflow changes detected: running full cross-platform CI suite."
+          fi
+
   hub-and-tsnet:
     name: Protocol, Hub & Go tsnet (Linux)
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js (docs-only fast path)
+        if: needs.changes.outputs.code_changed != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Setup pnpm
+        if: needs.changes.outputs.code_changed == 'true'
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
       - name: Setup Node.js
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'pnpm'
 
       - name: Setup Go
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: tsnet-bridge/go.mod
           cache-dependency-path: tsnet-bridge/go.sum
 
       - name: Install workspace dependencies
+        if: needs.changes.outputs.code_changed == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Verify unified version consistency
@@ -55,88 +135,122 @@ jobs:
       - name: Verify bilingual CHANGELOG structure & parity
         run: node scripts/update-changelog.mjs --check
 
+      - name: Skip Hub/Protocol/tsnet build on docs-only changes
+        if: needs.changes.outputs.code_changed != 'true'
+        run: echo "Docs-only change detected; metadata and bilingual CHANGELOG checks passed."
+
       - name: Verify protocol schema codegen & zero drift
+        if: needs.changes.outputs.code_changed == 'true'
         run: |
           pnpm --filter @lework/protocol gen
           git diff --exit-code protocol-schema/ app/shared/src/commonMain/kotlin/dev/lework/protocol/
 
       - name: Build & test embedded Go tsnet bridge (Host)
+        if: needs.changes.outputs.code_changed == 'true'
         run: ./scripts/build-tsnet.sh --host
 
       - name: TypeScript typecheck
+        if: needs.changes.outputs.code_changed == 'true'
         run: pnpm -r check
 
       - name: Run Protocol & Hub unit/integration tests
+        if: needs.changes.outputs.code_changed == 'true'
         run: pnpm -r test
 
   kmp-and-android:
     name: KMP Shared, Headless UI & Android APK
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Skip KMP & Android build on docs-only changes
+        if: needs.changes.outputs.code_changed != 'true'
+        run: echo "Docs-only change detected; skipping KMP/Android build and test suite."
+
       - name: Checkout repository
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Go
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: tsnet-bridge/go.mod
           cache-dependency-path: tsnet-bridge/go.sum
 
       - name: Setup Gradle cache
+        if: needs.changes.outputs.code_changed == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Detekt static analysis & custom rule tests
+        if: needs.changes.outputs.code_changed == 'true'
         run: ./app/gradlew -p ./app detektAll --no-daemon
 
       - name: Build Android embedded tsnet binaries
+        if: needs.changes.outputs.code_changed == 'true'
         run: ./scripts/build-tsnet.sh --android
 
       - name: Run KMP state-machine, TLS pinning & Compose UI tests
+        if: needs.changes.outputs.code_changed == 'true'
         run: xvfb-run -a ./app/gradlew -p ./app :shared:jvmTest :desktopApp:compileKotlinJvm --no-daemon
 
       - name: Run Android unit tests and assemble Debug APK
+        if: needs.changes.outputs.code_changed == 'true'
         run: ./app/gradlew -p ./app :shared:testDebugUnitTest :androidApp:assembleDebug --no-daemon
 
   ios-compile:
     name: iOS KMP Framework & Native Bridge Link (macOS)
+    needs: changes
     if: github.event_name != 'workflow_dispatch' || inputs.run_macos != false
-    runs-on: macos-15
+    runs-on: ${{ needs.changes.outputs.code_changed == 'true' && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
+      - name: Skip iOS/macOS native compile on docs-only changes
+        if: needs.changes.outputs.code_changed != 'true'
+        run: echo "Docs-only change detected; skipping iOS/macOS native compile."
+
       - name: Checkout repository
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Go
+        if: needs.changes.outputs.code_changed == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: tsnet-bridge/go.mod
           cache-dependency-path: tsnet-bridge/go.sum
 
       - name: Setup Gradle cache
+        if: needs.changes.outputs.code_changed == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Install XcodeGen
+        if: needs.changes.outputs.code_changed == 'true'
         run: |
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Build Go tsnet iOS C-archives
+        if: needs.changes.outputs.code_changed == 'true'
         run: ./scripts/build-tsnet.sh --ios
 
       - name: Compile & link iOS arm64 app bundle (unsigned)
+        if: needs.changes.outputs.code_changed == 'true'
         run: ./scripts/ios-install.sh --device-compile
 
       - name: Package macOS Desktop distributable app check
+        if: needs.changes.outputs.code_changed == 'true'
         run: ./app/gradlew -p ./app :desktopApp:createDistributable --no-daemon

@@ -44,7 +44,7 @@ jobs:
           node scripts/update-changelog.mjs --write --github-output
           node scripts/update-changelog.mjs --check --strict-tags
 
-      - name: Push rolling branch and open/update PR
+      - name: Push rolling branch, open/update PR, and enable auto-merge
         if: steps.sync.outputs.updated == 'true'
         env:
           GH_TOKEN: ${{ secrets.CHANGELOG_PR_TOKEN || github.token }}
@@ -53,6 +53,7 @@ jobs:
           LATEST_TAG: ${{ steps.sync.outputs.latest_tag }}
           REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           BRANCH="docs/changelog-sync"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -63,6 +64,11 @@ jobs:
           git push --force origin "$BRANCH"
 
           PR_TITLE="docs(changelog): sync bilingual CHANGELOG through ${LATEST_TAG} [skip release]"
+          TOKEN_NOTE=""
+          if [[ "$HAS_CUSTOM_TOKEN" != "true" ]]; then
+            TOKEN_NOTE=$'\n> ⚠️ **Action needed for hands-free auto-merge**: This PR was pushed using the default `GITHUB_TOKEN`, which cannot trigger `pull_request` CI checks automatically. Add a fine-grained PAT secret named `CHANGELOG_PR_TOKEN` (`Contents: Read & write`, `Pull requests: Read & write`) so future changelog PRs auto-run fast docs-only CI and auto-merge into `main`.\n'
+          fi
+
           cat > pr-body.md <<EOF
           ## Summary
 
@@ -71,31 +77,26 @@ jobs:
           - **Added tags**: \`${ADDED_TAGS}\`
           - **Latest documented release**: \`${LATEST_TAG}\`
 
-          > This PR only touches Markdown changelog files (\`*.md\`) and carries \`[skip release]\`, so merging it will not trigger a new release build. Feel free to polish wording before merging.
-
+          > This PR only touches Markdown changelog files (\`*.md\`) and carries \`[skip release]\`, so it runs the lightweight docs-only CI path and merging it will not trigger a new release build.
+          ${TOKEN_NOTE}
           <!-- [changelog-sync-bot] -->
           EOF
 
-          EXISTING_PR="$(gh pr list --state open --head "$BRANCH" --base main --json number --jq '.[0].number // empty' || true)"
-          if [[ -n "$EXISTING_PR" ]]; then
-            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file pr-body.md
-            echo "Updated existing changelog PR #${EXISTING_PR}"
-            echo "Updated changelog PR #${EXISTING_PR} for tags: \`${ADDED_TAGS}\`." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          if PR_URL="$(gh pr create --base main --head "$BRANCH" --title "$PR_TITLE" --body-file pr-body.md 2>pr-error.log)"; then
-            echo "Created changelog PR: $PR_URL"
-            echo "Created changelog PR: ${PR_URL} (tags: \`${ADDED_TAGS}\`)." >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$HAS_CUSTOM_TOKEN" != "true" ]]; then
-              echo "::notice::PR was created using default GITHUB_TOKEN. To have required CI checks trigger automatically on bot PRs, configure a repository secret named CHANGELOG_PR_TOKEN (fine-grained PAT with Contents & Pull requests: Read/Write)."
-            fi
+          PR_NUMBER="$(gh pr list --state open --head "$BRANCH" --base main --json number --jq '.[0].number // empty' || true)"
+          if [[ -n "$PR_NUMBER" ]]; then
+            gh pr edit "$PR_NUMBER" --title "$PR_TITLE" --body-file pr-body.md
+            echo "Updated existing changelog PR #${PR_NUMBER}"
+            echo "Updated changelog PR #${PR_NUMBER} for tags: \`${ADDED_TAGS}\`." >> "$GITHUB_STEP_SUMMARY"
           else
-            ERR_MSG="$(cat pr-error.log)"
-            echo "::warning::Branch '${BRANCH}' was pushed successfully, but automatic PR creation failed: ${ERR_MSG}"
-            COMPARE_URL="https://github.com/${REPO}/compare/main...${BRANCH}?expand=1"
-            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ### Changelog branch updated, manual PR creation needed
+            if PR_URL="$(gh pr create --base main --head "$BRANCH" --title "$PR_TITLE" --body-file pr-body.md 2>pr-error.log)"; then
+              PR_NUMBER="$(gh pr view "$PR_URL" --json number --jq '.number')"
+              echo "Created changelog PR #${PR_NUMBER}: ${PR_URL}"
+              echo "Created changelog PR #${PR_NUMBER}: ${PR_URL} (tags: \`${ADDED_TAGS}\`)." >> "$GITHUB_STEP_SUMMARY"
+            else
+              ERR_MSG="$(cat pr-error.log)"
+              COMPARE_URL="https://github.com/${REPO}/compare/main...${BRANCH}?expand=1"
+              cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### Changelog branch updated, but automatic PR creation failed
 
           Branch \`${BRANCH}\` has been updated with release tags \`${ADDED_TAGS}\`, but GitHub Actions could not open the PR automatically:
 
@@ -104,6 +105,31 @@ jobs:
           \`\`\`
 
           - **One-click PR link**: ${COMPARE_URL}
-          - **Permanent fix**: Enable **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**, or add a fine-grained PAT secret \`CHANGELOG_PR_TOKEN\` (\`Contents: Read & write\`, \`Pull requests: Read & write\`) so bot PRs also auto-trigger required CI checks.
+          - **Permanent fix**: Enable **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**, and add a fine-grained PAT secret \`CHANGELOG_PR_TOKEN\` (\`Contents: Read & write\`, \`Pull requests: Read & write\`) so bot PRs auto-trigger CI and auto-merge.
           EOF
+              echo "::error::Branch '${BRANCH}' was pushed, but automatic PR creation failed: ${ERR_MSG}"
+              exit 1
+            fi
+          fi
+
+          if [[ "$HAS_CUSTOM_TOKEN" != "true" ]]; then
+            echo "::warning::PR #${PR_NUMBER} was updated using default GITHUB_TOKEN, which does not trigger pull_request CI checks. Configure repository secret CHANGELOG_PR_TOKEN (fine-grained PAT with Contents & Pull requests: Read/Write) to make post-release changelog sync fully automatic."
+          fi
+
+          AUTO_MERGE_ENABLED="$(gh pr view "$PR_NUMBER" --json autoMergeRequest --jq '.autoMergeRequest != null' || echo false)"
+          if [[ "$AUTO_MERGE_ENABLED" == "true" ]]; then
+            echo "Auto-merge is already enabled on PR #${PR_NUMBER}."
+            echo "- Auto-merge: already enabled on PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+          elif gh pr merge "$PR_NUMBER" --auto --squash --subject "$PR_TITLE" 2>merge-error.log; then
+            echo "Enabled squash auto-merge on PR #${PR_NUMBER}."
+            echo "- Auto-merge: enabled (squash) on PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+          else
+            MERGE_ERR="$(cat merge-error.log)"
+            if [[ "$MERGE_ERR" == *"clean status"* ]] && gh pr merge "$PR_NUMBER" --squash --subject "$PR_TITLE" 2>>merge-error.log; then
+              echo "Merged PR #${PR_NUMBER} immediately (PR was already in clean status)."
+              echo "- Merged PR #${PR_NUMBER} immediately." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Could not enable auto-merge on PR #${PR_NUMBER}: ${MERGE_ERR}"
+              echo "- Auto-merge skipped: \`${MERGE_ERR}\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
