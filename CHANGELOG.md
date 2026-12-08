@@ -12,6 +12,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.9.20] - 2026-12-08
+
+### Added
+- **add today token usage dimension, hourly breakdown, and yesterday comparison** ([#87](https://github.com/letrahoo/lework/pull/87))
+
+---
+
+## [v0.9.19] - 2026-12-08
+
+### Fixed
+- **clear host-scoped draft and attachments when sending prompts** ([#85](https://github.com/letrahoo/lework/pull/85))
+- **keep sidebar session order stable across clicks and live updates** ([#86](https://github.com/letrahoo/lework/pull/86))
+
+---
+
+## [v0.9.18] - 2026-12-08
+
+### Added
+- **support minimizing update progress dialog during download** ([#84](https://github.com/letrahoo/lework/pull/84))
+
+---
+
 ## [v0.9.17] - 2026-12-08
 
 ### Added
@@ -577,7 +599,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.17...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.20...HEAD
+[v0.9.20]: https://github.com/letrahoo/lework/compare/v0.9.19...v0.9.20
+[v0.9.19]: https://github.com/letrahoo/lework/compare/v0.9.18...v0.9.19
+[v0.9.18]: https://github.com/letrahoo/lework/compare/v0.9.17...v0.9.18
 [v0.9.17]: https://github.com/letrahoo/lework/compare/v0.9.16...v0.9.17
 [v0.9.16]: https://github.com/letrahoo/lework/compare/v0.9.15...v0.9.16
 [v0.9.15]: https://github.com/letrahoo/lework/compare/v0.9.14...v0.9.15
