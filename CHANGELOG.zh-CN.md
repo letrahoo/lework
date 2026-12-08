@@ -12,6 +12,288 @@
 
 ---
 
+## [v0.9.17] - 2026-12-08
+
+### 新增
+- **多主机统一工作台：零毫秒路由与流隔离**（[#82](https://github.com/letrahoo/lework/pull/82)）：
+  - 在 KMP 客户端引入多主机统一工作台架构，支持同时监控多台已连接的 Lework Hub 主机并零毫秒无缝切换，无需破坏性重建连接，同时严格隔离各主机的流式状态与资源开销。
+
+---
+
+## [v0.9.16] - 2026-12-08
+
+### 新增
+- **手动取消轮次的显式时间线留痕与提醒**（[#81](https://github.com/letrahoo/lework/pull/81)）：
+  - 打通 Hub 宿主机历史解析器（`claude`、`codex`、`agy`、`dsh`）与全端 UI，在手动停止执行中的任务后在对话时间线与输入框保留显式取消标记，避免隔段时间误判为异常中断。
+
+### 修复
+- **隔离排队消息行内编辑器与桌面端对话选区快捷键**（[#80](https://github.com/letrahoo/lework/pull/80)）：
+  - 修复在 `QueuedPromptInlineEditor` 内按下 `⌘A` / `Ctrl+A` 时被外层 `ConversationStreamView` 捕获触发全选整段对话的问题。
+
+---
+
+## [v0.9.15] - 2026-12-08
+
+### 新增
+- **本机 / 远程自适应项目目录选择器与精确子目录分组**（[#79](https://github.com/letrahoo/lework/pull/79)）：
+  - 桌面端连接本机 Lework Hub 主机时直接呼出系统原生目录选择器（macOS `NSOpenPanel` / Swing 兜底），连接远程/云开发机及移动端时弹出应用内加密远程目录浏览器（支持 `~` 快捷跳转、路径直达、上级导航与 Git 标记），并按精确子目录归类项目分组。
+
+---
+
+## [v0.9.14] - 2026-12-04
+
+### 新增
+- **桌面端跨消息 Shift 范围选区、通用 Markdown 表格复制与 Everforest 右键菜单**（[#78](https://github.com/letrahoo/lework/pull/78)）：
+  - 用基于逻辑文档坐标与 Draw 阶段零重组高亮的 `ConversationSelectionController` 替代消息级隔离选区，支持跨用户消息与 Agent 回复自由拖选、边缘自动滚动、双击选词/三击选段、结构化 Markdown 表格复制以及统一 Everforest Dark 右键菜单。
+
+---
+
+## [v0.9.13] - 2026-12-04
+
+### 新增
+- **定时任务（Scheduled Automations）、Worktree 隔离与智能待查看收件箱**（[#77](https://github.com/letrahoo/lework/pull/77)）：
+  - 端到端交付跨 Protocol、Host Hub（`hubd`）、CLI 及桌面/移动端客户端的定时自动化任务与降噪收件箱（Smart Triage Inbox），后台执行自动启用 Git Worktree 隔离。
+
+---
+
+## [v0.9.12] - 2026-12-02
+
+### 新增
+- **将执行模式菜单从模型选择器迁移至输入框底栏**（[#76](https://github.com/letrahoo/lework/pull/76)）：
+  - 将 Agent 执行模式（`自动模式` / `自动改码` / `仅规划` / `逐步确认` / `免审批`）下移为输入框底栏独立入口，让模型选择器专注服务于引擎、模型与推理等级切换。
+
+---
+
+## [v0.9.11] - 2026-12-02
+
+### 新增
+- **桌面端统一顶栏、零跳动抽屉折叠入口与会话切换导航**（[#75](https://github.com/letrahoo/lework/pull/75)）：
+  - macOS 启用全窗口透明标题栏与可拖拽区域，移除三栏顶栏冗余分隔线，将侧边栏折叠入口（`⌘B`）固定在红绿灯右侧实现零跳动切换，并新增会话历史前进/后退导航。
+
+---
+
+## [v0.9.10] - 2026-12-02
+
+### 新增
+- **结构化 Diff 评审、行内评论、Git / Worktree 工作流与桌面外部打开**（[#70](https://github.com/letrahoo/lework/pull/70)）：
+  - 交付 Lework Diff 评审与 Git / Worktree 研发闭环（第一阶段），覆盖 Protocol、Hub 及全端客户端，支持 Everforest Dark 单栏/双栏结构化 Diff 查看、行内评审评论与桌面端外部工具一键打开。
+- **桌面端可自由拖宽左侧边栏与最小宽度自动收起**（[#73](https://github.com/letrahoo/lework/pull/73)）：
+  - 支持在 `220dp`–`480dp` 间 1:1 拖动调宽（`10dp` 热区与原生水平缩放光标），动态保障中间工作区至少 `320dp`，低于最小宽度时带防误触滞回自动收起且可逆展开。
+- **移动端抽屉轻量级会话置顶**（[#69](https://github.com/letrahoo/lework/pull/69)）：
+  - 在移动端会话菜单新增「置顶会话 / 取消置顶」，并在 `SessionDrawer` 顶部按需展示紧凑置顶区，复用 `ConsoleState.pinnedSessionIds` 持久化。
+
+### 修复
+- **挂载式主目录（`/data00/home/<user>`）归入「通用 / 主目录」分组**（[#71](https://github.com/letrahoo/lework/pull/71)）：
+  - 在路径前 3 段识别 `home`/`users` 挂载主目录并同步精简展示路径，避免侧边栏出现以用户名命名的项目分组。
+- **保持侧边栏项目分组按名称稳定排序**（[#72](https://github.com/letrahoo/lework/pull/72)）：
+  - 将侧边栏项目分组固定按项目名称排序（兜底分组置底），解决任务启动、结束或刷新时分组位置跳动的问题。
+- **连接旧版 Hub 执行排队消息操作时给出友好升级提示**（[#74](https://github.com/letrahoo/lework/pull/74)）：
+  - 当 `session.editQueued` / `session.sendQueuedNow` 命中旧版 Hub 返回 `METHOD_NOT_FOUND` 时，展示清晰的人话升级提示替代底层报错。
+
+---
+
+## [v0.9.9] - 2026-11-30
+
+### 修复
+- **移动端抽屉内联检查更新，不再强行收起抽屉**（[#68](https://github.com/letrahoo/lework/pull/68)）：
+  - 点击移动端抽屉底部「检查更新」时在抽屉内完成加载与反馈，不再立即关闭抽屉或对「已是最新」/失败状态强弹模态框打断操作。
+
+---
+
+## [v0.9.8] - 2026-11-30
+
+### 新增
+- **自动会话标题升级为简洁无前缀的 Claude 风格 AI 命名**（[#67](https://github.com/letrahoo/lework/pull/67)）：
+  - 在 Hub（`session-title.ts`）与客户端移除冗长的 `<Scope>-<Module>-<Feature>` 结构化前缀，改用更自然简洁的 AI 自动标题。
+
+---
+
+## [v0.9.7] - 2026-11-30
+
+### 新增
+- **支持排队消息行内编辑与立即发送**（[#65](https://github.com/letrahoo/lework/pull/65)）：
+  - 新增 `session.editQueued` 与 `session.sendQueuedNow` RPC 及桌面/移动端交互入口，支持对待发队列消息二次编辑或立刻插队发送，同时严格保持只读宿主机历史会话边界。
+
+---
+
+## [v0.9.6] - 2026-11-29
+
+### 修复
+- **加固窄屏移动端更新弹窗布局与 Markdown 表格反引号解析**（[#64](https://github.com/letrahoo/lework/pull/64)）：
+  - 通过 `BoxWithConstraints` 优化窄屏 Android 设备的 `AppUpdateDialog` 响应式排版，并修复表格单元格包含行内代码反引号时的解析错位。
+
+---
+
+## [v0.9.5] - 2026-11-29
+
+### 变更
+- **`ios-install.sh` 自动注入最新 Git 发布版本号**（[#63](https://github.com/letrahoo/lework/pull/63)）：
+  - 本地编译安装 iOS 时自动写入最新 Git release tag 版本号，避免真机一直显示 `Info.plist` 旧基线版本导致误报更新提醒。
+
+---
+
+## [v0.9.4] - 2026-11-29
+
+### 新增
+- **Android 应用内一键自更新 APK**（[#62](https://github.com/letrahoo/lework/pull/62)）：
+  - 新增 `AndroidReleaseUpdater.kt` 支持应用内下载、校验并直接调起系统安装器完成更新，无需跳转外部浏览器手动寻找 APK。
+
+---
+
+## [v0.9.3] - 2026-11-28
+
+### 新增
+- **全端支持选择并发送本地文件附件**（[#61](https://github.com/letrahoo/lework/pull/61)）：
+  - 打通 Protocol、Hub 与 Desktop / Android / iOS 端到端文件附件能力（支持文档、PDF、源码、日志、压缩包等，单条消息最多 4 个 × 5 MB）。
+
+---
+
+## [v0.9.2] - 2026-11-27
+
+### 新增
+- **精简移动端输入框底栏图标与上下文感知占位提示**（[#60](https://github.com/letrahoo/lework/pull/60)）：
+  - 对齐桌面端紧凑视觉层级，在竖屏手机上为输入框底栏回收约 `120dp` 横向空间并优化动态占位文案。
+
+### 变更
+- **固定 CI 与本地构建的 Android 正式版签名证书**（[#57](https://github.com/letrahoo/lework/pull/57)）：
+  - 统一 GitHub Actions Release 与本地构建的正式签名流程，确保 Android 覆盖升级完整保留内嵌 `tsnet` 设备身份、已配对主机与凭证数据。
+
+### 修复
+- **对齐侧边栏控件排版并精简移动端抽屉冗余元素**（[#59](https://github.com/letrahoo/lework/pull/59)）：
+  - 移除 `MobileProjectGroupHeader` / `DesktopProjectGroupHeader` 中冲突的双 `weight` 布局，修复右侧操作对齐问题并净化抽屉视觉。
+
+---
+
+## [v0.9.1] - 2026-11-27
+
+### 新增
+- **跨重装持久化 `tsnet` 设备身份与状态自愈**（[#58](https://github.com/letrahoo/lework/pull/58)）：
+  - 通过 `TsnetIdentityVault.kt` 跨 iOS 重装与进程异常保留 `tsnet` 的 `MachineKey`/`NodeKey`，消除 Tailscale 节点反复漂移与冗余转发器。
+
+---
+
+## [v0.9.0] - 2026-11-27
+
+### 新增
+- **Lework Hub 主机切换器、无损配对与 8 条 UX 原则打磨**（[#55](https://github.com/letrahoo/lework/pull/55)）：
+  - 统一桌面端侧边栏与移动端抽屉的主机列表布局（`Lework Hub 主机` + `＋ 连接其他`），实现无损接入新主机并沉淀 [docs/UX_PRINCIPLES.md](docs/UX_PRINCIPLES.md) 体验规范。
+- **结构化自动标题、侧边栏旋转加载态与项目优先分组体验**（[#54](https://github.com/letrahoo/lework/pull/54)）：
+  - 用动态旋转指示器替代静态运行圆点，在桌面端与移动端落地项目优先的侧边栏会话组织方式。
+- **解除宿主机文件预览路径限制与多语言语法高亮**（[#53](https://github.com/letrahoo/lework/pull/53)）：
+  - 允许 `workspace.readFile` 安全预览宿主机任意可读文本文件（保留软链、二进制与大小保护），并引入多语言代码语法高亮。
+- **内嵌 Pi 会话支持只读 `/skills` 与 `/skill` 查看**（[#52](https://github.com/letrahoo/lework/pull/52)）：
+  - 支持在 Pi 会话中实时发现并原文查看 `~/.agents/skills` 下已安装的共享技能。
+
+### 变更
+- **发布 `v0.9.0` 里程碑版本**（[#56](https://github.com/letrahoo/lework/pull/56)）：
+  - 同步全平台基线版本元数据至 `0.9.0`。
+
+---
+
+## [v0.8.23] - 2026-11-27
+
+### 新增
+- **原生 AGY ACP 能力对齐、斜杠命令、8 项 UX 体验升级与严格会话隔离**（[#51](https://github.com/letrahoo/lework/pull/51)）：
+  - 完善原生 AGY ACP 协议对齐与斜杠命令交互，落地全端体验升级并加固多库与跨会话隔离。
+
+---
+
+## [v0.8.22] - 2026-11-27
+
+### 修复
+- **隐藏当前正在编辑会话的 `[草稿]` 标签与预览**（[#50](https://github.com/letrahoo/lework/pull/50)）：
+  - 当前聚焦的活跃会话（含新建会话界面）不再显示冗余 `[草稿]` 标记，仅在带着未发送内容切换至其他会话后才展示草稿提示。
+
+---
+
+## [v0.8.21] - 2026-11-27
+
+### 修复
+- **加固 AGY 跨会话严格隔离（Terminal Bridge、`stream-json` 与桌面预热订阅）**（[#49](https://github.com/letrahoo/lework/pull/49)）：
+  - 修复同一工作目录下多个 AGY 会话之间步骤、实时进度、审批与消息串扰的问题。
+
+---
+
+## [v0.8.20] - 2026-11-27
+
+### 新增
+- **GitHub Releases 自动更新提醒与 macOS 桌面端一键 DMG 更新**（[#48](https://github.com/letrahoo/lework/pull/48)）：
+  - 新增跨平台 `AppReleaseUpdate.kt` 版本比对（兼容 GitHub API 限流兜底）以及 macOS 桌面端一键下载安装 DMG 体验。
+
+---
+
+## [v0.8.19] - 2026-11-27
+
+### 新增
+- **会话独立草稿、应用内本地文件预览、输入框自动聚焦与会话快捷键**（[#47](https://github.com/letrahoo/lework/pull/47)）：
+  - 按会话 ID 彻底隔离未发送草稿与待发图片并在侧边栏展示草稿标识，新增应用内文件预览、自动聚焦输入框与桌面快捷操作。
+
+---
+
+## [v0.8.18] - 2026-11-27
+
+### 变更
+- **新增双语系统架构图与完整架构说明文档**（[#46](https://github.com/letrahoo/lework/pull/46)）：
+  - 新增可复现的 Everforest Dark 双语架构图源码（`docs/architecture/diagram.html`）与高清成品图，并嵌入中英文 README。
+
+---
+
+## [v0.8.17] - 2026-11-27
+
+### 新增
+- **Tailscale `tsnet` 多主机显式选择器**（[#45](https://github.com/letrahoo/lework/pull/45)）：
+  - 当同一 Tailscale 账号下发现多台在线 Lework Hub 时，弹出显式主机选择列表供用户自由挑选，不再盲连首个响应节点。
+
+---
+
+## [v0.8.16] - 2026-11-27
+
+### 新增
+- **升级 `tailscale.com` 至 `v1.104.7` & 桌面端一键注册全局 `lework` CLI**（[#43](https://github.com/letrahoo/lework/pull/43)）：
+  - 升级 `tsnet-bridge`（`tailscale.com` `v1.104.7` / Go `1.27.4`）修复自签 IP DERP 的 TLS 1.3 `MetaCert` 握手失败，并在桌面端提供全局 `lework` CLI 注册入口。
+
+---
+
+## [v0.8.15] - 2026-11-27
+
+### 修复
+- **完善执行步骤卡片生命周期、跨轮清理残余计划并串行化取消/发送**（[#44](https://github.com/letrahoo/lework/pull/44)）：
+  - 修复会话中断或报错后 `ExecutionStepsCard` 仍伪装为运行态、残余计划跨轮滞留以及取消与重发并发竞态的问题。
+
+---
+
+## [v0.8.14] - 2026-11-27
+
+### 修复
+- **修复桌面端导入本机 Hub TLS 证书路径导致无法免配直连**（[#42](https://github.com/letrahoo/lework/pull/42)）：
+  - 修正 `JvmDesktopRuntime.seedLocalMacHubIfAvailable()` 读取 `~/.lework/tls/hub-cert.pem`（原误写为 `cert.pem`），恢复 macOS 桌面端首次启动免配直连本机 Hub。
+
+---
+
+## [v0.8.13] - 2026-11-27
+
+### 新增
+- **重构内联审批确认条 `InlineApprovalBanner`（Everforest 自适应布局）**（[#41](https://github.com/letrahoo/lework/pull/41)）：
+  - 采用与 `ExecutionStepsCard` 一致的克制 Everforest Dark 卡片容器与自适应多选项排布，解决长文本审批选项横向溢出裁切问题。
+
+---
+
+## [v0.8.12] - 2026-11-27
+
+### 修复
+- **按标准 `low → max` 顺序排列模型推理等级**（[#40](https://github.com/letrahoo/lework/pull/40)）：
+  - 统一 Hub 与客户端对模型推理强度选项的规范排序，不再受各模型 CLI 原始输出顺序影响。
+
+---
+
+## [v0.8.11] - 2026-11-27
+
+### 修复
+- **支持多词组合搜索模型、剥离家族筹码命名空间前缀并自动刷新筛选弹窗**（[#39](https://github.com/letrahoo/lework/pull/39)）：
+  - 优化 `⌘K` 与模型筛选器的多词/斜杠分段匹配（如 `gapi/neon` 命中 `gapi/gemini-4-neon`），按剥离前缀后的模型家族归类筹码，并在筛选变更后自动刷新列表。
+
+---
+
 ## [v0.8.10] - 2026-11-26
 
 ### 修复
@@ -295,7 +577,38 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.8.10...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.17...HEAD
+[v0.9.17]: https://github.com/letrahoo/lework/compare/v0.9.16...v0.9.17
+[v0.9.16]: https://github.com/letrahoo/lework/compare/v0.9.15...v0.9.16
+[v0.9.15]: https://github.com/letrahoo/lework/compare/v0.9.14...v0.9.15
+[v0.9.14]: https://github.com/letrahoo/lework/compare/v0.9.13...v0.9.14
+[v0.9.13]: https://github.com/letrahoo/lework/compare/v0.9.12...v0.9.13
+[v0.9.12]: https://github.com/letrahoo/lework/compare/v0.9.11...v0.9.12
+[v0.9.11]: https://github.com/letrahoo/lework/compare/v0.9.10...v0.9.11
+[v0.9.10]: https://github.com/letrahoo/lework/compare/v0.9.9...v0.9.10
+[v0.9.9]: https://github.com/letrahoo/lework/compare/v0.9.8...v0.9.9
+[v0.9.8]: https://github.com/letrahoo/lework/compare/v0.9.7...v0.9.8
+[v0.9.7]: https://github.com/letrahoo/lework/compare/v0.9.6...v0.9.7
+[v0.9.6]: https://github.com/letrahoo/lework/compare/v0.9.5...v0.9.6
+[v0.9.5]: https://github.com/letrahoo/lework/compare/v0.9.4...v0.9.5
+[v0.9.4]: https://github.com/letrahoo/lework/compare/v0.9.3...v0.9.4
+[v0.9.3]: https://github.com/letrahoo/lework/compare/v0.9.2...v0.9.3
+[v0.9.2]: https://github.com/letrahoo/lework/compare/v0.9.1...v0.9.2
+[v0.9.1]: https://github.com/letrahoo/lework/compare/v0.9.0...v0.9.1
+[v0.9.0]: https://github.com/letrahoo/lework/compare/v0.8.23...v0.9.0
+[v0.8.23]: https://github.com/letrahoo/lework/compare/v0.8.22...v0.8.23
+[v0.8.22]: https://github.com/letrahoo/lework/compare/v0.8.21...v0.8.22
+[v0.8.21]: https://github.com/letrahoo/lework/compare/v0.8.20...v0.8.21
+[v0.8.20]: https://github.com/letrahoo/lework/compare/v0.8.19...v0.8.20
+[v0.8.19]: https://github.com/letrahoo/lework/compare/v0.8.18...v0.8.19
+[v0.8.18]: https://github.com/letrahoo/lework/compare/v0.8.17...v0.8.18
+[v0.8.17]: https://github.com/letrahoo/lework/compare/v0.8.16...v0.8.17
+[v0.8.16]: https://github.com/letrahoo/lework/compare/v0.8.15...v0.8.16
+[v0.8.15]: https://github.com/letrahoo/lework/compare/v0.8.14...v0.8.15
+[v0.8.14]: https://github.com/letrahoo/lework/compare/v0.8.13...v0.8.14
+[v0.8.13]: https://github.com/letrahoo/lework/compare/v0.8.12...v0.8.13
+[v0.8.12]: https://github.com/letrahoo/lework/compare/v0.8.11...v0.8.12
+[v0.8.11]: https://github.com/letrahoo/lework/compare/v0.8.10...v0.8.11
 [v0.8.10]: https://github.com/letrahoo/lework/compare/v0.8.9...v0.8.10
 [v0.8.9]: https://github.com/letrahoo/lework/compare/v0.8.8...v0.8.9
 [v0.8.8]: https://github.com/letrahoo/lework/compare/v0.8.7...v0.8.8

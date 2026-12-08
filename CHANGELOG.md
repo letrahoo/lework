@@ -12,6 +12,288 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.9.17] - 2026-12-08
+
+### Added
+- **Unified Multi-Host Workspace with Zero-ms Routing & Stream Isolation** ([#82](https://github.com/letrahoo/lework/pull/82)):
+  - Introduced a unified multi-host workspace architecture in the KMP client, enabling seamless cross-host monitoring and zero-ms switching across connected Lework Hub hosts without tearing down active streams or mixing host state.
+
+---
+
+## [v0.9.16] - 2026-12-08
+
+### Added
+- **Explicit UI Markers for Manually Cancelled Turns** ([#81](https://github.com/letrahoo/lework/pull/81)):
+  - Surfaced persistent timeline markers and composer notices across Hub host-history parsers (`claude`, `codex`, `agy`, `dsh`) and all clients whenever a running turn is manually cancelled, preventing accidental resumes of intentionally stopped work.
+
+### Fixed
+- **Isolate Queued Prompt Inline Editor from Desktop Selection Shortcuts** ([#80](https://github.com/letrahoo/lework/pull/80)):
+  - Prevented Desktop's outer `ConversationStreamView` preview key handler (`⌘A` / `Ctrl+A`) from hijacking text selection inside `QueuedPromptInlineEditor`.
+
+---
+
+## [v0.9.15] - 2026-12-08
+
+### Added
+- **Local/Remote Project Directory Picker & Exact Subdirectory Grouping** ([#79](https://github.com/letrahoo/lework/pull/79)):
+  - Added native macOS `NSOpenPanel` (with Swing fallback) directory picking for local Desktop Hubs and an in-app encrypted remote directory browser (`~` shortcuts, path jump, parent navigation, Git badges) for remote/cloud Hubs and Mobile, paired with exact subdirectory project grouping.
+
+---
+
+## [v0.9.14] - 2026-12-04
+
+### Added
+- **Desktop Cross-Message Shift Selection, Universal Markdown Table Copy & Everforest Context Menu** ([#78](https://github.com/letrahoo/lework/pull/78)):
+  - Replaced isolated per-message `SelectionContainer`s with a draw-phase `ConversationSelectionController` supporting cross-message drag/Shift range selection, edge auto-scroll, double/triple-click selection, structured Markdown table copy, and an Everforest Dark context menu.
+
+---
+
+## [v0.9.13] - 2026-12-04
+
+### Added
+- **Scheduled Automations with Worktree Isolation & Smart Triage Inbox** ([#77](https://github.com/letrahoo/lework/pull/77)):
+  - Delivered end-to-end Scheduled Automations and a Smart Triage Inbox across Protocol, Hub (`hubd`), CLI, and Compose Multiplatform Desktop/Mobile clients with Git worktree isolation for background runs.
+
+---
+
+## [v0.9.12] - 2026-12-02
+
+### Added
+- **Move Execution Mode Menu from Model Picker to Composer Bar** ([#76](https://github.com/letrahoo/lework/pull/76)):
+  - Moved the Agent execution mode selector (`Auto`, `Auto-edit`, `Plan-only`, `Step-by-step`, `No-approval`) from `DesktopModelPickerDialog` into a dedicated composer bar chip so the model picker stays focused on engine, model, and reasoning effort.
+
+---
+
+## [v0.9.11] - 2026-12-02
+
+### Added
+- **Unified Desktop Top Chrome, Zero-Jump Drawer Toggles & Session Switcher** ([#75](https://github.com/letrahoo/lework/pull/75)):
+  - Enabled seamless macOS full-window transparent titlebar drag areas, removed redundant top chrome dividers across all three panes, anchored the `⌘B` sidebar toggle in a zero-jump position next to the traffic lights, and added session history navigation.
+
+---
+
+## [v0.9.10] - 2026-12-02
+
+### Added
+- **Structured Diff Review, Inline Comments, Git/Worktree Workflow & Desktop External Opener** ([#70](https://github.com/letrahoo/lework/pull/70)):
+  - Shipped Phase 1 of Lework's structured diff review and Git/Worktree workflow across Protocol, Hub, and Desktop/Android/iOS clients, featuring unified and side-by-side Everforest Dark diff views, inline review comments, and Desktop external editor/tool opening.
+- **Desktop Resizable Left Sidebar with Minimum-Width Auto-Collapse** ([#73](https://github.com/letrahoo/lework/pull/73)):
+  - Added 1:1 drag-resizing (`220dp`–`480dp`) with a `10dp` hit zone, native horizontal resize cursor, guaranteed `320dp` workspace room, and reversible hysteresis auto-collapse below minimum width.
+- **Lightweight Session Pinning in Mobile Drawer** ([#69](https://github.com/letrahoo/lework/pull/69)):
+  - Added pin/unpin controls to the mobile session context menu and a compact pinned section at the top of `SessionDrawer`, reusing `ConsoleState.pinnedSessionIds` persistence.
+
+### Fixed
+- **Group Mounted Home Directories (`/data00/home/<user>`) into General / Home** ([#71](https://github.com/letrahoo/lework/pull/71)):
+  - Detected `home`/`users` segments within the first 3 path levels so mounted devbox home directories no longer appear as spurious username project groups.
+- **Keep Sidebar Project Groups in Stable Name Order** ([#72](https://github.com/letrahoo/lework/pull/72)):
+  - Fixed sidebar project group ordering by project name (with the fallback group last) so groups stop jumping whenever sessions start, finish, or update.
+- **Friendly Hub Upgrade Hint for Queued Prompt Actions on Older Hubs** ([#74](https://github.com/letrahoo/lework/pull/74)):
+  - Surfaced a clear upgrade prompt instead of raw `METHOD_NOT_FOUND` errors when triggering `session.editQueued` or `session.sendQueuedNow` against an older Hub.
+
+---
+
+## [v0.9.9] - 2026-11-30
+
+### Fixed
+- **Inline Update Checks Inside Mobile Drawer Without Closing It** ([#68](https://github.com/letrahoo/lework/pull/68)):
+  - Kept the mobile navigation drawer open while checking for updates inline instead of forcefully collapsing the drawer and interrupting with modal dialogs for up-to-date or error states.
+
+---
+
+## [v0.9.8] - 2026-11-30
+
+### Added
+- **Concise Prefix-Free Claude-Style AI Session Naming** ([#67](https://github.com/letrahoo/lework/pull/67)):
+  - Replaced verbose `<Scope>-<Module>-<Feature>` auto-title prefixes with concise, prefix-free Claude-style AI session titles across Hub (`session-title.ts`) and clients.
+
+---
+
+## [v0.9.7] - 2026-11-30
+
+### Added
+- **Edit & Send Immediately for Queued Prompts** ([#65](https://github.com/letrahoo/lework/pull/65)):
+  - Added `session.editQueued` and `session.sendQueuedNow` RPCs and full Desktop/Mobile UI controls so queued prompts can be edited inline or dispatched immediately while respecting read-only `host:*` session boundaries.
+
+---
+
+## [v0.9.6] - 2026-11-29
+
+### Fixed
+- **Narrow Mobile Update Dialog Layout & Markdown Table Backtick Parsing** ([#64](https://github.com/letrahoo/lework/pull/64)):
+  - Made `AppUpdateDialog` responsive on narrow Android screens via `BoxWithConstraints` and fixed Markdown table parsing when cells contain inline code backticks.
+
+---
+
+## [v0.9.5] - 2026-11-29
+
+### Changed
+- **Stamp Latest Git Release Version in `ios-install.sh`** ([#63](https://github.com/letrahoo/lework/pull/63)):
+  - Automatically stamped the latest Git release version into local iOS builds so sideloaded devices report the actual patch version instead of stale `Info.plist` baselines.
+
+---
+
+## [v0.9.4] - 2026-11-29
+
+### Added
+- **Android In-App APK Self-Update** ([#62](https://github.com/letrahoo/lework/pull/62)):
+  - Added one-click in-app APK downloading, checksum verification, and native package installer handoff on Android (`AndroidReleaseUpdater.kt`).
+
+---
+
+## [v0.9.3] - 2026-11-28
+
+### Added
+- **Local File Attachments Across Desktop, Android & iOS** ([#61](https://github.com/letrahoo/lework/pull/61)):
+  - Added end-to-end picking and sending of local file attachments (documents, PDFs, source files, logs, archives; up to 4 files × 5 MB per message) across Protocol, Hub, and all client platforms.
+
+---
+
+## [v0.9.2] - 2026-11-27
+
+### Added
+- **Simplified Mobile Composer Action Icons & Context-Aware Placeholder** ([#60](https://github.com/letrahoo/lework/pull/60)):
+  - Streamlined the mobile composer bottom action bar to match Desktop's compact hierarchy and reclaim ~120dp of horizontal space on portrait phones.
+
+### Changed
+- **Pinned Android Release Signing Across CI & Local Builds** ([#57](https://github.com/letrahoo/lework/pull/57)):
+  - Standardized signed Android Release APK builds in GitHub Actions and local Gradle runs so in-place upgrades preserve embedded `tsnet` identity, paired hosts, and keystore credentials.
+
+### Fixed
+- **Sidebar Control Alignment & Mobile Drawer Chrome Cleanup** ([#59](https://github.com/letrahoo/lework/pull/59)):
+  - Fixed project group header right-alignment across Mobile and Desktop by removing conflicting double-weight modifiers and decluttering drawer controls.
+
+---
+
+## [v0.9.1] - 2026-11-27
+
+### Added
+- **Persist `tsnet` Device Identity Across Reinstalls & Self-Heal State** ([#58](https://github.com/letrahoo/lework/pull/58)):
+  - Persisted embedded `tsnet` Tailscale `MachineKey`/`NodeKey` across iOS reinstalls and crashes (`TsnetIdentityVault.kt`), eliminating node churn and stale mobile peer forwarders.
+
+---
+
+## [v0.9.0] - 2026-11-27
+
+### Added
+- **Lework Hub Host Switcher, Non-Destructive Pairing & 8-Principle UX Polish** ([#55](https://github.com/letrahoo/lework/pull/55)):
+  - Unified Desktop and Mobile host switchers around the `Lework Hub 主机` + `＋ 连接其他` layout with non-destructive pairing flows and documented [docs/UX_PRINCIPLES.md](docs/UX_PRINCIPLES.md).
+- **Structured Auto Titles, Spinning Loading Indicators & Project-First Sidebar UX** ([#54](https://github.com/letrahoo/lework/pull/54)):
+  - Replaced static running dots with spinning sidebar activity indicators and rolled out project-first session grouping across Desktop and Mobile.
+- **Unrestricted Host File Preview & Multi-Language Syntax Highlighting** ([#53](https://github.com/letrahoo/lework/pull/53)):
+  - Lifted workspace-root restrictions for safe read-only host file previews (`workspace.readFile`) while preserving symlink, binary, and size safeguards, and added multi-language syntax highlighting.
+- **Read-Only `/skills` & `/skill` Inspection in Embedded Pi Sessions** ([#52](https://github.com/letrahoo/lework/pull/52)):
+  - Added live discovery and verbatim inspection of `~/.agents/skills` inside embedded Pi sessions via `/skills` and `/skill <name>`.
+
+### Changed
+- **Milestone Release `v0.9.0`** ([#56](https://github.com/letrahoo/lework/pull/56)):
+  - Synced unified cross-platform milestone version metadata to `0.9.0`.
+
+---
+
+## [v0.8.23] - 2026-11-27
+
+### Added
+- **Native AGY ACP Parity, Slash Commands, 8-Principle UX Overhaul & Strict Session Isolation** ([#51](https://github.com/letrahoo/lework/pull/51)):
+  - Delivered native AGY ACP parity, interactive slash command support, comprehensive 8-principle UX refinements, and multi-DB/cross-session isolation hardening.
+
+---
+
+## [v0.8.22] - 2026-11-27
+
+### Fixed
+- **Hide Draft Badge & Preview for Currently Active Session** ([#50](https://github.com/letrahoo/lework/pull/50)):
+  - Suppressed `[Draft]` badges and draft previews on the currently focused session (and the active new-session composer) so draft indicators only appear after switching away.
+
+---
+
+## [v0.8.21] - 2026-11-27
+
+### Fixed
+- **Strict AGY Session Isolation Across Terminal Bridge, `stream-json` & Desktop Warm Subscriptions** ([#49](https://github.com/letrahoo/lework/pull/49)):
+  - Eliminated cross-session leakage of task steps, live progress, approvals, and messages between AGY sessions sharing the same workspace directory.
+
+---
+
+## [v0.8.20] - 2026-11-27
+
+### Added
+- **GitHub Release Update Notifier & Desktop One-Click DMG Updater** ([#48](https://github.com/letrahoo/lework/pull/48)):
+  - Added cross-platform SemVer update checking (`AppReleaseUpdate.kt`) with GitHub API rate-limit resilience and one-click DMG download and installation on macOS Desktop.
+
+---
+
+## [v0.8.19] - 2026-11-27
+
+### Added
+- **Per-Session Drafts, In-App Local File Preview, Auto-Focus Composer & Session Shortcuts** ([#47](https://github.com/letrahoo/lework/pull/47)):
+  - Isolated unsent text drafts and pending image attachments per session (with sidebar/drawer draft indicators), added in-app file preview, composer auto-focus, and Desktop session shortcuts.
+
+---
+
+## [v0.8.18] - 2026-11-27
+
+### Changed
+- **Bilingual System Architecture Diagrams & Overview** ([#46](https://github.com/letrahoo/lework/pull/46)):
+  - Added reproducible Everforest Dark bilingual architecture diagrams (`docs/architecture/diagram.html`) and updated both English and Chinese READMEs with comprehensive architecture documentation.
+
+---
+
+## [v0.8.17] - 2026-11-27
+
+### Added
+- **Explicit Multi-Host Picker for Tailscale `tsnet` Discovery** ([#45](https://github.com/letrahoo/lework/pull/45)):
+  - Replaced blind first-responder auto-connect in `searchAndConnectViaTsnet()` with an explicit picker listing all discovered online Lework Hubs on the Tailscale tailnet.
+
+---
+
+## [v0.8.16] - 2026-11-27
+
+### Added
+- **Upgrade `tailscale.com` to `v1.104.7` & Desktop Global `lework` CLI Registration** ([#43](https://github.com/letrahoo/lework/pull/43)):
+  - Upgraded `tsnet-bridge` (`tailscale.com` `v1.104.7`, Go `1.27.4`) to fix TLS 1.3 `MetaCert` custom IP DERP handshakes and added one-click global `lework` CLI registration from Desktop.
+
+---
+
+## [v0.8.15] - 2026-11-27
+
+### Fixed
+- **Execution Steps Card Lifecycle, Stale Plan Cleanup & Serialized Cancel/Prompt** ([#44](https://github.com/letrahoo/lework/pull/44)):
+  - Properly transitioned `ExecutionStepsCard` out of active styling when sessions stop or fail, cleared stale plans across turns, and serialized cancel-then-prompt sequences.
+
+---
+
+## [v0.8.14] - 2026-11-27
+
+### Fixed
+- **Desktop Local Hub TLS Certificate Path for Zero-Config Direct Connect** ([#42](https://github.com/letrahoo/lework/pull/42)):
+  - Aligned `JvmDesktopRuntime.seedLocalMacHubIfAvailable()` to read `~/.lework/tls/hub-cert.pem` instead of `~/.lework/tls/cert.pem`, restoring automatic local Hub credential discovery on first launch.
+
+---
+
+## [v0.8.13] - 2026-11-27
+
+### Added
+- **Redesigned `InlineApprovalBanner` with Refined Everforest Adaptive Options** ([#41](https://github.com/letrahoo/lework/pull/41)):
+  - Redesigned the shared Desktop/Mobile inline approval bar with a clean Everforest Dark card container and adaptive option layout that prevents horizontal clipping on long multi-option prompts.
+
+---
+
+## [v0.8.12] - 2026-11-27
+
+### Fixed
+- **Canonical Low-to-Max Reasoning Effort Ordering** ([#40](https://github.com/letrahoo/lework/pull/40)):
+  - Sorted model reasoning effort options (`low` → `medium` → `high` → `xhigh` / `max`) consistently across Hub and Client instead of inheriting arbitrary CLI recommendation orders.
+
+---
+
+## [v0.8.11] - 2026-11-27
+
+### Fixed
+- **Multi-Term Model Search, Namespace-Stripped Family Chips & Filter Dialog Auto-Refresh** ([#39](https://github.com/letrahoo/lework/pull/39)):
+  - Supported space/slash-delimited multi-term matching in `⌘K` and model filter search, stripped provider namespace prefixes when grouping model family chips, and auto-refreshed the filter dialog.
+
+---
+
 ## [v0.8.10] - 2026-11-26
 
 ### Fixed
@@ -295,7 +577,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.8.10...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.17...HEAD
+[v0.9.17]: https://github.com/letrahoo/lework/compare/v0.9.16...v0.9.17
+[v0.9.16]: https://github.com/letrahoo/lework/compare/v0.9.15...v0.9.16
+[v0.9.15]: https://github.com/letrahoo/lework/compare/v0.9.14...v0.9.15
+[v0.9.14]: https://github.com/letrahoo/lework/compare/v0.9.13...v0.9.14
+[v0.9.13]: https://github.com/letrahoo/lework/compare/v0.9.12...v0.9.13
+[v0.9.12]: https://github.com/letrahoo/lework/compare/v0.9.11...v0.9.12
+[v0.9.11]: https://github.com/letrahoo/lework/compare/v0.9.10...v0.9.11
+[v0.9.10]: https://github.com/letrahoo/lework/compare/v0.9.9...v0.9.10
+[v0.9.9]: https://github.com/letrahoo/lework/compare/v0.9.8...v0.9.9
+[v0.9.8]: https://github.com/letrahoo/lework/compare/v0.9.7...v0.9.8
+[v0.9.7]: https://github.com/letrahoo/lework/compare/v0.9.6...v0.9.7
+[v0.9.6]: https://github.com/letrahoo/lework/compare/v0.9.5...v0.9.6
+[v0.9.5]: https://github.com/letrahoo/lework/compare/v0.9.4...v0.9.5
+[v0.9.4]: https://github.com/letrahoo/lework/compare/v0.9.3...v0.9.4
+[v0.9.3]: https://github.com/letrahoo/lework/compare/v0.9.2...v0.9.3
+[v0.9.2]: https://github.com/letrahoo/lework/compare/v0.9.1...v0.9.2
+[v0.9.1]: https://github.com/letrahoo/lework/compare/v0.9.0...v0.9.1
+[v0.9.0]: https://github.com/letrahoo/lework/compare/v0.8.23...v0.9.0
+[v0.8.23]: https://github.com/letrahoo/lework/compare/v0.8.22...v0.8.23
+[v0.8.22]: https://github.com/letrahoo/lework/compare/v0.8.21...v0.8.22
+[v0.8.21]: https://github.com/letrahoo/lework/compare/v0.8.20...v0.8.21
+[v0.8.20]: https://github.com/letrahoo/lework/compare/v0.8.19...v0.8.20
+[v0.8.19]: https://github.com/letrahoo/lework/compare/v0.8.18...v0.8.19
+[v0.8.18]: https://github.com/letrahoo/lework/compare/v0.8.17...v0.8.18
+[v0.8.17]: https://github.com/letrahoo/lework/compare/v0.8.16...v0.8.17
+[v0.8.16]: https://github.com/letrahoo/lework/compare/v0.8.15...v0.8.16
+[v0.8.15]: https://github.com/letrahoo/lework/compare/v0.8.14...v0.8.15
+[v0.8.14]: https://github.com/letrahoo/lework/compare/v0.8.13...v0.8.14
+[v0.8.13]: https://github.com/letrahoo/lework/compare/v0.8.12...v0.8.13
+[v0.8.12]: https://github.com/letrahoo/lework/compare/v0.8.11...v0.8.12
+[v0.8.11]: https://github.com/letrahoo/lework/compare/v0.8.10...v0.8.11
 [v0.8.10]: https://github.com/letrahoo/lework/compare/v0.8.9...v0.8.10
 [v0.8.9]: https://github.com/letrahoo/lework/compare/v0.8.8...v0.8.9
 [v0.8.8]: https://github.com/letrahoo/lework/compare/v0.8.7...v0.8.8
