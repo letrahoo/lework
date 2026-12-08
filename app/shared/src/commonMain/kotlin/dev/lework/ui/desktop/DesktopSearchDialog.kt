@@ -527,10 +527,16 @@ internal fun DesktopSearchDialog(
                                             if (idx > 0) {
                                                 Spacer(Modifier.height(6.dp))
                                             }
+                                            val hitHostName = if (state.isMultiHostActive) {
+                                                state.hostDisplayNameFor(state.searchHitHostIds[row.hit.sessionId])
+                                            } else {
+                                                null
+                                            }
                                             SearchSessionGroupHeader(
                                                 hit = row.hit,
                                                 query = state.searchQuery,
                                                 nowMs = nowMs,
+                                                hostDisplayName = hitHostName,
                                             )
                                         }
                                         Surface(
@@ -640,6 +646,7 @@ private fun SearchSessionGroupHeader(
     hit: SessionSearchHit,
     query: String,
     nowMs: Long,
+    hostDisplayName: String? = null,
 ) {
     val wsShort = hit.cwd.trimEnd('/').substringAfterLast('/').ifBlank { hit.cwd }
     Row(
@@ -650,6 +657,23 @@ private fun SearchSessionGroupHeader(
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         EngineGlyphIcon(engineId = hit.engineId, size = 15.dp)
+        if (!hostDisplayName.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Everforest.Bg2,
+            ) {
+                Text(
+                    text = hostDisplayName,
+                    fontSize = 9.5.sp,
+                    color = Everforest.Aqua,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .widthIn(max = 84.dp)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
         Text(
             text = buildHighlightedSearchText(hit.title.ifBlank { "未命名会话" }, query),
             fontSize = 12.5.sp,

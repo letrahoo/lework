@@ -54,6 +54,7 @@ import dev.lework.store.*
 @Composable
 internal fun ClaudeStyleComposer(
     state: ConsoleUiState,
+    lastTurnCancelled: Boolean = state.activeTranscript.endsWithCancelledTurn,
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     onOpenWorkspaceSheet: () -> Unit,
@@ -353,16 +354,16 @@ internal fun ClaudeStyleComposer(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (text.isEmpty()) {
-                        val lastTurnCancelled = !isSessionRunning && state.activeTranscript.endsWithCancelledTurn
+                        val effectiveLastTurnCancelled = !isSessionRunning && lastTurnCancelled
                         Text(
                             text = mobileComposerPlaceholder(
                                 engineId = state.selectedEngineId,
                                 hasAttachedImages = state.composerAttachedImages.isNotEmpty(),
                                 hasAttachedFiles = state.composerAttachedFiles.isNotEmpty(),
                                 canQueueFollowUp = isSessionRunning && activeSess?.state == SessionState.RUNNING,
-                                lastTurnCancelled = lastTurnCancelled,
+                                lastTurnCancelled = effectiveLastTurnCancelled,
                             ),
-                            color = if (lastTurnCancelled && !state.composerHasAttachments) {
+                            color = if (effectiveLastTurnCancelled && !state.composerHasAttachments) {
                                 Everforest.SoftSand.copy(alpha = 0.82f)
                             } else {
                                 Everforest.CommentGrey

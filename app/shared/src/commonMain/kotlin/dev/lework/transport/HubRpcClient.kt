@@ -314,12 +314,22 @@ private val EmptyAutomationUpdatesFlow: SharedFlow<AutomationUpdatedNotification
 private val EmptyAutomationRunUpdatesFlow: SharedFlow<AutomationRunUpdatedNotification> =
     MutableSharedFlow<AutomationRunUpdatedNotification>().asSharedFlow()
 
+/**
+ * Process-wide shared Ktor [HttpClient] instances so multi-host concurrent WebSocket connections
+ * reuse a single OkHttp / Darwin dispatcher, connection pool, and TLS pinning context instead of
+ * allocating N redundant thread pools and SSLContexts.
+ */
+object SharedHubHttpClients {
+    val probeClient: HttpClient by lazy { createHubHttpClient(pinnedOnly = false) }
+    val secureClient: HttpClient by lazy { createHubHttpClient(pinnedOnly = true) }
+}
+
 class HubRpcClient(
     private val scope: CoroutineScope,
     /** Accepts any certificate (records fingerprints). Never carries the access token. */
-    private val probeClient: HttpClient = createHubHttpClient(pinnedOnly = false),
+    private val probeClient: HttpClient = SharedHubHttpClients.probeClient,
     /** Handshake only succeeds with a pinned Hub certificate. Carries the token & all RPC. */
-    private val secureClient: HttpClient = createHubHttpClient(pinnedOnly = true),
+    private val secureClient: HttpClient = SharedHubHttpClients.secureClient,
 ) : HubTransport {
     private val oauthVerifiers = mutableMapOf<String, String>()
 

@@ -17,6 +17,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +56,7 @@ import dev.lework.platform.canPickImages
 import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.HostConnectionPhase
 import dev.lework.store.externalProviderLabel
 import dev.lework.ui.*
 
@@ -71,11 +74,13 @@ internal fun insertNewlineAtSelection(current: TextFieldValue): TextFieldValue {
 @Composable
 internal fun DesktopComposer(
     state: ConsoleUiState,
+    lastTurnCancelled: Boolean = state.activeTranscript.endsWithCancelledTurn,
     draftKey: String = "",
     composerFocusRequester: FocusRequester = remember { FocusRequester() },
     text: String,
     onTextChange: (String) -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
+    onSwitchDraftTargetHost: (String) -> Unit = {},
     onOpenModelPicker: () -> Unit,
     onSelectMode: (SessionMode) -> Unit,
     onSend: () -> Unit,
@@ -104,6 +109,7 @@ internal fun DesktopComposer(
     var slashInsertedByButton by remember(draftKey) { mutableStateOf(false) }
     var mentionInsertedByButton by remember(draftKey) { mutableStateOf(false) }
     var showModeMenu by remember(draftKey) { mutableStateOf(false) }
+    var showDraftHostMenu by remember(draftKey) { mutableStateOf(false) }
     val typedSlashQuery = remember(text) { extractSlashCommandQuery(text) }
     val effectiveSlashQuery = typedSlashQuery ?: if (browseSlashManually) "" else null
     val availableSlashCommands = remember(
@@ -422,8 +428,7 @@ internal fun DesktopComposer(
                 ) {
                     if (text.isEmpty()) {
                         val imageHint = if (imageSupported) " · ⌘V 贴图" else ""
-                        val lastTurnCancelled = !isSessionRunning && state.activeTranscript.endsWithCancelledTurn
-                        val showCancelledHint = lastTurnCancelled && !state.composerHasAttachments
+                        val showCancelledHint = !isSessionRunning && lastTurnCancelled && !state.composerHasAttachments
                         Text(
                             text = if (showCancelledHint) {
                                 "上一轮任务已手动取消，输入新指令（/ 命令 · @ 文件$imageHint · Enter 发送）…"
@@ -703,6 +708,73 @@ internal fun DesktopComposer(
                                 .height(14.dp)
                                 .background(Everforest.Bg3),
                         )
+
+                        if (state.isMultiHostActive && activeSess == null) {
+                            Box {
+                                LeworkTooltip(
+                                    label = "新会话目标主机",
+                                    subtitle = "当前将发送至 ${state.activeHostDisplayName}（点击 0ms 切换主机）",
+                                ) {
+                                    DesktopComposerPill(
+                                        icon = Icons.Rounded.Computer,
+                                        label = state.activeHostDisplayName,
+                                        tint = Everforest.Green,
+                                        labelColor = Everforest.Green,
+                                        testTag = "composer_draft_host_chip",
+                                        onClick = { showDraftHostMenu = !showDraftHostMenu },
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showDraftHostMenu,
+                                    onDismissRequest = { showDraftHostMenu = false },
+                                    containerColor = Everforest.Bg1,
+                                ) {
+                                    for (host in state.orderedConnectedHosts) {
+                                        val isTarget = host.hubId == state.effectiveActiveHostId
+                                        val statusColor = when (host.phase) {
+                                            HostConnectionPhase.CONNECTED -> Everforest.Green
+                                            HostConnectionPhase.CONNECTING, HostConnectionPhase.RECONNECTING -> Everforest.BoldGold
+                                            HostConnectionPhase.OFFLINE -> Everforest.Grey0
+                                        }
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = host.displayName,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (isTarget) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isTarget) Everforest.Green else Everforest.Fg,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(statusColor),
+                                                )
+                                            },
+                                            trailingIcon = if (isTarget) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = Everforest.Green,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                showDraftHostMenu = false
+                                                if (!isTarget) onSwitchDraftTargetHost(host.hubId)
+                                            },
+                                            modifier = Modifier.testTag("composer_draft_host_option_${host.hubId}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         val isWorktreeActive =
                             activeSess?.worktree != null || (activeSess == null && state.draftUseWorktree)

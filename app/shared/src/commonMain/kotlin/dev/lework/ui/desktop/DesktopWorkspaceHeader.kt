@@ -155,6 +155,7 @@ internal fun DesktopWorkspaceHeader(
     onExpandSidebar: () -> Unit,
     onToggleInspector: () -> Unit,
     onSelectSession: (String) -> Unit,
+    onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit = {},
     onRenameSession: () -> Unit,
@@ -229,6 +230,7 @@ internal fun DesktopWorkspaceHeader(
                     primaryPath = primaryPath,
                     wsShort = wsShort,
                     onSelectSession = onSelectSession,
+                    onSelectSessionOnHost = onSelectSessionOnHost,
                     onNewSession = onNewSession,
                     onOpenWorkspaceDialog = onOpenWorkspaceDialog,
                     onRenameSession = onRenameSession,
@@ -277,6 +279,7 @@ private fun SessionSwitcherTrigger(
     primaryPath: String,
     wsShort: String,
     onSelectSession: (String) -> Unit,
+    onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
@@ -289,12 +292,16 @@ private fun SessionSwitcherTrigger(
     Box {
         LeworkTooltip(
             label = "切换会话或操作当前会话",
-            subtitle = primaryPath.ifBlank { "默认工作区" },
+            subtitle = if (state.isMultiHostActive) {
+                "${state.activeHostDisplayName} · ${primaryPath.ifBlank { "默认工作区" }}"
+            } else {
+                primaryPath.ifBlank { "默认工作区" }
+            },
             enabled = !switcherOpen,
         ) {
             Row(
                 modifier = Modifier
-                    .widthIn(max = 420.dp)
+                    .widthIn(max = 460.dp)
                     .height(DesktopControlSize)
                     .clip(RoundedCornerShape(DesktopControlRadius))
                     .background(
@@ -313,6 +320,26 @@ private fun SessionSwitcherTrigger(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (state.isMultiHostActive) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = Everforest.Bg1,
+                        border = BorderStroke(0.8.dp, Everforest.Aqua.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = state.activeHostDisplayName,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Aqua,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .testTag("topbar_active_host_badge")
+                                .widthIn(max = 110.dp)
+                                .padding(horizontal = 5.5.dp, vertical = 1.5.dp),
+                        )
+                    }
+                }
                 if (activeSession != null) {
                     EngineGlyphIcon(engineId = activeSession.engineId, size = 14.dp)
                     if (
@@ -408,6 +435,7 @@ private fun SessionSwitcherTrigger(
             wsShort = wsShort,
             onDismiss = { switcherOpen = false },
             onSelectSession = onSelectSession,
+            onSelectSessionOnHost = onSelectSessionOnHost,
             onNewSession = onNewSession,
             onOpenWorkspaceDialog = onOpenWorkspaceDialog,
             onRenameSession = onRenameSession,
@@ -424,6 +452,7 @@ private fun SessionSwitcherDropdown(
     wsShort: String,
     onDismiss: () -> Unit,
     onSelectSession: (String) -> Unit,
+    onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
@@ -476,23 +505,29 @@ private fun SessionSwitcherDropdown(
             modifier = Modifier.testTag("switcher_open_workspace"),
         )
 
-        val recent = state.sessions
-            .filter { !it.archived }
-            .sortedByDescending { it.updatedAt }
+        val recent = state.unifiedVisibleSidebarSessions
+            .filter { !it.session.archived }
+            .sortedByDescending { it.session.updatedAt }
             .take(SWITCHER_RECENT_LIMIT)
         if (recent.isNotEmpty()) {
             HorizontalDivider(color = Everforest.Bg2)
-            for (sess in recent) {
-                val current = sess.id == activeSession?.id
+            for (item in recent) {
+                val sess = item.session
+                val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+                val current = state.isActiveSession(sess.id, itemHostId)
                 DropdownMenuItem(
                     text = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.widthIn(max = 280.dp),
+                            modifier = Modifier.widthIn(max = 300.dp),
                         ) {
                             Text(
-                                text = sess.title,
+                                text = if (state.isMultiHostActive && item.hostDisplayName.isNotBlank()) {
+                                    "${sess.title} · ${item.hostDisplayName}"
+                                } else {
+                                    sess.title
+                                },
                                 fontSize = 12.5.sp,
                                 color = if (current) Everforest.CodeGreen else Everforest.Fg,
                                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
@@ -536,7 +571,7 @@ private fun SessionSwitcherDropdown(
                     },
                     onClick = {
                         onDismiss()
-                        onSelectSession(sess.id)
+                        onSelectSessionOnHost(sess.id, itemHostId)
                     },
                     modifier = Modifier.testTag("switcher_session_${sess.id}"),
                 )

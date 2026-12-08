@@ -537,6 +537,14 @@ data class ConsoleUiState(
     val connectingTsnetHubId: String? = null,
     val pairedHosts: List<PairedHost> = loadPairedHosts(),
     val activeHostId: String? = loadActiveHostId(),
+    /** Concurrent multi-host connection states keyed by Hub ID (Unified Multi-Host Workspace). */
+    val connectedHosts: Map<String, HostConnectionState> = emptyMap(),
+    /** Optional sidebar host filter (`null` = unified view aggregating all connected hosts). */
+    val sidebarHostFilterId: String? = null,
+    /** Owning Hub ID of the currently active session or draft composer context. */
+    val activeSessionHostId: String? = null,
+    /** Host ID lookup for cross-host global full-text search hits (`sessionId -> hubId`). */
+    val searchHitHostIds: Map<String, String> = emptyMap(),
     // Composer `@file` autocomplete, per-session drafts/attachments & signing expiry reminder
     val sessionDrafts: Map<String, String> = emptyMap(),
     val sessionAttachedImages: Map<String, List<PromptImageAttachment>> = emptyMap(),
@@ -593,8 +601,133 @@ data class ConsoleUiState(
     // GitHub Release update checker & Desktop one-click DMG installer state
     val appUpdate: AppUpdateState = AppUpdateState(),
 ) {
+    /**
+     * Strips high-frequency [transcripts] updates so root UI chrome (`DesktopSidebar`, header,
+     * composer) never recomposes on streaming token deltas.
+     */
+    fun withoutTranscriptsForChrome(): ConsoleUiState =
+        if (transcripts.isEmpty()) this else copy(transcripts = emptyMap())
+
+    val effectiveActiveHostId: String?
+        get() = activeSessionHostId?.takeIf { it.isNotBlank() }
+            ?: hub?.id?.takeIf { it.isNotBlank() }
+            ?: activeHostId?.takeIf { it.isNotBlank() }
+
+    private fun HostConnectionState.overlayActiveTopLevelIfCurrent(): HostConnectionState {
+        val activeId = effectiveActiveHostId ?: return this
+        if (hubId != activeId) return this
+        val syncedSessions = if (this@ConsoleUiState.sessions.isNotEmpty() || sessions.isEmpty()) {
+            this@ConsoleUiState.sessions
+        } else {
+            sessions
+        }
+        val syncedWorkspaces = if (this@ConsoleUiState.workspaces.isNotEmpty() || workspaces.isEmpty()) {
+            this@ConsoleUiState.workspaces
+        } else {
+            workspaces
+        }
+        val syncedEngines = if (this@ConsoleUiState.engines.isNotEmpty() || engines.isEmpty()) {
+            this@ConsoleUiState.engines
+        } else {
+            engines
+        }
+        val syncedProviders = if (this@ConsoleUiState.providers.isNotEmpty() || providers.isEmpty()) {
+            this@ConsoleUiState.providers
+        } else {
+            providers
+        }
+        return copy(
+            displayName = activeHostDisplayName,
+            sessions = syncedSessions,
+            workspaces = syncedWorkspaces,
+            engines = syncedEngines,
+            providers = syncedProviders,
+            baseUrl = this@ConsoleUiState.discoveredBaseUrl.ifBlank { baseUrl },
+            wsUrl = this@ConsoleUiState.discoveredWsUrl.ifBlank { wsUrl },
+            phase = when (this@ConsoleUiState.connectionStatus) {
+                ConnectionStatus.CONNECTED -> HostConnectionPhase.CONNECTED
+                ConnectionStatus.RECONNECTING -> HostConnectionPhase.RECONNECTING
+                ConnectionStatus.CONNECTING, ConnectionStatus.DISCOVERING -> HostConnectionPhase.CONNECTING
+                ConnectionStatus.ERROR, ConnectionStatus.NEEDS_AUTH -> HostConnectionPhase.OFFLINE
+            },
+        )
+    }
+
+    val orderedConnectedHosts: List<HostConnectionState>
+        get() {
+            if (connectedHosts.isEmpty()) return emptyList()
+            val activeId = effectiveActiveHostId
+            return connectedHosts.values
+                .map { it.overlayActiveTopLevelIfCurrent() }
+                .sortedWith(
+                    compareBy<HostConnectionState> { if (it.hubId == activeId) 0 else 1 }
+                        .thenBy { if (it.isOnline) 0 else 1 }
+                        .thenBy { it.displayName.lowercase() },
+                )
+        }
+
+    val isMultiHostActive: Boolean
+        get() = connectedHosts.size > 1
+
+    val onlineHostCount: Int
+        get() = if (connectedHosts.isNotEmpty()) {
+            orderedConnectedHosts.count { it.isOnline }
+        } else if (connectionStatus == ConnectionStatus.CONNECTED && hub != null) {
+            1
+        } else {
+            0
+        }
+
+    val isUnifiedAllHostsView: Boolean
+        get() = isMultiHostActive && sidebarHostFilterId == null
+
+    val effectiveSidebarHosts: List<HostConnectionState>
+        get() {
+            if (connectedHosts.isEmpty()) return emptyList()
+            val filter = sidebarHostFilterId?.takeIf { it.isNotBlank() }
+            return if (filter != null) {
+                listOfNotNull(connectedHosts[filter]?.overlayActiveTopLevelIfCurrent())
+            } else {
+                orderedConnectedHosts
+            }
+        }
+
+    fun hostStateFor(hostId: String?): HostConnectionState? =
+        hostId?.let { connectedHosts[it] }
+
+    fun hostDisplayNameFor(hostId: String?): String? {
+        if (hostId.isNullOrBlank()) return null
+        return pairedHosts.firstOrNull { it.hubId == hostId }?.displayName
+            ?: connectedHosts[hostId]?.displayName
+            ?: hub?.takeIf { it.id == hostId }?.name
+    }
+
+    fun isActiveSession(sessionId: String, hostId: String? = effectiveActiveHostId): Boolean {
+        if (activeSessionId != sessionId) return false
+        val currentHost = effectiveActiveHostId
+        if (currentHost.isNullOrBlank() || hostId.isNullOrBlank()) return true
+        return currentHost == hostId
+    }
+
+    fun isPinnedSession(sessionId: String, hostId: String? = effectiveActiveHostId): Boolean {
+        if (pinnedSessionIds.isEmpty()) return false
+        val scoped = hostScopedKey(hostId, sessionId)
+        if (scoped in pinnedSessionIds) return true
+        return sessionId in pinnedSessionIds && (hostId == null || !isMultiHostActive)
+    }
+
+    private fun resolveDraftLookupKey(sessionId: String?, hostId: String? = effectiveActiveHostId): String {
+        val raw = sessionDraftKey(sessionId)
+        if (hostId.isNullOrBlank()) return raw
+        val scoped = hostScopedKey(hostId, raw)
+        if (scoped in sessionDrafts || scoped in sessionAttachedImages || scoped in sessionAttachedFiles) {
+            return scoped
+        }
+        return if (isMultiHostActive) scoped else raw
+    }
+
     val activeDraftKey: String
-        get() = sessionDraftKey(activeSessionId)
+        get() = resolveDraftLookupKey(activeSessionId, effectiveActiveHostId)
 
     val activeDraftText: String
         get() = sessionDrafts[activeDraftKey].orEmpty()
@@ -614,24 +747,24 @@ data class ConsoleUiState(
     val canNavigateBackFilePreview: Boolean
         get() = filePreviewStack.size > 1
 
-    fun draftTextFor(sessionId: String?): String =
-        sessionDrafts[sessionDraftKey(sessionId)].orEmpty()
+    fun draftTextFor(sessionId: String?, hostId: String? = effectiveActiveHostId): String =
+        sessionDrafts[resolveDraftLookupKey(sessionId, hostId)].orEmpty()
 
-    fun attachedImagesFor(sessionId: String?): List<PromptImageAttachment> =
-        sessionAttachedImages[sessionDraftKey(sessionId)].orEmpty()
+    fun attachedImagesFor(sessionId: String?, hostId: String? = effectiveActiveHostId): List<PromptImageAttachment> =
+        sessionAttachedImages[resolveDraftLookupKey(sessionId, hostId)].orEmpty()
 
-    fun attachedFilesFor(sessionId: String?): List<PromptFileAttachment> =
-        sessionAttachedFiles[sessionDraftKey(sessionId)].orEmpty()
+    fun attachedFilesFor(sessionId: String?, hostId: String? = effectiveActiveHostId): List<PromptFileAttachment> =
+        sessionAttachedFiles[resolveDraftLookupKey(sessionId, hostId)].orEmpty()
 
-    fun hasDraft(sessionId: String?): Boolean =
-        draftTextFor(sessionId).isNotBlank() ||
-            attachedImagesFor(sessionId).isNotEmpty() ||
-            attachedFilesFor(sessionId).isNotEmpty()
+    fun hasDraft(sessionId: String?, hostId: String? = effectiveActiveHostId): Boolean =
+        draftTextFor(sessionId, hostId).isNotBlank() ||
+            attachedImagesFor(sessionId, hostId).isNotEmpty() ||
+            attachedFilesFor(sessionId, hostId).isNotEmpty()
 
-    fun draftPreviewFor(sessionId: String?): String? {
-        val text = draftTextFor(sessionId).replace(Regex("\\s+"), " ").trim()
-        val imgCount = attachedImagesFor(sessionId).size
-        val fileCount = attachedFilesFor(sessionId).size
+    fun draftPreviewFor(sessionId: String?, hostId: String? = effectiveActiveHostId): String? {
+        val text = draftTextFor(sessionId, hostId).replace(Regex("\\s+"), " ").trim()
+        val imgCount = attachedImagesFor(sessionId, hostId).size
+        val fileCount = attachedFilesFor(sessionId, hostId).size
         val attachBadge = when {
             imgCount > 0 && fileCount > 0 -> "[图片 ×$imgCount · 文件 ×$fileCount]"
             imgCount > 0 -> "[图片 ×$imgCount]"
@@ -646,7 +779,8 @@ data class ConsoleUiState(
         }
     }
     val activeHostDisplayName: String
-        get() = pairedHosts.firstOrNull { it.hubId == hub?.id }?.displayName
+        get() = pairedHosts.firstOrNull { it.hubId == effectiveActiveHostId }?.displayName
+            ?: connectedHosts[effectiveActiveHostId]?.displayName
             ?: hub?.name
             ?: "本机工作站"
 
@@ -660,7 +794,11 @@ data class ConsoleUiState(
         get() = inspectedSubagentTranscript.items
 
     val activeTranscript: SessionTranscript
-        get() = activeSessionId?.let { transcripts[it] } ?: SessionTranscript()
+        get() {
+            val sid = activeSessionId ?: return SessionTranscript()
+            val scoped = effectiveActiveHostId?.let { transcripts[hostScopedKey(it, sid)] }
+            return scoped ?: transcripts[sid] ?: SessionTranscript()
+        }
 
     val taskEngines: List<EngineInfo>
         get() = if (connectionStatus == ConnectionStatus.CONNECTED) engines.filter { it.id != "mock" && it.status.installed } else emptyList()
@@ -753,7 +891,7 @@ data class ConsoleUiState(
             }
         }
 
-    private fun SessionMeta.matchesDrawerQuery(rawQuery: String): Boolean {
+    private fun SessionMeta.matchesDrawerQuery(rawQuery: String, hostName: String? = null): Boolean {
         val q = rawQuery.trim().lowercase()
         if (q.isEmpty()) return true
         if (title.lowercase().contains(q)) return true
@@ -764,52 +902,111 @@ data class ConsoleUiState(
         if (worktree?.branch?.lowercase()?.contains(q) == true) return true
         if (worktree?.baseRepoPath?.lowercase()?.contains(q) == true) return true
         if (workspaces?.any { it.lowercase().contains(q) } == true) return true
+        if (!hostName.isNullOrBlank() && hostName.lowercase().contains(q)) return true
         return false
     }
 
-    val runningSessions: List<SessionMeta>
-        get() = sessions
-            .filter {
-                !it.archived &&
-                    (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION)
+    /** Deduplicated engine catalog across hosts visible in the sidebar (for engine filter menu). */
+    val sidebarEngines: List<EngineInfo>
+        get() {
+            val hosts = effectiveSidebarHosts
+            if (hosts.size <= 1) {
+                return hosts.firstOrNull()?.engines ?: engines
             }
-            .sortedBy { if (it.state == SessionState.WAITING_PERMISSION) 0 else 1 }
+            val byId = LinkedHashMap<String, EngineInfo>()
+            for (h in hosts) {
+                for (eng in h.engines) {
+                    val prev = byId[eng.id]
+                    if (prev == null || (!prev.status.ready && eng.status.ready)) {
+                        byId[eng.id] = eng
+                    }
+                }
+            }
+            return byId.values.toList()
+        }
+
+    private fun sidebarSourceItems(): List<SidebarSessionItem> {
+        val hosts = effectiveSidebarHosts
+        if (hosts.isNotEmpty()) {
+            return hosts.flatMap { host ->
+                host.sessions.map { sess ->
+                    SidebarSessionItem(
+                        hostId = host.hubId,
+                        hostDisplayName = host.displayName,
+                        session = sess,
+                    )
+                }
+            }
+        }
+        val fallbackHostId = effectiveActiveHostId.orEmpty()
+        val fallbackHostName = activeHostDisplayName
+        return sessions.map { sess ->
+            SidebarSessionItem(
+                hostId = fallbackHostId,
+                hostDisplayName = fallbackHostName,
+                session = sess,
+            )
+        }
+    }
+
+    private fun SidebarSessionItem.isPinnedInState(): Boolean =
+        isPinnedSession(session.id, hostId.takeIf { it.isNotBlank() })
+
+    val unifiedRunningSessions: List<SidebarSessionItem>
+        get() = sidebarSourceItems()
+            .filter {
+                !it.session.archived &&
+                    (it.session.state == SessionState.RUNNING || it.session.state == SessionState.WAITING_PERMISSION)
+            }
+            .sortedWith(
+                compareBy<SidebarSessionItem> { if (it.session.state == SessionState.WAITING_PERMISSION) 0 else 1 }
+                    .thenByDescending { it.session.updatedAt },
+            )
+
+    val runningSessions: List<SessionMeta>
+        get() = unifiedRunningSessions.map { it.session }
+
+    private fun unifiedFilteredRunningSessions(): List<SidebarSessionItem> =
+        unifiedRunningSessions.filter {
+            (drawerEngineFilter == null || it.session.engineId == drawerEngineFilter) &&
+                it.session.matchesDrawerQuery(drawerSearchQuery, it.hostDisplayName)
+        }
 
     val filteredRunningSessions: List<SessionMeta>
-        get() = runningSessions.filter {
-            (drawerEngineFilter == null || it.engineId == drawerEngineFilter) &&
-                it.matchesDrawerQuery(drawerSearchQuery)
+        get() = unifiedFilteredRunningSessions().map { it.session }
+
+    private fun unifiedFilteredHistorySessions(): List<SidebarSessionItem> =
+        sidebarSourceItems().filter {
+            (drawerEngineFilter == null || it.session.engineId == drawerEngineFilter) &&
+                !it.session.archived &&
+                it.session.state != SessionState.RUNNING &&
+                it.session.state != SessionState.WAITING_PERMISSION &&
+                it.session.matchesDrawerQuery(drawerSearchQuery, it.hostDisplayName)
         }
 
     val filteredHistorySessions: List<SessionMeta>
-        get() {
-            val base = if (drawerEngineFilter == null) sessions
-            else sessions.filter { it.engineId == drawerEngineFilter }
-            return base.filter {
-                !it.archived &&
-                    it.state != SessionState.RUNNING &&
-                    it.state != SessionState.WAITING_PERMISSION &&
-                    it.matchesDrawerQuery(drawerSearchQuery)
-            }
-        }
+        get() = unifiedFilteredHistorySessions().map { it.session }
 
     val archivedSessionsCount: Int
-        get() = sessions.count {
-            it.archived && (drawerEngineFilter == null || it.engineId == drawerEngineFilter)
+        get() = sidebarSourceItems().count {
+            it.session.archived && (drawerEngineFilter == null || it.session.engineId == drawerEngineFilter)
         }
 
-    val filteredArchivedSessions: List<SessionMeta>
-        get() = sessions
+    fun unifiedArchivedSessions(): List<SidebarSessionItem> =
+        sidebarSourceItems()
             .filter {
-                it.archived &&
-                    (drawerEngineFilter == null || it.engineId == drawerEngineFilter) &&
-                    it.matchesDrawerQuery(drawerSearchQuery)
+                it.session.archived &&
+                    (drawerEngineFilter == null || it.session.engineId == drawerEngineFilter) &&
+                    it.session.matchesDrawerQuery(drawerSearchQuery, it.hostDisplayName)
             }
-            .sortedByDescending { it.archivedAt ?: it.updatedAt }
+            .sortedByDescending { it.session.archivedAt ?: it.session.updatedAt }
+
+    val filteredArchivedSessions: List<SessionMeta>
+        get() = unifiedArchivedSessions().map { it.session }
 
     /** Total non-archived running or waiting-permission sessions matching the active engine filter. */
     val totalActiveRunningCount: Int
-        get() = runningSessions.count { drawerEngineFilter == null || it.engineId == drawerEngineFilter }
+        get() = unifiedRunningSessions.count { drawerEngineFilter == null || it.session.engineId == drawerEngineFilter }
 
     /** When filtering via the sidebar search box or running-only filter, temporarily auto-expand all project groups. */
     val effectiveCollapsedProjectGroupKeys: Set<String>
@@ -819,97 +1016,210 @@ data class ConsoleUiState(
     val effectivePinnedSectionCollapsed: Boolean
         get() = pinnedSectionCollapsed && drawerSearchQuery.isBlank() && !drawerOnlyRunning
 
-    fun filteredActiveSessionsForSidebar(): List<SessionMeta> {
-        val allActive = filteredRunningSessions + filteredHistorySessions
+    private fun unifiedFilteredActiveSessionsForSidebar(): List<SidebarSessionItem> {
+        val allActive = unifiedFilteredRunningSessions() + unifiedFilteredHistorySessions()
         return if (drawerOnlyRunning) {
             allActive.filter {
-                it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION
+                it.session.state == SessionState.RUNNING || it.session.state == SessionState.WAITING_PERMISSION
             }
         } else {
             allActive
         }
     }
 
-    fun pinnedSidebarSessions(): List<SessionMeta> {
+    fun filteredActiveSessionsForSidebar(): List<SessionMeta> =
+        unifiedFilteredActiveSessionsForSidebar().map { it.session }
+
+    fun unifiedPinnedSidebarSessions(): List<SidebarSessionItem> {
         if (pinnedSessionIds.isEmpty()) return emptyList()
-        val byId = filteredActiveSessionsForSidebar().associateBy { it.id }
-        return pinnedSessionIds.mapNotNull { byId[it] }
+        val allActive = unifiedFilteredActiveSessionsForSidebar()
+        val byComposite = allActive.associateBy { it.compositeId }
+        val byBare = LinkedHashMap<String, SidebarSessionItem>()
+        val activeHost = effectiveActiveHostId
+        for (item in allActive) {
+            if (item.session.id !in byBare || item.hostId == activeHost) {
+                byBare[item.session.id] = item
+            }
+        }
+        val out = mutableListOf<SidebarSessionItem>()
+        val seen = HashSet<String>()
+        for (pinKey in pinnedSessionIds) {
+            val matched = byComposite[pinKey] ?: byBare[pinKey]
+            if (matched != null && seen.add(matched.compositeId)) {
+                out.add(matched)
+            }
+        }
+        return out
+    }
+
+    fun pinnedSidebarSessions(): List<SessionMeta> =
+        unifiedPinnedSidebarSessions().map { it.session }
+
+    fun unifiedFloatingWaitingSessions(excludePinned: Boolean = true): List<SidebarSessionItem> {
+        if (drawerOnlyRunning) return emptyList()
+        return unifiedFilteredRunningSessions().filter {
+            it.session.state == SessionState.WAITING_PERMISSION && (!excludePinned || !it.isPinnedInState())
+        }
     }
 
     /**
      * Non-pinned sessions blocked on user approval (`WAITING_PERMISSION`), floated above project groups
      * unless the user is already in the running-only filter where all active groups are expanded.
      */
-    fun floatingWaitingSessions(excludePinned: Boolean = true): List<SessionMeta> {
-        if (drawerOnlyRunning) return emptyList()
-        val pinnedSet = if (excludePinned) pinnedSessionIds.toSet() else emptySet()
-        return filteredRunningSessions.filter {
-            it.state == SessionState.WAITING_PERMISSION && it.id !in pinnedSet
-        }
-    }
+    fun floatingWaitingSessions(excludePinned: Boolean = true): List<SessionMeta> =
+        unifiedFloatingWaitingSessions(excludePinned = excludePinned).map { it.session }
 
     val isLocalHubHost: Boolean
         get() = isLocalHubHostEndpoint(
             baseUrl = discoveredBaseUrl,
             tsnetStatus = tsnetStatus,
-            hubId = hub?.id,
+            hubId = effectiveActiveHostId,
         )
 
     /**
      * Project-first groups containing both running and idle sessions for each project,
      * plus explicitly added project directories even before their first session.
+     * In unified multi-host mode, each `(hostId, projectPath)` stays distinct with its host label.
      */
     fun sidebarProjectGroups(
         excludePinned: Boolean = true,
         excludeFloatingWaiting: Boolean = true,
     ): List<SessionProjectGroup> {
-        val pinnedSet = if (excludePinned) pinnedSessionIds.toSet() else emptySet()
-        val waitingIds = if (excludeFloatingWaiting) {
-            floatingWaitingSessions(excludePinned = excludePinned).mapTo(HashSet()) { it.id }
+        val waitingComposite = if (excludeFloatingWaiting) {
+            unifiedFloatingWaitingSessions(excludePinned = excludePinned).mapTo(HashSet()) { it.compositeId }
         } else {
             emptySet()
         }
-        val list = filteredActiveSessionsForSidebar().filter {
-            it.id !in pinnedSet && it.id !in waitingIds
+        val items = unifiedFilteredActiveSessionsForSidebar().filter { item ->
+            (!excludePinned || !item.isPinnedInState()) && item.compositeId !in waitingComposite
         }
+        val hosts = effectiveSidebarHosts
+        if (hosts.size > 1) {
+            val sessionsByHost = LinkedHashMap<String, MutableList<SessionMeta>>()
+            for (item in items) {
+                sessionsByHost.getOrPut(item.hostId) { mutableListOf() }.add(item.session)
+            }
+            return buildMultiHostSessionProjectGroups(
+                hosts = hosts,
+                sessionsByHost = sessionsByHost,
+                hasDraftForSession = { hostId, sid -> !isActiveSession(sid, hostId) && hasDraft(sid, hostId) },
+                prioritizeActiveProjects = true,
+                includePinnedWorkspaces = !drawerOnlyRunning && drawerEngineFilter == null,
+                pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
+            )
+        }
+        val singleHost = hosts.firstOrNull()
+        val singleHostId = singleHost?.hubId ?: effectiveActiveHostId.orEmpty()
         return buildSessionProjectGroups(
-            sessions = list,
-            workspaces = workspaces,
-            hasDraftForSession = { sid -> sid != activeSessionId && hasDraft(sid) },
+            sessions = items.map { it.session },
+            workspaces = singleHost?.workspaces ?: workspaces,
+            hasDraftForSession = { sid ->
+                !isActiveSession(sid, singleHostId.takeIf { it.isNotBlank() }) &&
+                    hasDraft(sid, singleHostId.takeIf { it.isNotBlank() })
+            },
             prioritizeActiveProjects = true,
             includePinnedWorkspaces = !drawerOnlyRunning && drawerEngineFilter == null,
             pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
-        )
+        ).map { g ->
+            if (singleHostId.isNotEmpty()) g.copy(hostId = singleHostId) else g
+        }
     }
 
     fun historyProjectGroups(excludePinned: Boolean = true): List<SessionProjectGroup> =
         sidebarProjectGroups(excludePinned = excludePinned, excludeFloatingWaiting = true)
 
-    fun flatTimeSidebarSessions(
+    fun unifiedFlatTimeSidebarSessions(
         excludePinned: Boolean = true,
         excludeFloatingWaiting: Boolean = true,
-    ): List<SessionMeta> {
-        val pinnedSet = if (excludePinned) pinnedSessionIds.toSet() else emptySet()
-        val waitingIds = if (excludeFloatingWaiting) {
-            floatingWaitingSessions(excludePinned = excludePinned).mapTo(HashSet()) { it.id }
+    ): List<SidebarSessionItem> {
+        val waitingComposite = if (excludeFloatingWaiting) {
+            unifiedFloatingWaitingSessions(excludePinned = excludePinned).mapTo(HashSet()) { it.compositeId }
         } else {
             emptySet()
         }
-        return filteredActiveSessionsForSidebar()
-            .filter { it.id !in pinnedSet && it.id !in waitingIds }
+        return unifiedFilteredActiveSessionsForSidebar()
+            .filter { item ->
+                (!excludePinned || !item.isPinnedInState()) && item.compositeId !in waitingComposite
+            }
             .sortedWith(
-                compareBy<SessionMeta> { sidebarSessionStatePriority(it.state) }
-                    .thenByDescending { it.updatedAt },
+                compareBy<SidebarSessionItem> { sidebarSessionStatePriority(it.session.state) }
+                    .thenByDescending { it.session.updatedAt },
             )
     }
 
+    fun flatTimeSidebarSessions(
+        excludePinned: Boolean = true,
+        excludeFloatingWaiting: Boolean = true,
+    ): List<SessionMeta> =
+        unifiedFlatTimeSidebarSessions(
+            excludePinned = excludePinned,
+            excludeFloatingWaiting = excludeFloatingWaiting,
+        ).map { it.session }
+
     val archivedProjectGroups: List<SessionProjectGroup>
-        get() = buildSessionProjectGroups(
-            sessions = filteredArchivedSessions,
-            workspaces = workspaces,
-            hasDraftForSession = { sid -> sid != activeSessionId && hasDraft(sid) },
-            prioritizeActiveProjects = false,
-        )
+        get() {
+            val items = unifiedArchivedSessions()
+            val hosts = effectiveSidebarHosts
+            if (hosts.size > 1) {
+                val sessionsByHost = LinkedHashMap<String, MutableList<SessionMeta>>()
+                for (item in items) {
+                    sessionsByHost.getOrPut(item.hostId) { mutableListOf() }.add(item.session)
+                }
+                return buildMultiHostSessionProjectGroups(
+                    hosts = hosts,
+                    sessionsByHost = sessionsByHost,
+                    hasDraftForSession = { hostId, sid -> !isActiveSession(sid, hostId) && hasDraft(sid, hostId) },
+                    prioritizeActiveProjects = false,
+                )
+            }
+            val singleHost = hosts.firstOrNull()
+            val singleHostId = singleHost?.hubId ?: effectiveActiveHostId.orEmpty()
+            return buildSessionProjectGroups(
+                sessions = items.map { it.session },
+                workspaces = singleHost?.workspaces ?: workspaces,
+                hasDraftForSession = { sid ->
+                    !isActiveSession(sid, singleHostId.takeIf { it.isNotBlank() }) &&
+                        hasDraft(sid, singleHostId.takeIf { it.isNotBlank() })
+                },
+                prioritizeActiveProjects = false,
+            ).map { g ->
+                if (singleHostId.isNotEmpty()) g.copy(hostId = singleHostId) else g
+            }
+        }
+
+    val unifiedVisibleSidebarSessions: List<SidebarSessionItem>
+        get() {
+            val collapsed = effectiveCollapsedProjectGroupKeys
+            val fallbackHostId = effectiveActiveHostId.orEmpty()
+            val fallbackHostName = activeHostDisplayName
+            if (drawerShowArchived) {
+                return if (sidebarGroupingMode == SidebarGroupingMode.PROJECT) {
+                    archivedProjectGroups
+                        .filterNot { it.key in collapsed }
+                        .flatMap { group ->
+                            val gid = group.hostId.ifBlank { fallbackHostId }
+                            val gname = group.hostDisplayName ?: hostDisplayNameFor(gid) ?: fallbackHostName
+                            group.sessions.map { SidebarSessionItem(gid, gname, it) }
+                        }
+                } else {
+                    unifiedArchivedSessions()
+                }
+            }
+            val pinnedList = if (effectivePinnedSectionCollapsed) emptyList() else unifiedPinnedSidebarSessions()
+            val waitingList = unifiedFloatingWaitingSessions(excludePinned = true)
+            val mainList = if (sidebarGroupingMode == SidebarGroupingMode.PROJECT) {
+                sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
+                    .filterNot { it.key in collapsed }
+                    .flatMap { group ->
+                        val gid = group.hostId.ifBlank { fallbackHostId }
+                        val gname = group.hostDisplayName ?: hostDisplayNameFor(gid) ?: fallbackHostName
+                        group.sessions.map { SidebarSessionItem(gid, gname, it) }
+                    }
+            } else {
+                unifiedFlatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)
+            }
+            return pinnedList + waitingList + mainList
+        }
 
     /**
      * Canonical session display order matching `DesktopSidebar`
@@ -918,28 +1228,7 @@ data class ConsoleUiState(
      * order never drift apart.
      */
     val visibleSidebarSessions: List<SessionMeta>
-        get() {
-            val collapsed = effectiveCollapsedProjectGroupKeys
-            if (drawerShowArchived) {
-                return if (sidebarGroupingMode == SidebarGroupingMode.PROJECT) {
-                    archivedProjectGroups
-                        .filterNot { it.key in collapsed }
-                        .flatMap { it.sessions }
-                } else {
-                    filteredArchivedSessions
-                }
-            }
-            val pinnedList = if (effectivePinnedSectionCollapsed) emptyList() else pinnedSidebarSessions()
-            val waitingList = floatingWaitingSessions(excludePinned = true)
-            val mainList = if (sidebarGroupingMode == SidebarGroupingMode.PROJECT) {
-                sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
-                    .filterNot { it.key in collapsed }
-                    .flatMap { it.sessions }
-            } else {
-                flatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)
-            }
-            return pinnedList + waitingList + mainList
-        }
+        get() = unifiedVisibleSidebarSessions.map { it.session }
 }
 
 internal fun isLocalHubHostEndpoint(
