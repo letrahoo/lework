@@ -43,6 +43,8 @@ import {
   SessionSearchHit,
   SessionSearchResult,
   UsageTotals,
+  HourlyUsageEntry,
+  TodayUsageSummary,
   UsageSummaryResult,
   UsageQuotaResult,
   SessionUsageResult,
@@ -115,6 +117,8 @@ const bundle = {
     SessionSearchHit: z.toJSONSchema(SessionSearchHit),
     SessionSearchResult: z.toJSONSchema(SessionSearchResult),
     UsageTotals: z.toJSONSchema(UsageTotals),
+    HourlyUsageEntry: z.toJSONSchema(HourlyUsageEntry),
+    TodayUsageSummary: z.toJSONSchema(TodayUsageSummary),
     UsageSummaryResult: z.toJSONSchema(UsageSummaryResult),
     UsageQuotaResult: z.toJSONSchema(UsageQuotaResult),
     SessionUsageResult: z.toJSONSchema(SessionUsageResult),
@@ -1265,16 +1269,47 @@ data class ModelUsageEntry(
 )
 
 @Serializable
+data class HourlyUsageEntry(
+    val hour: Int,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val cacheReadTokens: Long,
+    val cacheWriteTokens: Long,
+    val totalTokens: Long,
+    val requests: Int,
+    val estimatedCostUsd: Double? = null,
+)
+
+@Serializable
+data class TodayUsageSummary(
+    val date: String,
+    val totals: UsageTotals,
+    val yesterdayTotals: UsageTotals? = null,
+    val activeSessions: Int? = null,
+    val byEngine: List<EngineUsageEntry> = emptyList(),
+    val byModel: List<ModelUsageEntry> = emptyList(),
+    val hourly: List<HourlyUsageEntry> = emptyList(),
+)
+
+@Serializable
 data class UsageSummaryParams(
     val days: Int? = null,
     val engineId: String? = null,
+    val forceRefresh: Boolean? = null,
+)
+
+@Serializable
+data class UsageQuotaParams(
+    val forceRefresh: Boolean? = null,
 )
 
 @Serializable
 data class UsageSummaryResult(
     val days: Int,
     val generatedAt: Long,
+    val todayDate: String? = null,
     val totals: UsageTotals,
+    val today: TodayUsageSummary? = null,
     val daily: List<DailyUsageEntry> = emptyList(),
     val byEngine: List<EngineUsageEntry> = emptyList(),
     val byModel: List<ModelUsageEntry> = emptyList(),
@@ -1344,6 +1379,8 @@ data class ProxyUsageResult(
     val successCount: Long? = null,
     val failureCount: Long? = null,
     val totalTokens: Long? = null,
+    val todayRequests: Long? = null,
+    val todayTokens: Long? = null,
     val byModel: List<ProxyModelUsageEntry> = emptyList(),
     val note: String? = null,
 )

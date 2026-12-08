@@ -3,12 +3,14 @@ import {
   type AgentEvent,
   type DailyUsageEntry,
   type EngineUsageEntry,
+  type HourlyUsageEntry,
   type ModelUsageEntry,
   type ProxyModelUsageEntry,
   type ProxyUsageResult,
   type QuotaWindowInfo,
   type SessionMeta,
   type SessionUsageResult,
+  type TodayUsageSummary,
   type UsageQuotaResult,
   type UsageSummaryResult,
   type UsageTotals,
@@ -153,84 +155,53 @@ export class UsageService {
     const days = Math.min(90, Math.max(1, Math.floor(params?.days ?? 14)))
     const engineFilter = params?.engineId?.trim() || undefined
 
-    const startDayLocal = new Date(now)
-    startDayLocal.setHours(0, 0, 0, 0)
+    const todayStartLocal = new Date(now)
+    todayStartLocal.setHours(0, 0, 0, 0)
+    const todayStartMs = todayStartLocal.getTime()
+    const todayDate = formatLocalDate(todayStartMs)
+
+    const tomorrowStartLocal = new Date(todayStartLocal)
+    tomorrowStartLocal.setDate(tomorrowStartLocal.getDate() + 1)
+    const tomorrowStartMs = tomorrowStartLocal.getTime()
+
+    const yesterdayStartLocal = new Date(todayStartLocal)
+    yesterdayStartLocal.setDate(yesterdayStartLocal.getDate() - 1)
+    const yesterdayStartMs = yesterdayStartLocal.getTime()
+
+    const startDayLocal = new Date(todayStartLocal)
     startDayLocal.setDate(startDayLocal.getDate() - (days - 1))
     const cutoffMs = startDayLocal.getTime()
+    const scanCutoffMs = Math.min(cutoffMs, yesterdayStartMs)
 
     const snapshot = this.scanner.scanWindow({
-      cutoffMs,
+      cutoffMs: scanCutoffMs,
       engineId: engineFilter,
       bypassMemo: params?.bypassMemo,
     })
 
     const maxTs = now + 5 * 60_000
-    const filtered = snapshot.records.filter(
+    const engineMatched = snapshot.records.filter(
+      r => !engineFilter || r.engineId === engineFilter,
+    )
+    const windowRecords = engineMatched.filter(
+      r => r.timestamp >= cutoffMs && r.timestamp <= maxTs,
+    )
+    const todayRecords = engineMatched.filter(
       r =>
-        r.timestamp >= cutoffMs &&
-        r.timestamp <= maxTs &&
-        (!engineFilter || r.engineId === engineFilter),
+        r.timestamp >= todayStartMs &&
+        r.timestamp < tomorrowStartMs &&
+        r.timestamp <= maxTs,
+    )
+    const yesterdayRecords = engineMatched.filter(
+      r => r.timestamp >= yesterdayStartMs && r.timestamp < todayStartMs,
     )
 
-    const totalAcc = createAccumulator()
-    const dailyMap = new Map<string, MutableAccumulator>()
-    const engineMap = new Map<string, MutableAccumulator>()
-    const modelMap = new Map<string, { engineId: string; model: string; acc: MutableAccumulator }>()
-
     const targetEngines = engineFilter ? [engineFilter] : ['claude', 'codex', 'agy']
-    for (const eng of targetEngines) {
-      engineMap.set(eng, createAccumulator())
-    }
+    const windowAgg = this.aggregateScopedRecords(windowRecords, targetEngines)
+    const todayAgg = this.aggregateScopedRecords(todayRecords, targetEngines, true)
+    const yesterdayAcc = this.accumulateRecords(yesterdayRecords)
 
-    let agyWindowHasTokens = false
-    for (const r of filtered) {
-      if (r.engineId === 'agy' && r.hasTokenMetrics) {
-        agyWindowHasTokens = true
-      }
-      const cost =
-        r.totalTokens > 0
-          ? calculateTokenCostUsd(
-              r.model,
-              {
-                inputTokens: r.inputTokens,
-                outputTokens: r.outputTokens,
-                cacheWriteTokens: r.cacheWriteTokens,
-                cacheReadTokens: r.cacheReadTokens,
-              },
-              this.dataDir,
-            )
-          : undefined
-
-      addRecordToAccumulator(totalAcc, r, cost)
-
-      const dateKey = formatLocalDate(r.timestamp)
-      let dayAcc = dailyMap.get(dateKey)
-      if (!dayAcc) {
-        dayAcc = createAccumulator()
-        dailyMap.set(dateKey, dayAcc)
-      }
-      addRecordToAccumulator(dayAcc, r, cost)
-
-      let engAcc = engineMap.get(r.engineId)
-      if (!engAcc) {
-        engAcc = createAccumulator()
-        engineMap.set(r.engineId, engAcc)
-      }
-      addRecordToAccumulator(engAcc, r, cost)
-
-      if (r.totalTokens > 0 || r.model) {
-        const modelLabel = r.model || 'unknown'
-        const modelKey = `${r.engineId}\u0000${modelLabel}`
-        let modelEntry = modelMap.get(modelKey)
-        if (!modelEntry) {
-          modelEntry = { engineId: r.engineId, model: modelLabel, acc: createAccumulator() }
-          modelMap.set(modelKey, modelEntry)
-        }
-        addRecordToAccumulator(modelEntry.acc, r, cost)
-      }
-    }
-
-    const daily: DailyUsageEntry[] = [...dailyMap.entries()]
+    const daily: DailyUsageEntry[] = [...windowAgg.dailyMap.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([date, acc]) => ({
         date,
@@ -243,51 +214,18 @@ export class UsageService {
         ...(acc.hasPricedRecord ? { estimatedCostUsd: roundUsd(acc.costUsd) } : {}),
       }))
 
-    const byEngine: EngineUsageEntry[] = [...engineMap.entries()]
-      .map(([engineId, acc]) => {
-        let supported = engineId === 'claude' || engineId === 'codex' || engineId === 'agy'
-        let note: string | undefined
+    const byEngine = buildEngineBreakdown(
+      windowAgg.engineMap,
+      windowAgg.agyWindowHasTokens,
+      snapshot.agyHasTokenMetrics,
+      snapshot.agySawFiles,
+    )
+    const byModel = buildModelBreakdown(windowAgg.modelMap)
 
-        if (engineId === 'agy') {
-          const lacksTokenDetails =
-            !agyWindowHasTokens &&
-            !snapshot.agyHasTokenMetrics &&
-            (acc.requests > 0 || snapshot.agySawFiles) &&
-            acc.totalTokens === 0
-          if (lacksTokenDetails) {
-            supported = false
-            note = 'AGY 本地日志未记录 Token 明细（仅统计交互轮次）'
-          }
-        } else if (!supported) {
-          note = '该引擎本地日志暂不支持 Token 明细解析'
-        }
-
-        return {
-          engineId,
-          supported,
-          inputTokens: acc.inputTokens,
-          outputTokens: acc.outputTokens,
-          cacheReadTokens: acc.cacheReadTokens,
-          cacheWriteTokens: acc.cacheWriteTokens,
-          totalTokens: acc.totalTokens,
-          requests: acc.requests,
-          ...(acc.hasPricedRecord
-            ? { estimatedCostUsd: roundUsd(acc.costUsd) }
-            : supported && acc.requests === 0
-              ? { estimatedCostUsd: 0 }
-              : {}),
-          ...(note ? { note } : {}),
-        }
-      })
-      .sort((a, b) => {
-        if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens
-        return b.requests - a.requests
-      })
-
-    const byModel: ModelUsageEntry[] = [...modelMap.values()]
-      .map(({ engineId, model, acc }) => ({
-        model,
-        engineId,
+    const hourly: HourlyUsageEntry[] = [...todayAgg.hourlyMap.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([hour, acc]) => ({
+        hour,
         inputTokens: acc.inputTokens,
         outputTokens: acc.outputTokens,
         cacheReadTokens: acc.cacheReadTokens,
@@ -296,16 +234,28 @@ export class UsageService {
         requests: acc.requests,
         ...(acc.hasPricedRecord ? { estimatedCostUsd: roundUsd(acc.costUsd) } : {}),
       }))
-      .sort((a, b) => {
-        if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens
-        if (b.requests !== a.requests) return b.requests - a.requests
-        return a.model.localeCompare(b.model)
-      })
+
+    const today: TodayUsageSummary = {
+      date: todayDate,
+      totals: toUsageTotals(todayAgg.totalAcc),
+      yesterdayTotals: toUsageTotals(yesterdayAcc),
+      activeSessions: todayAgg.sessionIds.size,
+      byEngine: buildEngineBreakdown(
+        todayAgg.engineMap,
+        todayAgg.agyWindowHasTokens,
+        snapshot.agyHasTokenMetrics,
+        snapshot.agySawFiles,
+      ),
+      byModel: buildModelBreakdown(todayAgg.modelMap),
+      hourly,
+    }
 
     return {
       days,
       generatedAt: now,
-      totals: toUsageTotals(totalAcc),
+      todayDate,
+      totals: toUsageTotals(windowAgg.totalAcc),
+      today,
       daily,
       byEngine,
       byModel,
@@ -600,7 +550,7 @@ export class UsageService {
       }
 
       const raw = (await mgmtRes.json()) as unknown
-      const parsed = parseCpaManagementUsage(raw)
+      const parsed = parseCpaManagementUsage(raw, formatLocalDate(this.now()))
       return {
         endpoint,
         reachable: true,
@@ -610,6 +560,8 @@ export class UsageService {
         ...(parsed.successCount !== undefined ? { successCount: parsed.successCount } : {}),
         ...(parsed.failureCount !== undefined ? { failureCount: parsed.failureCount } : {}),
         ...(parsed.totalTokens !== undefined ? { totalTokens: parsed.totalTokens } : {}),
+        ...(parsed.todayRequests !== undefined ? { todayRequests: parsed.todayRequests } : {}),
+        ...(parsed.todayTokens !== undefined ? { todayTokens: parsed.todayTokens } : {}),
         byModel: parsed.byModel,
         ...(probeNote ? { note: probeNote } : {}),
       }
@@ -828,6 +780,102 @@ export class UsageService {
     }
   }
 
+  private aggregateScopedRecords(
+    records: UsageRecord[],
+    targetEngines: string[],
+    collectHourly = false,
+  ): {
+    totalAcc: MutableAccumulator
+    dailyMap: Map<string, MutableAccumulator>
+    hourlyMap: Map<number, MutableAccumulator>
+    engineMap: Map<string, MutableAccumulator>
+    modelMap: Map<string, { engineId: string; model: string; acc: MutableAccumulator }>
+    sessionIds: Set<string>
+    agyWindowHasTokens: boolean
+  } {
+    const totalAcc = createAccumulator()
+    const dailyMap = new Map<string, MutableAccumulator>()
+    const hourlyMap = new Map<number, MutableAccumulator>()
+    const engineMap = new Map<string, MutableAccumulator>()
+    const modelMap = new Map<string, { engineId: string; model: string; acc: MutableAccumulator }>()
+    const sessionIds = new Set<string>()
+
+    for (const eng of targetEngines) {
+      engineMap.set(eng, createAccumulator())
+    }
+
+    let agyWindowHasTokens = false
+    for (const r of records) {
+      if (r.engineId === 'agy' && r.hasTokenMetrics) {
+        agyWindowHasTokens = true
+      }
+      if (r.sessionId) {
+        sessionIds.add(r.sessionId)
+      }
+      const cost =
+        r.totalTokens > 0
+          ? calculateTokenCostUsd(
+              r.model,
+              {
+                inputTokens: r.inputTokens,
+                outputTokens: r.outputTokens,
+                cacheWriteTokens: r.cacheWriteTokens,
+                cacheReadTokens: r.cacheReadTokens,
+              },
+              this.dataDir,
+            )
+          : undefined
+
+      addRecordToAccumulator(totalAcc, r, cost)
+
+      const dateKey = formatLocalDate(r.timestamp)
+      let dayAcc = dailyMap.get(dateKey)
+      if (!dayAcc) {
+        dayAcc = createAccumulator()
+        dailyMap.set(dateKey, dayAcc)
+      }
+      addRecordToAccumulator(dayAcc, r, cost)
+
+      if (collectHourly) {
+        const hour = new Date(r.timestamp).getHours()
+        let hourAcc = hourlyMap.get(hour)
+        if (!hourAcc) {
+          hourAcc = createAccumulator()
+          hourlyMap.set(hour, hourAcc)
+        }
+        addRecordToAccumulator(hourAcc, r, cost)
+      }
+
+      let engAcc = engineMap.get(r.engineId)
+      if (!engAcc) {
+        engAcc = createAccumulator()
+        engineMap.set(r.engineId, engAcc)
+      }
+      addRecordToAccumulator(engAcc, r, cost)
+
+      if (r.totalTokens > 0 || r.model) {
+        const modelLabel = r.model || 'unknown'
+        const modelKey = `${r.engineId}\u0000${modelLabel}`
+        let modelEntry = modelMap.get(modelKey)
+        if (!modelEntry) {
+          modelEntry = { engineId: r.engineId, model: modelLabel, acc: createAccumulator() }
+          modelMap.set(modelKey, modelEntry)
+        }
+        addRecordToAccumulator(modelEntry.acc, r, cost)
+      }
+    }
+
+    return {
+      totalAcc,
+      dailyMap,
+      hourlyMap,
+      engineMap,
+      modelMap,
+      sessionIds,
+      agyWindowHasTokens,
+    }
+  }
+
   private accumulateRecords(records: UsageRecord[]): MutableAccumulator {
     const acc = createAccumulator()
     for (const r of records) {
@@ -861,6 +909,76 @@ export class UsageService {
   }
 }
 
+function buildEngineBreakdown(
+  engineMap: Map<string, MutableAccumulator>,
+  agyWindowHasTokens: boolean,
+  agySnapshotHasTokenMetrics: boolean,
+  agySawFiles: boolean,
+): EngineUsageEntry[] {
+  return [...engineMap.entries()]
+    .map(([engineId, acc]) => {
+      let supported = engineId === 'claude' || engineId === 'codex' || engineId === 'agy'
+      let note: string | undefined
+
+      if (engineId === 'agy') {
+        const lacksTokenDetails =
+          !agyWindowHasTokens &&
+          !agySnapshotHasTokenMetrics &&
+          (acc.requests > 0 || agySawFiles) &&
+          acc.totalTokens === 0
+        if (lacksTokenDetails) {
+          supported = false
+          note = 'AGY 本地日志未记录 Token 明细（仅统计交互轮次）'
+        }
+      } else if (!supported) {
+        note = '该引擎本地日志暂不支持 Token 明细解析'
+      }
+
+      return {
+        engineId,
+        supported,
+        inputTokens: acc.inputTokens,
+        outputTokens: acc.outputTokens,
+        cacheReadTokens: acc.cacheReadTokens,
+        cacheWriteTokens: acc.cacheWriteTokens,
+        totalTokens: acc.totalTokens,
+        requests: acc.requests,
+        ...(acc.hasPricedRecord
+          ? { estimatedCostUsd: roundUsd(acc.costUsd) }
+          : supported && acc.requests === 0
+            ? { estimatedCostUsd: 0 }
+            : {}),
+        ...(note ? { note } : {}),
+      }
+    })
+    .sort((a, b) => {
+      if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens
+      return b.requests - a.requests
+    })
+}
+
+function buildModelBreakdown(
+  modelMap: Map<string, { engineId: string; model: string; acc: MutableAccumulator }>,
+): ModelUsageEntry[] {
+  return [...modelMap.values()]
+    .map(({ engineId, model, acc }) => ({
+      model,
+      engineId,
+      inputTokens: acc.inputTokens,
+      outputTokens: acc.outputTokens,
+      cacheReadTokens: acc.cacheReadTokens,
+      cacheWriteTokens: acc.cacheWriteTokens,
+      totalTokens: acc.totalTokens,
+      requests: acc.requests,
+      ...(acc.hasPricedRecord ? { estimatedCostUsd: roundUsd(acc.costUsd) } : {}),
+    }))
+    .sort((a, b) => {
+      if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens
+      if (b.requests !== a.requests) return b.requests - a.requests
+      return a.model.localeCompare(b.model)
+    })
+}
+
 function floorToHourMs(tsMs: number): number {
   const d = new Date(tsMs)
   d.setMinutes(0, 0, 0)
@@ -885,11 +1003,16 @@ function optNonNegInt(val: unknown): number | undefined {
   return Math.floor(val)
 }
 
-function parseCpaManagementUsage(raw: unknown): {
+function parseCpaManagementUsage(
+  raw: unknown,
+  todayDate: string,
+): {
   totalRequests?: number
   successCount?: number
   failureCount?: number
   totalTokens?: number
+  todayRequests?: number
+  todayTokens?: number
   byModel: ProxyModelUsageEntry[]
 } {
   if (!raw || typeof raw !== 'object') {
@@ -905,6 +1028,58 @@ function parseCpaManagementUsage(raw: unknown): {
   const successCount = optNonNegInt(usage.success_count ?? usage.successCount)
   const failureCount = optNonNegInt(usage.failure_count ?? usage.failureCount)
   let totalTokens = optNonNegInt(usage.total_tokens ?? usage.totalTokens)
+
+  const requestsByDay =
+    (usage.requests_by_day ?? usage.requestsByDay) &&
+    typeof (usage.requests_by_day ?? usage.requestsByDay) === 'object' &&
+    !Array.isArray(usage.requests_by_day ?? usage.requestsByDay)
+      ? ((usage.requests_by_day ?? usage.requestsByDay) as Record<string, unknown>)
+      : null
+  const tokensByDay =
+    (usage.tokens_by_day ?? usage.tokensByDay) &&
+    typeof (usage.tokens_by_day ?? usage.tokensByDay) === 'object' &&
+    !Array.isArray(usage.tokens_by_day ?? usage.tokensByDay)
+      ? ((usage.tokens_by_day ?? usage.tokensByDay) as Record<string, unknown>)
+      : null
+
+  let todayRequests = requestsByDay
+    ? (optNonNegInt(requestsByDay[todayDate]) ?? 0)
+    : undefined
+  let todayTokens = tokensByDay
+    ? (optNonNegInt(tokensByDay[todayDate]) ?? 0)
+    : undefined
+
+  let detailTodayRequests = 0
+  let detailTodayTokens = 0
+  let sawAnyDetails = false
+  const accumulateModelDetails = (details: unknown) => {
+    if (!Array.isArray(details)) return
+    sawAnyDetails = true
+    for (const item of details) {
+      if (!item || typeof item !== 'object') continue
+      const d = item as Record<string, unknown>
+      const rawTs = d.timestamp ?? d.time ?? d.created_at
+      const tsMs =
+        typeof rawTs === 'number' && Number.isFinite(rawTs)
+          ? rawTs > 1e12
+            ? rawTs
+            : rawTs * 1000
+          : typeof rawTs === 'string'
+            ? Date.parse(rawTs)
+            : NaN
+      if (!Number.isFinite(tsMs) || formatLocalDate(tsMs) !== todayDate) continue
+      detailTodayRequests += 1
+      const tokObj =
+        d.tokens && typeof d.tokens === 'object' ? (d.tokens as Record<string, unknown>) : null
+      const tokVal =
+        optNonNegInt(tokObj?.total_tokens ?? tokObj?.totalTokens) ??
+        optNonNegInt(d.total_tokens ?? d.totalTokens) ??
+        ((optNonNegInt(tokObj?.input_tokens ?? tokObj?.inputTokens) ?? 0) +
+          (optNonNegInt(tokObj?.output_tokens ?? tokObj?.outputTokens) ?? 0) +
+          (optNonNegInt(tokObj?.cached_tokens ?? tokObj?.cache_read_tokens) ?? 0))
+      detailTodayTokens += tokVal
+    }
+  }
 
   const modelStats = new Map<string, { requests: number; totalTokens: number }>()
   const addModelStat = (modelName: string, reqs: unknown, toks: unknown) => {
@@ -931,6 +1106,7 @@ function parseCpaManagementUsage(raw: unknown): {
             mObj.total_requests ?? mObj.requests,
             mObj.total_tokens ?? mObj.tokens,
           )
+          accumulateModelDetails(mObj.details)
         }
       } else if (
         'total_requests' in apiObj ||
@@ -943,6 +1119,7 @@ function parseCpaManagementUsage(raw: unknown): {
           apiObj.total_requests ?? apiObj.requests,
           apiObj.total_tokens ?? apiObj.tokens,
         )
+        accumulateModelDetails(apiObj.details)
       }
     }
   }
@@ -959,6 +1136,7 @@ function parseCpaManagementUsage(raw: unknown): {
             obj.total_requests ?? obj.requests,
             obj.total_tokens ?? obj.tokens,
           )
+          accumulateModelDetails(obj.details)
         }
       }
     } else {
@@ -970,8 +1148,16 @@ function parseCpaManagementUsage(raw: unknown): {
           mObj.total_requests ?? mObj.requests,
           mObj.total_tokens ?? mObj.tokens,
         )
+        accumulateModelDetails(mObj.details)
       }
     }
+  }
+
+  if (todayRequests === undefined && sawAnyDetails) {
+    todayRequests = detailTodayRequests
+  }
+  if (todayTokens === undefined && sawAnyDetails) {
+    todayTokens = detailTodayTokens
   }
 
   const byModel: ProxyModelUsageEntry[] = [...modelStats.entries()]
@@ -998,6 +1184,8 @@ function parseCpaManagementUsage(raw: unknown): {
     successCount,
     failureCount,
     totalTokens,
+    todayRequests,
+    todayTokens,
     byModel,
   }
 }

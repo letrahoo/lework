@@ -1236,6 +1236,9 @@ class ConsoleStore(
                 currentBrowsePath = resolvedWorkspace,
                 currentDiffWorkspacePath = resolvedWorkspace,
                 checkpoints = emptyList(),
+                usageSummary = null,
+                usageQuota = null,
+                proxyUsage = null,
                 activeSessionUsage = null,
                 activeSessionArtifacts = emptyList(),
                 openedArtifact = null,
@@ -7914,13 +7917,18 @@ class ConsoleStore(
         }
     }
 
-    fun refreshUsageDashboard(days: Int = _state.value.usageSelectedDays) {
+    fun refreshUsageDashboard(
+        days: Int = _state.value.usageSelectedDays,
+        forceRefresh: Boolean = false,
+    ) {
         val clampedDays = days.coerceIn(1, 90)
         _state.update { it.copy(usageSelectedDays = clampedDays, usageLoading = true) }
         val activeSid = _state.value.activeSessionId
         scope.launch {
-            val summary = runCatching { rpc.fetchUsageSummary(days = clampedDays) }.getOrNull()
-            val quota = runCatching { rpc.fetchUsageQuota() }.getOrNull()
+            val summary = runCatching {
+                rpc.fetchUsageSummary(days = clampedDays, forceRefresh = forceRefresh)
+            }.getOrNull()
+            val quota = runCatching { rpc.fetchUsageQuota(forceRefresh = forceRefresh) }.getOrNull()
             val proxy = runCatching { rpc.fetchProxyUsage() }.getOrNull()
             val sessUsage = activeSid?.let { sid -> runCatching { rpc.fetchSessionUsage(sid) }.getOrNull() }
             _state.update { s ->

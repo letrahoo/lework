@@ -1053,61 +1053,183 @@ class FakeHubTransport : HubTransport {
         restoredCheckpoints.add(sessionId to checkpointId)
     }
 
-    override suspend fun fetchUsageSummary(days: Int, engineId: String?): UsageSummaryResult =
-        UsageSummaryResult(
-            days = days,
-            generatedAt = 1_700_000_000_000L,
-            totals = UsageTotals(
-                inputTokens = 120_000L,
-                outputTokens = 30_000L,
-                cacheReadTokens = 850_000L,
-                cacheWriteTokens = 40_000L,
-                totalTokens = 1_040_000L,
-                requests = 42,
-                estimatedCostUsd = 1.86,
+    var lastUsageSummaryDays: Int? = null
+    var lastUsageSummaryForceRefresh: Boolean = false
+    var lastUsageQuotaForceRefresh: Boolean = false
+
+    override suspend fun fetchUsageSummary(
+        days: Int,
+        engineId: String?,
+        forceRefresh: Boolean,
+    ): UsageSummaryResult {
+        lastUsageSummaryDays = days
+        lastUsageSummaryForceRefresh = forceRefresh
+        val todayTotals = UsageTotals(
+            inputTokens = 40_000L,
+            outputTokens = 10_000L,
+            cacheReadTokens = 250_000L,
+            cacheWriteTokens = 15_000L,
+            totalTokens = 315_000L,
+            requests = 12,
+            estimatedCostUsd = 0.62,
+        )
+        val yesterdayTotals = UsageTotals(
+            inputTokens = 30_000L,
+            outputTokens = 8_000L,
+            cacheReadTokens = 200_000L,
+            cacheWriteTokens = 12_000L,
+            totalTokens = 250_000L,
+            requests = 10,
+            estimatedCostUsd = 0.48,
+        )
+        val todayEngines = listOf(
+            EngineUsageEntry(
+                engineId = "claude",
+                supported = true,
+                inputTokens = 40_000L,
+                outputTokens = 10_000L,
+                cacheReadTokens = 250_000L,
+                cacheWriteTokens = 15_000L,
+                totalTokens = 315_000L,
+                requests = 12,
+                estimatedCostUsd = 0.62,
             ),
-            daily = listOf(
-                DailyUsageEntry(
-                    date = "2026-11-19",
-                    inputTokens = 120_000L,
-                    outputTokens = 30_000L,
-                    cacheReadTokens = 850_000L,
-                    cacheWriteTokens = 40_000L,
-                    totalTokens = 1_040_000L,
-                    requests = 42,
-                    estimatedCostUsd = 1.86,
+        )
+        val todayModels = listOf(
+            ModelUsageEntry(
+                model = "claude-opus-4-6",
+                engineId = "claude",
+                inputTokens = 40_000L,
+                outputTokens = 10_000L,
+                cacheReadTokens = 250_000L,
+                cacheWriteTokens = 15_000L,
+                totalTokens = 315_000L,
+                requests = 12,
+                estimatedCostUsd = 0.62,
+            ),
+        )
+        val todaySummary = TodayUsageSummary(
+            date = "2026-11-19",
+            totals = todayTotals,
+            yesterdayTotals = yesterdayTotals,
+            activeSessions = 3,
+            byEngine = todayEngines,
+            byModel = todayModels,
+            hourly = listOf(
+                HourlyUsageEntry(
+                    hour = 10,
+                    inputTokens = 15_000L,
+                    outputTokens = 4_000L,
+                    cacheReadTokens = 90_000L,
+                    cacheWriteTokens = 6_000L,
+                    totalTokens = 115_000L,
+                    requests = 5,
+                    estimatedCostUsd = 0.22,
                 ),
-            ),
-            byEngine = listOf(
-                EngineUsageEntry(
-                    engineId = "claude",
-                    supported = true,
-                    inputTokens = 120_000L,
-                    outputTokens = 30_000L,
-                    cacheReadTokens = 850_000L,
-                    cacheWriteTokens = 40_000L,
-                    totalTokens = 1_040_000L,
-                    requests = 42,
-                    estimatedCostUsd = 1.86,
-                ),
-            ),
-            byModel = listOf(
-                ModelUsageEntry(
-                    model = "claude-opus-4-6",
-                    engineId = "claude",
-                    inputTokens = 120_000L,
-                    outputTokens = 30_000L,
-                    cacheReadTokens = 850_000L,
-                    cacheWriteTokens = 40_000L,
-                    totalTokens = 1_040_000L,
-                    requests = 42,
-                    estimatedCostUsd = 1.86,
+                HourlyUsageEntry(
+                    hour = 14,
+                    inputTokens = 25_000L,
+                    outputTokens = 6_000L,
+                    cacheReadTokens = 160_000L,
+                    cacheWriteTokens = 9_000L,
+                    totalTokens = 200_000L,
+                    requests = 7,
+                    estimatedCostUsd = 0.40,
                 ),
             ),
         )
+        return if (days <= 1) {
+            UsageSummaryResult(
+                days = 1,
+                generatedAt = 1_700_000_000_000L,
+                todayDate = "2026-11-19",
+                totals = todayTotals,
+                today = todaySummary,
+                daily = listOf(
+                    DailyUsageEntry(
+                        date = "2026-11-19",
+                        inputTokens = 40_000L,
+                        outputTokens = 10_000L,
+                        cacheReadTokens = 250_000L,
+                        cacheWriteTokens = 15_000L,
+                        totalTokens = 315_000L,
+                        requests = 12,
+                        estimatedCostUsd = 0.62,
+                    ),
+                ),
+                byEngine = todayEngines,
+                byModel = todayModels,
+            )
+        } else {
+            UsageSummaryResult(
+                days = days,
+                generatedAt = 1_700_000_000_000L,
+                todayDate = "2026-11-19",
+                totals = UsageTotals(
+                    inputTokens = 120_000L,
+                    outputTokens = 30_000L,
+                    cacheReadTokens = 850_000L,
+                    cacheWriteTokens = 40_000L,
+                    totalTokens = 1_040_000L,
+                    requests = 42,
+                    estimatedCostUsd = 1.86,
+                ),
+                today = todaySummary,
+                daily = listOf(
+                    DailyUsageEntry(
+                        date = "2026-11-18",
+                        inputTokens = 80_000L,
+                        outputTokens = 20_000L,
+                        cacheReadTokens = 600_000L,
+                        cacheWriteTokens = 25_000L,
+                        totalTokens = 725_000L,
+                        requests = 30,
+                        estimatedCostUsd = 1.24,
+                    ),
+                    DailyUsageEntry(
+                        date = "2026-11-19",
+                        inputTokens = 40_000L,
+                        outputTokens = 10_000L,
+                        cacheReadTokens = 250_000L,
+                        cacheWriteTokens = 15_000L,
+                        totalTokens = 315_000L,
+                        requests = 12,
+                        estimatedCostUsd = 0.62,
+                    ),
+                ),
+                byEngine = listOf(
+                    EngineUsageEntry(
+                        engineId = "claude",
+                        supported = true,
+                        inputTokens = 120_000L,
+                        outputTokens = 30_000L,
+                        cacheReadTokens = 850_000L,
+                        cacheWriteTokens = 40_000L,
+                        totalTokens = 1_040_000L,
+                        requests = 42,
+                        estimatedCostUsd = 1.86,
+                    ),
+                ),
+                byModel = listOf(
+                    ModelUsageEntry(
+                        model = "claude-opus-4-6",
+                        engineId = "claude",
+                        inputTokens = 120_000L,
+                        outputTokens = 30_000L,
+                        cacheReadTokens = 850_000L,
+                        cacheWriteTokens = 40_000L,
+                        totalTokens = 1_040_000L,
+                        requests = 42,
+                        estimatedCostUsd = 1.86,
+                    ),
+                ),
+            )
+        }
+    }
 
-    override suspend fun fetchUsageQuota(): UsageQuotaResult =
-        UsageQuotaResult(
+    override suspend fun fetchUsageQuota(forceRefresh: Boolean): UsageQuotaResult {
+        lastUsageQuotaForceRefresh = forceRefresh
+        return UsageQuotaResult(
             generatedAt = 1_700_000_000_000L,
             windows = listOf(
                 QuotaWindowInfo(
@@ -1137,6 +1259,7 @@ class FakeHubTransport : HubTransport {
                 ),
             ),
         )
+    }
 
     override suspend fun fetchSessionUsage(sessionId: String): SessionUsageResult =
         SessionUsageResult(

@@ -23,9 +23,121 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.epochMillis
+import dev.lework.platform.localDateTimeParts
 import dev.lework.protocol.*
 import dev.lework.store.ConsoleUiState
 import kotlin.math.roundToInt
+
+private const val HOURS_PER_DAY = 24
+private val USAGE_RANGE_PRESETS = listOf(1, 7, 14, 30)
+
+internal data class ResolvedTodayUsage(
+    val date: String,
+    val totals: UsageTotals,
+    val yesterdayTotals: UsageTotals? = null,
+    val activeSessions: Int? = null,
+    val byEngine: List<EngineUsageEntry> = emptyList(),
+    val byModel: List<ModelUsageEntry> = emptyList(),
+    val hourly: List<HourlyUsageEntry> = emptyList(),
+)
+
+internal fun formatLocalDateString(epochMs: Long): String {
+    val parts = localDateTimeParts(epochMs)
+    val y = parts.year.toString().padStart(4, '0')
+    val m = parts.month.toString().padStart(2, '0')
+    val d = parts.day.toString().padStart(2, '0')
+    return "$y-$m-$d"
+}
+
+internal fun formatUsageRangeLabel(days: Int): String =
+    if (days <= 1) "今日" else "近 $days 天"
+
+internal fun formatHourLabel(hour: Int): String =
+    "${hour.coerceIn(0, 23).toString().padStart(2, '0')}:00"
+
+internal fun formatHourRangeLabel(hour: Int): String {
+    val start = hour.coerceIn(0, 23)
+    val end = (start + 1) % HOURS_PER_DAY
+    return "${start.toString().padStart(2, '0')}:00-${end.toString().padStart(2, '0')}:00"
+}
+
+internal fun formatDeltaComparisonLabel(
+    todayTokens: Long,
+    yesterdayTotals: UsageTotals?,
+): String? {
+    val yesterdayTokens = yesterdayTotals?.totalTokens ?: return null
+    if (yesterdayTokens <= 0L && todayTokens <= 0L) return null
+    if (yesterdayTokens <= 0L) return "昨日无消耗"
+    if (todayTokens <= 0L) return "昨日 ${formatTokenCompact(yesterdayTokens)}"
+    val pct = (((todayTokens - yesterdayTokens).toDouble() / yesterdayTokens.toDouble()) * 100.0).roundToInt()
+    return when {
+        pct > 0 -> "较昨日 +$pct%"
+        pct < 0 -> "较昨日 $pct%"
+        else -> "与昨日持平"
+    }
+}
+
+internal fun resolveTodayUsage(
+    summary: UsageSummaryResult,
+    nowMs: Long = epochMillis(),
+): ResolvedTodayUsage {
+    summary.today?.let { t ->
+        return ResolvedTodayUsage(
+            date = t.date,
+            totals = t.totals,
+            yesterdayTotals = t.yesterdayTotals,
+            activeSessions = t.activeSessions,
+            byEngine = t.byEngine,
+            byModel = t.byModel,
+            hourly = t.hourly,
+        )
+    }
+
+    val resolvedDate = summary.todayDate?.takeIf { it.isNotBlank() } ?: formatLocalDateString(nowMs)
+    if (summary.days <= 1) {
+        return ResolvedTodayUsage(
+            date = resolvedDate,
+            totals = summary.totals,
+            byEngine = summary.byEngine,
+            byModel = summary.byModel,
+        )
+    }
+
+    val todayEntry = summary.daily.lastOrNull { it.date == resolvedDate }
+    val todayTotals = if (todayEntry != null) {
+        UsageTotals(
+            inputTokens = todayEntry.inputTokens,
+            outputTokens = todayEntry.outputTokens,
+            cacheReadTokens = todayEntry.cacheReadTokens,
+            cacheWriteTokens = todayEntry.cacheWriteTokens,
+            totalTokens = todayEntry.totalTokens,
+            requests = todayEntry.requests,
+            estimatedCostUsd = todayEntry.estimatedCostUsd,
+        )
+    } else {
+        UsageTotals(estimatedCostUsd = 0.0)
+    }
+
+    val yesterdayDate = formatLocalDateString(nowMs - 86_400_000L)
+    val yesterdayEntry = summary.daily.lastOrNull { it.date == yesterdayDate }
+    val yesterdayTotals = yesterdayEntry?.let { y ->
+        UsageTotals(
+            inputTokens = y.inputTokens,
+            outputTokens = y.outputTokens,
+            cacheReadTokens = y.cacheReadTokens,
+            cacheWriteTokens = y.cacheWriteTokens,
+            totalTokens = y.totalTokens,
+            requests = y.requests,
+            estimatedCostUsd = y.estimatedCostUsd,
+        )
+    }
+
+    return ResolvedTodayUsage(
+        date = resolvedDate,
+        totals = todayTotals,
+        yesterdayTotals = yesterdayTotals,
+    )
+}
 
 /**
  * Sleek Claude-CLI-inspired status strip shown above the composer when viewing an active session.
@@ -180,7 +292,7 @@ internal fun UsageDashboardSheet(
                     color = Everforest.Fg,
                 )
                 Text(
-                    text = "上下文容量 · 5小时/周窗口 · 多引擎账单估算",
+                    text = "今日消耗 · 上下文容量 · 5小时/周窗口 · 多引擎账单估算",
                     fontSize = 11.5.sp,
                     color = Everforest.CommentGrey,
                 )
@@ -193,7 +305,10 @@ internal fun UsageDashboardSheet(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                IconButton(onClick = onRefresh) {
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.testTag("usage_refresh_btn"),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "刷新用量",
@@ -210,14 +325,21 @@ internal fun UsageDashboardSheet(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            for (d in listOf(7, 14, 30)) {
-                SidebarFilterPill(
-                    label = "近 $d 天",
-                    selected = state.usageSelectedDays == d,
-                    onClick = { onSelectDays(d) },
-                )
+            for (d in USAGE_RANGE_PRESETS) {
+                Box(modifier = Modifier.testTag("usage_range_pill_$d")) {
+                    SidebarFilterPill(
+                        label = formatUsageRangeLabel(d),
+                        selected = state.usageSelectedDays == d,
+                        onClick = { onSelectDays(d) },
+                    )
+                }
             }
         }
+
+        val resolvedToday = remember(summary, nowMs) {
+            summary?.let { resolveTodayUsage(it, nowMs) }
+        }
+        val isTodayView = state.usageSelectedDays <= 1
 
         Column(
             modifier = Modifier
@@ -230,38 +352,136 @@ internal fun UsageDashboardSheet(
                 SessionContextCard(sessionUsage)
             }
 
-            // 2. Subscription Quota Windows (5h / Weekly)
-            if (quota != null && quota.windows.isNotEmpty()) {
-                SectionHeader("订阅窗口与重置倒计时")
-                for (w in quota.windows) {
-                    QuotaWindowCard(window = w, nowMs = nowMs)
+            if (isTodayView) {
+                // Today-focused primary view: full today KPIs, hourly distribution, engine & model breakdown
+                if (summary != null && resolvedToday != null) {
+                    val deltaLabel = formatDeltaComparisonLabel(
+                        todayTokens = resolvedToday.totals.totalTokens,
+                        yesterdayTotals = resolvedToday.yesterdayTotals,
+                    )
+                    SectionHeaderRow(
+                        title = "今日 Token 消耗",
+                        trailing = buildString {
+                            append(resolvedToday.date)
+                            if (deltaLabel != null) append(" · $deltaLabel")
+                        },
+                        modifier = Modifier.testTag("usage_today_detail_header"),
+                    )
+                    SummaryKpiGrid(
+                        totals = resolvedToday.totals,
+                        isToday = true,
+                        yesterdayTotals = resolvedToday.yesterdayTotals,
+                        activeSessions = resolvedToday.activeSessions,
+                    )
+                    TodayHourlyUsageCard(
+                        hourly = resolvedToday.hourly,
+                        hasAnyTodayActivity = resolvedToday.totals.totalTokens > 0L || resolvedToday.totals.requests > 0,
+                        onSwitchToWeek = { onSelectDays(7) },
+                    )
+                    val todayEngines = if (resolvedToday.byEngine.isNotEmpty()) {
+                        resolvedToday.byEngine
+                    } else if (summary.days <= 1) {
+                        summary.byEngine
+                    } else {
+                        emptyList()
+                    }
+                    if (todayEngines.isNotEmpty()) {
+                        EngineBreakdownCard(
+                            engines = todayEngines,
+                            title = "今日按引擎汇总",
+                        )
+                    }
+                    val todayModels = if (resolvedToday.byModel.isNotEmpty()) {
+                        resolvedToday.byModel
+                    } else if (summary.days <= 1) {
+                        summary.byModel
+                    } else {
+                        emptyList()
+                    }
+                    if (todayModels.isNotEmpty()) {
+                        ModelRankingCard(
+                            models = todayModels.take(8),
+                            title = "今日模型排行",
+                        )
+                    }
+                } else if (!state.usageLoading) {
+                    Text(
+                        text = "正在等待本机日志汇总数据…",
+                        fontSize = 12.5.sp,
+                        color = Everforest.CommentGrey,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
                 }
-            }
 
-            // 3. Global Summary KPIs + Daily Bars + Engine/Model Breakdown
-            if (summary != null) {
-                SectionHeader("近 ${summary.days} 天全局消耗")
-                SummaryKpiGrid(summary.totals)
-
-                val recentDays = summary.daily.filter { it.totalTokens > 0 || it.requests > 0 }.takeLast(10)
-                if (recentDays.isNotEmpty()) {
-                    DailyUsageBarsCard(recentDays)
+                // Subscription Quota Windows (5h / Weekly)
+                if (quota != null && quota.windows.isNotEmpty()) {
+                    SectionHeader("订阅窗口与重置倒计时")
+                    for (w in quota.windows) {
+                        QuotaWindowCard(window = w, nowMs = nowMs)
+                    }
+                }
+            } else {
+                // Multi-day overview: surface Today Spotlight at top so today's burn is visible in 0 clicks
+                if (resolvedToday != null) {
+                    TodaySpotlightCard(
+                        today = resolvedToday,
+                        onOpenTodayDetail = { onSelectDays(1) },
+                    )
                 }
 
-                if (summary.byEngine.isNotEmpty()) {
-                    EngineBreakdownCard(summary.byEngine)
+                // 2. Subscription Quota Windows (5h / Weekly)
+                if (quota != null && quota.windows.isNotEmpty()) {
+                    SectionHeader("订阅窗口与重置倒计时")
+                    for (w in quota.windows) {
+                        QuotaWindowCard(window = w, nowMs = nowMs)
+                    }
                 }
 
-                if (summary.byModel.isNotEmpty()) {
-                    ModelRankingCard(summary.byModel.take(8))
+                // 3. Global Summary KPIs + Daily Bars + Engine/Model Breakdown
+                if (summary != null && summary.days > 1) {
+                    val activeDaysCount = summary.daily.count { it.totalTokens > 0L || it.requests > 0 }
+                    val avgPerActiveDay = if (activeDaysCount > 1 && summary.totals.totalTokens > 0L) {
+                        summary.totals.totalTokens / activeDaysCount.toLong()
+                    } else {
+                        null
+                    }
+                    SectionHeaderRow(
+                        title = "近 ${summary.days} 天全局消耗",
+                        trailing = avgPerActiveDay?.let { "活跃日均 ${formatTokenCompact(it)} Token" },
+                    )
+                    SummaryKpiGrid(totals = summary.totals)
+
+                    val recentDays = summary.daily.filter { it.totalTokens > 0 || it.requests > 0 }.takeLast(10)
+                    if (recentDays.isNotEmpty()) {
+                        DailyUsageBarsCard(
+                            days = recentDays,
+                            todayDate = resolvedToday?.date,
+                            onClickToday = { onSelectDays(1) },
+                        )
+                    }
+
+                    if (summary.byEngine.isNotEmpty()) {
+                        EngineBreakdownCard(engines = summary.byEngine)
+                    }
+
+                    if (summary.byModel.isNotEmpty()) {
+                        ModelRankingCard(models = summary.byModel.take(8))
+                    }
+                } else if (state.usageLoading) {
+                    Text(
+                        text = "正在加载近 ${state.usageSelectedDays} 天消耗统计…",
+                        fontSize = 12.sp,
+                        color = Everforest.CommentGrey,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                } else {
+                    Text(
+                        text = "正在等待本机日志汇总数据…",
+                        fontSize = 12.5.sp,
+                        color = Everforest.CommentGrey,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
                 }
-            } else if (!state.usageLoading) {
-                Text(
-                    text = "正在等待本机日志汇总数据…",
-                    fontSize = 12.5.sp,
-                    color = Everforest.CommentGrey,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
             }
 
             // 4. Local API Proxy
@@ -282,6 +502,438 @@ private fun SectionHeader(title: String) {
         color = Everforest.BoldFg,
         modifier = Modifier.padding(top = 2.dp),
     )
+}
+
+@Composable
+private fun SectionHeaderRow(
+    title: String,
+    trailing: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Everforest.BoldFg,
+        )
+        if (!trailing.isNullOrBlank()) {
+            Text(
+                text = trailing,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                color = Everforest.CommentGrey,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TodaySpotlightCard(
+    today: ResolvedTodayUsage,
+    onOpenTodayDetail: () -> Unit,
+) {
+    val totals = today.totals
+    val hasActivity = totals.totalTokens > 0L || totals.requests > 0
+    val promptSide = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
+    val cachePct = if (promptSide > 0L) {
+        ((totals.cacheReadTokens.toDouble() / promptSide.toDouble()) * 100.0).roundToInt()
+    } else {
+        0
+    }
+    val deltaLabel = formatDeltaComparisonLabel(totals.totalTokens, today.yesterdayTotals)
+    val activeEngines = today.byEngine.filter { it.totalTokens > 0L || it.requests > 0 }
+    val tokenEngines = activeEngines.filter { it.totalTokens > 0L }
+    val engineTokenSum = tokenEngines.sumOf { it.totalTokens }.coerceAtLeast(1L)
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Everforest.Bg2,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasActivity) Everforest.Green.copy(alpha = 0.32f) else Everforest.Bg3,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onOpenTodayDetail() }
+            .testTag("usage_today_spotlight_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (hasActivity) Everforest.Green else Everforest.Grey0),
+                    )
+                    Text(
+                        text = "今日消耗",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Everforest.BoldFg,
+                    )
+                    Text(
+                        text = today.date.takeLast(5),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.CommentGrey,
+                    )
+                    today.activeSessions?.takeIf { it > 0 }?.let { sessions ->
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Everforest.Bg1,
+                        ) {
+                            Text(
+                                text = "$sessions 个会话",
+                                fontSize = 9.5.sp,
+                                color = Everforest.Grey2,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "今日明细",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.Green,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "查看今日明细",
+                        tint = Everforest.Green,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            if (hasActivity) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${formatTokenCompact(totals.totalTokens)} Token",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.BoldFg,
+                        )
+                        totals.estimatedCostUsd?.takeIf { it > 0.0 }?.let { cost ->
+                            Text(
+                                text = "约 ${formatUsd(cost)}",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Everforest.BoldGold,
+                                modifier = Modifier.padding(bottom = 1.dp),
+                            )
+                        }
+                    }
+                    if (deltaLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Everforest.Bg1,
+                        ) {
+                            Text(
+                                text = deltaLabel,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Everforest.Grey2,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "输入 ${formatTokenCompact(totals.inputTokens)} · 输出 ${formatTokenCompact(totals.outputTokens)} · 缓存命中 $cachePct% · ${totals.requests} 次请求",
+                    fontSize = 11.sp,
+                    color = Everforest.Grey2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                if (tokenEngines.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Everforest.Bg0),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (eng in tokenEngines) {
+                            val share = (eng.totalTokens.toFloat() / engineTokenSum.toFloat()).coerceAtLeast(0.05f)
+                            Box(
+                                modifier = Modifier
+                                    .weight(share)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(engineAccentColor(eng.engineId).copy(alpha = 0.9f)),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (eng in activeEngines) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(engineAccentColor(eng.engineId)),
+                                )
+                                Text(
+                                    text = if (eng.totalTokens > 0L) {
+                                        "${shortEngineLabel(eng.engineId)} ${formatTokenCompact(eng.totalTokens)}"
+                                    } else {
+                                        "${shortEngineLabel(eng.engineId)} ${eng.requests} 轮"
+                                    },
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Everforest.CommentGrey,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = buildString {
+                        append("今日暂无 Token 消耗记录")
+                        val yTokens = today.yesterdayTotals?.totalTokens ?: 0L
+                        if (yTokens > 0L) {
+                            append(" · 昨日共消耗 ${formatTokenCompact(yTokens)} Token")
+                        }
+                    },
+                    fontSize = 11.5.sp,
+                    color = Everforest.CommentGrey,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayHourlyUsageCard(
+    hourly: List<HourlyUsageEntry>,
+    hasAnyTodayActivity: Boolean,
+    onSwitchToWeek: () -> Unit,
+) {
+    val byHour = remember(hourly) { hourly.associateBy { it.hour } }
+    val activeHours = remember(hourly) {
+        hourly.filter { it.totalTokens > 0L || it.requests > 0 }.sortedBy { it.hour }
+    }
+    val peakEntry = remember(activeHours) {
+        activeHours.maxWithOrNull(
+            compareBy<HourlyUsageEntry> { it.totalTokens }.thenBy { it.requests },
+        )
+    }
+    val maxTokens = (peakEntry?.totalTokens ?: 1L).coerceAtLeast(1L)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Everforest.BgDim,
+        border = BorderStroke(1.dp, Everforest.Bg2),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("usage_today_hourly_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "今日分时段分布",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Everforest.Fg,
+                )
+                if (peakEntry != null && peakEntry.totalTokens > 0L) {
+                    Text(
+                        text = "峰值 ${formatHourLabel(peakEntry.hour)} · ${formatTokenCompact(peakEntry.totalTokens)}",
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.BoldGold,
+                    )
+                }
+            }
+
+            if (activeHours.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (hasAnyTodayActivity) {
+                            "当前主机暂未提供今日分时段明细（升级 Hub 后自动展示）"
+                        } else {
+                            "今日暂未产生 Token 消耗，开始对话后将自动按时段统计"
+                        },
+                        fontSize = 11.sp,
+                        color = Everforest.CommentGrey,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!hasAnyTodayActivity) {
+                        Text(
+                            text = "查看近 7 天",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Green,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onSwitchToWeek() }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("usage_today_empty_switch_week"),
+                        )
+                    }
+                }
+            } else {
+                // 24-hour compact vertical bar histogram (00..23)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    for (h in 0 until HOURS_PER_DAY) {
+                        val entry = byHour[h]
+                        val tokens = entry?.totalTokens ?: 0L
+                        val hasData = tokens > 0L || (entry?.requests ?: 0) > 0
+                        val isPeak = peakEntry != null && peakEntry.hour == h && tokens > 0L
+                        val heightFraction = if (tokens > 0L) {
+                            (tokens.toFloat() / maxTokens.toFloat()).coerceIn(0.12f, 1f)
+                        } else if (hasData) {
+                            0.12f
+                        } else {
+                            0.06f
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(heightFraction)
+                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp, bottomStart = 1.dp, bottomEnd = 1.dp))
+                                .background(
+                                    when {
+                                        isPeak -> Everforest.BoldGold
+                                        hasData -> Everforest.Green.copy(alpha = 0.82f)
+                                        else -> Everforest.Bg2
+                                    },
+                                ),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    for (tick in listOf("00:00", "06:00", "12:00", "18:00", "23:00")) {
+                        Text(
+                            text = tick,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.Grey0,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Everforest.Bg2, thickness = 0.5.dp)
+
+                val recentActiveHours = activeHours.asReversed().take(6)
+                for (entry in recentActiveHours) {
+                    val isPeak = peakEntry != null && peakEntry.hour == entry.hour && entry.totalTokens > 0L
+                    val ratio = (entry.totalTokens.toFloat() / maxTokens.toFloat()).coerceIn(0.04f, 1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = formatHourRangeLabel(entry.hour),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isPeak) Everforest.BoldGold else Everforest.CommentGrey,
+                            modifier = Modifier.width(72.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Everforest.Bg2),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(ratio)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isPeak) Everforest.BoldGold else Everforest.Green.copy(alpha = 0.85f)),
+                            )
+                        }
+                        Text(
+                            text = buildString {
+                                append(formatTokenCompact(entry.totalTokens))
+                                append(" · ${entry.requests}次")
+                                entry.estimatedCostUsd?.takeIf { it >= 0.01 }?.let { c ->
+                                    append(" · ${formatUsd(c)}")
+                                }
+                            },
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isPeak) Everforest.BoldFg else Everforest.Grey2,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -490,7 +1142,12 @@ private fun QuotaWindowCard(window: QuotaWindowInfo, nowMs: Long) {
 }
 
 @Composable
-private fun SummaryKpiGrid(totals: UsageTotals) {
+private fun SummaryKpiGrid(
+    totals: UsageTotals,
+    isToday: Boolean = false,
+    yesterdayTotals: UsageTotals? = null,
+    activeSessions: Int? = null,
+) {
     val promptSide = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
     val cachePct = if (promptSide > 0) ((totals.cacheReadTokens.toDouble() / promptSide) * 100.0).roundToInt() else 0
 
@@ -500,15 +1157,25 @@ private fun SummaryKpiGrid(totals: UsageTotals) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KpiTile(
-                title = "累计 Token",
+                title = if (isToday) "今日 Token" else "累计 Token",
                 value = formatTokenCompact(totals.totalTokens),
                 sub = "输入 ${formatTokenCompact(totals.inputTokens)} · 输出 ${formatTokenCompact(totals.outputTokens)}",
                 modifier = Modifier.weight(1f),
             )
+            val costSub = if (isToday) {
+                val yCost = yesterdayTotals?.estimatedCostUsd
+                if (yCost != null && yCost >= 0.005) {
+                    "昨日 ${formatUsd(yCost)}"
+                } else {
+                    "按公开 API 单价折算"
+                }
+            } else {
+                "按公开 API 单价折算"
+            }
             KpiTile(
-                title = "预估账单",
+                title = if (isToday) "今日预估账单" else "预估账单",
                 value = formatUsd(totals.estimatedCostUsd),
-                sub = "按公开 API 单价折算",
+                sub = costSub,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -522,10 +1189,15 @@ private fun SummaryKpiGrid(totals: UsageTotals) {
                 sub = "读取 ${formatTokenCompact(totals.cacheReadTokens)}",
                 modifier = Modifier.weight(1f),
             )
+            val reqSub = if (isToday && activeSessions != null && activeSessions > 0) {
+                "$activeSessions 个活跃会话 · 写入 ${formatTokenCompact(totals.cacheWriteTokens)}"
+            } else {
+                "缓存写入 ${formatTokenCompact(totals.cacheWriteTokens)}"
+            }
             KpiTile(
                 title = "请求与交互",
                 value = "${totals.requests}",
-                sub = "缓存写入 ${formatTokenCompact(totals.cacheWriteTokens)}",
+                sub = reqSub,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -563,7 +1235,11 @@ private fun KpiTile(
 }
 
 @Composable
-private fun DailyUsageBarsCard(days: List<DailyUsageEntry>) {
+private fun DailyUsageBarsCard(
+    days: List<DailyUsageEntry>,
+    todayDate: String? = null,
+    onClickToday: (() -> Unit)? = null,
+) {
     val maxTokens = (days.maxOfOrNull { it.totalTokens } ?: 1L).coerceAtLeast(1L)
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -577,17 +1253,29 @@ private fun DailyUsageBarsCard(days: List<DailyUsageEntry>) {
         ) {
             Text("按日消耗趋势", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Everforest.Fg)
             for (d in days.asReversed()) {
+                val isToday = !todayDate.isNullOrBlank() && d.date == todayDate
                 val ratio = (d.totalTokens.toFloat() / maxTokens.toFloat()).coerceIn(0.03f, 1f)
+                val rowModifier = if (isToday && onClickToday != null) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onClickToday() }
+                        .padding(vertical = 1.dp)
+                        .testTag("usage_daily_today_row")
+                } else {
+                    Modifier.fillMaxWidth()
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = rowModifier,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = d.date.takeLast(5),
+                        text = if (isToday) "今日" else d.date.takeLast(5),
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = Everforest.CommentGrey,
+                        fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
+                        fontFamily = if (isToday) FontFamily.Default else FontFamily.Monospace,
+                        color = if (isToday) Everforest.BoldGold else Everforest.CommentGrey,
                         modifier = Modifier.width(42.dp),
                     )
                     Box(
@@ -602,7 +1290,13 @@ private fun DailyUsageBarsCard(days: List<DailyUsageEntry>) {
                                 .fillMaxHeight()
                                 .fillMaxWidth(ratio)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Everforest.Green.copy(alpha = 0.85f)),
+                                .background(
+                                    if (isToday) {
+                                        Everforest.BoldGold.copy(alpha = 0.9f)
+                                    } else {
+                                        Everforest.Green.copy(alpha = 0.85f)
+                                    },
+                                ),
                         )
                     }
                     Text(
@@ -614,7 +1308,7 @@ private fun DailyUsageBarsCard(days: List<DailyUsageEntry>) {
                         },
                         fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = Everforest.Grey2,
+                        color = if (isToday) Everforest.BoldFg else Everforest.Grey2,
                     )
                 }
             }
@@ -623,7 +1317,10 @@ private fun DailyUsageBarsCard(days: List<DailyUsageEntry>) {
 }
 
 @Composable
-private fun EngineBreakdownCard(engines: List<EngineUsageEntry>) {
+private fun EngineBreakdownCard(
+    engines: List<EngineUsageEntry>,
+    title: String = "按引擎汇总",
+) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Everforest.BgDim,
@@ -634,7 +1331,7 @@ private fun EngineBreakdownCard(engines: List<EngineUsageEntry>) {
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("按引擎汇总", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Everforest.Fg)
+            Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Everforest.Fg)
             for (e in engines) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -683,7 +1380,10 @@ private fun EngineBreakdownCard(engines: List<EngineUsageEntry>) {
 }
 
 @Composable
-private fun ModelRankingCard(models: List<ModelUsageEntry>) {
+private fun ModelRankingCard(
+    models: List<ModelUsageEntry>,
+    title: String = "常用模型排行",
+) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Everforest.BgDim,
@@ -694,7 +1394,7 @@ private fun ModelRankingCard(models: List<ModelUsageEntry>) {
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Text("常用模型排行", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Everforest.Fg)
+            Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Everforest.Fg)
             for (m in models) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -770,6 +1470,14 @@ private fun ProxyStatsCard(proxy: ProxyUsageResult) {
             }
 
             if (proxy.managementEnabled && proxy.totalRequests != null) {
+                if (proxy.todayRequests != null || proxy.todayTokens != null) {
+                    Text(
+                        text = "今日代理 ${proxy.todayRequests ?: 0} 次 · ${formatTokenCompact(proxy.todayTokens ?: 0)} Token",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.Green,
+                    )
+                }
                 Text(
                     text = "累计请求 ${proxy.totalRequests} 次 · 成功 ${proxy.successCount ?: 0} · 失败 ${proxy.failureCount ?: 0} · 代理总计 ${formatTokenCompact(proxy.totalTokens ?: 0)} Token",
                     fontSize = 11.sp,

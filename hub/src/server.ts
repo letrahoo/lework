@@ -1378,11 +1378,16 @@ export class HubServer {
         return { ok: true as const }
       }
       case 'usage.summary': {
-        const p = (params ?? {}) as { days?: number; engineId?: string }
-        return this.usageService.getSummary(p)
+        const p = (params ?? {}) as { days?: number; engineId?: string; forceRefresh?: boolean }
+        return this.usageService.getSummary({
+          days: p.days,
+          engineId: p.engineId,
+          bypassMemo: p.forceRefresh,
+        })
       }
       case 'usage.quota': {
-        return this.usageService.getQuota()
+        const p = (params ?? {}) as { forceRefresh?: boolean }
+        return this.usageService.getQuota({ bypassMemo: p.forceRefresh })
       }
       case 'usage.session': {
         const p = params as { sessionId: string }

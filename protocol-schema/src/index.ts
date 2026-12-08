@@ -452,10 +452,35 @@ export const ModelUsageEntry = z.object({
 })
 export type ModelUsageEntry = z.infer<typeof ModelUsageEntry>
 
+export const HourlyUsageEntry = z.object({
+  hour: z.number().int().min(0).max(23),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  requests: z.number().int().nonnegative(),
+  estimatedCostUsd: z.number().nonnegative().optional(),
+})
+export type HourlyUsageEntry = z.infer<typeof HourlyUsageEntry>
+
+export const TodayUsageSummary = z.object({
+  date: z.string(),
+  totals: UsageTotals,
+  yesterdayTotals: UsageTotals.optional(),
+  activeSessions: z.number().int().nonnegative().optional(),
+  byEngine: z.array(EngineUsageEntry),
+  byModel: z.array(ModelUsageEntry),
+  hourly: z.array(HourlyUsageEntry),
+})
+export type TodayUsageSummary = z.infer<typeof TodayUsageSummary>
+
 export const UsageSummaryResult = z.object({
   days: z.number().int().min(1).max(90),
   generatedAt: z.number().int(),
+  todayDate: z.string().optional(),
   totals: UsageTotals,
+  today: TodayUsageSummary.optional(),
   daily: z.array(DailyUsageEntry),
   byEngine: z.array(EngineUsageEntry),
   byModel: z.array(ModelUsageEntry),
@@ -524,6 +549,8 @@ export const ProxyUsageResult = z.object({
   successCount: z.number().int().nonnegative().optional(),
   failureCount: z.number().int().nonnegative().optional(),
   totalTokens: z.number().int().nonnegative().optional(),
+  todayRequests: z.number().int().nonnegative().optional(),
+  todayTokens: z.number().int().nonnegative().optional(),
   byModel: z.array(ProxyModelUsageEntry),
   note: z.string().optional(),
 })
@@ -1179,12 +1206,17 @@ export const Methods = {
       .object({
         days: z.number().int().min(1).max(90).optional(),
         engineId: z.string().optional(),
+        forceRefresh: z.boolean().optional(),
       })
       .optional(),
     result: UsageSummaryResult,
   },
   'usage.quota': {
-    params: z.object({}).optional(),
+    params: z
+      .object({
+        forceRefresh: z.boolean().optional(),
+      })
+      .optional(),
     result: UsageQuotaResult,
   },
   'usage.session': {

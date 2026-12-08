@@ -860,8 +860,8 @@ private fun MobileConsoleApp(
             ) {
                 UsageDashboardSheet(
                     state = state,
-                    onSelectDays = store::refreshUsageDashboard,
-                    onRefresh = { store.refreshUsageDashboard() },
+                    onSelectDays = { days -> store.refreshUsageDashboard(days = days) },
+                    onRefresh = { store.refreshUsageDashboard(forceRefresh = true) },
                 )
             }
         }
