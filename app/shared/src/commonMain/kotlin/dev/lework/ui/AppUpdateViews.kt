@@ -10,7 +10,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material3.*
@@ -35,6 +38,176 @@ import dev.lework.store.AppUpdateState
 import dev.lework.store.extractReleaseHighlightSummary
 import dev.lework.store.formatReleasePublishedDate
 import dev.lework.store.formatReleaseSizeMb
+import dev.lework.ui.desktop.LeworkTooltip
+
+internal fun formatInstallProgressPercent(fraction: Float?): String? =
+    fraction?.coerceIn(0f, 1f)?.let { "${(it * 100f).toInt()}%" }
+
+@Composable
+internal fun MinimizedAppUpdateBar(
+    updateState: AppUpdateState,
+    onExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    floating: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (!updateState.showMinimizedProgress) return
+    val tag = updateState.latestRelease?.tagName.orEmpty()
+    val isError = !updateState.installing && !updateState.installError.isNullOrBlank()
+    val progress = updateState.installProgressFraction?.coerceIn(0f, 1f)
+    val percentLabel = if (updateState.installing) formatInstallProgressPercent(progress) else null
+    val accentColor = if (isError) Everforest.Red else Everforest.Green
+    val cornerRadius = if (floating) 12.dp else 10.dp
+    val titleText = when {
+        updateState.installing -> if (tag.isNotEmpty()) "正在更新 $tag" else "正在下载更新"
+        isError -> "更新下载失败"
+        else -> if (tag.isNotEmpty()) "更新 $tag 已就绪" else "更新已就绪"
+    }
+    val detailText = when {
+        isError -> updateState.installError ?: "点击查看详情并重试"
+        else -> updateState.installStatusText ?: "点击展开下载进度"
+    }
+
+    val sizeModifier = if (floating) {
+        modifier.widthIn(min = 256.dp, max = 324.dp)
+    } else {
+        modifier.fillMaxWidth()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(cornerRadius),
+        color = Everforest.Bg1,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = if (floating) 0.55f else 0.45f)),
+        shadowElevation = if (floating) 10.dp else 0.dp,
+        modifier = sizeModifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .clickable { onExpand() }
+            .testTag("minimized_app_update_bar"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    updateState.installing -> CircularProgressIndicator(
+                        color = Everforest.Green,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    isError -> Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = Everforest.Red,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.CheckCircleOutline,
+                        contentDescription = null,
+                        tint = Everforest.Green,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = titleText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (percentLabel != null) {
+                            Text(
+                                text = percentLabel,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Everforest.Green,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    Text(
+                        text = detailText,
+                        fontSize = 11.sp,
+                        color = Everforest.Grey2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                LeworkTooltip(
+                    label = "展开更新窗口",
+                    enabled = floating,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInFull,
+                        contentDescription = "展开更新窗口",
+                        tint = Everforest.Grey2,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+
+                if (!updateState.installing) {
+                    LeworkTooltip(
+                        label = "关闭提示",
+                        enabled = floating,
+                    ) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .testTag("minimized_update_dismiss_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭更新提示",
+                                tint = Everforest.CommentGrey,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (updateState.installing) {
+                val barModifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = Everforest.Green,
+                        trackColor = Everforest.Bg2,
+                        modifier = barModifier,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = Everforest.Green,
+                        trackColor = Everforest.Bg2,
+                        modifier = barModifier,
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun SidebarAppUpdateBanner(
@@ -44,8 +217,9 @@ internal fun SidebarAppUpdateBanner(
     modifier: Modifier = Modifier,
 ) {
     val release = updateState.latestRelease ?: return
-    if (!updateState.hasVisibleBanner) return
+    if (!updateState.hasVisibleBanner || updateState.showMinimizedProgress) return
     val summary = remember(release.releaseNotes) { extractReleaseHighlightSummary(release.releaseNotes) }
+    val percentLabel = if (updateState.installing) formatInstallProgressPercent(updateState.installProgressFraction) else null
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -79,7 +253,11 @@ internal fun SidebarAppUpdateBanner(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = "发现新版本 ${release.tagName}",
+                        text = if (updateState.installing) {
+                            "正在下载 ${release.tagName}${percentLabel?.let { " · $it" }.orEmpty()}"
+                        } else {
+                            "发现新版本 ${release.tagName}"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Everforest.Green,
@@ -97,18 +275,20 @@ internal fun SidebarAppUpdateBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .size(22.dp)
-                    .testTag("sidebar_update_dismiss_btn"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "暂不提示此版本",
-                    tint = Everforest.CommentGrey,
-                    modifier = Modifier.size(13.dp),
-                )
+            if (!updateState.installing) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .testTag("sidebar_update_dismiss_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "暂不提示此版本",
+                        tint = Everforest.CommentGrey,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
             }
         }
     }
@@ -121,22 +301,24 @@ internal fun DesktopAppUpdateSection(
     onOpenUpdateDialog: () -> Unit,
 ) {
     val latest = updateState.latestRelease
+    val percentLabel = if (updateState.installing) formatInstallProgressPercent(updateState.installProgressFraction) else null
     val badgeBg = when {
-        updateState.hasUpdate -> Everforest.BgGreen
+        updateState.installing || updateState.hasUpdate -> Everforest.BgGreen
         updateState.checking -> Everforest.Bg2
         else -> Everforest.Bg1
     }
     val badgeBorder = when {
-        updateState.hasUpdate -> Everforest.Green.copy(alpha = 0.45f)
+        updateState.installing || updateState.hasUpdate -> Everforest.Green.copy(alpha = 0.45f)
         updateState.checking -> Everforest.BoldGold.copy(alpha = 0.45f)
         else -> Everforest.Bg3
     }
     val badgeColor = when {
-        updateState.hasUpdate -> Everforest.Green
+        updateState.installing || updateState.hasUpdate -> Everforest.Green
         updateState.checking -> Everforest.BoldGold
         else -> Everforest.Grey1
     }
     val badgeText = when {
+        updateState.installing -> percentLabel?.let { "下载中 $it" } ?: "下载中…"
         updateState.checking -> "检查中…"
         updateState.hasUpdate && latest != null -> "有新版本 ${latest.tagName}"
         updateState.lastCheckedAtMs > 0L && updateState.checkError == null -> "已是最新"
@@ -196,6 +378,7 @@ internal fun DesktopAppUpdateSection(
             }
 
             val detailText = when {
+                updateState.installing -> updateState.installStatusText ?: "正在后台下载更新安装包…"
                 updateState.checking -> "正在检查 GitHub Releases 最新版本…"
                 updateState.hasUpdate && latest != null -> {
                     val date = formatReleasePublishedDate(latest.publishedAt)?.let { " · 发布于 $it" }.orEmpty()
@@ -239,7 +422,7 @@ internal fun DesktopAppUpdateSection(
                             .testTag("settings_btn_open_update_dialog"),
                     ) {
                         Text(
-                            text = "查看更新并安装",
+                            text = if (updateState.installing) "查看下载进度" else "查看更新并安装",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -289,6 +472,7 @@ internal fun AppUpdateDialog(
     onCancelInstall: () -> Unit = {},
     onOpenReleasePage: () -> Unit,
     onDismissVersion: () -> Unit,
+    onMinimize: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val release = updateState.latestRelease
@@ -300,11 +484,12 @@ internal fun AppUpdateDialog(
         (isDesktop && canDirectDmgInstall && release.macDmgAsset != null) ||
             (!isDesktop && canDirectApkInstall && release.androidApkAsset != null)
         )
+    val dismissAction = if (updateState.installing) onMinimize else onClose
 
-    ModalEscapeEffect(onDismiss = { if (!updateState.installing) onClose() })
+    ModalEscapeEffect(onDismiss = dismissAction)
 
     Dialog(
-        onDismissRequest = { if (!updateState.installing) onClose() },
+        onDismissRequest = dismissAction,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
@@ -316,7 +501,7 @@ internal fun AppUpdateDialog(
                 .widthIn(min = 320.dp, max = if (isDesktop) 560.dp else 440.dp)
                 .fillMaxWidth(if (isDesktop) 0.92f else 0.94f)
                 .heightIn(max = 640.dp)
-                .dialogEscapeDismiss(onDismiss = { if (!updateState.installing) onClose() })
+                .dialogEscapeDismiss(onDismiss = dismissAction)
                 .testTag("app_update_dialog"),
         ) {
             Column(
@@ -382,19 +567,47 @@ internal fun AppUpdateDialog(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = { if (!updateState.installing) onClose() },
-                        enabled = !updateState.installing,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .testTag("app_update_close_btn"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = Everforest.Grey1,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    if (updateState.installing) {
+                        LeworkTooltip(
+                            label = "后台下载",
+                            shortcut = "Esc",
+                            subtitle = "缩小弹窗并在后台继续下载",
+                            enabled = isDesktop,
+                        ) {
+                            IconButton(
+                                onClick = onMinimize,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("app_update_minimize_icon_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloseFullscreen,
+                                    contentDescription = "缩小到后台下载",
+                                    tint = Everforest.Grey1,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        LeworkTooltip(
+                            label = "关闭",
+                            shortcut = "Esc",
+                            enabled = isDesktop,
+                        ) {
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("app_update_close_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = Everforest.Grey1,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -494,27 +707,54 @@ internal fun AppUpdateDialog(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = updateState.installStatusText ?: "正在准备更新…",
-                                    fontSize = 12.sp,
-                                    color = Everforest.Fg,
-                                )
+                                val progress = updateState.installProgressFraction?.coerceIn(0f, 1f)
+                                val percentLabel = if (updateState.installing) formatInstallProgressPercent(progress) else null
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = updateState.installStatusText ?: "正在准备更新…",
+                                        fontSize = 12.sp,
+                                        color = Everforest.Fg,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (percentLabel != null) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = percentLabel,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Everforest.Green,
+                                        )
+                                    }
+                                }
                                 if (updateState.installing) {
-                                    val progress = updateState.installProgressFraction
+                                    val barModifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(999.dp))
                                     if (progress != null) {
                                         LinearProgressIndicator(
                                             progress = { progress },
                                             color = Everforest.Green,
                                             trackColor = Everforest.Bg2,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = barModifier,
                                         )
                                     } else {
                                         LinearProgressIndicator(
                                             color = Everforest.Green,
                                             trackColor = Everforest.Bg2,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = barModifier,
                                         )
                                     }
+                                    Text(
+                                        text = "可点击「后台下载」缩小弹窗，继续进行对话与其他操作",
+                                        fontSize = 11.sp,
+                                        color = Everforest.CommentGrey,
+                                    )
                                 }
                             }
                         }
@@ -559,6 +799,7 @@ internal fun AppUpdateDialog(
                         onCheckAgain = onCheckAgain,
                         onStartUpdate = onStartUpdate,
                         onCancelInstall = onCancelInstall,
+                        onMinimize = onMinimize,
                         onOpenReleasePage = onOpenReleasePage,
                         onDismissVersion = onDismissVersion,
                         onClose = onClose,
@@ -579,6 +820,7 @@ private fun AppUpdateDialogActions(
     onCheckAgain: () -> Unit,
     onStartUpdate: () -> Unit,
     onCancelInstall: () -> Unit,
+    onMinimize: () -> Unit,
     onOpenReleasePage: () -> Unit,
     onDismissVersion: () -> Unit,
     onClose: () -> Unit,
@@ -593,10 +835,9 @@ private fun AppUpdateDialogActions(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (hasUpdate) {
+                if (hasUpdate && !installing) {
                     TextButton(
                         onClick = onDismissVersion,
-                        enabled = !installing,
                         modifier = Modifier.testTag("app_update_dismiss_version_btn"),
                     ) {
                         Text(
@@ -608,7 +849,7 @@ private fun AppUpdateDialogActions(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
+                } else if (!hasUpdate) {
                     TextButton(
                         onClick = onCheckAgain,
                         enabled = !checking,
@@ -664,38 +905,53 @@ private fun AppUpdateDialogActions(
                                 softWrap = false,
                             )
                         }
-                    }
-                    Button(
-                        onClick = onStartUpdate,
-                        enabled = !installing,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Everforest.Green,
-                            contentColor = Everforest.BgDim,
-                        ),
-                        modifier = Modifier.testTag("app_update_primary_action_btn"),
-                    ) {
-                        if (installing) {
-                            CircularProgressIndicator(
-                                color = Everforest.BgDim,
-                                strokeWidth = 1.8.dp,
-                                modifier = Modifier.size(13.dp),
+                        Button(
+                            onClick = onMinimize,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Everforest.Green,
+                                contentColor = Everforest.BgDim,
+                            ),
+                            modifier = Modifier.testTag("app_update_minimize_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloseFullscreen,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
                             )
-                        } else {
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "后台下载",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onStartUpdate,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Everforest.Green,
+                                contentColor = Everforest.BgDim,
+                            ),
+                            modifier = Modifier.testTag("app_update_primary_action_btn"),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
                             )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = actionLabel,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = actionLabel,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             } else {
@@ -723,43 +979,34 @@ private fun AppUpdateDialogActions(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
-                    onClick = onStartUpdate,
-                    enabled = !installing,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Everforest.Green,
-                        contentColor = Everforest.BgDim,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp)
-                        .testTag("app_update_primary_action_btn"),
-                ) {
-                    if (installing) {
-                        CircularProgressIndicator(
-                            color = Everforest.BgDim,
-                            strokeWidth = 1.8.dp,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    } else {
+                if (installing) {
+                    Button(
+                        onClick = onMinimize,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Everforest.Green,
+                            contentColor = Everforest.BgDim,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .testTag("app_update_minimize_btn"),
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
+                            imageVector = Icons.Rounded.CloseFullscreen,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "后台下载",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = actionLabel,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (installing) {
                     OutlinedButton(
                         onClick = onCancelInstall,
                         border = BorderStroke(1.dp, Everforest.Bg3),
@@ -774,6 +1021,34 @@ private fun AppUpdateDialogActions(
                             color = Everforest.Grey2,
                             maxLines = 1,
                             softWrap = false,
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onStartUpdate,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Everforest.Green,
+                            contentColor = Everforest.BgDim,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .testTag("app_update_primary_action_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = actionLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -796,13 +1071,12 @@ private fun AppUpdateDialogActions(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = if (hasUpdate && installing) Arrangement.End else Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (hasUpdate) {
+            if (hasUpdate && !installing) {
                 TextButton(
                     onClick = onDismissVersion,
-                    enabled = !installing,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -817,7 +1091,7 @@ private fun AppUpdateDialogActions(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            } else {
+            } else if (!hasUpdate) {
                 TextButton(
                     onClick = onCheckAgain,
                     enabled = !checking,

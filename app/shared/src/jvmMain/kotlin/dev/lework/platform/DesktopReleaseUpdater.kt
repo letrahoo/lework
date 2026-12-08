@@ -9,10 +9,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -79,20 +83,35 @@ internal object DesktopReleaseUpdater {
             return Result.failure(IllegalArgumentException("安装包下载地址不受信任"))
         }
         val safeName = sanitizeDmgFileName(expectedFileName)
-        val stageResult = withContext(Dispatchers.IO) {
-            try {
-                stageAndApplyMacDmg(
-                    downloadUrl = downloadUrl,
-                    safeFileName = safeName,
-                    expectedSha256 = normalizeSha256Digest(expectedSha256),
-                    checksumsUrl = checksumsUrl?.takeIf { isTrustedGitHubReleaseUrl(it) },
-                    onProgress = onProgress,
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Result.failure(e)
+        val activeConn = AtomicReference<HttpURLConnection?>(null)
+        val parentJob = currentCoroutineContext()[Job]
+        val cancelHandle = parentJob?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                activeConn.getAndSet(null)?.disconnect()
             }
+        }
+        val stageResult = try {
+            withContext(Dispatchers.IO) {
+                val ioContext = currentCoroutineContext()
+                try {
+                    stageAndApplyMacDmg(
+                        downloadUrl = downloadUrl,
+                        safeFileName = safeName,
+                        expectedSha256 = normalizeSha256Digest(expectedSha256),
+                        checksumsUrl = checksumsUrl?.takeIf { isTrustedGitHubReleaseUrl(it) },
+                        activeConn = activeConn,
+                        checkCancelled = { ioContext.ensureActive() },
+                        onProgress = onProgress,
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        } finally {
+            cancelHandle?.dispose()
+            activeConn.getAndSet(null)?.disconnect()
         }
         return stageResult.map { outcome ->
             if (outcome.shouldRestartApp) {
@@ -115,8 +134,11 @@ internal object DesktopReleaseUpdater {
         safeFileName: String,
         expectedSha256: String?,
         checksumsUrl: String?,
+        activeConn: AtomicReference<HttpURLConnection?>,
+        checkCancelled: () -> Unit,
         onProgress: (fraction: Float?, statusText: String) -> Unit,
     ): Result<InstallOutcome> {
+        checkCancelled()
         var resolvedSha256 = expectedSha256
         if (resolvedSha256 == null && checksumsUrl != null) {
             onProgress(null, "正在获取安装包校验摘要…")
@@ -125,6 +147,7 @@ internal object DesktopReleaseUpdater {
                 resolvedSha256 = parseSha256Sums(sumsRes.body, safeFileName)
             }
         }
+        checkCancelled()
 
         val updatesBaseDir = File(System.getProperty("user.home"), ".lework/updates").apply { mkdirs() }
         val stageDir = File(updatesBaseDir, "stage-${System.currentTimeMillis()}").apply { mkdirs() }
@@ -132,7 +155,12 @@ internal object DesktopReleaseUpdater {
 
         onProgress(0f, "正在下载 $safeFileName…")
         val actualSha256 = try {
-            downloadFileHttps(downloadUrl, dmgFile) { downloaded, total ->
+            downloadFileHttps(
+                url = downloadUrl,
+                target = dmgFile,
+                activeConn = activeConn,
+                checkCancelled = checkCancelled,
+            ) { downloaded, total ->
                 val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
                 val pct = frac?.let { "${(it * 100f).toInt()}%" }
                 val mb = (downloaded / (1024L * 1024L)).coerceAtLeast(1L)
@@ -143,9 +171,18 @@ internal object DesktopReleaseUpdater {
                 }
                 onProgress(frac, label)
             }
+        } catch (ce: CancellationException) {
+            stageDir.deleteRecursively()
+            throw ce
         } catch (e: Exception) {
             stageDir.deleteRecursively()
             return Result.failure(e)
+        }
+        try {
+            checkCancelled()
+        } catch (ce: CancellationException) {
+            stageDir.deleteRecursively()
+            throw ce
         }
 
         if (resolvedSha256 != null && !actualSha256.equals(resolvedSha256, ignoreCase = true)) {
@@ -308,6 +345,8 @@ internal object DesktopReleaseUpdater {
     private fun downloadFileHttps(
         url: String,
         target: File,
+        activeConn: AtomicReference<HttpURLConnection?>,
+        checkCancelled: () -> Unit,
         onChunk: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): String {
         val (conn, _) = openHttpsFollowingRedirects(
@@ -315,7 +354,9 @@ internal object DesktopReleaseUpdater {
             accept = "application/octet-stream",
             readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS,
         )
+        activeConn.set(conn)
         try {
+            checkCancelled()
             val code = conn.responseCode
             check(code in 200..299) { "下载安装包失败（HTTP $code）" }
             val total = conn.contentLengthLong
@@ -327,6 +368,7 @@ internal object DesktopReleaseUpdater {
             conn.inputStream.use { input ->
                 FileOutputStream(target).use { out ->
                     while (true) {
+                        checkCancelled()
                         val read = input.read(buf)
                         if (read <= 0) break
                         downloaded += read
@@ -340,6 +382,7 @@ internal object DesktopReleaseUpdater {
                     }
                 }
             }
+            checkCancelled()
             return digest.digest().joinToString("") { byte ->
                 val v = byte.toInt() and 0xff
                 val hi = "0123456789abcdef"[v ushr 4]
@@ -347,6 +390,7 @@ internal object DesktopReleaseUpdater {
                 "$hi$lo"
             }
         } finally {
+            activeConn.compareAndSet(conn, null)
             conn.disconnect()
         }
     }

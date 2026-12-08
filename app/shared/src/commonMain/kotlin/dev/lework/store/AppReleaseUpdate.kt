@@ -76,9 +76,16 @@ data class AppUpdateState(
     val installStatusText: String? = null,
     val installError: String? = null,
     val showUpdateDialog: Boolean = false,
+    val installMinimized: Boolean = false,
 ) {
     val hasVisibleBanner: Boolean
         get() = hasUpdate && latestRelease != null && dismissedTag != latestRelease.tagName
+
+    val showMinimizedProgress: Boolean
+        get() = !showUpdateDialog && (
+            installing ||
+                (installMinimized && (!installStatusText.isNullOrBlank() || !installError.isNullOrBlank()))
+            )
 }
 
 internal fun parseSemVer(raw: String?): SemVer? {

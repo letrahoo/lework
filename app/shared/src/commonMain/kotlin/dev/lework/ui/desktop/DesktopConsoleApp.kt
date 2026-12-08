@@ -546,12 +546,17 @@ internal fun DesktopConsoleApp(
                         },
                     )
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .widthIn(max = 980.dp)
                             .fillMaxWidth(),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 980.dp)
+                                .fillMaxSize(),
+                        ) {
                         if (state.connectionStatus == ConnectionStatus.RECONNECTING) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -836,6 +841,18 @@ internal fun DesktopConsoleApp(
                                 }
                             },
                         )
+                        }
+                        if (state.appUpdate.showMinimizedProgress) {
+                            MinimizedAppUpdateBar(
+                                updateState = state.appUpdate,
+                                onExpand = store::openAppUpdateDialog,
+                                onDismiss = store::dismissMinimizedAppUpdateBar,
+                                floating = true,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 10.dp, end = 14.dp),
+                            )
+                        }
                     }
                 }
 
@@ -1194,6 +1211,7 @@ internal fun DesktopConsoleApp(
                 onCancelInstall = store::cancelAppUpdateInstall,
                 onOpenReleasePage = store::openLatestReleasePage,
                 onDismissVersion = store::dismissAppUpdateReminder,
+                onMinimize = store::minimizeAppUpdateDialog,
                 onClose = store::closeAppUpdateDialog,
             )
         }
