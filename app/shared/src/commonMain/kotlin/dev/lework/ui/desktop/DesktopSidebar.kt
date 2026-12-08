@@ -1286,7 +1286,7 @@ internal fun DesktopSidebar(
             }
         }
 
-        if (state.appUpdate.hasVisibleBanner) {
+        if (state.appUpdate.hasVisibleBanner && !state.appUpdate.showMinimizedProgress) {
             SidebarAppUpdateBanner(
                 updateState = state.appUpdate,
                 onOpenUpdate = onOpenAppUpdate,
@@ -1310,10 +1310,12 @@ internal fun DesktopSidebar(
             ) {
                 LeworkIconActionButton(
                     icon = Icons.Rounded.Settings,
-                    tooltip = if (state.appUpdate.hasUpdate && state.appUpdate.latestRelease != null) {
-                        "设置（有新版本 ${state.appUpdate.latestRelease.tagName}）"
-                    } else {
-                        "设置"
+                    tooltip = when {
+                        state.appUpdate.installing && state.appUpdate.latestRelease != null ->
+                            "设置（正在下载 ${state.appUpdate.latestRelease.tagName}）"
+                        state.appUpdate.hasUpdate && state.appUpdate.latestRelease != null ->
+                            "设置（有新版本 ${state.appUpdate.latestRelease.tagName}）"
+                        else -> "设置"
                     },
                     shortcut = "⌘,",
                     subtitle = "${state.engines.count { it.status.ready }} 个引擎在线 · $hostName",

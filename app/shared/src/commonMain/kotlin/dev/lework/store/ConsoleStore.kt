@@ -6895,6 +6895,19 @@ class ConsoleStore(
     ) {
         val snap = _state.value.appUpdate
         val nowMs = epochMillis()
+        if (snap.installing) {
+            if (openDialog) {
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            showUpdateDialog = true,
+                            installMinimized = false,
+                        ),
+                    )
+                }
+            }
+            return
+        }
         if (snap.checking) {
             if (openDialog) {
                 _state.update { it.copy(appUpdate = it.appUpdate.copy(showUpdateDialog = true)) }
@@ -6973,12 +6986,14 @@ class ConsoleStore(
     }
 
     fun openAppUpdateDialog() {
-        _state.update {
-            it.copy(
-                appUpdate = it.appUpdate.copy(
+        _state.update { cur ->
+            val prev = cur.appUpdate
+            cur.copy(
+                appUpdate = prev.copy(
                     currentVersion = currentAppVersionString(),
                     showUpdateDialog = true,
-                    installError = null,
+                    installMinimized = false,
+                    installError = if (prev.installMinimized) prev.installError else null,
                 ),
             )
         }
@@ -6987,14 +7002,53 @@ class ConsoleStore(
         }
     }
 
-    fun closeAppUpdateDialog() {
-        _state.update {
-            it.copy(
-                appUpdate = it.appUpdate.copy(
+    fun minimizeAppUpdateDialog() {
+        _state.update { cur ->
+            val prev = cur.appUpdate
+            cur.copy(
+                appUpdate = prev.copy(
                     showUpdateDialog = false,
-                    installError = null,
+                    installMinimized = prev.installing || prev.installMinimized,
                 ),
             )
+        }
+    }
+
+    fun closeAppUpdateDialog() {
+        _state.update { cur ->
+            val prev = cur.appUpdate
+            if (prev.installing) {
+                cur.copy(
+                    appUpdate = prev.copy(
+                        showUpdateDialog = false,
+                        installMinimized = true,
+                    ),
+                )
+            } else {
+                cur.copy(
+                    appUpdate = prev.copy(
+                        showUpdateDialog = false,
+                        installMinimized = false,
+                        installError = null,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun dismissMinimizedAppUpdateBar() {
+        _state.update { cur ->
+            val prev = cur.appUpdate
+            if (prev.installing) {
+                cur
+            } else {
+                cur.copy(
+                    appUpdate = prev.copy(
+                        installMinimized = false,
+                        installError = null,
+                    ),
+                )
+            }
         }
     }
 
@@ -7005,6 +7059,7 @@ class ConsoleStore(
                 appUpdate = it.appUpdate.copy(
                     dismissedTag = tag,
                     showUpdateDialog = false,
+                    installMinimized = false,
                 ),
             )
         }
@@ -7083,6 +7138,7 @@ class ConsoleStore(
                         installProgressFraction = null,
                         installStatusText = "已取消下载更新",
                         installError = null,
+                        installMinimized = false,
                     ),
                 )
             }
@@ -7103,6 +7159,7 @@ class ConsoleStore(
                     installProgressFraction = 0f,
                     installStatusText = "正在准备下载 $fileName…",
                     installError = null,
+                    installMinimized = false,
                 ),
             )
         }

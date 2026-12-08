@@ -1397,6 +1397,11 @@ internal fun TasksSidebarContent(
                     )
                     val latest = state.appUpdate.latestRelease
                     if (state.appUpdate.hasUpdate && latest != null) {
+                        val downloadPct = if (state.appUpdate.installing) {
+                            formatInstallProgressPercent(state.appUpdate.installProgressFraction)
+                        } else {
+                            null
+                        }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Everforest.BgGreen,
@@ -1407,7 +1412,10 @@ internal fun TasksSidebarContent(
                                 .testTag("drawer_update_pill"),
                         ) {
                             Text(
-                                text = "新版本 ${latest.tagName}",
+                                text = when {
+                                    state.appUpdate.installing -> downloadPct?.let { "下载中 $it" } ?: "下载中…"
+                                    else -> "新版本 ${latest.tagName}"
+                                },
                                 fontSize = 9.5.sp,
                                 lineHeight = 13.sp,
                                 fontWeight = FontWeight.SemiBold,

@@ -368,6 +368,19 @@ private fun MobileConsoleApp(
                     }
                 }
 
+                if (state.appUpdate.showMinimizedProgress) {
+                    MinimizedAppUpdateBar(
+                        updateState = state.appUpdate,
+                        onExpand = {
+                            dismissKeyboard()
+                            store.openAppUpdateDialog()
+                        },
+                        onDismiss = store::dismissMinimizedAppUpdateBar,
+                        floating = false,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                    )
+                }
+
                 val activeSubagents = topActiveSess?.subagents.orEmpty()
                 if (topActiveSess != null && activeSubagents.isNotEmpty()) {
                     SubagentStatusStrip(
@@ -992,6 +1005,12 @@ private fun MobileConsoleApp(
                 onCancelInstall = store::cancelAppUpdateInstall,
                 onOpenReleasePage = store::openLatestReleasePage,
                 onDismissVersion = store::dismissAppUpdateReminder,
+                onMinimize = {
+                    store.minimizeAppUpdateDialog()
+                    if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+                        scope.launch { drawerState.close() }
+                    }
+                },
                 onClose = store::closeAppUpdateDialog,
             )
         }
