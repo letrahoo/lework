@@ -36,6 +36,8 @@ import dev.lework.protocol.*
 import dev.lework.store.*
 import dev.lework.ui.desktop.DesktopConsoleApp
 import dev.lework.ui.desktop.ProvideEverforestContextMenu
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -54,7 +56,9 @@ fun ConsoleApp(
 ) {
     val scope = rememberCoroutineScope()
     val store = remember(externalStore) { externalStore ?: ConsoleStore(scope) }
-    val state by store.state.collectAsState()
+    // Subscribe to transcript-free chrome state so high-frequency streaming deltas never recompose
+    // root shells, sidebars, drawers, or headers across hosts.
+    val state by store.chromeState.collectAsState()
     val isDesktop = remember { isDesktopPlatform() }
 
     LaunchedEffect(store, autoBootstrap) {
@@ -377,174 +381,42 @@ private fun MobileConsoleApp(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() },
-                        ) { dismissKeyboard() },
-                ) {
-                    val activeKey = state.activeSessionId ?: "draft"
-                    val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
-                    val transcript = state.activeTranscript
-                    if (state.activeSessionId == null && transcript.items.isEmpty()) {
-                        CalmHomeEmptyState(
-                            state = state,
-                            onOpenRunningSession = { sid ->
-                                dismissKeyboard()
-                                store.selectSession(sid)
-                            },
-                            onQuickPrompt = { starter ->
-                                val localAct = parseLocalSlashAction(starter, state)
-                                if (localAct != null) {
-                                    dismissKeyboard()
-                                    executeLocalSlashAction(
-                                        action = localAct,
-                                        state = state,
-                                        onNewSession = store::startNewDraftSession,
-                                        onOpenModelPicker = { showModelSheet = true },
-                                        onOpenDiff = {
-                                            store.refreshDiffAndCheckpoints()
-                                            showDiffSheet = true
-                                        },
-                                        onOpenFiles = {
-                                            store.browseDirectory()
-                                            showFilesSheet = true
-                                        },
-                                        onOpenArtifacts = {
-                                            store.refreshSessionArtifacts()
-                                            showArtifactsSheet = true
-                                        },
-                                        onOpenUsage = {
-                                            store.refreshUsageDashboard()
-                                            showUsageSheet = true
-                                        },
-                                        onOpenAutomations = {
-                                            store.refreshAutomations()
-                                            showAutomationsSheet = true
-                                        },
-                                        onOpenSearch = { q ->
-                                            store.setDrawerSearchQuery(q)
-                                            scope.launch { drawerState.open() }
-                                        },
-                                        onRenameSession = {},
-                                        onSelectMode = store::selectMode,
-                                        onSelectEffort = store::selectEffort,
-                                        onShowNotice = store::showPromptNotice,
-                                    )
-                                } else {
-                                    promptField = TextFieldValue(starter, TextRange(starter.length))
-                                    store.updateSessionDraft(starter, starter.length, updateMentions = false)
-                                }
-                            },
-                        )
-                    } else if (
-                        state.activeSessionId != null &&
-                        transcript.items.isEmpty() &&
-                        state.loadingSessionId == state.activeSessionId
-                    ) {
-                        ConversationLoadingSkeleton(title = activeSess?.title)
-                    } else {
-                        val sessRunning = activeSess != null &&
-                            (activeSess.state == SessionState.RUNNING || activeSess.state == SessionState.WAITING_PERMISSION)
-                        val planArtifact = state.activeSessionArtifacts.firstOrNull {
-                            it.actionable || it.kind == ArtifactKind.PLAN
-                        }
-                        val awaitingPlanApproval = !sessRunning && (
-                            state.selectedMode == SessionMode.PLAN ||
-                                (planArtifact != null &&
-                                    activeSess?.state == SessionState.IDLE &&
-                                    transcript.planEntries.isNotEmpty() &&
-                                    transcript.planEntries.all { it.status == "pending" })
-                        )
-                        key(activeKey) {
-                            ConversationStreamView(
-                                sessionKey = activeKey,
-                                activeSession = activeSess,
-                                transcript = transcript,
-                                isSessionRunning = sessRunning,
-                                onLoadOlder = { store.loadOlderHistory(activeKey) },
-                                onCancelQueuedPrompt = store::cancelQueuedPrompt,
-                                onClearQueuedPrompts = store::clearQueuedPrompts,
-                                onEditQueuedPrompt = store::editQueuedPrompt,
-                                onSendQueuedPromptNow = store::sendQueuedPromptNow,
-                                sendingQueuedPromptIndex = state.sendingQueuedPromptIndex.takeIf {
-                                    state.sendingQueuedPromptSessionId == activeKey
-                                },
-                                onDismissKeyboard = dismissKeyboard,
-                                showInlineErrorRetry = state.turnRecoveryBanner == null,
-                                onRetryLastTurn = {
-                                    dismissKeyboard()
-                                    store.retryLastTurn()
-                                },
-                                onOpenPlanArtifact = planArtifact?.let { art ->
-                                    {
-                                        dismissKeyboard()
-                                        store.openArtifact(art.id)
-                                        showArtifactsSheet = true
-                                    }
-                                },
-                                onApprovePlan = if (awaitingPlanApproval) {
-                                    { store.approveAndExecutePlan(planArtifact?.title) }
-                                } else {
-                                    null
-                                },
-                                subagents = activeSubagents,
-                                onOpenSubagent = { sub ->
-                                    dismissKeyboard()
-                                    store.openSubagentInspector(sub)
-                                },
-                            )
-                        }
-                    }
-                }
-
-                val activeSessForPerm = state.activeSession?.takeIf { it.id == state.activeSessionId }
-                val pendingPerm = state.activeTranscript.pendingPermissions
-                    .lastOrNull { it.sessionId == state.activeSessionId }
-                    ?: if (activeSessForPerm?.state == SessionState.WAITING_PERMISSION) {
-                        AgentEvent.PermissionRequested(
-                            seq = state.activeTranscript.lastSeq,
-                            sessionId = activeSessForPerm.id,
-                            ts = 0L,
-                            requestId = "fallback_waiting_${activeSessForPerm.id}",
-                            title = "正在等待你的确认\n正在同步操作选项，若未显示按钮请点击右侧刷新或回主机终端确认。",
-                            options = emptyList(),
-                        )
-                    } else {
-                        null
-                    }
-                if (pendingPerm != null) {
-                    InlineApprovalBanner(
-                        permission = pendingPerm,
-                        isSubmitting = state.submittingApprovalRequestId == pendingPerm.requestId,
-                        errorText = state.approvalErrorText,
-                        onRefresh = {
-                            pendingPerm.sessionId.takeIf { it.isNotBlank() }?.let { store.selectSession(it) }
-                        },
-                        onDecision = { reqId, optId, sessId ->
-                            store.respondApproval(reqId, optId, sessId)
-                        },
-                        onCustomAnswer = { reqId, customInput, sessId ->
-                            store.respondApproval(reqId, "__custom__", sessId, customInput)
-                        },
-                    )
-                }
-
-                if (state.activeSessionId != null) {
-                    SessionContextStatusStrip(
-                        sessionUsage = state.activeSessionUsage?.takeIf { it.sessionId == state.activeSessionId },
-                        fallbackInputTokens = state.activeTranscript.inputTokens,
-                        fallbackOutputTokens = state.activeTranscript.outputTokens,
-                        onClick = {
-                            dismissKeyboard()
-                            store.refreshUsageDashboard()
-                            showUsageSheet = true
-                        },
-                    )
-                }
+                MobileActiveConversationSection(
+                    store = store,
+                    state = state,
+                    activeSubagents = activeSubagents,
+                    dismissKeyboard = dismissKeyboard,
+                    onOpenModelSheet = { showModelSheet = true },
+                    onOpenDiffSheet = {
+                        store.refreshDiffAndCheckpoints()
+                        showDiffSheet = true
+                    },
+                    onOpenFilesSheet = {
+                        store.browseDirectory()
+                        showFilesSheet = true
+                    },
+                    onOpenArtifactsSheet = {
+                        store.refreshSessionArtifacts()
+                        showArtifactsSheet = true
+                    },
+                    onOpenUsageSheet = {
+                        store.refreshUsageDashboard()
+                        showUsageSheet = true
+                    },
+                    onOpenAutomationsSheet = {
+                        store.refreshAutomations()
+                        showAutomationsSheet = true
+                    },
+                    onOpenSearchInDrawer = { q ->
+                        store.setDrawerSearchQuery(q)
+                        scope.launch { drawerState.open() }
+                    },
+                    onPrefillStarter = { starter ->
+                        promptField = TextFieldValue(starter, TextRange(starter.length))
+                        store.updateSessionDraft(starter, starter.length, updateMentions = false)
+                    },
+                    modifier = Modifier.weight(1f),
+                )
 
                         if (!state.promptNoticeText.isNullOrBlank()) {
                             Surface(
@@ -702,8 +574,12 @@ private fun MobileConsoleApp(
                     )
                 }
 
+                val mobileLastTurnCancelled by remember(store) {
+                    store.activeTranscript.map { it.endsWithCancelledTurn }.distinctUntilChanged()
+                }.collectAsState(initial = false)
                 ClaudeStyleComposer(
                     state = state,
+                    lastTurnCancelled = mobileLastTurnCancelled,
                     value = promptField,
                     onValueChange = { nextField ->
                         val syncReq = cursorSyncRequest
@@ -1692,6 +1568,175 @@ internal fun ConversationLoadingSkeleton(title: String?) {
                 color = Everforest.CommentGrey,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MobileActiveConversationSection(
+    store: ConsoleStore,
+    state: ConsoleUiState,
+    activeSubagents: List<SubagentSummary>,
+    dismissKeyboard: () -> Unit,
+    onOpenModelSheet: () -> Unit,
+    onOpenDiffSheet: () -> Unit,
+    onOpenFilesSheet: () -> Unit,
+    onOpenArtifactsSheet: () -> Unit,
+    onOpenUsageSheet: () -> Unit,
+    onOpenAutomationsSheet: () -> Unit,
+    onOpenSearchInDrawer: (String) -> Unit,
+    onPrefillStarter: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Isolated transcript subscription: streaming token deltas recompose ONLY this region.
+    val transcript by store.activeTranscript.collectAsState()
+    val activeKey = state.activeSessionId ?: "draft"
+    val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                ) { dismissKeyboard() },
+        ) {
+            if (state.activeSessionId == null && transcript.items.isEmpty()) {
+                CalmHomeEmptyState(
+                    state = state,
+                    onOpenRunningSession = { sid ->
+                        dismissKeyboard()
+                        store.selectSession(sid)
+                    },
+                    onQuickPrompt = { starter ->
+                        val localAct = parseLocalSlashAction(starter, state)
+                        if (localAct != null) {
+                            dismissKeyboard()
+                            executeLocalSlashAction(
+                                action = localAct,
+                                state = state,
+                                onNewSession = store::startNewDraftSession,
+                                onOpenModelPicker = onOpenModelSheet,
+                                onOpenDiff = onOpenDiffSheet,
+                                onOpenFiles = onOpenFilesSheet,
+                                onOpenArtifacts = onOpenArtifactsSheet,
+                                onOpenUsage = onOpenUsageSheet,
+                                onOpenAutomations = onOpenAutomationsSheet,
+                                onOpenSearch = onOpenSearchInDrawer,
+                                onRenameSession = {},
+                                onSelectMode = store::selectMode,
+                                onSelectEffort = store::selectEffort,
+                                onShowNotice = store::showPromptNotice,
+                            )
+                        } else {
+                            onPrefillStarter(starter)
+                        }
+                    },
+                )
+            } else if (
+                state.activeSessionId != null &&
+                transcript.items.isEmpty() &&
+                state.loadingSessionId == state.activeSessionId
+            ) {
+                ConversationLoadingSkeleton(title = activeSess?.title)
+            } else {
+                val sessRunning = activeSess != null &&
+                    (activeSess.state == SessionState.RUNNING || activeSess.state == SessionState.WAITING_PERMISSION)
+                val planArtifact = state.activeSessionArtifacts.firstOrNull {
+                    it.actionable || it.kind == ArtifactKind.PLAN
+                }
+                val awaitingPlanApproval = !sessRunning && (
+                    state.selectedMode == SessionMode.PLAN ||
+                        (planArtifact != null &&
+                            activeSess?.state == SessionState.IDLE &&
+                            transcript.planEntries.isNotEmpty() &&
+                            transcript.planEntries.all { it.status == "pending" })
+                )
+                key(activeKey) {
+                    ConversationStreamView(
+                        sessionKey = activeKey,
+                        activeSession = activeSess,
+                        transcript = transcript,
+                        isSessionRunning = sessRunning,
+                        onLoadOlder = { store.loadOlderHistory(activeKey) },
+                        onCancelQueuedPrompt = store::cancelQueuedPrompt,
+                        onClearQueuedPrompts = store::clearQueuedPrompts,
+                        onEditQueuedPrompt = store::editQueuedPrompt,
+                        onSendQueuedPromptNow = store::sendQueuedPromptNow,
+                        sendingQueuedPromptIndex = state.sendingQueuedPromptIndex.takeIf {
+                            state.sendingQueuedPromptSessionId == activeKey
+                        },
+                        onDismissKeyboard = dismissKeyboard,
+                        showInlineErrorRetry = state.turnRecoveryBanner == null,
+                        onRetryLastTurn = {
+                            dismissKeyboard()
+                            store.retryLastTurn()
+                        },
+                        onOpenPlanArtifact = planArtifact?.let { art ->
+                            {
+                                dismissKeyboard()
+                                store.openArtifact(art.id)
+                                onOpenArtifactsSheet()
+                            }
+                        },
+                        onApprovePlan = if (awaitingPlanApproval) {
+                            { store.approveAndExecutePlan(planArtifact?.title) }
+                        } else {
+                            null
+                        },
+                        subagents = activeSubagents,
+                        onOpenSubagent = { sub ->
+                            dismissKeyboard()
+                            store.openSubagentInspector(sub)
+                        },
+                    )
+                }
+            }
+        }
+
+        val pendingPerm = transcript.pendingPermissions
+            .lastOrNull { it.sessionId == state.activeSessionId }
+            ?: if (activeSess?.state == SessionState.WAITING_PERMISSION) {
+                AgentEvent.PermissionRequested(
+                    seq = transcript.lastSeq,
+                    sessionId = activeSess.id,
+                    ts = 0L,
+                    requestId = "fallback_waiting_${activeSess.id}",
+                    title = "正在等待你的确认\n正在同步操作选项，若未显示按钮请点击右侧刷新或回主机终端确认。",
+                    options = emptyList(),
+                )
+            } else {
+                null
+            }
+        if (pendingPerm != null) {
+            InlineApprovalBanner(
+                permission = pendingPerm,
+                isSubmitting = state.submittingApprovalRequestId == pendingPerm.requestId,
+                errorText = state.approvalErrorText,
+                onRefresh = {
+                    pendingPerm.sessionId.takeIf { it.isNotBlank() }?.let { store.selectSession(it) }
+                },
+                onDecision = { reqId, optId, sessId ->
+                    store.respondApproval(reqId, optId, sessId)
+                },
+                onCustomAnswer = { reqId, customInput, sessId ->
+                    store.respondApproval(reqId, "__custom__", sessId, customInput)
+                },
+            )
+        }
+
+        if (state.activeSessionId != null) {
+            SessionContextStatusStrip(
+                sessionUsage = state.activeSessionUsage?.takeIf { it.sessionId == state.activeSessionId },
+                fallbackInputTokens = transcript.inputTokens,
+                fallbackOutputTokens = transcript.outputTokens,
+                onClick = {
+                    dismissKeyboard()
+                    onOpenUsageSheet()
+                },
             )
         }
     }

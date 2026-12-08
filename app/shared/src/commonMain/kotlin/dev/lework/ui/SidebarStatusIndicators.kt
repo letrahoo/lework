@@ -435,6 +435,7 @@ internal fun buildSidebarSessionSubtitle(
     groupedProjectDisplayName: String?,
     draftPreview: String?,
     nowMs: Long,
+    hostDisplayName: String? = null,
 ): AnnotatedString {
     val wsList = session.workspaces?.filter { it.isNotBlank() }?.distinct().orEmpty()
     val primaryPath = session.worktree?.baseRepoPath ?: wsList.firstOrNull() ?: session.cwd
@@ -449,8 +450,15 @@ internal fun buildSidebarSessionSubtitle(
     val isRunning = session.state == SessionState.RUNNING
     val liveText = session.liveStatusText?.trim().orEmpty()
     val visibleDraft = draftPreview?.takeUnless { selected }
+    val hostTag = hostDisplayName?.trim()?.takeIf { it.isNotEmpty() && !inProjectGroup }
 
     return buildAnnotatedString {
+        if (hostTag != null) {
+            withStyle(SpanStyle(color = Everforest.Aqua.copy(alpha = 0.88f), fontWeight = FontWeight.Medium)) {
+                append(hostTag)
+            }
+            withStyle(SpanStyle(color = Everforest.Grey0)) { append(" · ") }
+        }
         when {
             isWaiting -> {
                 withStyle(SpanStyle(color = Everforest.BoldGold)) {

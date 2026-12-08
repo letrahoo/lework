@@ -393,7 +393,16 @@ internal fun TasksSidebarContent(
                     }
                     for (host in hostList) {
                         val isCurrent = host.hubId == state.hub?.id
+                        val connState = state.connectedHosts[host.hubId]
+                        val isConnected = connState?.phase == HostConnectionPhase.CONNECTED || isCurrent
+                        val isReconnecting = connState?.phase == HostConnectionPhase.RECONNECTING ||
+                            connState?.phase == HostConnectionPhase.CONNECTING
                         val hasCustomAlias = !host.customName.isNullOrBlank() && host.customName.trim() != host.name
+                        val dotColor = when {
+                            isConnected -> Everforest.Green
+                            isReconnecting -> Everforest.BoldGold
+                            else -> Everforest.Grey0.copy(alpha = 0.6f)
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (isCurrent) Everforest.BgGreen else Color.Transparent,
@@ -410,6 +419,12 @@ internal fun TasksSidebarContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = host.displayName,
@@ -429,8 +444,18 @@ internal fun TasksSidebarContent(
                                         )
                                     }
                                 }
-                                if (isCurrent) {
-                                    Text("当前", fontSize = 10.5.sp, color = Everforest.Green)
+                                val statusLabel = when {
+                                    isCurrent -> "当前"
+                                    isConnected -> "已连"
+                                    isReconnecting -> "重连中"
+                                    else -> null
+                                }
+                                if (statusLabel != null) {
+                                    Text(
+                                        text = statusLabel,
+                                        fontSize = 10.5.sp,
+                                        color = if (isReconnecting && !isCurrent) Everforest.BoldGold else Everforest.Green,
+                                    )
                                 }
                                 IconButton(
                                     onClick = {

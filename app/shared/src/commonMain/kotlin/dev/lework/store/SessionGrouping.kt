@@ -45,6 +45,8 @@ data class SessionProjectGroup(
     val runningCount: Int,
     val waitingPermissionCount: Int,
     val draftCount: Int,
+    val hostId: String = "",
+    val hostDisplayName: String? = null,
 )
 
 internal fun normalizeProjectPath(raw: String): String {
@@ -215,6 +217,44 @@ internal fun buildSessionProjectGroups(
             // Stable, deterministic order: project positions never shift when sessions run / update.
             // (`prioritizeActiveProjects` is kept for API compatibility but intentionally ignored.)
             .thenBy { it.displayName.lowercase() }
+            .thenBy { it.key },
+    )
+}
+
+internal fun buildMultiHostSessionProjectGroups(
+    hosts: List<HostConnectionState>,
+    sessionsByHost: Map<String, List<SessionMeta>>,
+    hasDraftForSession: (hostId: String, sessionId: String) -> Boolean = { _, _ -> false },
+    prioritizeActiveProjects: Boolean = true,
+    includePinnedWorkspaces: Boolean = false,
+    pinnedWorkspaceSearchQuery: String = "",
+): List<SessionProjectGroup> {
+    if (hosts.isEmpty()) return emptyList()
+    val allGroups = mutableListOf<SessionProjectGroup>()
+    for (host in hosts) {
+        val hostSessions = sessionsByHost[host.hubId].orEmpty()
+        val perHostGroups = buildSessionProjectGroups(
+            sessions = hostSessions,
+            workspaces = host.workspaces,
+            hasDraftForSession = { sid -> hasDraftForSession(host.hubId, sid) },
+            prioritizeActiveProjects = prioritizeActiveProjects,
+            includePinnedWorkspaces = includePinnedWorkspaces,
+            pinnedWorkspaceSearchQuery = pinnedWorkspaceSearchQuery,
+        )
+        for (g in perHostGroups) {
+            allGroups.add(
+                g.copy(
+                    key = multiHostProjectGroupKey(host.hubId, g.key),
+                    hostId = host.hubId,
+                    hostDisplayName = host.displayName,
+                ),
+            )
+        }
+    }
+    return allGroups.sortedWith(
+        compareBy<SessionProjectGroup> { if (it.isFallback) 1 else 0 }
+            .thenBy { it.displayName.lowercase() }
+            .thenBy { (it.hostDisplayName ?: "").lowercase() }
             .thenBy { it.key },
     )
 }

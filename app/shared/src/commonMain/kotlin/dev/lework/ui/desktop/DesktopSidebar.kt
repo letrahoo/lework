@@ -48,8 +48,10 @@ import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.HostConnectionPhase
 import dev.lework.store.SessionProjectGroup
 import dev.lework.store.SidebarGroupingMode
+import dev.lework.store.hostScopedKey
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.LocalSidebarAnimationPhase
@@ -71,6 +73,7 @@ internal fun DesktopSidebar(
     state: ConsoleUiState,
     onNewSession: () -> Unit,
     onNewSessionInWorkspace: (String) -> Unit = { onNewSession() },
+    onNewSessionInHostWorkspace: (path: String, hostId: String?) -> Unit = { path, _ -> onNewSessionInWorkspace(path) },
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
     onOpenSettings: () -> Unit,
@@ -79,8 +82,11 @@ internal fun DesktopSidebar(
     topPadding: Dp = 10.dp,
     onSelectFilter: (String?) -> Unit,
     onSelectSession: (String) -> Unit,
+    onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
     onRefresh: () -> Unit,
     onSwitchHost: (String) -> Unit,
+    onSelectHostFilter: (String?) -> Unit = {},
+    onReconnectHost: (String) -> Unit = onSwitchHost,
     onRenameHost: (hubId: String, newName: String) -> Unit = { _, _ -> },
     onPairAnotherHost: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -95,8 +101,13 @@ internal fun DesktopSidebar(
     onRemoveProjectDirectory: (String) -> Unit = {},
     onDismissWorkspaceFeedback: () -> Unit = {},
     onTogglePinSession: (String) -> Unit,
+    onTogglePinSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onTogglePinSession(sid) },
     onRequestRenameSession: (SessionMeta) -> Unit,
+    onRequestRenameSessionOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ -> onRequestRenameSession(sess) },
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit,
+    onToggleArchiveSessionOnHost: (sessionId: String, archived: Boolean, hostId: String?) -> Unit = { sid, archived, _ ->
+        onToggleArchiveSession(sid, archived)
+    },
     onOpenAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
 ) {
@@ -106,8 +117,17 @@ internal fun DesktopSidebar(
     var showFilterMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val hostName = state.activeHostDisplayName
+    val isMultiHost = state.isMultiHostActive
+    val isUnifiedAllHosts = state.isUnifiedAllHostsView
+    val filteredHostDisplayName = state.sidebarHostFilterId?.let { state.hostDisplayNameFor(it) }
+    val headerHostLabel = when {
+        isUnifiedAllHosts -> "全部主机"
+        filteredHostDisplayName != null -> filteredHostDisplayName
+        else -> hostName
+    }
     val channelText = connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus)
     val archivedCount = state.archivedSessionsCount
+    val availableSidebarEngines = state.sidebarEngines
 
     val hostHoverSource = remember { MutableInteractionSource() }
     val hostHovered by hostHoverSource.collectIsHoveredAsState()
@@ -137,7 +157,7 @@ internal fun DesktopSidebar(
                 .fillMaxSize()
                 .padding(start = 12.dp, end = 12.dp, top = topPadding, bottom = 10.dp),
         ) {
-        // ── Row 1 (Height = 30.dp): Host Switcher + Collapse Sidebar (⌘B) ──
+        // ── Row 1 (Height = 30.dp): Unified Multi-Host Status / Switcher + Collapse Sidebar (⌘B) ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,8 +166,12 @@ internal fun DesktopSidebar(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             LeworkTooltip(
-                label = "切换 Lework Hub 主机",
-                subtitle = "$hostName · $channelText",
+                label = if (isMultiHost) "管理与筛选 Lework Hub 主机" else "切换 Lework Hub 主机",
+                subtitle = if (isMultiHost) {
+                    "${state.onlineHostCount}/${state.connectedHosts.size} 台在线 · 点击筛选主机或接入新主机"
+                } else {
+                    "$hostName · $channelText"
+                },
                 enabled = !showHostSwitcher,
             ) {
                 Row(
@@ -172,15 +196,15 @@ internal fun DesktopSidebar(
                             .size(7.dp)
                             .clip(CircleShape)
                             .background(
-                                if (state.connectionStatus == ConnectionStatus.RECONNECTING) {
-                                    Everforest.BoldGold
-                                } else {
-                                    Everforest.Green
+                                when {
+                                    isMultiHost && state.onlineHostCount > 0 -> Everforest.Green
+                                    state.connectionStatus == ConnectionStatus.RECONNECTING -> Everforest.BoldGold
+                                    else -> Everforest.Green
                                 },
                             ),
                     )
                     Text(
-                        text = hostName,
+                        text = headerHostLabel,
                         fontSize = 13.5.sp,
                         lineHeight = 17.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -189,9 +213,26 @@ internal fun DesktopSidebar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (isMultiHost) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Everforest.BgGreen,
+                            border = BorderStroke(0.8.dp, Everforest.Green.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = if (isUnifiedAllHosts) "${state.onlineHostCount} 在线" else "筛选",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.Green,
+                                modifier = Modifier
+                                    .testTag("drawer_multihost_online_badge")
+                                    .padding(horizontal = 5.5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                     Icon(
                         imageVector = if (showHostSwitcher) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = "切换 Lework Hub 主机",
+                        contentDescription = if (isMultiHost) "管理 Lework Hub 主机" else "切换 Lework Hub 主机",
                         tint = Everforest.Grey1,
                         modifier = Modifier.size(15.dp),
                     )
@@ -277,16 +318,93 @@ internal fun DesktopSidebar(
 
                     HorizontalDivider(color = Everforest.Bg2)
 
-                    val hostList = if (state.hub != null && state.pairedHosts.none { it.hubId == state.hub.id }) {
-                        listOf(PairedHost(hubId = state.hub.id, name = state.hub.name)) + state.pairedHosts
-                    } else {
-                        state.pairedHosts
+                    if (isMultiHost) {
+                        val allHover = remember { MutableInteractionSource() }
+                        val allHovered by allHover.collectIsHoveredAsState()
+                        val allSelected = state.sidebarHostFilterId == null
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = when {
+                                allSelected -> Everforest.BgGreen
+                                allHovered -> Everforest.Bg2.copy(alpha = 0.7f)
+                                else -> Color.Transparent
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(7.dp))
+                                .hoverable(allHover)
+                                .clickable(interactionSource = allHover, indication = null) {
+                                    showHostSwitcher = false
+                                    onSelectHostFilter(null)
+                                }
+                                .testTag("host_switcher_filter_all"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 9.dp, end = 8.dp, top = 5.5.dp, bottom = 5.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Everforest.Green),
+                                )
+                                Text(
+                                    text = "全部已连主机",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (allSelected) Everforest.Green else Everforest.Fg,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "${state.onlineHostCount} 台在线",
+                                    fontSize = 10.5.sp,
+                                    color = if (allSelected) Everforest.Green else Everforest.CommentGrey,
+                                )
+                            }
+                        }
+                    }
+
+                    val hostList = buildList {
+                        val seen = HashSet<String>()
+                        for (conn in state.orderedConnectedHosts) {
+                            if (seen.add(conn.hubId)) {
+                                val paired = state.pairedHosts.firstOrNull { it.hubId == conn.hubId }
+                                add(
+                                    paired ?: PairedHost(
+                                        hubId = conn.hubId,
+                                        name = conn.hub.name,
+                                    ),
+                                )
+                            }
+                        }
+                        if (state.hub != null && seen.add(state.hub.id)) {
+                            add(
+                                state.pairedHosts.firstOrNull { it.hubId == state.hub.id }
+                                    ?: PairedHost(hubId = state.hub.id, name = state.hub.name),
+                            )
+                        }
+                        for (p in state.pairedHosts) {
+                            if (seen.add(p.hubId)) add(p)
+                        }
                     }
                     for (host in hostList) {
-                        val isCurrent = host.hubId == state.hub?.id
+                        val connState = state.connectedHosts[host.hubId]
+                        val isConnected = connState?.phase == HostConnectionPhase.CONNECTED ||
+                            (connState == null && host.hubId == state.hub?.id && state.connectionStatus == ConnectionStatus.CONNECTED)
+                        val isReconnecting = connState?.phase == HostConnectionPhase.RECONNECTING ||
+                            connState?.phase == HostConnectionPhase.CONNECTING
+                        val isFiltered = isMultiHost && state.sidebarHostFilterId == host.hubId
+                        val isCurrent = if (isMultiHost) isFiltered else host.hubId == state.hub?.id
                         val hasCustomAlias = !host.customName.isNullOrBlank() && host.customName.trim() != host.name
                         val itemHover = remember { MutableInteractionSource() }
                         val hovered by itemHover.collectIsHoveredAsState()
+                        val dotColor = when {
+                            isConnected -> Everforest.Green
+                            isReconnecting -> Everforest.BoldGold
+                            else -> Everforest.Grey0.copy(alpha = 0.6f)
+                        }
                         Surface(
                             shape = RoundedCornerShape(7.dp),
                             color = when {
@@ -300,14 +418,31 @@ internal fun DesktopSidebar(
                                 .hoverable(itemHover)
                                 .clickable(interactionSource = itemHover, indication = null) {
                                     showHostSwitcher = false
-                                    if (!isCurrent) onSwitchHost(host.hubId)
-                                },
+                                    when {
+                                        isMultiHost && isConnected -> {
+                                            onSelectHostFilter(if (isFiltered) null else host.hubId)
+                                        }
+                                        connState != null && !isConnected -> {
+                                            onReconnectHost(host.hubId)
+                                        }
+                                        host.hubId != state.hub?.id -> {
+                                            onSwitchHost(host.hubId)
+                                        }
+                                    }
+                                }
+                                .testTag("host_switcher_item_${host.hubId}"),
                         ) {
                             Row(
                                 modifier = Modifier.padding(start = 9.dp, end = 5.dp, top = 5.5.dp, bottom = 5.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = host.displayName,
@@ -327,9 +462,30 @@ internal fun DesktopSidebar(
                                         )
                                     }
                                 }
-                                if (isCurrent) {
-                                    Text("当前", fontSize = 10.5.sp, color = Everforest.Green)
+                                val hostRunning = connState?.runningSessionCount ?: 0
+                                val hostWaiting = connState?.waitingPermissionCount ?: 0
+                                if (hostRunning > 0 || hostWaiting > 0) {
+                                    SidebarHeaderActivityBadges(
+                                        runningCount = (hostRunning - hostWaiting).coerceAtLeast(0),
+                                        waitingCount = hostWaiting,
+                                    )
                                 }
+                                val statusBadge = when {
+                                    isFiltered -> "仅看此机"
+                                    !isMultiHost && isCurrent -> "当前"
+                                    isConnected -> "已连"
+                                    isReconnecting -> "重连中"
+                                    else -> "连接"
+                                }
+                                Text(
+                                    text = statusBadge,
+                                    fontSize = 10.5.sp,
+                                    color = when {
+                                        isCurrent || isConnected -> Everforest.Green
+                                        isReconnecting -> Everforest.BoldGold
+                                        else -> Everforest.CommentGrey
+                                    },
+                                )
                                 LeworkIconActionButton(
                                     icon = Icons.Rounded.Edit,
                                     tooltip = "重命名主机",
@@ -443,7 +599,7 @@ internal fun DesktopSidebar(
                 }
             }
 
-            if (state.engines.size > 1 || state.drawerEngineFilter != null) {
+            if (availableSidebarEngines.size > 1 || state.drawerEngineFilter != null) {
                 Box {
                     val activeFilterLabel = state.drawerEngineFilter?.let { shortEngineLabel(it) }
                     LeworkIconActionButton(
@@ -492,7 +648,7 @@ internal fun DesktopSidebar(
                                 onSelectFilter(null)
                             },
                         )
-                        for (eng in state.engines) {
+                        for (eng in availableSidebarEngines) {
                             val selected = state.drawerEngineFilter == eng.id
                             DropdownMenuItem(
                                 text = {
@@ -649,30 +805,38 @@ internal fun DesktopSidebar(
 
         Spacer(Modifier.height(8.dp))
 
-        // ── Session List (Project-First + Floating Waiting Approval) ──
+        // ── Session List (Project-First + Floating Waiting Approval · Unified Multi-Host) ──
         val pinnedList = remember(
             state.sessions,
+            state.connectedHosts,
+            state.sidebarHostFilterId,
             state.pinnedSessionIds,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.effectiveActiveHostId,
         ) {
-            state.pinnedSidebarSessions()
+            state.unifiedPinnedSidebarSessions()
         }
         val waitingList = remember(
             state.sessions,
+            state.connectedHosts,
+            state.sidebarHostFilterId,
             state.pinnedSessionIds,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.effectiveActiveHostId,
         ) {
-            state.floatingWaitingSessions(excludePinned = true)
+            state.unifiedFloatingWaitingSessions(excludePinned = true)
         }
         val isGroupedByProject = state.sidebarGroupingMode == SidebarGroupingMode.PROJECT
         val collapsedGroupKeys = state.effectiveCollapsedProjectGroupKeys
         val pinnedCollapsed = state.effectivePinnedSectionCollapsed
         val projectGroups = remember(
             state.sessions,
+            state.connectedHosts,
+            state.sidebarHostFilterId,
             state.pinnedSessionIds,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
@@ -682,26 +846,42 @@ internal fun DesktopSidebar(
             state.sessionAttachedImages,
             state.sessionAttachedFiles,
             state.activeSessionId,
+            state.effectiveActiveHostId,
         ) {
             state.sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
         }
         val flatTimeList = remember(
             state.sessions,
+            state.connectedHosts,
+            state.sidebarHostFilterId,
             state.pinnedSessionIds,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.effectiveActiveHostId,
         ) {
-            state.flatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)
+            state.unifiedFlatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)
         }
-        val archivedList = state.filteredArchivedSessions
+        val archivedList = remember(
+            state.sessions,
+            state.connectedHosts,
+            state.sidebarHostFilterId,
+            state.drawerSearchQuery,
+            state.drawerEngineFilter,
+            state.effectiveActiveHostId,
+        ) {
+            state.unifiedArchivedSessions()
+        }
         val archivedGroups = remember(
             archivedList,
+            state.connectedHosts,
+            state.sidebarHostFilterId,
             state.workspaces,
             state.sessionDrafts,
             state.sessionAttachedImages,
             state.sessionAttachedFiles,
             state.activeSessionId,
+            state.effectiveActiveHostId,
         ) {
             state.archivedProjectGroups
         }
@@ -749,6 +929,7 @@ internal fun DesktopSidebar(
         // Keep keyboard-selected session (`⌥↑`/`⌥↓`, `⌘1`..`⌘9`, `⌘[`/`⌘]`) scrolled into view in the sidebar
         LaunchedEffect(
             state.activeSessionId,
+            state.effectiveActiveHostId,
             state.drawerShowArchived,
             state.drawerOnlyRunning,
             state.sidebarGroupingMode,
@@ -756,15 +937,19 @@ internal fun DesktopSidebar(
             pinnedCollapsed,
         ) {
             val activeId = state.activeSessionId ?: return@LaunchedEffect
+            val activeHost = state.effectiveActiveHostId.orEmpty()
+            val compositeKey = hostScopedKey(activeHost, activeId)
             val targetKey = when {
-                state.drawerShowArchived -> "arch_$activeId"
-                pinnedList.any { it.id == activeId } -> "pin_$activeId"
-                waitingList.any { it.id == activeId } -> "wait_$activeId"
-                else -> activeId
+                state.drawerShowArchived -> "arch_$compositeKey"
+                pinnedList.any { it.session.id == activeId && (activeHost.isBlank() || it.hostId == activeHost) } -> "pin_$compositeKey"
+                waitingList.any { it.session.id == activeId && (activeHost.isBlank() || it.hostId == activeHost) } -> "wait_$compositeKey"
+                else -> compositeKey
             }
             val visibleInfo = listState.layoutInfo.visibleItemsInfo
             if (visibleInfo.any { it.key == targetKey }) return@LaunchedEffect
-            val activeIndex = state.visibleSidebarSessions.indexOfFirst { it.id == activeId }
+            val activeIndex = state.unifiedVisibleSidebarSessions.indexOfFirst {
+                it.session.id == activeId && (activeHost.isBlank() || it.hostId.isBlank() || it.hostId == activeHost)
+            }
             if (activeIndex >= 0) {
                 listState.scrollToItem(activeIndex.coerceAtLeast(0))
             }
@@ -805,44 +990,49 @@ internal fun DesktopSidebar(
                 } else if (isGroupedByProject) {
                     for (group in archivedGroups) {
                         val collapsed = group.key in collapsedGroupKeys
+                        val groupHostId = group.hostId.takeIf { it.isNotBlank() }
                         item(key = "arch_grp_${group.key}") {
                             DesktopProjectGroupHeader(
                                 group = group,
                                 collapsed = collapsed,
                                 showNewSessionButton = false,
+                                showHostBadge = isUnifiedAllHosts && !group.hostDisplayName.isNullOrBlank(),
                                 onToggleCollapse = { onToggleProjectGroupCollapsed(group.key) },
                                 onNewSessionInProject = {},
                             )
                         }
                         if (!collapsed) {
-                            items(group.sessions, key = { "arch_${it.id}" }) { sess ->
+                            items(group.sessions, key = { "arch_${hostScopedKey(group.hostId, it.id)}" }) { sess ->
                                 DesktopSessionRow(
                                     session = sess,
-                                    selected = sess.id == state.activeSessionId,
+                                    selected = state.isActiveSession(sess.id, groupHostId),
                                     isPinned = false,
                                     allowPin = false,
                                     groupedProjectDisplayName = group.displayName,
-                                    draftPreview = state.draftPreviewFor(sess.id),
-                                    onClick = { onSelectSession(sess.id) },
+                                    draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                                    onClick = { onSelectSessionOnHost(sess.id, groupHostId) },
                                     onTogglePin = {},
-                                    onRename = { onRequestRenameSession(sess) },
-                                    onToggleArchive = { onToggleArchiveSession(sess.id, false) },
+                                    onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                                    onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, groupHostId) },
                                 )
                             }
                         }
                     }
                 } else {
-                    items(archivedList, key = { "arch_${it.id}" }) { sess ->
+                    items(archivedList, key = { "arch_${it.compositeId}" }) { item ->
+                        val sess = item.session
+                        val itemHostId = item.hostId.takeIf { it.isNotBlank() }
                         DesktopSessionRow(
                             session = sess,
-                            selected = sess.id == state.activeSessionId,
+                            selected = state.isActiveSession(sess.id, itemHostId),
                             isPinned = false,
                             allowPin = false,
-                            draftPreview = state.draftPreviewFor(sess.id),
-                            onClick = { onSelectSession(sess.id) },
+                            hostDisplayName = if (isUnifiedAllHosts) item.hostDisplayName else null,
+                            draftPreview = state.draftPreviewFor(sess.id, itemHostId),
+                            onClick = { onSelectSessionOnHost(sess.id, itemHostId) },
                             onTogglePin = {},
-                            onRename = { onRequestRenameSession(sess) },
-                            onToggleArchive = { onToggleArchiveSession(sess.id, false) },
+                            onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                            onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, itemHostId) },
                         )
                     }
                 }
@@ -862,8 +1052,8 @@ internal fun DesktopSidebar(
                     }
                 }
                 if (pinnedList.isNotEmpty()) {
-                    val pinnedRunningCount = pinnedList.count { it.state == SessionState.RUNNING }
-                    val pinnedWaitingCount = pinnedList.count { it.state == SessionState.WAITING_PERMISSION }
+                    val pinnedRunningCount = pinnedList.count { it.session.state == SessionState.RUNNING }
+                    val pinnedWaitingCount = pinnedList.count { it.session.state == SessionState.WAITING_PERMISSION }
                     item(key = "hdr_pinned") {
                         DesktopPinnedSectionHeader(
                             count = pinnedList.size,
@@ -874,17 +1064,23 @@ internal fun DesktopSidebar(
                         )
                     }
                     if (!pinnedCollapsed) {
-                        items(pinnedList, key = { "pin_${it.id}" }) { sess ->
+                        items(pinnedList, key = { "pin_${it.compositeId}" }) { item ->
+                            val sess = item.session
+                            val itemHostId = item.hostId.takeIf { it.isNotBlank() }
                             DesktopSessionRow(
                                 session = sess,
-                                selected = sess.id == state.activeSessionId,
+                                selected = state.isActiveSession(sess.id, itemHostId),
                                 isPinned = true,
                                 allowPin = true,
-                                draftPreview = state.draftPreviewFor(sess.id),
-                                onClick = { onSelectSession(sess.id) },
-                                onTogglePin = { onTogglePinSession(sess.id) },
-                                onRename = { onRequestRenameSession(sess) },
-                                onToggleArchive = { onToggleArchiveSession(sess.id, !sess.archived) },
+                                hostDisplayName = if (isUnifiedAllHosts) item.hostDisplayName else null,
+                                draftPreview = state.draftPreviewFor(sess.id, itemHostId),
+                                onClick = {
+                                    showHostSwitcher = false
+                                    onSelectSessionOnHost(sess.id, itemHostId)
+                                },
+                                onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
+                                onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                                onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                             )
                         }
                     }
@@ -914,17 +1110,23 @@ internal fun DesktopSidebar(
                             )
                         }
                     }
-                    items(waitingList, key = { "wait_${it.id}" }) { sess ->
+                    items(waitingList, key = { "wait_${it.compositeId}" }) { item ->
+                        val sess = item.session
+                        val itemHostId = item.hostId.takeIf { it.isNotBlank() }
                         DesktopSessionRow(
                             session = sess,
-                            selected = sess.id == state.activeSessionId,
+                            selected = state.isActiveSession(sess.id, itemHostId),
                             isPinned = false,
                             allowPin = true,
-                            draftPreview = state.draftPreviewFor(sess.id),
-                            onClick = { onSelectSession(sess.id) },
-                            onTogglePin = { onTogglePinSession(sess.id) },
-                            onRename = { onRequestRenameSession(sess) },
-                            onToggleArchive = { onToggleArchiveSession(sess.id, !sess.archived) },
+                            hostDisplayName = if (isUnifiedAllHosts) item.hostDisplayName else null,
+                            draftPreview = state.draftPreviewFor(sess.id, itemHostId),
+                            onClick = {
+                                showHostSwitcher = false
+                                onSelectSessionOnHost(sess.id, itemHostId)
+                            },
+                            onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
+                            onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                            onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                         )
                     }
                     item(key = "sp_waiting") { Spacer(Modifier.height(6.dp)) }
@@ -970,55 +1172,65 @@ internal fun DesktopSidebar(
                 } else if (isGroupedByProject) {
                     for (group in projectGroups) {
                         val collapsed = group.key in collapsedGroupKeys
+                        val groupHostId = group.hostId.takeIf { it.isNotBlank() }
                         item(key = "grp_${group.key}") {
                             DesktopProjectGroupHeader(
                                 group = group,
                                 collapsed = collapsed,
                                 showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
-                                showRemoveButton = group.isPinnedProject && group.fullPath.isNotEmpty(),
+                                showRemoveButton = group.isPinnedProject &&
+                                    group.fullPath.isNotEmpty() &&
+                                    (groupHostId == null || groupHostId == state.effectiveActiveHostId),
+                                showHostBadge = isUnifiedAllHosts && !group.hostDisplayName.isNullOrBlank(),
                                 onToggleCollapse = {
                                     if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
-                                        onNewSessionInWorkspace(group.fullPath)
+                                        onNewSessionInHostWorkspace(group.fullPath, groupHostId)
                                     } else {
                                         onToggleProjectGroupCollapsed(group.key)
                                     }
                                 },
-                                onNewSessionInProject = { onNewSessionInWorkspace(group.fullPath) },
+                                onNewSessionInProject = { onNewSessionInHostWorkspace(group.fullPath, groupHostId) },
                                 onRemoveProject = { removingProjectGroup = group },
                             )
                         }
                         if (!collapsed) {
-                            items(group.sessions, key = { it.id }) { sess ->
+                            items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
                                 DesktopSessionRow(
                                     session = sess,
-                                    selected = sess.id == state.activeSessionId,
+                                    selected = state.isActiveSession(sess.id, groupHostId),
                                     isPinned = false,
                                     allowPin = true,
                                     groupedProjectDisplayName = group.displayName,
-                                    draftPreview = state.draftPreviewFor(sess.id),
-                                    onClick = { onSelectSession(sess.id) },
-                                    onTogglePin = { onTogglePinSession(sess.id) },
-                                    onRename = { onRequestRenameSession(sess) },
-                                    onToggleArchive = { onToggleArchiveSession(sess.id, !sess.archived) },
+                                    draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                                    onClick = {
+                                        showHostSwitcher = false
+                                        onSelectSessionOnHost(sess.id, groupHostId)
+                                    },
+                                    onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
+                                    onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                                    onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
                                 )
                             }
                         }
                     }
                 } else {
-                    items(flatTimeList, key = { it.id }) { sess ->
+                    items(flatTimeList, key = { it.compositeId }) { item ->
+                        val sess = item.session
+                        val itemHostId = item.hostId.takeIf { it.isNotBlank() }
                         DesktopSessionRow(
                             session = sess,
-                            selected = sess.id == state.activeSessionId,
+                            selected = state.isActiveSession(sess.id, itemHostId),
                             isPinned = false,
                             allowPin = true,
-                            draftPreview = state.draftPreviewFor(sess.id),
+                            hostDisplayName = if (isUnifiedAllHosts) item.hostDisplayName else null,
+                            draftPreview = state.draftPreviewFor(sess.id, itemHostId),
                             onClick = {
                                 showHostSwitcher = false
-                                onSelectSession(sess.id)
+                                onSelectSessionOnHost(sess.id, itemHostId)
                             },
-                            onTogglePin = { onTogglePinSession(sess.id) },
-                            onRename = { onRequestRenameSession(sess) },
-                            onToggleArchive = { onToggleArchiveSession(sess.id, !sess.archived) },
+                            onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
+                            onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                            onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                         )
                     }
                 }
@@ -1451,6 +1663,7 @@ private fun DesktopProjectGroupHeader(
     collapsed: Boolean,
     showNewSessionButton: Boolean,
     showRemoveButton: Boolean = false,
+    showHostBadge: Boolean = false,
     onToggleCollapse: () -> Unit,
     onNewSessionInProject: () -> Unit,
     onRemoveProject: () -> Unit = {},
@@ -1495,17 +1708,48 @@ private fun DesktopProjectGroupHeader(
         ) {
             LeworkTooltip(
                 label = group.displayName,
-                subtitle = group.compactPath.ifEmpty { "未关联特定项目目录" },
+                subtitle = buildString {
+                    if (showHostBadge && !group.hostDisplayName.isNullOrBlank()) {
+                        append(group.hostDisplayName)
+                        append(" · ")
+                    }
+                    append(group.compactPath.ifEmpty { "未关联特定项目目录" })
+                },
             ) {
-                Text(
-                    text = group.displayName,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (group.isFallback) Everforest.Grey1 else Everforest.HeadingWarm,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = group.displayName,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (group.isFallback) Everforest.Grey1 else Everforest.HeadingWarm,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (showHostBadge && !group.hostDisplayName.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Everforest.Bg2.copy(alpha = 0.85f),
+                            modifier = Modifier.testTag("project_group_host_badge_${group.key}"),
+                        ) {
+                            Text(
+                                text = group.hostDisplayName,
+                                fontSize = 9.5.sp,
+                                lineHeight = 12.sp,
+                                color = Everforest.Aqua.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 74.dp)
+                                    .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
         SidebarHeaderActivityBadges(
@@ -1582,6 +1826,7 @@ private fun DesktopSessionRow(
     isPinned: Boolean,
     allowPin: Boolean,
     groupedProjectDisplayName: String? = null,
+    hostDisplayName: String? = null,
     draftPreview: String? = null,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
@@ -1600,13 +1845,14 @@ private fun DesktopSessionRow(
     } else {
         remember(session.id, session.updatedAt) { epochMillis() }
     }
-    val subtitleAnnotated = remember(session, selected, groupedProjectDisplayName, draftPreview, nowMs) {
+    val subtitleAnnotated = remember(session, selected, groupedProjectDisplayName, hostDisplayName, draftPreview, nowMs) {
         buildSidebarSessionSubtitle(
             session = session,
             selected = selected,
             groupedProjectDisplayName = groupedProjectDisplayName,
             draftPreview = draftPreview,
             nowMs = nowMs,
+            hostDisplayName = hostDisplayName,
         )
     }
     val showsDraftPreviewTag = !selected && draftPreview != null && !isWaiting && !isRunning

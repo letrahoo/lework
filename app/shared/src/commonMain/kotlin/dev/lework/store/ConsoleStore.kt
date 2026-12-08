@@ -15,11 +15,13 @@ import dev.lework.transport.HubRpcClient
 import dev.lework.transport.HubTransport
 import dev.lework.transport.HubTrustException
 import dev.lework.transport.RpcCallException
+import dev.lework.transport.SharedHubHttpClients
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,8 +35,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class ConsoleStore(
     private val scope: CoroutineScope,
-    private val rpc: HubTransport = HubRpcClient(scope),
+    rpc: HubTransport = HubRpcClient(scope),
+    private val transportFactory: ((CoroutineScope) -> HubTransport)? = null,
 ) {
+    private val primaryRpc: HubTransport = rpc
     companion object {
         internal const val SEAMLESS_CONTINUE_PROMPT =
             "网络已恢复，请基于刚才的进度继续完成上一轮未完成的任务。"
@@ -47,7 +51,33 @@ class ConsoleStore(
         internal const val OAUTH_EXPIRED_RETRY_DELAY_MS = 1_500L
         internal const val MAX_CONSECUTIVE_OAUTH_EXPIRED_RESTARTS = 4
         const val APP_UPDATE_CHECK_INTERVAL_MS = 2L * 60L * 60L * 1_000L
+        private const val PRIMARY_PLACEHOLDER_HUB_ID = "__primary__"
+        private const val STAGGERED_BG_RESUME_DELAY_MS = 350L
     }
+
+    private val canSpawnAdditionalTransports: Boolean =
+        transportFactory != null || primaryRpc is HubRpcClient
+
+    private val hostPool = MultiHostConnectionPool(
+        scope = scope,
+        createTransport = transportFactory ?: { s ->
+            HubRpcClient(
+                scope = s,
+                probeClient = SharedHubHttpClients.probeClient,
+                secureClient = SharedHubHttpClients.secureClient,
+            )
+        },
+    )
+
+    /** Dynamically routes all active workspace RPCs to the currently focused Hub host. */
+    private val rpc: HubTransport
+        get() {
+            val activeHub = _state.value.effectiveActiveHostId
+            return if (activeHub != null) hostPool.transportFor(activeHub) ?: primaryRpc else primaryRpc
+        }
+
+    private fun transportForHost(hubId: String?): HubTransport =
+        hubId?.takeIf { it.isNotBlank() }?.let { hostPool.transportFor(it) } ?: rpc
 
     private val initialPrefs = loadSessionPrefs()
     private val _state = MutableStateFlow(
@@ -74,6 +104,27 @@ class ConsoleStore(
         ),
     )
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
+
+    /**
+     * Root UI chrome state with high-frequency transcript mutations stripped out so streaming token
+     * deltas never trigger recomposition across `DesktopSidebar`, header, or composer chrome.
+     */
+    private val _chromeState = MutableStateFlow(_state.value.withoutTranscriptsForChrome())
+    val chromeState: StateFlow<ConsoleUiState> = _chromeState.asStateFlow()
+
+    /** Dedicated stream for ONLY the currently visible session transcript. */
+    private val _activeTranscript = MutableStateFlow(SessionTranscript())
+    val activeTranscript: StateFlow<SessionTranscript> = _activeTranscript.asStateFlow()
+
+    /** Cross-host isolated transcript cache with bounded LRU eviction (Desktop: 24, Mobile: 8). */
+    private val transcriptsByHostSession = LinkedHashMap<HostSessionKey, SessionTranscript>()
+    private val transcriptLru = TranscriptLruTracker {
+        if (isDesktopPlatform()) MAX_CACHED_TRANSCRIPTS_DESKTOP else MAX_CACHED_TRANSCRIPTS_MOBILE
+    }
+    private val deltaThrottler = DeltaThrottleController(STREAM_DELTA_BATCH_WINDOW_MS)
+    private var deltaFlushJob: Job? = null
+    private var backgroundMultiHostJob: Job? = null
+
     private var discoverJob: Job? = null
     private var oauthPollJob: Job? = null
     private var tsnetPollJob: Job? = null
@@ -83,6 +134,7 @@ class ConsoleStore(
     private var reconnectRetryJob: Job? = null
     private var lastRealtimeActivityMs: Long = 0L
     private var subscribedSessionId: String? = null
+    private var subscribedHostId: String? = null
     private val warmSubscribedSessionIds = mutableSetOf<String>()
     private var subscribeSeqToken: Long = 0L
     private var userManuallyPickedModel: Boolean = false
@@ -131,7 +183,7 @@ class ConsoleStore(
     private var lastFailedFsDirPath: String? = null
     private var appUpdateCheckJob: Job? = null
     private var appUpdateInstallJob: Job? = null
-    private val sessionNavHistory = mutableListOf<String>()
+    private val sessionNavHistory = mutableListOf<HostSessionKey>()
     private var sessionNavIndex: Int = -1
     private val lastSubmittedPromptBySession = mutableMapOf<String, String>()
     private val lastErrorSignatureBySession = mutableMapOf<String, Pair<String, Long>>()
@@ -147,62 +199,201 @@ class ConsoleStore(
     private var lastBackgroundAtMs: Long = 0L
     private var lastForegroundResumeAtMs: Long = 0L
 
-    private fun switchSubscriptionTo(nextSessionId: String?) {
+    private fun currentEffectiveHubId(state: ConsoleUiState = _state.value): String =
+        state.effectiveActiveHostId ?: PRIMARY_PLACEHOLDER_HUB_ID
+
+    private fun protectedTranscriptKeys(state: ConsoleUiState = _state.value): Set<String> {
+        val protected = HashSet<String>()
+        val activeHost = currentEffectiveHubId(state)
+        state.activeSessionId?.let { sid ->
+            protected.add(hostScopedKey(activeHost, sid))
+        }
+        for (sess in state.sessions) {
+            if (!sess.archived && sess.state == SessionState.WAITING_PERMISSION) {
+                protected.add(hostScopedKey(activeHost, sess.id))
+            }
+        }
+        for ((hid, host) in state.connectedHosts) {
+            for (sess in host.sessions) {
+                if (!sess.archived && sess.state == SessionState.WAITING_PERMISSION) {
+                    protected.add(hostScopedKey(hid, sess.id))
+                }
+            }
+        }
+        return protected
+    }
+
+    /**
+     * Persists a transcript into the cross-host bounded LRU cache and returns the projected
+     * `sessionId -> SessionTranscript` map for the active host.
+     */
+    private fun storeTranscriptWithLru(
+        hubId: String,
+        sessionId: String,
+        transcript: SessionTranscript,
+        state: ConsoleUiState,
+    ): Map<String, SessionTranscript> {
+        val normalizedHub = hubId.ifBlank { currentEffectiveHubId(state) }
+        val key = HostSessionKey(normalizedHub, sessionId)
+        val storageKey = key.toStorageKey()
+        transcriptsByHostSession[key] = transcript
+        transcriptLru.touch(storageKey)
+        val evicted = transcriptLru.computeEvictions(protectedTranscriptKeys(state) + storageKey)
+        var evictedFromActive = false
+        val activeHub = currentEffectiveHubId(state)
+        for (evKey in evicted) {
+            val (evHub, evSid) = parseHostScopedKey(evKey)
+            if (evHub != null) {
+                transcriptsByHostSession.remove(HostSessionKey(evHub, evSid))
+                if (evHub == activeHub) {
+                    evictedFromActive = true
+                }
+            }
+        }
+        if (normalizedHub != activeHub) {
+            return state.transcripts
+        }
+        if (!evictedFromActive) {
+            return state.transcripts + (sessionId to transcript)
+        }
+        return projectTranscriptsForHost(activeHub)
+    }
+
+    private fun projectTranscriptsForHost(hubId: String): Map<String, SessionTranscript> {
+        if (transcriptsByHostSession.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, SessionTranscript>()
+        for ((k, v) in transcriptsByHostSession) {
+            if (k.hubId == hubId) {
+                out[k.sessionId] = v
+            }
+        }
+        return out
+    }
+
+    private fun cachedTranscriptFor(hubId: String, sessionId: String, state: ConsoleUiState = _state.value): SessionTranscript? {
+        val normalizedHub = hubId.ifBlank { currentEffectiveHubId(state) }
+        return transcriptsByHostSession[HostSessionKey(normalizedHub, sessionId)]
+            ?: if (normalizedHub == currentEffectiveHubId(state)) state.transcripts[sessionId] else null
+    }
+
+    private fun clearAllTranscriptCaches() {
+        transcriptsByHostSession.clear()
+        transcriptLru.clear()
+        deltaThrottler.clearAll()
+        deltaFlushJob?.cancel()
+        deltaFlushJob = null
+    }
+
+    private fun releaseWarmSubscriptionsOnHost(hostId: String?, excludeSessionId: String? = null) {
+        val targetTransport = transportForHost(hostId)
+        val toRelease = warmSubscribedSessionIds.filter { it != excludeSessionId }
+        for (sid in toRelease) {
+            warmSubscribedSessionIds.remove(sid)
+            if (hostId != null) {
+                hostPool.markUnsubscribed(hostId, sid)
+            }
+            scope.launch {
+                runCatching { targetTransport.unsubscribeSession(sid) }
+            }
+        }
+    }
+
+    private fun switchSubscriptionTo(nextSessionId: String?, nextHostId: String? = _state.value.effectiveActiveHostId) {
         val prev = subscribedSessionId
+        val prevHost = subscribedHostId ?: _state.value.effectiveActiveHostId
+        val resolvedNextHost = nextHostId ?: _state.value.effectiveActiveHostId
+        val hostChanged = prevHost != null && resolvedNextHost != null && prevHost != resolvedNextHost
+
+        if (prev != null && prevHost != null) {
+            flushPendingDeltasFor(prevHost, prev)
+        }
+        if (nextSessionId != null && resolvedNextHost != null) {
+            flushPendingDeltasFor(resolvedNextHost, nextSessionId)
+            deltaThrottler.resetWindowFor(hostScopedKey(resolvedNextHost, nextSessionId))
+        }
+
         subscribedSessionId = nextSessionId
-        if (nextSessionId != null) {
+        subscribedHostId = resolvedNextHost
+        if (nextSessionId != null && !hostChanged) {
             warmSubscribedSessionIds.remove(nextSessionId)
         }
         subscribeSeqToken++
-        if (prev != nextSessionId) {
+        if (prev != nextSessionId || hostChanged) {
             clearInspectedSubagent(updateState = true)
         }
-        if (prev != null && prev != nextSessionId) {
+        if (hostChanged) {
+            // Switching active host: release all data-plane subscriptions on the previous host so it
+            // stays Control-only (zero 350ms disk/terminal polling on remote Hubs).
+            if (prev != null) {
+                val prevTransport = transportForHost(prevHost)
+                hostPool.markUnsubscribed(prevHost, prev)
+                scope.launch {
+                    runCatching { prevTransport.unsubscribeSession(prev) }
+                }
+            }
+            releaseWarmSubscriptionsOnHost(prevHost, excludeSessionId = null)
+        } else if (prev != null && prev != nextSessionId) {
             val prevMeta = _state.value.sessions.firstOrNull { it.id == prev }
             val keepWarmOnDesktop =
                 isDesktopPlatform() &&
                     prevMeta != null &&
                     !prevMeta.archived &&
+                    warmSubscribedSessionIds.size < DESKTOP_MAX_WARM_RUNNING_SESSIONS &&
                     (prevMeta.state == SessionState.RUNNING || prevMeta.state == SessionState.WAITING_PERMISSION)
             if (keepWarmOnDesktop) {
                 warmSubscribedSessionIds.add(prev)
             } else {
                 warmSubscribedSessionIds.remove(prev)
+                val prevTransport = transportForHost(prevHost)
+                if (prevHost != null) {
+                    hostPool.markUnsubscribed(prevHost, prev)
+                }
                 scope.launch {
-                    runCatching { rpc.unsubscribeSession(prev) }
+                    runCatching { prevTransport.unsubscribeSession(prev) }
                 }
             }
         }
     }
 
+    /**
+     * Hard-capped Desktop warm subscriptions: strictly scoped to the active host and capped at
+     * [DESKTOP_MAX_WARM_RUNNING_SESSIONS] (3). Non-active hosts stay Control-only (`session.updated`)
+     * with zero `stream.subscribe` fan-out.
+     */
     private fun reconcileDesktopRunningWarmSubscriptions(sessions: List<SessionMeta> = _state.value.sessions) {
         if (!isDesktopPlatform()) return
+        val activeHubId = currentEffectiveHubId()
+        val activeTransport = transportForHost(activeHubId)
         val desiredRunningIds = sessions
             .filter {
                 !it.archived &&
+                    it.id != subscribedSessionId &&
                     (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION)
             }
-            .take(6)
+            .sortedBy { if (it.state == SessionState.WAITING_PERMISSION) 0 else 1 }
+            .take(DESKTOP_MAX_WARM_RUNNING_SESSIONS)
             .map { it.id }
             .toSet()
 
         val staleWarm = warmSubscribedSessionIds.filterNot { it in desiredRunningIds || it == subscribedSessionId }
         for (sid in staleWarm) {
             warmSubscribedSessionIds.remove(sid)
+            hostPool.markUnsubscribed(activeHubId, sid)
             scope.launch {
-                runCatching { rpc.unsubscribeSession(sid) }
+                runCatching { activeTransport.unsubscribeSession(sid) }
             }
         }
 
         for (sid in desiredRunningIds) {
             if (sid == subscribedSessionId || sid in warmSubscribedSessionIds) continue
             warmSubscribedSessionIds.add(sid)
+            hostPool.markSubscribed(activeHubId, sid)
             scope.launch {
                 runCatching {
-                    val existing = _state.value.transcripts[sid]
+                    val existing = cachedTranscriptFor(activeHubId, sid)
                     val existingLastSeq = existing?.lastSeq
                     val isInitial = existingLastSeq == null || existingLastSeq < 0
-                    val snap = rpc.subscribeSession(
+                    val snap = activeTransport.subscribeSession(
                         sessionId = sid,
                         afterSeq = if (isInitial) -1 else existingLastSeq,
                         limit = if (isInitial) 120 else null,
@@ -210,10 +401,13 @@ class ConsoleStore(
                     if (snap.session.id != sid) return@runCatching
                     val scopedEvents = snap.events.filter { it.sessionId == sid }
                     _state.update { s ->
+                        if (currentEffectiveHubId(s) != activeHubId) {
+                            return@update s
+                        }
                         if (sid !in warmSubscribedSessionIds && s.activeSessionId != sid) {
                             return@update s
                         }
-                        val existingLatest = s.transcripts[sid]
+                        val existingLatest = cachedTranscriptFor(activeHubId, sid, s)
                         val snapMaxSeq = scopedEvents.maxOfOrNull { it.seq } ?: snap.session.lastSeq
                         val nextTranscript = if (isInitial) {
                             if (existingLatest != null && existingLatest.lastSeq >= snapMaxSeq && existingLatest.items.isNotEmpty()) {
@@ -249,10 +443,11 @@ class ConsoleStore(
                             }
                             cur
                         }
-                        s.copy(transcripts = s.transcripts + (sid to nextTranscript))
+                        s.copy(transcripts = storeTranscriptWithLru(activeHubId, sid, nextTranscript, s))
                     }
                 }.onFailure {
                     warmSubscribedSessionIds.remove(sid)
+                    hostPool.markUnsubscribed(activeHubId, sid)
                 }
             }
         }
@@ -386,210 +581,40 @@ class ConsoleStore(
                 }
             }
         }
-        scope.launch {
-            rpc.events.collect { ev ->
-                lastRealtimeActivityMs = epochMillis()
-                applyIncomingEvent(ev)
-            }
-        }
-        scope.launch {
-            rpc.sessionUpdates.collect { updated ->
-                lastRealtimeActivityMs = epochMillis()
-                val prevActive = _state.value.activeSession?.takeIf { it.id == updated.id }
-                val transitionedToIdle =
-                    prevActive != null &&
-                        (prevActive.state == SessionState.RUNNING || prevActive.state == SessionState.WAITING_PERMISSION) &&
-                        updated.state == SessionState.IDLE
-                _state.update { s ->
-                    val pendingOverride = pendingModelSwitchBySession[updated.id]?.second
-                    val mergedUpdated = if (pendingOverride != null) {
-                        updated.copy(
-                            providerId = pendingOverride.providerId ?: updated.providerId,
-                            model = pendingOverride.modelId,
-                            reasoningEffort = pendingOverride.effort,
-                            mode = pendingOverride.mode,
-                        )
-                    } else {
-                        updated
-                    }
-                    val existing = s.sessions.indexOfFirst { it.id == mergedUpdated.id }
-                    val nextList = if (existing >= 0) {
-                        s.sessions.toMutableList().also { it[existing] = mergedUpdated }
-                    } else {
-                        listOf(mergedUpdated) + s.sessions
-                    }
-                    val syncMode = if (s.activeSessionId == mergedUpdated.id && mergedUpdated.mode != null) {
-                        mergedUpdated.mode
-                    } else {
-                        s.selectedMode
-                    }
-                    val syncProvider = if (s.activeSessionId == mergedUpdated.id && !mergedUpdated.providerId.isNullOrBlank()) {
-                        mergedUpdated.providerId
-                    } else {
-                        s.selectedProviderId
-                    }
-                    val syncModel = if (s.activeSessionId == mergedUpdated.id && !mergedUpdated.model.isNullOrBlank()) {
-                        mergedUpdated.model
-                    } else {
-                        s.selectedModelId
-                    }
-                    val syncEffort = if (s.activeSessionId == mergedUpdated.id && mergedUpdated.reasoningEffort != null) {
-                        mergedUpdated.reasoningEffort
-                    } else {
-                        s.selectedEffort
-                    }
-                    val enteredErrorState =
-                        s.activeSessionId == mergedUpdated.id &&
-                            mergedUpdated.state == SessionState.ERROR &&
-                            prevActive?.state != SessionState.ERROR
-                    val nextBanner = if (enteredErrorState) {
-                        val nowMs = epochMillis()
-                        val errDetail = mergedUpdated.liveStatusText?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
-                        if (isDuplicateRecentError(mergedUpdated.id, errDetail, nowMs)) {
-                            s.turnRecoveryBanner
-                        } else {
-                            markRecentError(mergedUpdated.id, errDetail, nowMs)
-                            buildTurnRecoveryBanner(
-                                previous = s.turnRecoveryBanner,
-                                sessionId = mergedUpdated.id,
-                                rawMessage = errDetail,
-                                nowMs = nowMs,
-                            )
-                        }
-                    } else {
-                        s.turnRecoveryBanner
-                    }
-                    val syncedSubagent = if (s.activeSessionId == mergedUpdated.id && s.inspectedSubagent != null) {
-                        mergedUpdated.subagents?.firstOrNull { it.id == s.inspectedSubagent.id } ?: s.inspectedSubagent
-                    } else {
-                        s.inspectedSubagent
-                    }
-                    val prevTranscript = s.transcripts[mergedUpdated.id]
-                    val syncedTranscript = prevTranscript?.let { t ->
-                        val withLifecycle = t.syncPlanLifecycleWithSessionState(mergedUpdated.state)
-                        if (mergedUpdated.state.isInactiveTurnState() &&
-                            withLifecycle.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }
-                        ) {
-                            withLifecycle.copy(
-                                pendingPermissions = withLifecycle.pendingPermissions.filterNot {
-                                    it.requestId.startsWith("tty_perm_")
-                                },
-                            )
-                        } else {
-                            withLifecycle
-                        }
-                    }
-                    val nextTranscripts = if (syncedTranscript != null && syncedTranscript !== prevTranscript) {
-                        s.transcripts + (mergedUpdated.id to syncedTranscript)
-                    } else {
-                        s.transcripts
-                    }
-                    s.copy(
-                        sessions = nextList,
-                        selectedMode = syncMode,
-                        selectedProviderId = syncProvider,
-                        selectedModelId = syncModel,
-                        selectedEffort = syncEffort,
-                        turnRecoveryBanner = nextBanner,
-                        inspectedSubagent = syncedSubagent,
-                        transcripts = nextTranscripts,
-                    )
+        hostPool.setListener(
+            object : MultiHostConnectionPool.Listener {
+                override fun onHostEvent(hubId: String, event: AgentEvent) {
+                    handleHostIncomingEvent(hubId, event)
                 }
-                reconcileDesktopRunningWarmSubscriptions(_state.value.sessions)
-                if (transitionedToIdle && _state.value.activeSessionId == updated.id) {
-                    scope.launch {
-                        runCatching { subscribeAndCatchUp(updated.id) }
-                        refreshActiveSessionUsage(updated.id)
-                        refreshSessionArtifacts(updated.id)
-                    }
+
+                override fun onHostSessionUpdated(hubId: String, session: SessionMeta) {
+                    handleHostSessionUpdated(hubId, session)
                 }
-            }
-        }
-        scope.launch {
-            rpc.automationUpdates.collect { updated ->
-                lastRealtimeActivityMs = epochMillis()
-                _state.update { s ->
-                    s.copy(
-                        automations = updated.automations,
-                        automationInboxCount = updated.inboxCount,
-                        automationRunningCount = updated.runningCount,
-                        automationSupported = true,
-                    )
+
+                override fun onHostAutomationUpdated(hubId: String, notification: AutomationUpdatedNotification) {
+                    handleHostAutomationUpdated(hubId, notification)
                 }
-            }
-        }
-        scope.launch {
-            rpc.automationRunUpdates.collect { updated ->
-                lastRealtimeActivityMs = epochMillis()
-                _state.update { s ->
-                    val existingIdx = s.automationRuns.indexOfFirst { it.id == updated.run.id }
-                    val nextRuns = if (existingIdx >= 0) {
-                        s.automationRuns.toMutableList().also { it[existingIdx] = updated.run }
-                    } else {
-                        (listOf(updated.run) + s.automationRuns).take(120)
-                    }.sortedByDescending { it.startedAt }
-                    s.copy(
-                        automationRuns = nextRuns,
-                        automationInboxCount = updated.inboxCount,
-                        automationRunningCount = updated.runningCount,
-                        automationSupported = true,
-                    )
+
+                override fun onHostAutomationRunUpdated(hubId: String, notification: AutomationRunUpdatedNotification) {
+                    handleHostAutomationRunUpdated(hubId, notification)
                 }
-            }
-        }
-        scope.launch {
-            rpc.workspaceUpdates.collect { updatedWorkspaces ->
-                lastRealtimeActivityMs = epochMillis()
-                _state.update { s ->
-                    val nextSelected = s.selectedWorkspacePath.takeIf { cur ->
-                        cur.isNotBlank() && (updatedWorkspaces.any { it.path == cur } || s.activeSession?.cwd == cur)
-                    } ?: updatedWorkspaces.firstOrNull()?.path.orEmpty()
-                    s.copy(
-                        workspaces = updatedWorkspaces,
-                        selectedWorkspacePath = nextSelected,
-                        selectedExtraWorkspaces = s.selectedExtraWorkspaces.filter { ext ->
-                            updatedWorkspaces.any { it.path == ext }
-                        },
-                    )
+
+                override fun onHostWorkspacesUpdated(hubId: String, workspaces: List<Workspace>) {
+                    handleHostWorkspacesUpdated(hubId, workspaces)
                 }
-            }
-        }
-        scope.launch {
-            rpc.disconnected.collect { reason ->
-                val cur = _state.value
-                logRuntimeEvent(
-                    "WS",
-                    "disconnected reason=$reason entered=${cur.hasEnteredWorkspace} status=${cur.connectionStatus} manualPairing=$manualPairingMode fg=${observeAppForeground().value}",
-                )
-                if (!manualPairingMode && cur.hasEnteredWorkspace) {
-                    _state.update {
-                        it.copy(
-                            connectionStatus = ConnectionStatus.RECONNECTING,
-                            connectionError = null,
-                        )
-                    }
-                    if (observeAppForeground().value) {
-                        verifyAndResumeForegroundSession(fromNetworkHandoff = true)
-                    }
-                } else {
-                    previousWorkspaceSnapshot = previousWorkspaceSnapshot?.copy(
-                        connectionStatus = ConnectionStatus.RECONNECTING,
-                    )
-                    _state.update { s ->
-                        if (s.connectionStatus == ConnectionStatus.CONNECTED) {
-                            s.copy(
-                                connectionStatus = ConnectionStatus.ERROR,
-                                connectionError = reason,
-                            )
-                        } else {
-                            s
-                        }
-                    }
+
+                override fun onHostDisconnected(hubId: String, reason: String) {
+                    handleHostDisconnected(hubId, reason)
                 }
-            }
-        }
-        // State-reactive watchdog & diagnostic transition observer: logs every top-level screen/status/host/session jump
-        // and maintains turn catch-up & background reconnect loops.
+            },
+        )
+        hostPool.registerExisting(
+            hubId = PRIMARY_PLACEHOLDER_HUB_ID,
+            transport = primaryRpc,
+            isPrimaryInjected = true,
+            nowMs = epochMillis(),
+        )
+        // State-reactive watchdog, decoupled UI chrome / activeTranscript derivation & diagnostic observer.
         scope.launch {
             var prevEntered: Boolean? = null
             var prevStatus: ConnectionStatus? = null
@@ -598,6 +623,8 @@ class ConsoleStore(
             var prevSessionId: String? = null
             var prevConnErr: String? = null
             _state.collect { st ->
+                _chromeState.value = st.withoutTranscriptsForChrome()
+                _activeTranscript.value = st.activeTranscript
                 val hubId = st.hub?.id
                 if (prevEntered != st.hasEnteredWorkspace ||
                     prevStatus != st.connectionStatus ||
@@ -695,6 +722,961 @@ class ConsoleStore(
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Multi-Host Event Routing, Delta Coalescing & Connection Pool Orchestration
+    // -----------------------------------------------------------------------
+
+    private fun isActiveHostEvent(hubId: String, state: ConsoleUiState): Boolean {
+        val active = state.effectiveActiveHostId
+        return hubId == active ||
+            (hubId == PRIMARY_PLACEHOLDER_HUB_ID && (active == null || hostPool.transportFor(active) === primaryRpc))
+    }
+
+    private fun resolveRealHubId(hubId: String, state: ConsoleUiState): String =
+        if (hubId == PRIMARY_PLACEHOLDER_HUB_ID) {
+            state.effectiveActiveHostId ?: PRIMARY_PLACEHOLDER_HUB_ID
+        } else {
+            hubId
+        }
+
+    private fun handleHostIncomingEvent(hubId: String, event: AgentEvent) {
+        if (event.sessionId.isBlank()) return
+        val nowMs = epochMillis()
+        val realHubId = resolveRealHubId(hubId, _state.value)
+        if (isActiveHostEvent(hubId, _state.value)) {
+            lastRealtimeActivityMs = nowMs
+        }
+        val batchKey = hostScopedKey(realHubId, event.sessionId)
+        val immediate = deltaThrottler.accept(batchKey, event, nowMs)
+        if (immediate.isNotEmpty()) {
+            applyIncomingEventBatch(realHubId, event.sessionId, immediate)
+        } else {
+            scheduleDeltaFlush()
+        }
+    }
+
+    private fun scheduleDeltaFlush() {
+        if (deltaFlushJob?.isActive == true) return
+        deltaFlushJob = scope.launch {
+            delay(STREAM_DELTA_BATCH_WINDOW_MS)
+            val drained = deltaThrottler.drainAll(epochMillis())
+            for ((batchKey, events) in drained) {
+                if (events.isEmpty()) continue
+                val (parsedHub, sid) = parseHostScopedKey(batchKey)
+                val targetHub = parsedHub ?: currentEffectiveHubId()
+                applyIncomingEventBatch(targetHub, sid, events)
+            }
+        }
+    }
+
+    private fun flushPendingDeltasFor(hubId: String, sessionId: String) {
+        val batchKey = hostScopedKey(hubId, sessionId)
+        val pending = deltaThrottler.drainFor(batchKey, epochMillis())
+        if (pending.isNotEmpty()) {
+            applyIncomingEventBatch(hubId, sessionId, pending)
+        }
+    }
+
+    private fun handleHostSessionUpdated(hubId: String, updated: SessionMeta) {
+        val nowMs = epochMillis()
+        val curState = _state.value
+        val realHubId = resolveRealHubId(hubId, curState)
+        val isActiveHost = isActiveHostEvent(hubId, curState)
+        if (isActiveHost) {
+            lastRealtimeActivityMs = nowMs
+        }
+
+        if (!isActiveHost) {
+            // Non-active background host: update ONLY its lightweight HostConnectionState entry.
+            // Zero data-plane `stream.subscribe`, zero active composer / banner disruption.
+            _state.update { s ->
+                val hostEntry = s.connectedHosts[realHubId] ?: return@update s
+                val existingIdx = hostEntry.sessions.indexOfFirst { it.id == updated.id }
+                val nextSessions = if (existingIdx >= 0) {
+                    hostEntry.sessions.toMutableList().also { it[existingIdx] = updated }
+                } else {
+                    listOf(updated) + hostEntry.sessions
+                }
+                val prevTranscript = transcriptsByHostSession[HostSessionKey(realHubId, updated.id)]
+                if (prevTranscript != null) {
+                    val withLifecycle = prevTranscript.syncPlanLifecycleWithSessionState(updated.state)
+                    val cleaned = if (updated.state.isInactiveTurnState() &&
+                        withLifecycle.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }
+                    ) {
+                        withLifecycle.copy(
+                            pendingPermissions = withLifecycle.pendingPermissions.filterNot {
+                                it.requestId.startsWith("tty_perm_")
+                            },
+                        )
+                    } else {
+                        withLifecycle
+                    }
+                    if (cleaned !== prevTranscript) {
+                        transcriptsByHostSession[HostSessionKey(realHubId, updated.id)] = cleaned
+                    }
+                }
+                val updatedHost = hostEntry.copy(
+                    sessions = nextSessions,
+                    lastActivityAtMs = nowMs,
+                )
+                s.copy(connectedHosts = s.connectedHosts + (realHubId to updatedHost))
+            }
+            return
+        }
+
+        val prevActive = curState.activeSession?.takeIf { it.id == updated.id }
+        val transitionedToIdle =
+            prevActive != null &&
+                (prevActive.state == SessionState.RUNNING || prevActive.state == SessionState.WAITING_PERMISSION) &&
+                updated.state == SessionState.IDLE
+        _state.update { s ->
+            val pendingOverride = pendingModelSwitchBySession[updated.id]?.second
+            val mergedUpdated = if (pendingOverride != null) {
+                updated.copy(
+                    providerId = pendingOverride.providerId ?: updated.providerId,
+                    model = pendingOverride.modelId,
+                    reasoningEffort = pendingOverride.effort,
+                    mode = pendingOverride.mode,
+                )
+            } else {
+                updated
+            }
+            val existing = s.sessions.indexOfFirst { it.id == mergedUpdated.id }
+            val nextList = if (existing >= 0) {
+                s.sessions.toMutableList().also { it[existing] = mergedUpdated }
+            } else {
+                listOf(mergedUpdated) + s.sessions
+            }
+            val syncMode = if (s.activeSessionId == mergedUpdated.id && mergedUpdated.mode != null) {
+                mergedUpdated.mode
+            } else {
+                s.selectedMode
+            }
+            val syncProvider = if (s.activeSessionId == mergedUpdated.id && !mergedUpdated.providerId.isNullOrBlank()) {
+                mergedUpdated.providerId
+            } else {
+                s.selectedProviderId
+            }
+            val syncModel = if (s.activeSessionId == mergedUpdated.id && !mergedUpdated.model.isNullOrBlank()) {
+                mergedUpdated.model
+            } else {
+                s.selectedModelId
+            }
+            val syncEffort = if (s.activeSessionId == mergedUpdated.id && mergedUpdated.reasoningEffort != null) {
+                mergedUpdated.reasoningEffort
+            } else {
+                s.selectedEffort
+            }
+            val enteredErrorState =
+                s.activeSessionId == mergedUpdated.id &&
+                    mergedUpdated.state == SessionState.ERROR &&
+                    prevActive?.state != SessionState.ERROR
+            val nextBanner = if (enteredErrorState) {
+                val errDetail = mergedUpdated.liveStatusText?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
+                if (isDuplicateRecentError(mergedUpdated.id, errDetail, nowMs)) {
+                    s.turnRecoveryBanner
+                } else {
+                    markRecentError(mergedUpdated.id, errDetail, nowMs)
+                    buildTurnRecoveryBanner(
+                        previous = s.turnRecoveryBanner,
+                        sessionId = mergedUpdated.id,
+                        rawMessage = errDetail,
+                        nowMs = nowMs,
+                    )
+                }
+            } else {
+                s.turnRecoveryBanner
+            }
+            val syncedSubagent = if (s.activeSessionId == mergedUpdated.id && s.inspectedSubagent != null) {
+                mergedUpdated.subagents?.firstOrNull { it.id == s.inspectedSubagent.id } ?: s.inspectedSubagent
+            } else {
+                s.inspectedSubagent
+            }
+            val prevTranscript = cachedTranscriptFor(realHubId, mergedUpdated.id, s)
+            val syncedTranscript = prevTranscript?.let { t ->
+                val withLifecycle = t.syncPlanLifecycleWithSessionState(mergedUpdated.state)
+                if (mergedUpdated.state.isInactiveTurnState() &&
+                    withLifecycle.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }
+                ) {
+                    withLifecycle.copy(
+                        pendingPermissions = withLifecycle.pendingPermissions.filterNot {
+                            it.requestId.startsWith("tty_perm_")
+                        },
+                    )
+                } else {
+                    withLifecycle
+                }
+            }
+            val nextTranscripts = if (syncedTranscript != null && syncedTranscript !== prevTranscript) {
+                storeTranscriptWithLru(realHubId, mergedUpdated.id, syncedTranscript, s)
+            } else {
+                s.transcripts
+            }
+            val nextConnectedHosts = s.connectedHosts[realHubId]?.let { host ->
+                s.connectedHosts + (realHubId to host.copy(sessions = nextList, lastActivityAtMs = nowMs))
+            } ?: s.connectedHosts
+            s.copy(
+                sessions = nextList,
+                connectedHosts = nextConnectedHosts,
+                selectedMode = syncMode,
+                selectedProviderId = syncProvider,
+                selectedModelId = syncModel,
+                selectedEffort = syncEffort,
+                turnRecoveryBanner = nextBanner,
+                inspectedSubagent = syncedSubagent,
+                transcripts = nextTranscripts,
+            )
+        }
+        reconcileDesktopRunningWarmSubscriptions(_state.value.sessions)
+        if (transitionedToIdle && _state.value.activeSessionId == updated.id) {
+            scope.launch {
+                runCatching { subscribeAndCatchUp(updated.id) }
+                refreshActiveSessionUsage(updated.id)
+                refreshSessionArtifacts(updated.id)
+            }
+        }
+    }
+
+    private fun handleHostAutomationUpdated(hubId: String, updated: AutomationUpdatedNotification) {
+        val nowMs = epochMillis()
+        val cur = _state.value
+        val realHubId = resolveRealHubId(hubId, cur)
+        val isActiveHost = isActiveHostEvent(hubId, cur)
+        if (isActiveHost) lastRealtimeActivityMs = nowMs
+        _state.update { s ->
+            val nextConnected = s.connectedHosts[realHubId]?.let { host ->
+                s.connectedHosts + (
+                    realHubId to host.copy(
+                        automations = updated.automations,
+                        automationInboxCount = updated.inboxCount,
+                        automationRunningCount = updated.runningCount,
+                        automationSupported = true,
+                        lastActivityAtMs = nowMs,
+                    )
+                )
+            } ?: s.connectedHosts
+            if (isActiveHost) {
+                s.copy(
+                    connectedHosts = nextConnected,
+                    automations = updated.automations,
+                    automationInboxCount = updated.inboxCount,
+                    automationRunningCount = updated.runningCount,
+                    automationSupported = true,
+                )
+            } else {
+                s.copy(connectedHosts = nextConnected)
+            }
+        }
+    }
+
+    private fun handleHostAutomationRunUpdated(hubId: String, updated: AutomationRunUpdatedNotification) {
+        val nowMs = epochMillis()
+        val cur = _state.value
+        val realHubId = resolveRealHubId(hubId, cur)
+        val isActiveHost = isActiveHostEvent(hubId, cur)
+        if (isActiveHost) lastRealtimeActivityMs = nowMs
+        _state.update { s ->
+            val baseRuns = if (isActiveHost) s.automationRuns else s.connectedHosts[realHubId]?.automationRuns.orEmpty()
+            val existingIdx = baseRuns.indexOfFirst { it.id == updated.run.id }
+            val nextRuns = if (existingIdx >= 0) {
+                baseRuns.toMutableList().also { it[existingIdx] = updated.run }
+            } else {
+                (listOf(updated.run) + baseRuns).take(120)
+            }.sortedByDescending { it.startedAt }
+            val nextConnected = s.connectedHosts[realHubId]?.let { host ->
+                s.connectedHosts + (
+                    realHubId to host.copy(
+                        automationRuns = nextRuns,
+                        automationInboxCount = updated.inboxCount,
+                        automationRunningCount = updated.runningCount,
+                        automationSupported = true,
+                        lastActivityAtMs = nowMs,
+                    )
+                )
+            } ?: s.connectedHosts
+            if (isActiveHost) {
+                s.copy(
+                    connectedHosts = nextConnected,
+                    automationRuns = nextRuns,
+                    automationInboxCount = updated.inboxCount,
+                    automationRunningCount = updated.runningCount,
+                    automationSupported = true,
+                )
+            } else {
+                s.copy(connectedHosts = nextConnected)
+            }
+        }
+    }
+
+    private fun handleHostWorkspacesUpdated(hubId: String, updatedWorkspaces: List<Workspace>) {
+        val nowMs = epochMillis()
+        val cur = _state.value
+        val realHubId = resolveRealHubId(hubId, cur)
+        val isActiveHost = isActiveHostEvent(hubId, cur)
+        if (isActiveHost) lastRealtimeActivityMs = nowMs
+        _state.update { s ->
+            val nextConnected = s.connectedHosts[realHubId]?.let { host ->
+                s.connectedHosts + (
+                    realHubId to host.copy(
+                        workspaces = updatedWorkspaces,
+                        lastActivityAtMs = nowMs,
+                    )
+                )
+            } ?: s.connectedHosts
+            if (!isActiveHost) {
+                return@update s.copy(connectedHosts = nextConnected)
+            }
+            val nextSelected = s.selectedWorkspacePath.takeIf { curPath ->
+                curPath.isNotBlank() && (updatedWorkspaces.any { it.path == curPath } || s.activeSession?.cwd == curPath)
+            } ?: updatedWorkspaces.firstOrNull()?.path.orEmpty()
+            s.copy(
+                connectedHosts = nextConnected,
+                workspaces = updatedWorkspaces,
+                selectedWorkspacePath = nextSelected,
+                selectedExtraWorkspaces = s.selectedExtraWorkspaces.filter { ext ->
+                    updatedWorkspaces.any { it.path == ext }
+                },
+            )
+        }
+    }
+
+    private fun handleHostDisconnected(hubId: String, reason: String) {
+        val cur = _state.value
+        val realHubId = resolveRealHubId(hubId, cur)
+        val isActiveHost = isActiveHostEvent(hubId, cur)
+        logRuntimeEvent(
+            "WS",
+            "disconnected hub=$realHubId active=$isActiveHost reason=$reason entered=${cur.hasEnteredWorkspace} status=${cur.connectionStatus} manualPairing=$manualPairingMode fg=${observeAppForeground().value}",
+        )
+        if (!isActiveHost) {
+            // Non-active background host disconnected: isolate completely! Never disrupt the active workspace.
+            _state.update { s ->
+                val entry = s.connectedHosts[realHubId] ?: return@update s
+                s.copy(
+                    connectedHosts = s.connectedHosts + (
+                        realHubId to entry.copy(
+                            phase = HostConnectionPhase.RECONNECTING,
+                            lastError = reason,
+                        )
+                    ),
+                )
+            }
+            if (observeAppForeground().value) {
+                scheduleBackgroundHostReconnect(realHubId)
+            }
+            return
+        }
+
+        if (!manualPairingMode && cur.hasEnteredWorkspace) {
+            _state.update { s ->
+                val nextConnected = s.connectedHosts[realHubId]?.let { entry ->
+                    s.connectedHosts + (
+                        realHubId to entry.copy(
+                            phase = HostConnectionPhase.RECONNECTING,
+                            lastError = reason,
+                        )
+                    )
+                } ?: s.connectedHosts
+                s.copy(
+                    connectedHosts = nextConnected,
+                    connectionStatus = ConnectionStatus.RECONNECTING,
+                    connectionError = null,
+                )
+            }
+            if (observeAppForeground().value) {
+                verifyAndResumeForegroundSession(fromNetworkHandoff = true)
+            }
+        } else {
+            previousWorkspaceSnapshot = previousWorkspaceSnapshot?.copy(
+                connectionStatus = ConnectionStatus.RECONNECTING,
+            )
+            _state.update { s ->
+                val nextConnected = s.connectedHosts[realHubId]?.let { entry ->
+                    s.connectedHosts + (
+                        realHubId to entry.copy(
+                            phase = HostConnectionPhase.OFFLINE,
+                            lastError = reason,
+                        )
+                    )
+                } ?: s.connectedHosts
+                if (s.connectionStatus == ConnectionStatus.CONNECTED) {
+                    s.copy(
+                        connectedHosts = nextConnected,
+                        connectionStatus = ConnectionStatus.ERROR,
+                        connectionError = reason,
+                    )
+                } else {
+                    s.copy(connectedHosts = nextConnected)
+                }
+            }
+        }
+    }
+
+    /** Freezes the currently active host's top-level fields back into `connectedHosts` before switching. */
+    private fun snapshotActiveHostIntoMap(state: ConsoleUiState): Map<String, HostConnectionState> {
+        val activeHub = state.hub ?: return state.connectedHosts
+        val existing = state.connectedHosts[activeHub.id]
+        val displayName = state.pairedHosts.firstOrNull { it.hubId == activeHub.id }?.displayName
+            ?: existing?.displayName
+            ?: activeHub.name
+        val phase = when (state.connectionStatus) {
+            ConnectionStatus.CONNECTED -> HostConnectionPhase.CONNECTED
+            ConnectionStatus.RECONNECTING -> HostConnectionPhase.RECONNECTING
+            ConnectionStatus.CONNECTING, ConnectionStatus.DISCOVERING -> HostConnectionPhase.CONNECTING
+            ConnectionStatus.ERROR, ConnectionStatus.NEEDS_AUTH -> HostConnectionPhase.OFFLINE
+        }
+        val entry = HostConnectionState(
+            hubId = activeHub.id,
+            hub = activeHub,
+            displayName = displayName,
+            baseUrl = state.discoveredBaseUrl.ifBlank { existing?.baseUrl.orEmpty() },
+            wsUrl = state.discoveredWsUrl.ifBlank { existing?.wsUrl.orEmpty() },
+            fingerprint = state.hubFingerprint ?: existing?.fingerprint,
+            userName = state.authUserName ?: existing?.userName ?: "Owner",
+            phase = phase,
+            lastError = state.connectionError ?: existing?.lastError,
+            slaves = state.slaves,
+            engines = state.engines,
+            providers = state.providers,
+            workspaces = state.workspaces,
+            sessions = state.sessions,
+            automations = state.automations,
+            automationRuns = state.automationRuns,
+            automationInboxCount = state.automationInboxCount,
+            automationRunningCount = state.automationRunningCount,
+            automationHostTimezone = state.automationHostTimezone,
+            automationSupported = state.automationSupported,
+            lastConnectedAtMs = existing?.lastConnectedAtMs ?: epochMillis(),
+            lastActivityAtMs = epochMillis(),
+        )
+        return state.connectedHosts + (activeHub.id to entry)
+    }
+
+    /**
+     * 0ms hot-switches the active workspace context to an already-connected host in [hostPool]
+     * without closing other host sockets, losing cross-host drafts, or flashing the discovery screen.
+     */
+    private fun activateHostContext(
+        targetHubId: String,
+        targetSessionId: String? = null,
+        targetWorkspacePath: String? = null,
+    ): Boolean {
+        val current = _state.value
+        val targetHost = current.connectedHosts[targetHubId] ?: return false
+        val prevHubId = current.effectiveActiveHostId
+        val switchingHost = prevHubId != null && prevHubId != targetHubId
+        val nowMs = epochMillis()
+        hostPool.touch(targetHubId, nowMs)
+        saveActiveHostId(targetHubId)
+        val savedToken = loadHostAccessToken(targetHubId)
+        if (!savedToken.isNullOrBlank()) {
+            saveAuthSession(savedToken, targetHost.userName)
+        }
+
+        if (switchingHost) {
+            switchSubscriptionTo(targetSessionId, nextHostId = targetHubId)
+        }
+        val targetMeta = targetSessionId?.let { sid -> targetHost.sessions.firstOrNull { it.id == sid } }
+        val uiEngines = targetHost.engines.filterNot { it.id == "mock" }
+        val chosenEngine = targetMeta?.engineId?.let { eid -> uiEngines.firstOrNull { it.id == eid } }
+            ?: uiEngines.draftEngine(current.selectedEngineId)
+        val chosenEngineId = targetMeta?.engineId ?: chosenEngine?.id.orEmpty()
+        val chosenModelId = targetMeta?.model ?: chosenEngine?.defaultModel ?: chosenEngine?.draftDefaultModel()?.id
+        val chosenProviderId = targetMeta?.providerId
+            ?: chosenEngine?.models?.firstOrNull { !isExternalProviderId(it.providerId) && it.id == chosenModelId }?.providerId
+            ?: chosenEngine?.models?.firstOrNull { it.id == chosenModelId }?.providerId
+        val chosenEffort = targetMeta?.reasoningEffort ?: chosenEngine?.defaultEffort ?: ReasoningEffort.MEDIUM
+        val chosenMode = targetMeta?.mode ?: chosenEngine?.defaultMode ?: SessionMode.AUTO
+        val resolvedWorkspace = targetWorkspacePath?.takeIf { it.isNotBlank() }
+            ?: targetMeta?.cwd?.takeIf { it.isNotBlank() }
+            ?: targetHost.workspaces.firstOrNull()?.path.orEmpty()
+
+        val projectedTranscripts = projectTranscriptsForHost(targetHubId)
+        val targetConnStatus = when (targetHost.phase) {
+            HostConnectionPhase.CONNECTED -> ConnectionStatus.CONNECTED
+            HostConnectionPhase.RECONNECTING -> ConnectionStatus.RECONNECTING
+            HostConnectionPhase.CONNECTING -> ConnectionStatus.CONNECTING
+            HostConnectionPhase.OFFLINE -> ConnectionStatus.RECONNECTING
+        }
+
+        _state.update { s ->
+            val snapshottedHosts = snapshotActiveHostIntoMap(s)
+            val freshTarget = snapshottedHosts[targetHubId] ?: targetHost
+            val alreadyCached = targetSessionId != null &&
+                projectedTranscripts[targetSessionId]?.let { t -> t.lastSeq >= 0 || t.items.isNotEmpty() } == true
+            s.copy(
+                hasEnteredWorkspace = true,
+                canReturnToWorkspace = false,
+                returnWorkspaceHostName = null,
+                connectionStatus = targetConnStatus,
+                connectionError = if (targetConnStatus == ConnectionStatus.CONNECTED) null else freshTarget.lastError,
+                discoveredBaseUrl = freshTarget.baseUrl,
+                discoveredWsUrl = freshTarget.wsUrl,
+                hubFingerprint = freshTarget.fingerprint,
+                hub = freshTarget.hub,
+                activeHostId = targetHubId,
+                activeSessionHostId = targetHubId,
+                authUserName = freshTarget.userName,
+                connectedHosts = snapshottedHosts,
+                slaves = freshTarget.slaves,
+                engines = uiEngines,
+                providers = freshTarget.providers,
+                workspaces = freshTarget.workspaces,
+                sessions = freshTarget.sessions,
+                activeSessionId = targetSessionId,
+                loadingSessionId = if (targetSessionId != null && !alreadyCached) targetSessionId else null,
+                transcripts = projectedTranscripts,
+                selectedEngineId = chosenEngineId,
+                selectedProviderId = chosenProviderId,
+                selectedModelId = chosenModelId,
+                selectedEffort = chosenEffort,
+                selectedMode = chosenMode,
+                selectedWorkspacePath = resolvedWorkspace,
+                selectedExtraWorkspaces = emptyList(),
+                currentBrowsePath = resolvedWorkspace,
+                currentDiffWorkspacePath = resolvedWorkspace,
+                checkpoints = emptyList(),
+                activeSessionUsage = null,
+                activeSessionArtifacts = emptyList(),
+                openedArtifact = null,
+                artifactError = null,
+                openedDiffContent = null,
+                openedDiffTitle = null,
+                dirEntries = emptyList(),
+                openedFilePath = null,
+                openedFileContent = null,
+                filePreviewStack = emptyList(),
+                turnRecoveryBanner = null,
+                retryingTurn = false,
+                promptErrorText = null,
+                mentionQuery = null,
+                workspaceFileSuggestions = emptyList(),
+                automations = freshTarget.automations,
+                automationRuns = freshTarget.automationRuns,
+                automationInboxCount = freshTarget.automationInboxCount,
+                automationRunningCount = freshTarget.automationRunningCount,
+                automationHostTimezone = freshTarget.automationHostTimezone,
+                automationSupported = freshTarget.automationSupported,
+                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, snapshottedHosts, targetHubId, targetSessionId) != null,
+                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, snapshottedHosts, targetHubId, targetSessionId) != null,
+            )
+        }
+        reconcileDesktopRunningWarmSubscriptions(_state.value.sessions)
+        return true
+    }
+
+    fun setSidebarHostFilter(hostId: String?) {
+        val clean = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null && clean !in _state.value.connectedHosts) {
+            switchPairedHost(clean)
+            return
+        }
+        _state.update { s ->
+            s.copy(sidebarHostFilterId = clean)
+        }
+        if (clean != null && clean != _state.value.effectiveActiveHostId && _state.value.activeSessionId == null) {
+            activateHostContext(clean, targetSessionId = null)
+        }
+    }
+
+    fun switchDraftTargetHost(hubId: String) {
+        if (hubId.isBlank() || hubId == _state.value.effectiveActiveHostId) return
+        if (hubId in _state.value.connectedHosts) {
+            activateHostContext(targetHubId = hubId, targetSessionId = null)
+        } else {
+            switchPairedHost(hubId)
+        }
+    }
+
+    fun reconnectHost(hubId: String) {
+        val paired = loadPairedHosts().firstOrNull { it.hubId == hubId }
+        val existing = _state.value.connectedHosts[hubId]
+        val baseUrl = existing?.baseUrl?.takeIf { it.isNotBlank() }
+            ?: paired?.endpoints?.firstOrNull()?.takeIf { it.isNotBlank() }
+        val token = loadHostAccessToken(hubId)
+        if (hubId == _state.value.effectiveActiveHostId) {
+            verifyAndResumeForegroundSession(fromNetworkHandoff = true)
+            return
+        }
+        if (baseUrl.isNullOrBlank() || token.isNullOrBlank()) {
+            switchPairedHost(hubId)
+            return
+        }
+        hostPool.resetReconnectBackoff(hubId)
+        scope.launch {
+            connectAdditionalHost(
+                hubId = hubId,
+                baseUrl = baseUrl,
+                token = token,
+                expectedFingerprint = paired?.fingerprint?.takeIf { it.length == 64 },
+                activateAfterConnect = false,
+            )
+        }
+    }
+
+    private fun scheduleBackgroundHostReconnect(hubId: String) {
+        val delayMs = hostPool.nextReconnectDelayMs(hubId)
+        if (delayMs == null) {
+            _state.update { s ->
+                val entry = s.connectedHosts[hubId] ?: return@update s
+                s.copy(
+                    connectedHosts = s.connectedHosts + (
+                        hubId to entry.copy(phase = HostConnectionPhase.OFFLINE)
+                    ),
+                )
+            }
+            return
+        }
+        val job = scope.launch {
+            delay(delayMs)
+            if (!observeAppForeground().value) return@launch
+            if (hubId == _state.value.effectiveActiveHostId) return@launch
+            val entry = _state.value.connectedHosts[hubId] ?: return@launch
+            if (entry.phase == HostConnectionPhase.CONNECTED) return@launch
+            val paired = loadPairedHosts().firstOrNull { it.hubId == hubId }
+            val token = loadHostAccessToken(hubId) ?: return@launch
+            val ok = connectAdditionalHost(
+                hubId = hubId,
+                baseUrl = entry.baseUrl.ifBlank { paired?.endpoints?.firstOrNull().orEmpty() },
+                token = token,
+                expectedFingerprint = paired?.fingerprint?.takeIf { it.length == 64 },
+                activateAfterConnect = false,
+            )
+            if (!ok) {
+                scheduleBackgroundHostReconnect(hubId)
+            }
+        }
+        hostPool.setReconnectJob(hubId, job)
+    }
+
+    /**
+     * Establishes a Control-only concurrent WebSocket connection to an additional Hub host and
+     * registers it into [ConsoleUiState.connectedHosts] without disturbing the active workspace.
+     */
+    suspend fun connectAdditionalHost(
+        hubId: String,
+        baseUrl: String,
+        token: String,
+        expectedFingerprint: String? = null,
+        activateAfterConnect: Boolean = false,
+    ): Boolean {
+        val normalizedBase = normalizeHubBaseUrl(baseUrl)
+        if (hubId.isBlank() || normalizedBase.isEmpty() || token.isBlank()) return false
+        val maxConcurrent = if (isDesktopPlatform()) DESKTOP_MAX_CONCURRENT_HOSTS else MOBILE_MAX_CONCURRENT_HOSTS
+        val nowMs = epochMillis()
+        val slot = hostPool.getOrCreateTransport(hubId, nowMs)
+        val transport = slot.transport
+        val wsUrl = hubWsUrlOf(normalizedBase)
+
+        _state.update { s ->
+            val existing = s.connectedHosts[hubId]
+            val paired = s.pairedHosts.firstOrNull { it.hubId == hubId }
+            if (existing != null) {
+                s.copy(
+                    connectedHosts = s.connectedHosts + (
+                        hubId to existing.copy(phase = HostConnectionPhase.CONNECTING, lastError = null)
+                    ),
+                )
+            } else if (paired != null) {
+                val placeholder = HostConnectionState(
+                    hubId = hubId,
+                    hub = HubInfo(
+                        id = hubId,
+                        name = paired.name,
+                        role = HubRole.MASTER,
+                        platform = PlatformType.LINUX,
+                        version = "",
+                    ),
+                    displayName = paired.displayName,
+                    baseUrl = normalizedBase,
+                    wsUrl = wsUrl,
+                    fingerprint = paired.fingerprint.takeIf { it.length >= 16 }?.let { HubAttestation.shortFingerprint(it) },
+                    userName = paired.userName,
+                    phase = HostConnectionPhase.CONNECTING,
+                )
+                s.copy(connectedHosts = s.connectedHosts + (hubId to placeholder))
+            } else {
+                s
+            }
+        }
+
+        return try {
+            val pinnedFp = expectedFingerprint?.takeIf { it.length == 64 }
+                ?: loadPairedHosts().firstOrNull { it.hubId == hubId }?.fingerprint?.takeIf { it.length == 64 }
+            transport.ensureHubTrusted(normalizedBase, token, pinnedFp)
+            val hello = transport.connectAndHello(
+                wsUrl = wsUrl,
+                token = token,
+                platformName = platformName(),
+            )
+            val status = transport.fetchStatus()
+            val workspaces = transport.listWorkspaces()
+            val sessions = transport.listSessions()
+            val realHubId = status.hub.id
+            if (realHubId != hubId) {
+                hostPool.registerExisting(realHubId, transport, isPrimaryInjected = false, nowMs = epochMillis())
+            }
+            hostPool.resetReconnectBackoff(realHubId)
+
+            val observedFp = HubTrust.observedFor(normalizedBase)
+            val pairedMeta = loadPairedHosts().firstOrNull { it.hubId == realHubId }
+            val userName = pairedMeta?.userName ?: _state.value.authUserName ?: "Owner"
+            upsertPairedHost(
+                hub = status.hub,
+                fingerprint = observedFp,
+                endpoints = (if (isDesktopPlatform()) listOf(normalizedBase) + hello.endpoints else hello.endpoints + listOf(normalizedBase)) + hello.relayUrls,
+                userName = userName,
+                makeActive = activateAfterConnect,
+            )
+            saveHostAccessToken(realHubId, token)
+
+            val uiEngines = status.engines.filterNot { it.id == "mock" }
+            val displayName = loadPairedHosts().firstOrNull { it.hubId == realHubId }?.displayName ?: status.hub.name
+            val connectedNow = epochMillis()
+            val entry = HostConnectionState(
+                hubId = realHubId,
+                hub = status.hub,
+                displayName = displayName,
+                baseUrl = normalizedBase,
+                wsUrl = wsUrl,
+                fingerprint = observedFp?.let { HubAttestation.shortFingerprint(it) }
+                    ?: pinnedFp?.let { HubAttestation.shortFingerprint(it) },
+                userName = userName,
+                phase = HostConnectionPhase.CONNECTED,
+                lastError = null,
+                slaves = status.slaves,
+                engines = uiEngines,
+                providers = status.providers,
+                workspaces = workspaces,
+                sessions = sessions,
+                automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                lastConnectedAtMs = connectedNow,
+                lastActivityAtMs = connectedNow,
+            )
+
+            _state.update { s ->
+                val cleanedHosts = if (realHubId != hubId) s.connectedHosts - hubId else s.connectedHosts
+                val updatedMap = cleanedHosts + (realHubId to entry)
+                val prevHostId = s.effectiveActiveHostId?.takeIf { it.isNotBlank() }
+                val migrateFromHostId = prevHostId?.takeIf { s.connectedHosts.size <= 1 && updatedMap.size > 1 }
+                val migratedDrafts = if (migrateFromHostId != null) {
+                    s.sessionDrafts.entries.associate { (k, v) ->
+                        val nextKey = if (HOST_KEY_SEPARATOR in k) k else hostScopedKey(migrateFromHostId, k)
+                        nextKey to v
+                    }
+                } else {
+                    s.sessionDrafts
+                }
+                val migratedImages = if (migrateFromHostId != null) {
+                    s.sessionAttachedImages.entries.associate { (k, v) ->
+                        val nextKey = if (HOST_KEY_SEPARATOR in k) k else hostScopedKey(migrateFromHostId, k)
+                        nextKey to v
+                    }
+                } else {
+                    s.sessionAttachedImages
+                }
+                val migratedFiles = if (migrateFromHostId != null) {
+                    s.sessionAttachedFiles.entries.associate { (k, v) ->
+                        val nextKey = if (HOST_KEY_SEPARATOR in k) k else hostScopedKey(migrateFromHostId, k)
+                        nextKey to v
+                    }
+                } else {
+                    s.sessionAttachedFiles
+                }
+                val migratedPins = if (migrateFromHostId != null) {
+                    val prevSessionIds = s.sessions.map { it.id }.toSet()
+                    s.pinnedSessionIds.map { pin ->
+                        if (HOST_KEY_SEPARATOR !in pin && pin in prevSessionIds) {
+                            hostScopedKey(migrateFromHostId, pin)
+                        } else {
+                            pin
+                        }
+                    }.distinct()
+                } else {
+                    s.pinnedSessionIds
+                }
+                s.copy(
+                    connectedHosts = updatedMap,
+                    pairedHosts = loadPairedHosts(),
+                    sessionDrafts = migratedDrafts,
+                    sessionAttachedImages = migratedImages,
+                    sessionAttachedFiles = migratedFiles,
+                    pinnedSessionIds = migratedPins,
+                )
+            }
+            val protectedIds = setOfNotNull(_state.value.effectiveActiveHostId, realHubId)
+            val evictedHosts = hostPool.releaseExcessHosts(maxConcurrent, protectedIds)
+            if (evictedHosts.isNotEmpty()) {
+                _state.update { s ->
+                    var next = s.connectedHosts
+                    for (evId in evictedHosts) {
+                        next = next - evId
+                    }
+                    s.copy(connectedHosts = next)
+                }
+            }
+            if (activateAfterConnect) {
+                activateHostContext(realHubId)
+            }
+            logRuntimeEvent(
+                "MULTIHOST",
+                "connected additional hub=$realHubId name=$displayName sessions=${sessions.size} totalHosts=${_state.value.connectedHosts.size}",
+            )
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            logRuntimeEvent("MULTIHOST", "additional host connect failed hub=$hubId err=${t::class.simpleName}:${t.message}")
+            _state.update { s ->
+                val existing = s.connectedHosts[hubId] ?: return@update s
+                s.copy(
+                    connectedHosts = s.connectedHosts + (
+                        hubId to existing.copy(
+                            phase = HostConnectionPhase.OFFLINE,
+                            lastError = t.message,
+                        )
+                    ),
+                )
+            }
+            false
+        }
+    }
+
+    /**
+     * Silently connects up to [DESKTOP_MAX_CONCURRENT_HOSTS] (6 on Desktop, 2 on Mobile) paired
+     * hosts in background Control-only mode so users never have to manually switch hosts.
+     */
+    private fun connectAdditionalPairedHostsInBackground() {
+        if (!canSpawnAdditionalTransports) return
+        val maxConcurrent = if (isDesktopPlatform()) DESKTOP_MAX_CONCURRENT_HOSTS else MOBILE_MAX_CONCURRENT_HOSTS
+        val activeHubId = _state.value.effectiveActiveHostId
+        val alreadyConnected = _state.value.connectedHosts
+            .filterValues { it.phase == HostConnectionPhase.CONNECTED || it.phase == HostConnectionPhase.CONNECTING }
+            .keys
+        val remainingSlots = (maxConcurrent - alreadyConnected.size).coerceAtLeast(0)
+        if (remainingSlots <= 0) return
+
+        val tsnetPeers = _state.value.tsnetStatus.peers
+        val candidates = loadPairedHosts()
+            .filter { it.hubId != activeHubId && it.hubId !in alreadyConnected }
+            .sortedByDescending { it.lastConnectedAt }
+            .take(remainingSlots)
+        if (candidates.isEmpty()) return
+
+        backgroundMultiHostJob?.cancel()
+        backgroundMultiHostJob = scope.launch {
+            for ((index, host) in candidates.withIndex()) {
+                if (!isActive) break
+                val token = loadHostAccessToken(host.hubId)?.takeIf { it.isNotBlank() } ?: continue
+                val endpointCandidates = buildEndpointCandidatesForPairedHost(host, tsnetPeers)
+                if (endpointCandidates.isEmpty()) continue
+                if (index > 0) {
+                    delay(120L)
+                }
+                launch {
+                    val tempTransport = hostPool.getOrCreateTransport(host.hubId, epochMillis()).transport
+                    val discovered = runCatching {
+                        tempTransport.discoverIntranetHub(
+                            candidates = endpointCandidates,
+                            waitWindowMs = 4_500L,
+                            preferredHubId = host.hubId,
+                        )
+                    }.getOrNull()
+                    if (discovered != null) {
+                        connectAdditionalHost(
+                            hubId = host.hubId,
+                            baseUrl = discovered.baseUrl,
+                            token = token,
+                            expectedFingerprint = host.fingerprint.takeIf { it.length == 64 },
+                            activateAfterConnect = false,
+                        )
+                    } else {
+                        hostPool.removeAndDisconnect(host.hubId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildEndpointCandidatesForPairedHost(
+        host: PairedHost,
+        tsnetPeers: List<MobileTsnetPeer>,
+    ): List<String> {
+        val out = LinkedHashSet<String>()
+        val allowLoopback = isDesktopPlatform()
+        for (ep in host.endpoints) {
+            val norm = normalizeHubBaseUrl(ep)
+            if (norm.isNotEmpty() && (allowLoopback || !norm.contains("127.0.0.1"))) {
+                out.add(norm)
+            }
+        }
+        val knownHostTokens = host.endpoints.mapNotNull { raw ->
+            val afterScheme = raw.substringAfter("://", raw).substringBefore('/')
+            afterScheme.substringBefore(':').trim().lowercase()
+                .takeIf { it.isNotEmpty() && it != "127.0.0.1" && it != "localhost" }
+        }.toSet() + setOfNotNull(host.name.trim().lowercase().takeIf { it.isNotEmpty() })
+        for (peer in tsnetPeers) {
+            val proxy = peer.localProxyUrl?.let { normalizeHubBaseUrl(it) }.orEmpty()
+            if (proxy.isEmpty()) continue
+            val matches = peer.tailscaleIp.lowercase() in knownHostTokens ||
+                peer.hostName.lowercase() in knownHostTokens ||
+                peer.dnsName.trimEnd('.').lowercase() in knownHostTokens
+            if (matches) {
+                out.add(proxy)
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Staggered background host refresh after foreground resume or network handoff so multiple
+     * hosts recover smoothly without triggering a reconnect storm.
+     */
+    private fun resumeBackgroundHostsStaggered() {
+        val activeId = _state.value.effectiveActiveHostId
+        val bgHosts = _state.value.connectedHosts.values.filter { it.hubId != activeId }
+        if (bgHosts.isEmpty()) return
+        scope.launch {
+            for ((idx, host) in bgHosts.withIndex()) {
+                if (!isActive) break
+                delay((idx + 1) * STAGGERED_BG_RESUME_DELAY_MS)
+                val transport = hostPool.transportFor(host.hubId)
+                if (transport != null && host.phase == HostConnectionPhase.CONNECTED) {
+                    val refreshed = withTimeoutOrNull(2_500L) {
+                        runCatching { transport.listSessions() }.getOrNull()
+                    }
+                    if (refreshed != null) {
+                        _state.update { s ->
+                            val curEntry = s.connectedHosts[host.hubId] ?: return@update s
+                            s.copy(
+                                connectedHosts = s.connectedHosts + (
+                                    host.hubId to curEntry.copy(
+                                        sessions = refreshed,
+                                        phase = HostConnectionPhase.CONNECTED,
+                                        lastActivityAtMs = epochMillis(),
+                                    )
+                                ),
+                            )
+                        }
+                        continue
+                    }
+                }
+                val token = loadHostAccessToken(host.hubId) ?: continue
+                val baseUrl = host.baseUrl.ifBlank {
+                    loadPairedHosts().firstOrNull { it.hubId == host.hubId }?.endpoints?.firstOrNull().orEmpty()
+                }
+                if (baseUrl.isNotBlank()) {
+                    connectAdditionalHost(
+                        hubId = host.hubId,
+                        baseUrl = baseUrl,
+                        token = token,
+                        activateAfterConnect = false,
+                    )
+                }
+            }
+        }
+    }
+
     private fun persistCurrentPrefs(st: ConsoleUiState = _state.value) {
         saveSessionPrefs(
             SavedSessionPrefs(
@@ -718,6 +1700,7 @@ class ConsoleStore(
         fingerprint: String?,
         endpoints: List<String>,
         userName: String,
+        makeActive: Boolean = true,
     ) {
         val allowLoopback = isDesktopPlatform()
         val cleanEndpoints = endpoints
@@ -739,9 +1722,20 @@ class ConsoleStore(
         )
         val nextList = (listOf(updated) + existing.filterNot { it.hubId == hub.id }).take(12)
         savePairedHosts(nextList)
-        saveActiveHostId(hub.id)
+        if (makeActive) {
+            saveActiveHostId(hub.id)
+        }
         val persistedHosts = loadPairedHosts()
-        _state.update { it.copy(pairedHosts = persistedHosts, activeHostId = hub.id) }
+        _state.update { s ->
+            val updatedConnected = s.connectedHosts[hub.id]?.let { entry ->
+                s.connectedHosts + (hub.id to entry.copy(displayName = updated.displayName))
+            } ?: s.connectedHosts
+            s.copy(
+                pairedHosts = persistedHosts,
+                activeHostId = if (makeActive) hub.id else s.activeHostId,
+                connectedHosts = updatedConnected,
+            )
+        }
     }
 
     fun bootstrapOrConnect() {
@@ -1633,7 +2627,49 @@ class ConsoleStore(
             cancelPairAnotherHost()
             return
         }
-        logRuntimeEvent("HOST", "switchPairedHost target=$hubId prev=${_state.value.hub?.id ?: "none"}")
+        // Fast-path: target host is already alive in the multi-host pool -> 0ms hot switch!
+        val existingEntry = _state.value.connectedHosts[hubId]
+        if (existingEntry != null && existingEntry.phase == HostConnectionPhase.CONNECTED && hostPool.transportFor(hubId) != null) {
+            logRuntimeEvent("HOST", "switchPairedHost hot-switch target=$hubId prev=${_state.value.hub?.id ?: "none"}")
+            manualPairingMode = false
+            previousWorkspaceSnapshot = null
+            activateHostContext(targetHubId = hubId, targetSessionId = null)
+            return
+        }
+        // Non-destructive background connect when another host is already active in workspace
+        if (canSpawnAdditionalTransports && _state.value.hasEnteredWorkspace && _state.value.connectedHosts.isNotEmpty()) {
+            val hostMeta = loadPairedHosts().firstOrNull { it.hubId == hubId }
+            val hostToken = loadHostAccessToken(hubId)
+            val endpoints = hostMeta?.let { buildEndpointCandidatesForPairedHost(it, _state.value.tsnetStatus.peers) }.orEmpty()
+            if (!hostToken.isNullOrBlank() && endpoints.isNotEmpty()) {
+                logRuntimeEvent("HOST", "switchPairedHost non-destructive pool connect target=$hubId")
+                scope.launch {
+                    val tempTransport = hostPool.getOrCreateTransport(hubId, epochMillis()).transport
+                    val found = runCatching {
+                        tempTransport.discoverIntranetHub(
+                            candidates = endpoints,
+                            waitWindowMs = 6_500L,
+                            preferredHubId = hubId,
+                        )
+                    }.getOrNull()
+                    if (found != null) {
+                        val ok = connectAdditionalHost(
+                            hubId = hubId,
+                            baseUrl = found.baseUrl,
+                            token = hostToken,
+                            expectedFingerprint = hostMeta?.fingerprint?.takeIf { it.length == 64 },
+                            activateAfterConnect = true,
+                        )
+                        if (ok) return@launch
+                    } else {
+                        hostPool.removeAndDisconnect(hubId)
+                    }
+                    showPromptNotice("暂未连上主机「${hostMeta?.displayName ?: hubId}」，当前连接不受影响")
+                }
+                return
+            }
+        }
+        logRuntimeEvent("HOST", "switchPairedHost cold-switch target=$hubId prev=${_state.value.hub?.id ?: "none"}")
         consecutiveBonjourAutoRetries = 0
         lastBonjourAutoRetryMs = 0L
         manualPairingMode = false
@@ -1668,6 +2704,7 @@ class ConsoleStore(
                 turnRecoveryBanner = null,
                 retryingTurn = false,
                 activeHostId = hubId,
+                activeSessionHostId = hubId,
                 activeSessionId = null,
                 authUserName = hostMeta?.userName ?: it.authUserName,
                 sessionDrafts = emptyMap(),
@@ -1908,7 +2945,23 @@ class ConsoleStore(
         }
         savePairedHosts(next)
         val persistedHosts = loadPairedHosts()
-        _state.update { it.copy(pairedHosts = persistedHosts) }
+        val updatedDisplayName = persistedHosts.firstOrNull { it.hubId == cleanId }?.displayName
+        _state.update { s ->
+            val updatedConnected = if (updatedDisplayName != null && cleanId in s.connectedHosts) {
+                val entry = s.connectedHosts[cleanId]
+                if (entry != null) {
+                    s.connectedHosts + (cleanId to entry.copy(displayName = updatedDisplayName))
+                } else {
+                    s.connectedHosts
+                }
+            } else {
+                s.connectedHosts
+            }
+            s.copy(
+                pairedHosts = persistedHosts,
+                connectedHosts = updatedConnected,
+            )
+        }
     }
 
     fun removePairedHost(hubId: String) {
@@ -1916,13 +2969,21 @@ class ConsoleStore(
         val next = loadPairedHosts().filterNot { it.hubId == hubId }
         savePairedHosts(next)
         HubTrust.replacePins(next.mapNotNull { it.fingerprint.takeIf { fp -> fp.length == 64 } }.toSet())
+        val wasActive = _state.value.effectiveActiveHostId == hubId
+        if (!wasActive) {
+            hostPool.removeAndDisconnect(hubId)
+        }
         if (loadActiveHostId() == hubId) {
             saveActiveHostId(next.firstOrNull()?.hubId)
         }
-        _state.update {
-            it.copy(
+        _state.update { s ->
+            val nextConnected = if (wasActive) s.connectedHosts else s.connectedHosts - hubId
+            val nextFilter = if (s.sidebarHostFilterId == hubId) null else s.sidebarHostFilterId
+            s.copy(
                 pairedHosts = next,
                 activeHostId = loadActiveHostId(),
+                connectedHosts = nextConnected,
+                sidebarHostFilterId = nextFilter,
             )
         }
     }
@@ -2054,11 +3115,26 @@ class ConsoleStore(
                     val liveSessions = withTimeout(fastProbeTimeoutMs) { rpc.listSessions() }
                     consecutiveReconnectFailures = 0
                     logRuntimeEvent("RESUME", "fast-path ok sessions=${liveSessions.size}")
-                    _state.update { it.copy(sessions = liveSessions, connectionError = null) }
+                    _state.update { s ->
+                        val activeId = s.effectiveActiveHostId
+                        val nextConnected = activeId?.let { id ->
+                            s.connectedHosts[id]?.let { entry ->
+                                s.connectedHosts + (
+                                    id to entry.copy(
+                                        sessions = liveSessions,
+                                        phase = HostConnectionPhase.CONNECTED,
+                                        lastActivityAtMs = epochMillis(),
+                                    )
+                                )
+                            }
+                        } ?: s.connectedHosts
+                        s.copy(sessions = liveSessions, connectedHosts = nextConnected, connectionError = null)
+                    }
                     val activeId = _state.value.activeSessionId
                     if (activeId != null) {
                         runCatching { subscribeAndCatchUp(activeId) }
                     }
+                    resumeBackgroundHostsStaggered()
                     return@launch
                 } catch (e: RpcCallException) {
                     logRuntimeEvent("RESUME", "fast-path rpc error code=${e.code} msg=${e.message}")
@@ -2312,8 +3388,10 @@ class ConsoleStore(
         oauthPollJob?.cancel()
         tsnetPollJob?.cancel()
         resumeJob?.cancel()
+        backgroundMultiHostJob?.cancel()
         warmSubscribedSessionIds.clear()
         switchSubscriptionTo(null)
+        clearAllTranscriptCaches()
         sessionNavHistory.clear()
         sessionNavIndex = -1
         consecutiveReconnectFailures = 0
@@ -2329,6 +3407,10 @@ class ConsoleStore(
                 connectingTsnetHubId = null,
                 connectionStatus = ConnectionStatus.NEEDS_AUTH,
                 connectionError = null,
+                connectedHosts = emptyMap(),
+                sidebarHostFilterId = null,
+                activeSessionHostId = null,
+                transcripts = emptyMap(),
                 canNavigateSessionHistoryBack = false,
                 canNavigateSessionHistoryForward = false,
                 turnRecoveryBanner = null,
@@ -2342,7 +3424,14 @@ class ConsoleStore(
             )
         }
         scope.launch {
-            rpc.disconnect()
+            hostPool.disconnectAll()
+            runCatching { primaryRpc.disconnect() }
+            hostPool.registerExisting(
+                hubId = PRIMARY_PLACEHOLDER_HUB_ID,
+                transport = primaryRpc,
+                isPrimaryInjected = true,
+                nowMs = epochMillis(),
+            )
             if (_state.value.oauthEnabled) {
                 startOAuthLoginFlow()
             }
@@ -2355,6 +3444,8 @@ class ConsoleStore(
         discoverJob?.cancel()
         oauthPollJob?.cancel()
         resumeJob?.cancel()
+        backgroundMultiHostJob?.cancel()
+        clearAllTranscriptCaches()
         for (h in loadPairedHosts()) {
             saveHostAccessToken(h.hubId, null)
         }
@@ -2371,6 +3462,10 @@ class ConsoleStore(
                 connectingTsnetHubId = null,
                 pairedHosts = emptyList(),
                 activeHostId = null,
+                activeSessionHostId = null,
+                connectedHosts = emptyMap(),
+                sidebarHostFilterId = null,
+                transcripts = emptyMap(),
             )
         }
         bootstrapOrConnect()
@@ -2395,6 +3490,31 @@ class ConsoleStore(
             )
         }
         val targetHubId = expectedHubId ?: _state.value.hub?.id ?: loadActiveHostId()
+        val prevSnap = previousWorkspaceSnapshot
+        if (canSpawnAdditionalTransports &&
+            prevSnap?.hub != null &&
+            targetHubId != null &&
+            prevSnap.hub.id != targetHubId
+        ) {
+            // Pairing / connecting a second Hub while another Hub is already active:
+            // preserve the previous host in the multi-host pool instead of disconnecting it!
+            val baseUrl = hubBaseUrlOfWs(wsUrl)
+            val ok = connectAdditionalHost(
+                hubId = targetHubId,
+                baseUrl = baseUrl,
+                token = token,
+                expectedFingerprint = expectedFingerprint,
+                activateAfterConnect = true,
+            )
+            if (ok) {
+                manualPairingMode = false
+                previousWorkspaceSnapshot = null
+                consecutiveReconnectFailures = 0
+                connectAdditionalPairedHostsInBackground()
+                return true
+            }
+        }
+        val activeTransport = targetHubId?.let { hostPool.transportFor(it) } ?: primaryRpc
         return try {
             // Verify & pin the Hub certificate (bound to targetHubId when known) BEFORE the token leaves the device.
             val baseUrl = hubBaseUrlOfWs(wsUrl)
@@ -2402,13 +3522,13 @@ class ConsoleStore(
                 ?: targetHubId?.let { id ->
                     loadPairedHosts().firstOrNull { it.hubId == id }?.fingerprint?.takeIf { fp -> fp.length == 64 }
                 }
-            rpc.ensureHubTrusted(baseUrl, token, pinnedFp)
+            activeTransport.ensureHubTrusted(baseUrl, token, pinnedFp)
             if (previousWorkspaceSnapshot != null) {
                 previousWorkspaceSnapshot = previousWorkspaceSnapshot?.copy(
                     connectionStatus = ConnectionStatus.RECONNECTING,
                 )
             }
-            val hello = rpc.connectAndHello(
+            val hello = activeTransport.connectAndHello(
                 wsUrl = wsUrl,
                 token = token,
                 platformName = platformName(),
@@ -2420,9 +3540,17 @@ class ConsoleStore(
             if (learned.isNotEmpty()) {
                 saveRelayUrls((loadSavedRelayUrls().map { normalizeHubBaseUrl(it) } + learned).distinct().take(8))
             }
-            val status = rpc.fetchStatus()
-            val workspaces = rpc.listWorkspaces()
-            val sessions = rpc.listSessions()
+            val status = activeTransport.fetchStatus()
+            val workspaces = activeTransport.listWorkspaces()
+            val sessions = activeTransport.listSessions()
+            val connectedNow = epochMillis()
+            hostPool.registerExisting(
+                hubId = status.hub.id,
+                transport = activeTransport,
+                isPrimaryInjected = activeTransport === primaryRpc,
+                nowMs = connectedNow,
+            )
+            hostPool.resetReconnectBackoff(status.hub.id)
 
             val current = _state.value
             val observedFp = HubTrust.observedFor(baseUrl)
@@ -2508,12 +3636,35 @@ class ConsoleStore(
             consecutiveReconnectFailures = 0
             consecutiveBonjourAutoRetries = 0
             lastBonjourAutoRetryMs = 0L
-            lastRealtimeActivityMs = epochMillis()
+            lastRealtimeActivityMs = connectedNow
+            val shortFp = observedFp?.let { HubAttestation.shortFingerprint(it) }
+                ?: pinnedFp?.let { HubAttestation.shortFingerprint(it) }
+            val hostDisplayName = loadPairedHosts().firstOrNull { it.hubId == status.hub.id }?.displayName ?: status.hub.name
+            val hostEntry = HostConnectionState(
+                hubId = status.hub.id,
+                hub = status.hub,
+                displayName = hostDisplayName,
+                baseUrl = baseUrl,
+                wsUrl = wsUrl,
+                fingerprint = shortFp,
+                userName = resolvedUserName,
+                phase = HostConnectionPhase.CONNECTED,
+                lastError = null,
+                slaves = status.slaves,
+                engines = uiEngines,
+                providers = status.providers,
+                workspaces = workspaces,
+                sessions = sessions,
+                automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                lastConnectedAtMs = connectedNow,
+                lastActivityAtMs = connectedNow,
+            )
             logRuntimeEvent(
                 "CONNECT",
                 "connected ok hubId=${status.hub.id} hubName=${status.hub.name} sessions=${sessions.size} engines=${status.engines.size} activeSid=${resolvedActiveId ?: "none"}",
             )
             _state.update {
+                val nextConnected = it.connectedHosts + (status.hub.id to hostEntry)
                 it.copy(
                     hasEnteredWorkspace = true,
                     canReturnToWorkspace = false,
@@ -2523,8 +3674,11 @@ class ConsoleStore(
                     connectionError = null,
                     discoveredTsnetHubs = emptyList(),
                     connectingTsnetHubId = null,
-                    hubFingerprint = HubTrust.observedFor(baseUrl)?.let { HubAttestation.shortFingerprint(it) },
+                    hubFingerprint = shortFp,
                     hub = status.hub,
+                    activeHostId = status.hub.id,
+                    activeSessionHostId = status.hub.id,
+                    connectedHosts = nextConnected,
                     slaves = status.slaves,
                     engines = uiEngines,
                     providers = status.providers,
@@ -2543,9 +3697,9 @@ class ConsoleStore(
                     currentBrowsePath = validWs,
                     sessions = sessions,
                     activeSessionId = resolvedActiveId,
-                    canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, sessions, resolvedActiveId) != null,
-                    canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, sessions, resolvedActiveId) != null,
-                    transcripts = if (switchedDifferentHost) emptyMap() else it.transcripts,
+                    canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, nextConnected, status.hub.id, resolvedActiveId) != null,
+                    canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, nextConnected, status.hub.id, resolvedActiveId) != null,
+                    transcripts = if (switchedDifferentHost) projectTranscriptsForHost(status.hub.id) else it.transcripts,
                     checkpoints = if (switchedDifferentHost) emptyList() else it.checkpoints,
                     activeSessionArtifacts = if (switchedDifferentHost) emptyList() else it.activeSessionArtifacts,
                     openedArtifact = if (switchedDifferentHost) null else it.openedArtifact,
@@ -2581,6 +3735,7 @@ class ConsoleStore(
             persistCurrentPrefs()
             warmSubscribedSessionIds.clear()
             subscribedSessionId = resolvedActiveId
+            subscribedHostId = status.hub.id
             reconcileDesktopRunningWarmSubscriptions(sessions)
             checkForAppUpdates(manual = false)
             if (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities) {
@@ -2594,6 +3749,11 @@ class ConsoleStore(
             if (!deepLinkSid.isNullOrBlank()) {
                 pendingDeepLinkSessionId = null
                 selectSession(deepLinkSid)
+            }
+            if (isForegroundResume) {
+                resumeBackgroundHostsStaggered()
+            } else {
+                connectAdditionalPairedHostsInBackground()
             }
             true
         } catch (ce: CancellationException) {
@@ -2697,13 +3857,69 @@ class ConsoleStore(
         _state.update { it.copy(sessionsRefreshing = true) }
         scope.launch {
             try {
-                val sessions = rpc.listSessions()
-                _state.update { s ->
-                    val syncedSub = s.inspectedSubagent?.let { curSub ->
-                        val activeParent = s.activeSessionId?.let { id -> sessions.firstOrNull { it.id == id } }
-                        activeParent?.subagents?.firstOrNull { it.id == curSub.id } ?: curSub
+                val cur = _state.value
+                val activeHubId = cur.effectiveActiveHostId
+                val onlineHostIds = cur.connectedHosts.values
+                    .filter { it.phase == HostConnectionPhase.CONNECTED && hostPool.transportFor(it.hubId) != null }
+                    .map { it.hubId }
+                if (onlineHostIds.size > 1) {
+                    val fetchedByHost = coroutineScope {
+                        onlineHostIds.map { hid ->
+                            async {
+                                val t = hostPool.transportFor(hid)
+                                val list = if (t != null) {
+                                    runCatching { t.listSessions() }.getOrNull()
+                                } else {
+                                    null
+                                }
+                                hid to list
+                            }
+                        }.awaitAll()
                     }
-                    s.copy(sessions = sessions, inspectedSubagent = syncedSub)
+                    val nowMs = epochMillis()
+                    _state.update { s ->
+                        var nextConnected = s.connectedHosts
+                        var nextActiveSessions = s.sessions
+                        for ((hid, list) in fetchedByHost) {
+                            if (list == null) continue
+                            nextConnected[hid]?.let { entry ->
+                                nextConnected = nextConnected + (
+                                    hid to entry.copy(sessions = list, lastActivityAtMs = nowMs)
+                                )
+                            }
+                            if (hid == s.effectiveActiveHostId) {
+                                nextActiveSessions = list
+                            }
+                        }
+                        val syncedSub = s.inspectedSubagent?.let { curSub ->
+                            val activeParent = s.activeSessionId?.let { id -> nextActiveSessions.firstOrNull { it.id == id } }
+                            activeParent?.subagents?.firstOrNull { it.id == curSub.id } ?: curSub
+                        }
+                        s.copy(
+                            sessions = nextActiveSessions,
+                            connectedHosts = nextConnected,
+                            inspectedSubagent = syncedSub,
+                        )
+                    }
+                } else {
+                    val sessions = rpc.listSessions()
+                    val nowMs = epochMillis()
+                    _state.update { s ->
+                        val nextConnected = activeHubId?.let { hid ->
+                            s.connectedHosts[hid]?.let { entry ->
+                                s.connectedHosts + (hid to entry.copy(sessions = sessions, lastActivityAtMs = nowMs))
+                            }
+                        } ?: s.connectedHosts
+                        val syncedSub = s.inspectedSubagent?.let { curSub ->
+                            val activeParent = s.activeSessionId?.let { id -> sessions.firstOrNull { it.id == id } }
+                            activeParent?.subagents?.firstOrNull { it.id == curSub.id } ?: curSub
+                        }
+                        s.copy(
+                            sessions = sessions,
+                            connectedHosts = nextConnected,
+                            inspectedSubagent = syncedSub,
+                        )
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -2819,37 +4035,74 @@ class ConsoleStore(
         }
     }
 
-    fun renameSession(sessionId: String, newTitle: String) {
+    private fun resolveHostIdForSession(sessionId: String, explicitHostId: String? = null): String? {
+        if (!explicitHostId.isNullOrBlank()) return explicitHostId
+        val cur = _state.value
+        if (cur.sessions.any { it.id == sessionId }) return cur.effectiveActiveHostId
+        return cur.connectedHosts.values.firstOrNull { host ->
+            host.sessions.any { it.id == sessionId }
+        }?.hubId ?: cur.effectiveActiveHostId
+    }
+
+    private fun updateSessionMetaOnHost(
+        state: ConsoleUiState,
+        hostId: String?,
+        sessionId: String,
+        transform: (SessionMeta) -> SessionMeta,
+    ): ConsoleUiState {
+        val activeHub = state.effectiveActiveHostId
+        val isTargetActive = hostId.isNullOrBlank() || hostId == activeHub
+        val nextSessions = if (isTargetActive) {
+            state.sessions.map { item -> if (item.id == sessionId) transform(item) else item }
+        } else {
+            state.sessions
+        }
+        val resolvedHost = hostId ?: activeHub
+        val nextConnected = resolvedHost?.let { hid ->
+            state.connectedHosts[hid]?.let { entry ->
+                state.connectedHosts + (
+                    hid to entry.copy(
+                        sessions = entry.sessions.map { item -> if (item.id == sessionId) transform(item) else item },
+                    )
+                )
+            }
+        } ?: state.connectedHosts
+        return state.copy(sessions = nextSessions, connectedHosts = nextConnected)
+    }
+
+    fun renameSession(sessionId: String, newTitle: String, hostId: String? = null) {
         if (sessionId.isBlank()) return
         val clean = newTitle.replace(Regex("\\s+"), " ").trim().take(120)
-        val prevSession = _state.value.sessions.firstOrNull { it.id == sessionId }
+        val targetHostId = resolveHostIdForSession(sessionId, hostId)
+        val targetTransport = transportForHost(targetHostId)
+        val isTargetActive = targetHostId == null || targetHostId == _state.value.effectiveActiveHostId
+        val prevSession = if (isTargetActive) {
+            _state.value.sessions.firstOrNull { it.id == sessionId }
+        } else {
+            _state.value.connectedHosts[targetHostId]?.sessions?.firstOrNull { it.id == sessionId }
+        }
         if (clean.isNotEmpty()) {
             _state.update { s ->
-                s.copy(
-                    sessions = s.sessions.map { item ->
-                        if (item.id == sessionId) item.copy(title = clean, customTitle = clean) else item
-                    },
-                )
+                updateSessionMetaOnHost(s, targetHostId, sessionId) { item ->
+                    item.copy(title = clean, customTitle = clean)
+                }
             }
         }
         scope.launch {
             try {
-                if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                if (isTargetActive && _state.value.connectionStatus != ConnectionStatus.CONNECTED) {
                     ensureConnectedForSend(forceReconnect = false)
                 }
-                val updated = rpc.renameSession(sessionId, clean)
+                val updated = targetTransport.renameSession(sessionId, clean)
                 _state.update { s ->
-                    s.copy(
-                        sessions = s.sessions.map { item -> if (item.id == updated.id) updated else item },
-                    )
+                    updateSessionMetaOnHost(s, targetHostId, updated.id) { updated }
                 }
             } catch (ce: CancellationException) {
                 if (!isActive) throw ce
             } catch (t: Throwable) {
                 if (prevSession != null) {
                     _state.update { s ->
-                        s.copy(
-                            sessions = s.sessions.map { item -> if (item.id == sessionId) prevSession else item },
+                        updateSessionMetaOnHost(s, targetHostId, sessionId) { prevSession }.copy(
                             promptErrorText = "重命名未成功: ${t.message ?: "请检查连接后重试"}",
                         )
                     }
@@ -2858,9 +4111,18 @@ class ConsoleStore(
         }
     }
 
-    fun archiveSession(sessionId: String, archived: Boolean) {
+    private var promptNoticeUndoArchiveHostId: String? = null
+
+    fun archiveSession(sessionId: String, archived: Boolean, hostId: String? = null) {
         if (sessionId.isBlank()) return
-        val prevSession = _state.value.sessions.firstOrNull { it.id == sessionId }
+        val targetHostId = resolveHostIdForSession(sessionId, hostId)
+        val targetTransport = transportForHost(targetHostId)
+        val isTargetActive = targetHostId == null || targetHostId == _state.value.effectiveActiveHostId
+        val prevSession = if (isTargetActive) {
+            _state.value.sessions.firstOrNull { it.id == sessionId }
+        } else {
+            _state.value.connectedHosts[targetHostId]?.sessions?.firstOrNull { it.id == sessionId }
+        }
         val shortTitle = (prevSession?.title ?: "会话").take(24)
         val optimisticNotice = if (archived) "已归档「$shortTitle」" else "已将「$shortTitle」移出归档"
         val nowMs = epochMillis()
@@ -2869,15 +4131,11 @@ class ConsoleStore(
         } else {
             "已将会话移出归档。"
         }
+        promptNoticeUndoArchiveHostId = if (archived) targetHostId else null
         _state.update { s ->
-            s.copy(
-                sessions = s.sessions.map { item ->
-                    if (item.id == sessionId) {
-                        item.copy(archived = archived, archivedAt = if (archived) nowMs else null)
-                    } else {
-                        item
-                    }
-                },
+            updateSessionMetaOnHost(s, targetHostId, sessionId) { item ->
+                item.copy(archived = archived, archivedAt = if (archived) nowMs else null)
+            }.copy(
                 promptNoticeText = optimisticNotice,
                 promptNoticeActionLabel = if (archived) "撤销" else null,
                 promptNoticeUndoArchiveSessionId = if (archived) sessionId else null,
@@ -2888,14 +4146,12 @@ class ConsoleStore(
         showPromptNotice(notice)
         scope.launch {
             try {
-                if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                if (isTargetActive && _state.value.connectionStatus != ConnectionStatus.CONNECTED) {
                     ensureConnectedForSend(forceReconnect = false)
                 }
-                val updated = rpc.archiveSession(sessionId, archived)
+                val updated = targetTransport.archiveSession(sessionId, archived)
                 _state.update { s ->
-                    s.copy(
-                        sessions = s.sessions.map { item -> if (item.id == updated.id) updated else item },
-                    )
+                    updateSessionMetaOnHost(s, targetHostId, updated.id) { updated }
                 }
             } catch (ce: CancellationException) {
                 if (!isActive) throw ce
@@ -2904,8 +4160,7 @@ class ConsoleStore(
                     _state.update { s ->
                         val sameOptimisticNotice = s.promptNoticeText == optimisticNotice &&
                             (if (archived) s.promptNoticeUndoArchiveSessionId == sessionId else s.promptNoticeUndoArchiveSessionId == null)
-                        s.copy(
-                            sessions = s.sessions.map { item -> if (item.id == sessionId) prevSession else item },
+                        updateSessionMetaOnHost(s, targetHostId, sessionId) { prevSession }.copy(
                             promptNoticeText = if (sameOptimisticNotice) null else s.promptNoticeText,
                             promptNoticeActionLabel = if (sameOptimisticNotice) null else s.promptNoticeActionLabel,
                             promptNoticeUndoArchiveSessionId = if (sameOptimisticNotice) null else s.promptNoticeUndoArchiveSessionId,
@@ -2923,14 +4178,21 @@ class ConsoleStore(
         val current = _state.value
         val undoSid = current.promptNoticeUndoArchiveSessionId
         if (undoSid != null) {
+            val undoHostId = promptNoticeUndoArchiveHostId
+            promptNoticeUndoArchiveHostId = null
             dismissPromptNotice()
-            archiveSession(undoSid, archived = false)
+            archiveSession(undoSid, archived = false, hostId = undoHostId)
             return
         }
         val restoreText = current.promptNoticeRestoreDraftText?.takeIf { it.isNotBlank() } ?: return
         val targetSessionId = current.promptNoticeRestoreDraftSessionId
         _state.update { s ->
-            val key = sessionDraftKey(targetSessionId ?: s.activeSessionId)
+            val rawKey = sessionDraftKey(targetSessionId ?: s.activeSessionId)
+            val key = if (s.isMultiHostActive && !s.effectiveActiveHostId.isNullOrBlank()) {
+                hostScopedKey(s.effectiveActiveHostId, rawKey)
+            } else {
+                rawKey
+            }
             val existing = s.sessionDrafts[key].orEmpty()
             val merged = if (existing.isBlank()) restoreText else "$existing\n$restoreText"
             s.copy(
@@ -2945,7 +4207,10 @@ class ConsoleStore(
     }
 
     /** Starts a clean blank draft session using the computer's aligned engine setup. */
-    fun startNewDraftSession() {
+    fun startNewDraftSession(hostId: String? = null) {
+        if (!hostId.isNullOrBlank() && hostId != _state.value.effectiveActiveHostId && hostId in _state.value.connectedHosts) {
+            activateHostContext(targetHubId = hostId, targetSessionId = null)
+        }
         userManuallyPickedModel = false
         userManuallyPickedEffort = false
         userManuallyPickedMode = false
@@ -2959,8 +4224,8 @@ class ConsoleStore(
                 ?: eng?.draftDefaultModel()
             s.copy(
                 activeSessionId = null,
-                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.sessions, null) != null,
-                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.sessions, null) != null,
+                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
+                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
                 loadingSessionId = null,
                 checkpoints = emptyList(),
                 activeSessionUsage = null,
@@ -3162,14 +4427,21 @@ class ConsoleStore(
         persistCurrentPrefs()
     }
 
-    fun togglePinSession(sessionId: String) {
+    fun togglePinSession(sessionId: String, hostId: String? = null) {
         val id = sessionId.trim()
         if (id.isEmpty()) return
+        val resolvedHost = resolveHostIdForSession(id, hostId)
         _state.update { s ->
-            val next = if (id in s.pinnedSessionIds) {
-                s.pinnedSessionIds - id
+            val scopedKey = if (s.isMultiHostActive && !resolvedHost.isNullOrBlank()) {
+                hostScopedKey(resolvedHost, id)
             } else {
-                (listOf(id) + s.pinnedSessionIds).distinct()
+                id
+            }
+            val alreadyPinned = s.isPinnedSession(id, resolvedHost)
+            val next = if (alreadyPinned) {
+                s.pinnedSessionIds.filterNot { it == scopedKey || it == id }
+            } else {
+                (listOf(scopedKey) + s.pinnedSessionIds).distinct()
             }
             s.copy(pinnedSessionIds = next)
         }
@@ -3652,8 +4924,8 @@ class ConsoleStore(
         }
     }
 
-    fun startNewDraftInWorkspace(path: String) {
-        startNewDraftSession()
+    fun startNewDraftInWorkspace(path: String, hostId: String? = null) {
+        startNewDraftSession(hostId = hostId)
         _state.update {
             it.copy(
                 promptNoticeText = null,
@@ -3673,48 +4945,81 @@ class ConsoleStore(
         browseDirectory(path)
     }
 
-    fun selectSession(sessionId: String) {
-        selectSessionInternal(sessionId = sessionId, recordHistory = true)
+    fun selectSession(sessionId: String, hostId: String? = null) {
+        selectSessionInternal(sessionId = sessionId, hostId = hostId, recordHistory = true)
     }
 
     fun selectAdjacentSession(delta: Int): Boolean {
-        val visible = _state.value.visibleSidebarSessions
+        val visible = _state.value.unifiedVisibleSidebarSessions
         if (visible.isEmpty() || delta == 0) return false
         val currentId = _state.value.activeSessionId
-        val curIdx = currentId?.let { id -> visible.indexOfFirst { it.id == id } } ?: -1
+        val currentHost = _state.value.effectiveActiveHostId
+        val curIdx = if (currentId != null) {
+            visible.indexOfFirst {
+                it.session.id == currentId && (currentHost.isNullOrBlank() || it.hostId.isBlank() || it.hostId == currentHost)
+            }
+        } else {
+            -1
+        }
         val targetIdx = if (curIdx < 0) {
             if (delta > 0) 0 else visible.lastIndex
         } else {
             (curIdx + delta).coerceIn(0, visible.lastIndex)
         }
-        val targetId = visible[targetIdx].id
-        if (targetId == currentId) return false
-        selectSessionInternal(sessionId = targetId, recordHistory = true)
+        val target = visible[targetIdx]
+        if (target.session.id == currentId && (currentHost.isNullOrBlank() || target.hostId == currentHost)) {
+            return false
+        }
+        selectSessionInternal(
+            sessionId = target.session.id,
+            hostId = target.hostId.takeIf { it.isNotBlank() },
+            recordHistory = true,
+        )
         return true
     }
 
     fun selectSessionByIndex(zeroBasedIndex: Int): Boolean {
-        val target = _state.value.visibleSidebarSessions.getOrNull(zeroBasedIndex) ?: return false
-        if (target.id == _state.value.activeSessionId) return false
-        selectSessionInternal(sessionId = target.id, recordHistory = true)
+        val target = _state.value.unifiedVisibleSidebarSessions.getOrNull(zeroBasedIndex) ?: return false
+        val currentHost = _state.value.effectiveActiveHostId
+        if (target.session.id == _state.value.activeSessionId &&
+            (currentHost.isNullOrBlank() || target.hostId.isBlank() || target.hostId == currentHost)
+        ) {
+            return false
+        }
+        selectSessionInternal(
+            sessionId = target.session.id,
+            hostId = target.hostId.takeIf { it.isNotBlank() },
+            recordHistory = true,
+        )
         return true
     }
 
     private fun findNavigableSessionHistoryIndex(
         delta: Int,
-        sessions: List<SessionMeta>,
-        currentId: String?,
+        hosts: Map<String, HostConnectionState>,
+        currentHostId: String?,
+        currentSessionId: String?,
     ): Int? {
         if (delta == 0 || sessionNavHistory.isEmpty()) return null
-        val existingIds = sessions.mapTo(HashSet()) { it.id }
-        var idx = if (currentId == null && delta < 0 && sessionNavIndex in sessionNavHistory.indices) {
+        fun existsInWorkspace(key: HostSessionKey): Boolean {
+            if (hosts.isNotEmpty()) {
+                val hostSessions = hosts[key.hubId]?.sessions
+                if (hostSessions != null && hostSessions.any { it.id == key.sessionId }) return true
+                if (key.hubId == currentHostId && _state.value.sessions.any { it.id == key.sessionId }) return true
+                return false
+            }
+            return _state.value.sessions.any { it.id == key.sessionId }
+        }
+        var idx = if (currentSessionId == null && delta < 0 && sessionNavIndex in sessionNavHistory.indices) {
             sessionNavIndex
         } else {
             sessionNavIndex + delta
         }
         while (idx in sessionNavHistory.indices) {
             val candidate = sessionNavHistory[idx]
-            if (candidate in existingIds && candidate != currentId) {
+            val sameAsCurrent = candidate.sessionId == currentSessionId &&
+                (currentHostId.isNullOrBlank() || candidate.hubId.isBlank() || candidate.hubId == currentHostId)
+            if (existsInWorkspace(candidate) && !sameAsCurrent) {
                 return idx
             }
             idx += if (delta > 0) 1 else -1
@@ -3724,36 +5029,68 @@ class ConsoleStore(
 
     fun navigateSessionHistory(delta: Int): Boolean {
         val current = _state.value
-        val targetIdx = findNavigableSessionHistoryIndex(delta, current.sessions, current.activeSessionId) ?: return false
+        val targetIdx = findNavigableSessionHistoryIndex(
+            delta = delta,
+            hosts = current.connectedHosts,
+            currentHostId = current.effectiveActiveHostId,
+            currentSessionId = current.activeSessionId,
+        ) ?: return false
         sessionNavIndex = targetIdx
-        selectSessionInternal(sessionId = sessionNavHistory[targetIdx], recordHistory = false)
+        val target = sessionNavHistory[targetIdx]
+        selectSessionInternal(
+            sessionId = target.sessionId,
+            hostId = target.hubId.takeIf { it.isNotBlank() },
+            recordHistory = false,
+        )
         return true
     }
 
-    private fun recordSessionVisit(sessionId: String) {
-        if (sessionNavIndex in sessionNavHistory.indices && sessionNavHistory[sessionNavIndex] == sessionId) {
+    private fun recordSessionVisit(hostId: String, sessionId: String) {
+        val key = HostSessionKey(hostId, sessionId)
+        if (sessionNavIndex in sessionNavHistory.indices && sessionNavHistory[sessionNavIndex] == key) {
             return
         }
         while (sessionNavHistory.size > sessionNavIndex + 1) {
             sessionNavHistory.removeAt(sessionNavHistory.lastIndex)
         }
-        sessionNavHistory.add(sessionId)
+        sessionNavHistory.add(key)
         if (sessionNavHistory.size > 40) {
             sessionNavHistory.removeAt(0)
         }
         sessionNavIndex = sessionNavHistory.lastIndex
     }
 
-    private fun selectSessionInternal(sessionId: String, recordHistory: Boolean) {
-        logRuntimeEvent("SESSION", "selectSession sid=$sessionId prev=${_state.value.activeSessionId ?: "none"}")
+    private fun selectSessionInternal(
+        sessionId: String,
+        hostId: String? = null,
+        recordHistory: Boolean,
+    ) {
+        val resolvedHostId = resolveHostIdForSession(sessionId, hostId)
+        val prevHostId = _state.value.effectiveActiveHostId
+        val switchingHost = !resolvedHostId.isNullOrBlank() &&
+            !prevHostId.isNullOrBlank() &&
+            resolvedHostId != prevHostId &&
+            resolvedHostId in _state.value.connectedHosts
+
+        logRuntimeEvent(
+            "SESSION",
+            "selectSession sid=$sessionId host=${resolvedHostId ?: "active"} prev=${_state.value.activeSessionId ?: "none"} prevHost=${prevHostId ?: "none"}",
+        )
         if (recordHistory) {
-            recordSessionVisit(sessionId)
+            recordSessionVisit(resolvedHostId.orEmpty(), sessionId)
         }
         userManuallyPickedModel = false
         userManuallyPickedEffort = false
         userManuallyPickedMode = false
         mentionJob?.cancel()
-        switchSubscriptionTo(sessionId)
+
+        if (switchingHost) {
+            activateHostContext(targetHubId = resolvedHostId, targetSessionId = sessionId)
+        } else {
+            switchSubscriptionTo(sessionId, nextHostId = resolvedHostId)
+        }
+
+        val effectiveHub = resolvedHostId ?: currentEffectiveHubId()
         val meta = _state.value.sessions.firstOrNull { it.id == sessionId }
         var uncollapsedGroup = false
         _state.update { s ->
@@ -3768,20 +5105,26 @@ class ConsoleStore(
                 }?.providerId
                 ?: eng?.models?.firstOrNull { it.id == resolvedModel }?.providerId
                 ?: s.selectedProviderId
-            val alreadyCached = s.transcripts[sessionId]?.let { t -> t.lastSeq >= 0 || t.items.isNotEmpty() } == true
+            val cached = cachedTranscriptFor(effectiveHub, sessionId, s)
+            val alreadyCached = cached?.let { t -> t.lastSeq >= 0 || t.items.isNotEmpty() } == true
             val nextCollapsed = if (meta != null && s.collapsedProjectGroupKeys.isNotEmpty()) {
                 val roots = collectKnownProjectRoots(s.sessions, s.workspaces)
-                val targetGroupKey = resolveSessionProjectGroupKey(meta, roots)
-                if (targetGroupKey in s.collapsedProjectGroupKeys) {
+                val rawGroupKey = resolveSessionProjectGroupKey(meta, roots)
+                val multiHostKey = multiHostProjectGroupKey(effectiveHub, rawGroupKey)
+                val keysToRemove = buildSet {
+                    if (rawGroupKey in s.collapsedProjectGroupKeys) add(rawGroupKey)
+                    if (multiHostKey in s.collapsedProjectGroupKeys) add(multiHostKey)
+                }
+                if (keysToRemove.isNotEmpty()) {
                     uncollapsedGroup = true
-                    s.collapsedProjectGroupKeys - targetGroupKey
+                    s.collapsedProjectGroupKeys - keysToRemove
                 } else {
                     s.collapsedProjectGroupKeys
                 }
             } else {
                 s.collapsedProjectGroupKeys
             }
-            val nextPinnedCollapsed = if (s.pinnedSectionCollapsed && sessionId in s.pinnedSessionIds) {
+            val nextPinnedCollapsed = if (s.pinnedSectionCollapsed && s.isPinnedSession(sessionId, resolvedHostId)) {
                 false
             } else {
                 s.pinnedSectionCollapsed
@@ -3798,8 +5141,9 @@ class ConsoleStore(
             }
             s.copy(
                 activeSessionId = sessionId,
-                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.sessions, sessionId) != null,
-                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.sessions, sessionId) != null,
+                activeSessionHostId = resolvedHostId ?: s.effectiveActiveHostId,
+                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.connectedHosts, resolvedHostId ?: s.effectiveActiveHostId, sessionId) != null,
+                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.connectedHosts, resolvedHostId ?: s.effectiveActiveHostId, sessionId) != null,
                 collapsedProjectGroupKeys = nextCollapsed,
                 pinnedSectionCollapsed = nextPinnedCollapsed,
                 drawerOnlyRunning = nextOnlyRunning,
@@ -3824,8 +5168,8 @@ class ConsoleStore(
                 workspaceFileSuggestions = emptyList(),
                 turnRecoveryBanner = s.turnRecoveryBanner?.takeIf { it.sessionId == sessionId },
                 retryingTurn = false,
-                highlightedSeq = if (s.activeSessionId == sessionId) s.highlightedSeq else null,
-                highlightedQuery = if (s.activeSessionId == sessionId) s.highlightedQuery else null,
+                highlightedSeq = if (s.activeSessionId == sessionId && !switchingHost) s.highlightedSeq else null,
+                highlightedQuery = if (s.activeSessionId == sessionId && !switchingHost) s.highlightedQuery else null,
                 selectedEngineId = targetEngineId,
                 selectedProviderId = resolvedProvider,
                 selectedModelId = resolvedModel,
@@ -3839,9 +5183,10 @@ class ConsoleStore(
         if (uncollapsedGroup) {
             persistCurrentPrefs()
         }
+        val targetTransport = transportForHost(resolvedHostId)
         scope.launch {
             try {
-                subscribeAndCatchUp(sessionId)
+                subscribeAndCatchUp(sessionId, targetHostId = resolvedHostId)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -3852,15 +5197,23 @@ class ConsoleStore(
                 }
             }
             runCatching {
-                val ckpts = rpc.listCheckpoints(sessionId)
+                val ckpts = targetTransport.listCheckpoints(sessionId)
                 _state.update { s ->
-                    if (s.activeSessionId == sessionId) s.copy(checkpoints = ckpts) else s
+                    if (s.activeSessionId == sessionId && s.effectiveActiveHostId == resolvedHostId) {
+                        s.copy(checkpoints = ckpts)
+                    } else {
+                        s
+                    }
                 }
             }
             runCatching {
-                val usage = rpc.fetchSessionUsage(sessionId)
+                val usage = targetTransport.fetchSessionUsage(sessionId)
                 _state.update { s ->
-                    if (s.activeSessionId == sessionId) s.copy(activeSessionUsage = usage) else s
+                    if (s.activeSessionId == sessionId && s.effectiveActiveHostId == resolvedHostId) {
+                        s.copy(activeSessionUsage = usage)
+                    } else {
+                        s
+                    }
                 }
             }
             refreshSessionArtifacts(sessionId)
@@ -3869,18 +5222,20 @@ class ConsoleStore(
 
     fun loadOlderHistory(sessionId: String = _state.value.activeSessionId ?: "") {
         if (sessionId.isEmpty()) return
-        val cur = _state.value.transcripts[sessionId] ?: return
+        val activeHubId = currentEffectiveHubId()
+        val targetTransport = transportForHost(activeHubId)
+        val cur = cachedTranscriptFor(activeHubId, sessionId) ?: return
         val beforeSeq = cur.earliestSeq ?: return
         if (!cur.hasMoreBefore || cur.loadingOlder || beforeSeq <= 0) return
 
         _state.update { s ->
-            val t = s.transcripts[sessionId] ?: return@update s
-            s.copy(transcripts = s.transcripts + (sessionId to t.copy(loadingOlder = true)))
+            val t = cachedTranscriptFor(activeHubId, sessionId, s) ?: return@update s
+            s.copy(transcripts = storeTranscriptWithLru(activeHubId, sessionId, t.copy(loadingOlder = true), s))
         }
 
         scope.launch {
             try {
-                val snap = rpc.subscribeSession(
+                val snap = targetTransport.subscribeSession(
                     sessionId = sessionId,
                     afterSeq = -1,
                     beforeSeq = beforeSeq,
@@ -3888,7 +5243,7 @@ class ConsoleStore(
                 )
                 val olderReduced = reduceTranscriptBatch(SessionTranscript(), snap.events)
                 _state.update { s ->
-                    val latest = s.transcripts[sessionId] ?: SessionTranscript()
+                    val latest = cachedTranscriptFor(activeHubId, sessionId, s) ?: SessionTranscript()
                     val mergedItems = mergePrependedOlderItems(olderReduced.items, latest.items)
                     val newEarliest = snap.earliestSeq
                         ?: snap.events.firstOrNull()?.seq
@@ -3899,18 +5254,18 @@ class ConsoleStore(
                         loadingOlder = false,
                         items = mergedItems,
                     )
-                    s.copy(transcripts = s.transcripts + (sessionId to merged))
+                    s.copy(transcripts = storeTranscriptWithLru(activeHubId, sessionId, merged, s))
                 }
             } catch (ce: CancellationException) {
                 _state.update { s ->
-                    val latest = s.transcripts[sessionId] ?: return@update s
-                    s.copy(transcripts = s.transcripts + (sessionId to latest.copy(loadingOlder = false)))
+                    val latest = cachedTranscriptFor(activeHubId, sessionId, s) ?: return@update s
+                    s.copy(transcripts = storeTranscriptWithLru(activeHubId, sessionId, latest.copy(loadingOlder = false), s))
                 }
                 throw ce
             } catch (_: Throwable) {
                 _state.update { s ->
-                    val latest = s.transcripts[sessionId] ?: return@update s
-                    s.copy(transcripts = s.transcripts + (sessionId to latest.copy(loadingOlder = false)))
+                    val latest = cachedTranscriptFor(activeHubId, sessionId, s) ?: return@update s
+                    s.copy(transcripts = storeTranscriptWithLru(activeHubId, sessionId, latest.copy(loadingOlder = false), s))
                 }
             }
         }
@@ -3974,12 +5329,14 @@ class ConsoleStore(
     }
 
     fun clearSessionDraft(sessionId: String? = _state.value.activeSessionId) {
-        val key = sessionDraftKey(sessionId)
+        val rawKey = sessionDraftKey(sessionId)
+        val scopedKey = _state.value.effectiveActiveHostId?.let { hostScopedKey(it, rawKey) }
         _state.update { s ->
+            val keysToRemove = listOfNotNull(rawKey, scopedKey)
             s.copy(
-                sessionDrafts = s.sessionDrafts - key,
-                sessionAttachedImages = s.sessionAttachedImages - key,
-                sessionAttachedFiles = s.sessionAttachedFiles - key,
+                sessionDrafts = s.sessionDrafts - keysToRemove,
+                sessionAttachedImages = s.sessionAttachedImages - keysToRemove,
+                sessionAttachedFiles = s.sessionAttachedFiles - keysToRemove,
             )
         }
     }
@@ -4482,6 +5839,7 @@ class ConsoleStore(
     }
 
     private data class PromptDispatchSnapshot(
+        val targetHostId: String?,
         val targetSessionId: String?,
         val engineId: String,
         val workspacePath: String,
@@ -4502,6 +5860,7 @@ class ConsoleStore(
         val meta = targetSessionId?.let { sid -> state.sessions.firstOrNull { it.id == sid } }
         val isCrossSessionTarget = targetSessionId != null && targetSessionId != state.activeSessionId
         return PromptDispatchSnapshot(
+            targetHostId = state.effectiveActiveHostId,
             targetSessionId = targetSessionId,
             engineId = meta?.engineId ?: state.selectedEngineId,
             workspacePath = meta?.cwd?.takeIf { it.isNotBlank() } ?: state.selectedWorkspacePath,
@@ -4531,15 +5890,21 @@ class ConsoleStore(
         snapshot: PromptDispatchSnapshot,
     ): String {
         val cur = _state.value
+        val targetHostId = snapshot.targetHostId ?: cur.effectiveActiveHostId
+        val targetTransport = transportForHost(targetHostId)
         val sessionId = snapshot.targetSessionId ?: run {
-            check(cur.taskEngines.any { it.id == snapshot.engineId && it.canStartTask }) {
+            val hostEngines = targetHostId?.let { cur.connectedHosts[it]?.engines }
+                ?.filter { it.id != "mock" && it.status.installed }
+                ?: cur.taskEngines
+            check(hostEngines.any { it.id == snapshot.engineId && it.canStartTask }) {
                 "当前主机没有可用于此任务的引擎，请检查安装和授权后重新连接。"
             }
+            val hostWorkspaces = targetHostId?.let { cur.connectedHosts[it]?.workspaces } ?: cur.workspaces
             val cwd = snapshot.workspacePath.ifEmpty {
-                cur.workspaces.firstOrNull()?.path ?: error("未找到可用工作区目录")
+                hostWorkspaces.firstOrNull()?.path ?: error("未找到可用工作区目录")
             }
             val allWs = (listOf(cwd) + snapshot.extraWorkspaces).filter { it.isNotBlank() }.distinct()
-            val created = rpc.createSession(
+            val created = targetTransport.createSession(
                 engineId = snapshot.engineId,
                 cwd = cwd,
                 workspaces = allWs,
@@ -4550,28 +5915,44 @@ class ConsoleStore(
                 reasoningEffort = snapshot.effort,
                 mode = snapshot.mode,
             )
-            val stillOnDraft = _state.value.activeSessionId == null
-            if (stillOnDraft) {
-                switchSubscriptionTo(created.id)
-            } else if (isDesktopPlatform()) {
+            val stillOnSameHostDraft = _state.value.activeSessionId == null &&
+                (targetHostId == null || _state.value.effectiveActiveHostId == targetHostId)
+            if (stillOnSameHostDraft) {
+                switchSubscriptionTo(created.id, nextHostId = targetHostId)
+            } else if (isDesktopPlatform() && targetHostId == _state.value.effectiveActiveHostId) {
                 warmSubscribedSessionIds.add(created.id)
             }
             _state.update { st ->
-                val stayOnCreated = st.activeSessionId == null
+                val sameHost = targetHostId == null || st.effectiveActiveHostId == targetHostId
+                val stayOnCreated = sameHost && st.activeSessionId == null
+                val nextConnected = targetHostId?.let { hid ->
+                    st.connectedHosts[hid]?.let { entry ->
+                        st.connectedHosts + (
+                            hid to entry.copy(
+                                sessions = listOf(created) + entry.sessions.filterNot { item -> item.id == created.id },
+                            )
+                        )
+                    }
+                } ?: st.connectedHosts
                 st.copy(
-                    sessions = listOf(created) + st.sessions.filterNot { item -> item.id == created.id },
+                    connectedHosts = nextConnected,
+                    sessions = if (sameHost) {
+                        listOf(created) + st.sessions.filterNot { item -> item.id == created.id }
+                    } else {
+                        st.sessions
+                    },
                     activeSessionId = if (stayOnCreated) created.id else st.activeSessionId,
                     selectedWorkspacePath = if (stayOnCreated) created.cwd else st.selectedWorkspacePath,
                     currentBrowsePath = if (stayOnCreated) created.cwd else st.currentBrowsePath,
                     currentDiffWorkspacePath = if (stayOnCreated) created.cwd else st.currentDiffWorkspacePath,
-                    draftWorktreeBranch = "",
+                    draftWorktreeBranch = if (sameHost) "" else st.draftWorktreeBranch,
                 )
             }
             created.id
         }
 
         try {
-            rpc.sendPrompt(
+            targetTransport.sendPrompt(
                 sessionId = sessionId,
                 text = trimmed,
                 images = attachedImages.takeIf { it.isNotEmpty() },
@@ -4587,26 +5968,34 @@ class ConsoleStore(
             // remap strictly to its matching `host:*` counterpart (never hijacking another same-cwd session).
             if (e.code == ErrorCode.NOT_FOUND && sessionId.startsWith("sess_")) {
                 val prevMeta = snapshot.targetSessionMeta ?: cur.sessions.firstOrNull { it.id == sessionId }
-                val freshList = rpc.listSessions()
+                val freshList = targetTransport.listSessions()
                 val remapped = findRemappedHostSession(
                     prevMeta = prevMeta,
                     fallbackEngineId = snapshot.engineId,
                     candidates = freshList,
                 ) ?: throw e
-                val stillViewingOld = _state.value.activeSessionId == sessionId
+                val stillViewingOld = _state.value.activeSessionId == sessionId &&
+                    (targetHostId == null || _state.value.effectiveActiveHostId == targetHostId)
                 if (stillViewingOld) {
-                    switchSubscriptionTo(remapped.id)
+                    switchSubscriptionTo(remapped.id, nextHostId = targetHostId)
                 }
                 _state.update { st ->
+                    val sameHost = targetHostId == null || st.effectiveActiveHostId == targetHostId
+                    val nextConnected = targetHostId?.let { hid ->
+                        st.connectedHosts[hid]?.let { entry ->
+                            st.connectedHosts + (hid to entry.copy(sessions = freshList))
+                        }
+                    } ?: st.connectedHosts
                     st.copy(
-                        sessions = freshList,
-                        activeSessionId = if (st.activeSessionId == sessionId) remapped.id else st.activeSessionId,
+                        connectedHosts = nextConnected,
+                        sessions = if (sameHost) freshList else st.sessions,
+                        activeSessionId = if (sameHost && st.activeSessionId == sessionId) remapped.id else st.activeSessionId,
                     )
                 }
                 if (stillViewingOld) {
-                    runCatching { subscribeAndCatchUp(remapped.id) }
+                    runCatching { subscribeAndCatchUp(remapped.id, targetHostId = targetHostId) }
                 }
-                rpc.sendPrompt(
+                targetTransport.sendPrompt(
                     sessionId = remapped.id,
                     text = trimmed,
                     images = attachedImages.takeIf { it.isNotEmpty() },
@@ -4697,7 +6086,11 @@ class ConsoleStore(
                             prevTranscript.planEntries == preSendPlanEntries
                     if (!planUnchangedSinceDispatch) return@update st
                     val cleared = prevTranscript.clearStalePlanBeforeNewPrompt()
-                    if (cleared === prevTranscript) st else st.copy(transcripts = st.transcripts + (sentSessionId to cleared))
+                    if (cleared === prevTranscript) {
+                        st
+                    } else {
+                        st.copy(transcripts = storeTranscriptWithLru(currentEffectiveHubId(st), sentSessionId, cleared, st))
+                    }
                 }
             } catch (ce: CancellationException) {
                 if (!isActive) throw ce
@@ -4824,7 +6217,7 @@ class ConsoleStore(
                         prevTranscript
                     }
                     val nextTranscripts = if (cleared != null && cleared !== prevTranscript) {
-                        st.transcripts + (sentSessionId to cleared)
+                        storeTranscriptWithLru(currentEffectiveHubId(st), sentSessionId, cleared, st)
                     } else {
                         st.transcripts
                     }
@@ -4926,7 +6319,7 @@ class ConsoleStore(
                             .withOptimisticTurnCancelledNotice(cancelTs)
                     }
                     val updatedTranscripts = if (nextTranscript != null && nextTranscript !== prevTranscript) {
-                        s.transcripts + (activeId to nextTranscript)
+                        storeTranscriptWithLru(currentEffectiveHubId(s), activeId, nextTranscript, s)
                     } else {
                         s.transcripts
                     }
@@ -5331,7 +6724,7 @@ class ConsoleStore(
                         },
                     )
                     val updatedTranscripts = if (updatedTranscript != null) {
-                        s.transcripts + (targetSessionId to updatedTranscript)
+                        storeTranscriptWithLru(currentEffectiveHubId(s), targetSessionId, updatedTranscript, s)
                     } else {
                         s.transcripts
                     }
@@ -5866,9 +7259,14 @@ class ConsoleStore(
         _state.update { it.copy(filePreviewStack = emptyList()) }
     }
 
-    private suspend fun subscribeAndCatchUp(sessionId: String) {
+    private suspend fun subscribeAndCatchUp(
+        sessionId: String,
+        targetHostId: String? = _state.value.effectiveActiveHostId,
+    ) {
         val reqToken = subscribeSeqToken
-        val existing = _state.value.transcripts[sessionId]
+        val effectiveHubId = targetHostId?.takeIf { it.isNotBlank() } ?: currentEffectiveHubId()
+        val targetTransport = transportForHost(targetHostId)
+        val existing = cachedTranscriptFor(effectiveHubId, sessionId)
         val existingLastSeq = existing?.lastSeq
         val initialAfterSeq = if (existingLastSeq == null || existingLastSeq < 0 || existing.hasMoreAfter) {
             -1
@@ -5876,7 +7274,8 @@ class ConsoleStore(
             existingLastSeq
         }
         var isInitialLoad = initialAfterSeq < 0
-        var snap = rpc.subscribeSession(
+        hostPool.markSubscribed(effectiveHubId, sessionId)
+        var snap = targetTransport.subscribeSession(
             sessionId = sessionId,
             afterSeq = initialAfterSeq,
             limit = if (isInitialLoad) 220 else null,
@@ -5887,7 +7286,7 @@ class ConsoleStore(
         // so new events are never masked by a stale high-water mark.
         if (!isInitialLoad && existingLastSeq != null && snap.session.lastSeq >= 0 && snap.session.lastSeq < existingLastSeq) {
             isInitialLoad = true
-            snap = rpc.subscribeSession(
+            snap = targetTransport.subscribeSession(
                 sessionId = sessionId,
                 afterSeq = -1,
                 limit = 220,
@@ -5896,12 +7295,15 @@ class ConsoleStore(
 
         // Strict session check: if the user already switched away while `subscribeSession` was in flight,
         // unsubscribe ONLY if not retained as a Desktop warm background subscription or inspected subagent.
-        if (_state.value.activeSessionId != sessionId || reqToken != subscribeSeqToken) {
-            if (sessionId != subscribedSessionId &&
-                sessionId !in warmSubscribedSessionIds &&
-                sessionId != subscribedSubagentId
-            ) {
-                runCatching { rpc.unsubscribeSession(sessionId) }
+        val stillSameTarget = _state.value.activeSessionId == sessionId &&
+            currentEffectiveHubId() == effectiveHubId &&
+            reqToken == subscribeSeqToken
+        if (!stillSameTarget) {
+            val keepWarm = currentEffectiveHubId() == effectiveHubId &&
+                (sessionId == subscribedSessionId || sessionId in warmSubscribedSessionIds || sessionId == subscribedSubagentId)
+            if (!keepWarm) {
+                hostPool.markUnsubscribed(effectiveHubId, sessionId)
+                runCatching { targetTransport.unsubscribeSession(sessionId) }
             }
             return
         }
@@ -5911,7 +7313,7 @@ class ConsoleStore(
         val scopedEvents = snap.events.filter { it.sessionId == sessionId }
 
         _state.update { s ->
-            if (s.activeSessionId != sessionId) return@update s
+            if (s.activeSessionId != sessionId || currentEffectiveHubId(s) != effectiveHubId) return@update s
             val pendingOverride = pendingModelSwitchBySession[snap.session.id]?.second
             val effectiveSession = if (pendingOverride != null) {
                 snap.session.copy(
@@ -5930,10 +7332,11 @@ class ConsoleStore(
             } else {
                 listOf(effectiveSession) + s.sessions
             }
+            val currentCached = cachedTranscriptFor(effectiveHubId, sessionId, s)
             val nextTranscript = if (isInitialLoad) {
                 val built = reduceTranscriptBatch(SessionTranscript(), scopedEvents)
                     .withFallbackLatestPlan(snap.latestPlan, effectiveSession.updatedAt, effectiveSession.state)
-                val concurrentPerms = s.transcripts[sessionId]?.pendingPermissions
+                val concurrentPerms = currentCached?.pendingPermissions
                     .orEmpty()
                     .filter { it.sessionId == sessionId }
                 val mergedPerms = if (built.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }) {
@@ -5951,7 +7354,7 @@ class ConsoleStore(
                     pendingPermissions = mergedPerms,
                 )
             } else {
-                var cur = reduceTranscriptBatch(s.transcripts[sessionId] ?: SessionTranscript(), scopedEvents)
+                var cur = reduceTranscriptBatch(currentCached ?: SessionTranscript(), scopedEvents)
                     .syncPlanLifecycleWithSessionState(effectiveSession.state)
                 if (effectiveSession.state != SessionState.WAITING_PERMISSION &&
                     scopedEvents.none { it is AgentEvent.PermissionRequested }
@@ -6028,8 +7431,12 @@ class ConsoleStore(
             } else {
                 null
             }
+            val nextConnected = s.connectedHosts[effectiveHubId]?.let { entry ->
+                s.connectedHosts + (effectiveHubId to entry.copy(sessions = updatedSessions))
+            } ?: s.connectedHosts
             s.copy(
                 sessions = updatedSessions,
+                connectedHosts = nextConnected,
                 loadingSessionId = if (s.loadingSessionId == sessionId) null else s.loadingSessionId,
                 selectedEngineId = effectiveSession.engineId,
                 selectedProviderId = effectiveSession.providerId ?: s.selectedProviderId,
@@ -6038,124 +7445,145 @@ class ConsoleStore(
                 selectedEffort = effectiveSession.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort,
                 selectedWorkspacePath = effectiveSession.cwd,
                 currentBrowsePath = effectiveSession.cwd,
-                transcripts = s.transcripts + (sessionId to nextTranscript),
+                transcripts = storeTranscriptWithLru(effectiveHubId, sessionId, nextTranscript, s),
                 turnRecoveryBanner = nextBanner,
                 inspectedSubagent = syncedSubagent,
             )
         }
     }
 
-    private fun applyIncomingEvent(event: AgentEvent) {
-        if (event.sessionId.isBlank()) return
-        val inspectedSub = _state.value.inspectedSubagent
-        if (inspectedSub != null && event.sessionId == inspectedSub.id) {
+    private fun applyIncomingEventBatch(
+        hubId: String,
+        sessionId: String,
+        events: List<AgentEvent>,
+    ) {
+        if (sessionId.isBlank() || events.isEmpty()) return
+        val curState = _state.value
+        val activeHubId = currentEffectiveHubId(curState)
+        val isFromActiveHost = hubId == activeHubId || hubId == PRIMARY_PLACEHOLDER_HUB_ID
+
+        val inspectedSub = curState.inspectedSubagent
+        if (isFromActiveHost && inspectedSub != null && sessionId == inspectedSub.id) {
             _state.update { s ->
-                if (s.inspectedSubagent?.id != event.sessionId) return@update s
-                val nextSubTranscript = reduceTranscript(s.inspectedSubagentTranscript, event)
+                if (s.inspectedSubagent?.id != sessionId) return@update s
+                val nextSubTranscript = reduceTranscriptBatch(s.inspectedSubagentTranscript, events)
                 s.copy(inspectedSubagentTranscript = nextSubTranscript)
             }
-            if (event.sessionId != _state.value.activeSessionId) return
+            if (sessionId != _state.value.activeSessionId) return
         }
-        if (event is AgentEvent.UserMessage && event.text.isNotBlank()) {
-            lastSubmittedPromptBySession[event.sessionId] = event.text
+        for (ev in events) {
+            if (ev is AgentEvent.UserMessage && ev.text.isNotBlank()) {
+                lastSubmittedPromptBySession[sessionId] = ev.text
+            }
         }
-        // Active session + Desktop warm running sessions receive live stream deltas
-        val activeId = _state.value.activeSessionId
-        val keepWarm = isDesktopPlatform() && event.sessionId in warmSubscribedSessionIds
-        if (event.sessionId != activeId && !keepWarm) return
+        if (!isFromActiveHost) {
+            // Non-active host event (e.g. tail before unsubscribe): cache quietly in LRU without touching active UI.
+            val prev = cachedTranscriptFor(hubId, sessionId, curState) ?: SessionTranscript()
+            if (!prev.hasMoreAfter) {
+                val next = reduceTranscriptBatch(prev, events)
+                storeTranscriptWithLru(hubId, sessionId, next, curState)
+            }
+            return
+        }
+        // Active session + Desktop warm running sessions on the active host receive live stream deltas
+        val activeId = curState.activeSessionId
+        val keepWarm = isDesktopPlatform() && sessionId in warmSubscribedSessionIds
+        if (sessionId != activeId && !keepWarm) return
+
+        val effectiveHub = activeHubId
         _state.update { s ->
-            if (event.sessionId != s.activeSessionId && !(isDesktopPlatform() && event.sessionId in warmSubscribedSessionIds)) {
+            if (currentEffectiveHubId(s) != effectiveHub) return@update s
+            if (sessionId != s.activeSessionId && !(isDesktopPlatform() && sessionId in warmSubscribedSessionIds)) {
                 return@update s
             }
-            val prev = s.transcripts[event.sessionId] ?: SessionTranscript()
+            val prev = cachedTranscriptFor(effectiveHub, sessionId, s) ?: SessionTranscript()
             if (prev.hasMoreAfter) return@update s
-            val next = reduceTranscript(prev, event)
-            val isActiveTarget = event.sessionId == s.activeSessionId
-            val clearErr = if (isActiveTarget &&
-                (event is AgentEvent.PermissionRequested || event is AgentEvent.PermissionResolved)
-            ) {
-                null
-            } else {
-                s.approvalErrorText
-            }
+            val next = reduceTranscriptBatch(prev, events)
+            val isActiveTarget = sessionId == s.activeSessionId
+            var clearErr = s.approvalErrorText
             var nextBanner = s.turnRecoveryBanner
             var nextPromptError = s.promptErrorText
+            val nowMs = epochMillis()
             if (isActiveTarget) {
-                val nowMs = epochMillis()
-                when (event) {
-                    is AgentEvent.ErrorEvent -> {
-                        markRecentError(event.sessionId, event.message, nowMs)
-                        nextBanner = buildTurnRecoveryBanner(
-                            previous = s.turnRecoveryBanner,
-                            sessionId = event.sessionId,
-                            rawMessage = event.message,
-                            nowMs = nowMs,
-                            preserveUnsentOnSameContext = false,
-                        )
-                        nextPromptError = null
+                for (event in events) {
+                    if (event is AgentEvent.PermissionRequested || event is AgentEvent.PermissionResolved) {
+                        clearErr = null
                     }
-                    is AgentEvent.TurnDone -> {
-                        if (event.stopReason == "error") {
-                            val detail = event.error?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
-                            if (!isDuplicateRecentError(event.sessionId, detail, nowMs)) {
-                                markRecentError(event.sessionId, detail, nowMs)
-                                nextBanner = buildTurnRecoveryBanner(
-                                    previous = s.turnRecoveryBanner,
-                                    sessionId = event.sessionId,
-                                    rawMessage = detail,
-                                    nowMs = nowMs,
-                                    preserveUnsentOnSameContext = false,
-                                )
+                    when (event) {
+                        is AgentEvent.ErrorEvent -> {
+                            markRecentError(event.sessionId, event.message, nowMs)
+                            nextBanner = buildTurnRecoveryBanner(
+                                previous = nextBanner,
+                                sessionId = event.sessionId,
+                                rawMessage = event.message,
+                                nowMs = nowMs,
+                                preserveUnsentOnSameContext = false,
+                            )
+                            nextPromptError = null
+                        }
+                        is AgentEvent.TurnDone -> {
+                            if (event.stopReason == "error") {
+                                val detail = event.error?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
+                                if (!isDuplicateRecentError(event.sessionId, detail, nowMs)) {
+                                    markRecentError(event.sessionId, detail, nowMs)
+                                    nextBanner = buildTurnRecoveryBanner(
+                                        previous = nextBanner,
+                                        sessionId = event.sessionId,
+                                        rawMessage = detail,
+                                        nowMs = nowMs,
+                                        preserveUnsentOnSameContext = false,
+                                    )
+                                    nextPromptError = null
+                                }
+                            } else if (event.stopReason != "cancelled") {
+                                if (nextBanner?.sessionId == event.sessionId || nextBanner?.sessionId == null) {
+                                    nextBanner = null
+                                }
                                 nextPromptError = null
                             }
-                        } else if (event.stopReason != "cancelled") {
+                        }
+                        is AgentEvent.SessionStateChanged -> {
+                            if (event.state == SessionState.ERROR) {
+                                val detail = event.detail?.takeIf { it.isNotBlank() } ?: "会话连接异常中断"
+                                if (!isDuplicateRecentError(event.sessionId, detail, nowMs)) {
+                                    markRecentError(event.sessionId, detail, nowMs)
+                                    nextBanner = buildTurnRecoveryBanner(
+                                        previous = nextBanner,
+                                        sessionId = event.sessionId,
+                                        rawMessage = detail,
+                                        nowMs = nowMs,
+                                        preserveUnsentOnSameContext = false,
+                                    )
+                                    nextPromptError = null
+                                }
+                            }
+                        }
+                        is AgentEvent.AssistantDelta,
+                        is AgentEvent.ReasoningDelta,
+                        is AgentEvent.ToolCall,
+                        is AgentEvent.ToolUpdate -> {
                             if (nextBanner?.sessionId == event.sessionId || nextBanner?.sessionId == null) {
                                 nextBanner = null
                             }
                             nextPromptError = null
                         }
+                        else -> Unit
                     }
-                    is AgentEvent.SessionStateChanged -> {
-                        if (event.state == SessionState.ERROR) {
-                            val detail = event.detail?.takeIf { it.isNotBlank() } ?: "会话连接异常中断"
-                            if (!isDuplicateRecentError(event.sessionId, detail, nowMs)) {
-                                markRecentError(event.sessionId, detail, nowMs)
-                                nextBanner = buildTurnRecoveryBanner(
-                                    previous = s.turnRecoveryBanner,
-                                    sessionId = event.sessionId,
-                                    rawMessage = detail,
-                                    nowMs = nowMs,
-                                    preserveUnsentOnSameContext = false,
-                                )
-                                nextPromptError = null
-                            }
-                        }
-                    }
-                    is AgentEvent.AssistantDelta,
-                    is AgentEvent.ReasoningDelta,
-                    is AgentEvent.ToolCall,
-                    is AgentEvent.ToolUpdate -> {
-                        if (nextBanner?.sessionId == event.sessionId || nextBanner?.sessionId == null) {
-                            nextBanner = null
-                        }
-                        nextPromptError = null
-                    }
-                    else -> Unit
                 }
             }
             s.copy(
                 approvalErrorText = clearErr,
                 promptErrorText = nextPromptError,
                 turnRecoveryBanner = nextBanner,
-                transcripts = s.transcripts + (event.sessionId to next),
+                transcripts = storeTranscriptWithLru(effectiveHub, sessionId, next, s),
             )
         }
-        if (event.sessionId == _state.value.activeSessionId) {
-            if (event is AgentEvent.Usage || event is AgentEvent.TurnDone) {
-                refreshActiveSessionUsage(event.sessionId)
+        if (sessionId == _state.value.activeSessionId && currentEffectiveHubId() == effectiveHub) {
+            if (events.any { it is AgentEvent.Usage || it is AgentEvent.TurnDone }) {
+                refreshActiveSessionUsage(sessionId)
             }
-            if (event is AgentEvent.TurnDone || event is AgentEvent.PlanUpdated) {
-                refreshSessionArtifacts(event.sessionId)
+            if (events.any { it is AgentEvent.TurnDone || it is AgentEvent.PlanUpdated }) {
+                refreshSessionArtifacts(sessionId)
             }
         }
     }
@@ -6991,25 +8419,105 @@ class ConsoleStore(
         } else {
             null
         }
+        val params = SessionSearchParams(
+            query = trimmed,
+            engineId = engineFilter,
+            role = roleFilter,
+            cwd = cwdScope,
+            includeArchived = includeArchived,
+            limit = 30,
+            matchesPerSession = 3,
+        )
+        val onlineHostIds = if (!scopeCurrentWorkspace && cur.isUnifiedAllHostsView) {
+            cur.orderedConnectedHosts
+                .filter { it.phase == HostConnectionPhase.CONNECTED && hostPool.transportFor(it.hubId) != null }
+                .map { it.hubId }
+        } else {
+            emptyList()
+        }
+        if (onlineHostIds.size > 1) {
+            try {
+                val results = coroutineScope {
+                    onlineHostIds.map { hid ->
+                        async {
+                            val t = hostPool.transportFor(hid) ?: return@async null
+                            val res = runCatching { t.searchSessions(params) }.getOrNull() ?: return@async null
+                            hid to res
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                if (_state.value.searchQuery.trim() != trimmed) return
+                val hostIdBySession = LinkedHashMap<String, String>()
+                val mergedHits = mutableListOf<SessionSearchHit>()
+                var totalIndexed = 0
+                var totalSessions = 0
+                var anyIndexing = false
+                for ((hid, res) in results) {
+                    totalIndexed += res.indexedSessions
+                    totalSessions += res.totalSessions
+                    if (res.indexing) anyIndexing = true
+                    for (hit in res.hits) {
+                        mergedHits.add(hit)
+                        hostIdBySession[hit.sessionId] = hid
+                    }
+                }
+                val sortedHits = mergedHits
+                    .sortedWith(compareByDescending<SessionSearchHit> { it.matchCount }.thenByDescending { it.updatedAt })
+                    .take(40)
+                _state.update {
+                    it.copy(
+                        searchLoading = false,
+                        searchError = null,
+                        searchHits = sortedHits,
+                        searchHitHostIds = hostIdBySession,
+                        searchIndexedSessions = totalIndexed,
+                        searchTotalSessions = totalSessions,
+                        searchIndexing = anyIndexing,
+                    )
+                }
+                if (anyIndexing && allowIndexingFollowUp) {
+                    delay(850L)
+                    if (_state.value.searchQuery.trim() == trimmed) {
+                        executeGlobalSearch(
+                            trimmed = trimmed,
+                            engineFilter = engineFilter,
+                            roleFilter = roleFilter,
+                            scopeCurrentWorkspace = scopeCurrentWorkspace,
+                            includeArchived = includeArchived,
+                            allowIndexingFollowUp = false,
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (_state.value.searchQuery.trim() != trimmed) return
+                _state.update {
+                    it.copy(
+                        searchLoading = false,
+                        searchError = err.message ?: "检索历史对话失败，请稍后重试",
+                    )
+                }
+            }
+            return
+        }
+
+        val activeHub = cur.effectiveActiveHostId
         runCatching {
-            rpc.searchSessions(
-                SessionSearchParams(
-                    query = trimmed,
-                    engineId = engineFilter,
-                    role = roleFilter,
-                    cwd = cwdScope,
-                    includeArchived = includeArchived,
-                    limit = 30,
-                    matchesPerSession = 3,
-                ),
-            )
+            rpc.searchSessions(params)
         }.onSuccess { res ->
             if (_state.value.searchQuery.trim() != trimmed) return@onSuccess
+            val hitMap = if (!activeHub.isNullOrBlank()) {
+                res.hits.associate { it.sessionId to activeHub }
+            } else {
+                emptyMap()
+            }
             _state.update {
                 it.copy(
                     searchLoading = false,
                     searchError = null,
                     searchHits = res.hits,
+                    searchHitHostIds = hitMap,
                     searchIndexedSessions = res.indexedSessions,
                     searchTotalSessions = res.totalSessions,
                     searchIndexing = res.indexing,
@@ -7045,24 +8553,36 @@ class ConsoleStore(
         targetSeq: Int,
         keepFindOpen: Boolean = false,
         highlightQuery: String? = null,
+        hostId: String? = null,
     ) {
         if (sessionId.isBlank()) return
-        val switchingSession = _state.value.activeSessionId != sessionId
+        val resolvedHostId = hostId
+            ?: _state.value.searchHitHostIds[sessionId]
+            ?: resolveHostIdForSession(sessionId, null)
+        val prevHostId = _state.value.effectiveActiveHostId
+        val switchingHost = !resolvedHostId.isNullOrBlank() &&
+            !prevHostId.isNullOrBlank() &&
+            resolvedHostId != prevHostId &&
+            resolvedHostId in _state.value.connectedHosts
+        val switchingSession = switchingHost || _state.value.activeSessionId != sessionId
         jumpLoadJob?.cancel()
 
-        val existing = _state.value.transcripts[sessionId]
+        if (switchingHost) {
+            activateHostContext(targetHubId = resolvedHostId, targetSessionId = sessionId)
+        } else if (switchingSession) {
+            userManuallyPickedModel = false
+            userManuallyPickedEffort = false
+            userManuallyPickedMode = false
+            switchSubscriptionTo(sessionId, nextHostId = resolvedHostId)
+        }
+
+        val effectiveHubId = resolvedHostId ?: currentEffectiveHubId()
+        val existing = cachedTranscriptFor(effectiveHubId, sessionId)
         val hasLoadedRange = existing != null &&
             existing.items.isNotEmpty() &&
             existing.earliestSeq != null &&
             targetSeq >= existing.earliestSeq &&
             targetSeq <= existing.lastSeq
-
-        if (switchingSession) {
-            userManuallyPickedModel = false
-            userManuallyPickedEffort = false
-            userManuallyPickedMode = false
-            switchSubscriptionTo(sessionId)
-        }
 
         val meta = _state.value.sessions.firstOrNull { it.id == sessionId }
         val resolvedHighlightQuery = (
@@ -7075,6 +8595,7 @@ class ConsoleStore(
             val nextNonce = s.pendingJumpNonce + 1L
             s.copy(
                 activeSessionId = sessionId,
+                activeSessionHostId = resolvedHostId ?: s.effectiveActiveHostId,
                 loadingSessionId = if (hasLoadedRange) null else sessionId,
                 checkpoints = if (switchingSession) emptyList() else s.checkpoints,
                 activeSessionUsage = if (switchingSession) null else s.activeSessionUsage,
@@ -7102,7 +8623,7 @@ class ConsoleStore(
         if (hasLoadedRange) {
             if (switchingSession) {
                 scope.launch {
-                    runCatching { subscribeAndCatchUp(sessionId) }
+                    runCatching { subscribeAndCatchUp(sessionId, targetHostId = resolvedHostId) }
                     refreshSessionArtifacts(sessionId)
                 }
             }
@@ -7110,9 +8631,10 @@ class ConsoleStore(
         }
 
         val reqToken = subscribeSeqToken
+        val targetTransport = transportForHost(resolvedHostId)
         jumpLoadJob = scope.launch {
             try {
-                val snap = rpc.subscribeSession(
+                val snap = targetTransport.subscribeSession(
                     sessionId = sessionId,
                     afterSeq = -1,
                     aroundSeq = targetSeq,
@@ -7139,7 +8661,7 @@ class ConsoleStore(
                     s.copy(
                         sessions = updatedSessions,
                         loadingSessionId = if (s.loadingSessionId == sessionId) null else s.loadingSessionId,
-                        transcripts = s.transcripts + (sessionId to built),
+                        transcripts = storeTranscriptWithLru(effectiveHubId, sessionId, built, s),
                         pendingJumpSeq = targetSeq,
                         pendingJumpNonce = s.pendingJumpNonce + 1L,
                         highlightedSeq = targetSeq,
@@ -7184,7 +8706,7 @@ class ConsoleStore(
                 _state.update { s ->
                     if (s.activeSessionId != sessionId) return@update s
                     s.copy(
-                        transcripts = s.transcripts + (sessionId to built),
+                        transcripts = storeTranscriptWithLru(currentEffectiveHubId(s), sessionId, built, s),
                         pendingJumpSeq = null,
                         highlightedSeq = null,
                         highlightedQuery = null,

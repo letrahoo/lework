@@ -42,6 +42,8 @@ import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
 import dev.lework.store.*
 import dev.lework.ui.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 internal fun DesktopConsoleApp(
@@ -71,6 +73,7 @@ internal fun DesktopConsoleApp(
     var sidebarDragState by remember { mutableStateOf<SidebarResizeDragState?>(null) }
     var workspaceRootLeftPx by remember { mutableFloatStateOf(0f) }
     var renamingSessionId by remember { mutableStateOf<String?>(null) }
+    var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
     var focusComposerNonce by remember { mutableIntStateOf(0) }
     val composerFocusRequester = remember { FocusRequester() }
     val promptText = state.activeDraftText
@@ -413,6 +416,10 @@ internal fun DesktopConsoleApp(
                                         store.startNewDraftInWorkspace(path)
                                         focusComposerNonce++
                                     },
+                                    onNewSessionInHostWorkspace = { path, hostId ->
+                                        store.startNewDraftInWorkspace(path, hostId)
+                                        focusComposerNonce++
+                                    },
                                     onOpenUsage = {
                                         store.refreshUsageDashboard()
                                         showUsageDialog = true
@@ -431,8 +438,14 @@ internal fun DesktopConsoleApp(
                                         store.selectSession(sid)
                                         focusComposerNonce++
                                     },
+                                    onSelectSessionOnHost = { sid, hostId ->
+                                        store.selectSession(sid, hostId)
+                                        focusComposerNonce++
+                                    },
                                     onRefresh = store::refreshHostSessions,
                                     onSwitchHost = store::switchPairedHost,
+                                    onSelectHostFilter = store::setSidebarHostFilter,
+                                    onReconnectHost = store::reconnectHost,
                                     onRenameHost = store::renamePairedHost,
                                     onPairAnotherHost = store::preparePairAnotherHost,
                                     onSearchQueryChange = store::setDrawerSearchQuery,
@@ -447,8 +460,17 @@ internal fun DesktopConsoleApp(
                                     onRemoveProjectDirectory = store::removeWorkspaceDirectory,
                                     onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                                     onTogglePinSession = store::togglePinSession,
-                                    onRequestRenameSession = { sess -> renamingSessionId = sess.id },
+                                    onTogglePinSessionOnHost = store::togglePinSession,
+                                    onRequestRenameSession = { sess ->
+                                        renamingSessionId = sess.id
+                                        renamingSessionHostId = state.effectiveActiveHostId
+                                    },
+                                    onRequestRenameSessionOnHost = { sess, hostId ->
+                                        renamingSessionId = sess.id
+                                        renamingSessionHostId = hostId
+                                    },
                                     onToggleArchiveSession = store::archiveSession,
+                                    onToggleArchiveSessionOnHost = store::archiveSession,
                                     onOpenAppUpdate = store::openAppUpdateDialog,
                                     onDismissAppUpdate = store::dismissAppUpdateReminder,
                                 )
@@ -502,13 +524,20 @@ internal fun DesktopConsoleApp(
                             store.selectSession(sid)
                             focusComposerNonce++
                         },
+                        onSelectSessionOnHost = { sid, hostId ->
+                            store.selectSession(sid, hostId)
+                            focusComposerNonce++
+                        },
                         onNewSession = {
                             store.startNewDraftSession()
                             focusComposerNonce++
                         },
                         onOpenWorkspaceDialog = { showWorkspaceDialog = true },
                         onRenameSession = {
-                            if (topActiveSess != null) renamingSessionId = topActiveSess.id
+                            if (topActiveSess != null) {
+                                renamingSessionId = topActiveSess.id
+                                renamingSessionHostId = state.effectiveActiveHostId
+                            }
                         },
                         onToggleArchiveSession = {
                             if (topActiveSess != null) {
@@ -570,173 +599,22 @@ internal fun DesktopConsoleApp(
                             )
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                        ) {
-                            val activeKey = state.activeSessionId ?: "draft"
-                            val transcript = state.activeTranscript
-                            if (state.activeSessionId == null && transcript.items.isEmpty()) {
-                                CalmHomeEmptyState(
-                                    state = state,
-                                    onOpenRunningSession = store::selectSession,
-                                    onQuickPrompt = { starter ->
-                                        val localAct = parseLocalSlashAction(starter, state)
-                                        if (localAct != null) {
-                                            executeLocalSlashAction(
-                                                action = localAct,
-                                                state = state,
-                                                onNewSession = {
-                                                    store.startNewDraftSession()
-                                                    focusComposerNonce++
-                                                },
-                                                onOpenModelPicker = { showModelPicker = true },
-                                                onOpenDiff = {
-                                                    store.refreshDiffAndCheckpoints()
-                                                    activeInspectorTab = DesktopInspectorTab.DIFF
-                                                },
-                                                onOpenFiles = {
-                                                    store.browseDirectory()
-                                                    activeInspectorTab = DesktopInspectorTab.FILES
-                                                },
-                                                onOpenArtifacts = {
-                                                    store.refreshSessionArtifacts()
-                                                    activeInspectorTab = DesktopInspectorTab.ARTIFACTS
-                                                },
-                                                onOpenUsage = {
-                                                    store.refreshUsageDashboard()
-                                                    showUsageDialog = true
-                                                },
-                                                onOpenSearch = { q -> openGlobalSearchPalette(q.ifBlank { null }) },
-                                                onRenameSession = {},
-                                                onSelectMode = store::selectMode,
-                                                onSelectEffort = store::selectEffort,
-                                                onShowNotice = store::showPromptNotice,
-                                            )
-                                        } else {
-                                            store.updateSessionDraft(starter, updateMentions = false)
-                                            focusComposerNonce++
-                                        }
-                                    },
-                                )
-                            } else if (
-                                state.activeSessionId != null &&
-                                transcript.items.isEmpty() &&
-                                state.loadingSessionId == state.activeSessionId
-                            ) {
-                                ConversationLoadingSkeleton(title = topActiveSess?.title)
-                            } else {
-                                val sessRunning = topActiveSess != null &&
-                                    (topActiveSess.state == SessionState.RUNNING || topActiveSess.state == SessionState.WAITING_PERMISSION)
-                                val planArtifact = state.activeSessionArtifacts.firstOrNull {
-                                    it.actionable || it.kind == dev.lework.protocol.ArtifactKind.PLAN
-                                }
-                                val awaitingPlanApproval = !sessRunning && (
-                                    state.selectedMode == SessionMode.PLAN ||
-                                        (planArtifact != null &&
-                                            topActiveSess?.state == SessionState.IDLE &&
-                                            transcript.planEntries.isNotEmpty() &&
-                                            transcript.planEntries.all { it.status == "pending" })
-                                )
-                                key(activeKey) {
-                                    ConversationStreamView(
-                                        sessionKey = activeKey,
-                                        activeSession = topActiveSess,
-                                        transcript = transcript,
-                                        isSessionRunning = sessRunning,
-                                        onLoadOlder = { store.loadOlderHistory(activeKey) },
-                                        onCancelQueuedPrompt = store::cancelQueuedPrompt,
-                                        onClearQueuedPrompts = store::clearQueuedPrompts,
-                                        onEditQueuedPrompt = store::editQueuedPrompt,
-                                        onSendQueuedPromptNow = store::sendQueuedPromptNow,
-                                        sendingQueuedPromptIndex = state.sendingQueuedPromptIndex.takeIf {
-                                            state.sendingQueuedPromptSessionId == activeKey
-                                        },
-                                        onDismissKeyboard = {},
-                                        showInlineErrorRetry = state.turnRecoveryBanner == null,
-                                        onRetryLastTurn = store::retryLastTurn,
-                                        onOpenPlanArtifact = planArtifact?.let { art ->
-                                            {
-                                                store.openArtifact(art.id)
-                                                activeInspectorTab = DesktopInspectorTab.ARTIFACTS
-                                            }
-                                        },
-                                        onApprovePlan = if (awaitingPlanApproval) {
-                                            { store.approveAndExecutePlan(planArtifact?.title) }
-                                        } else {
-                                            null
-                                        },
-                                        subagents = activeSubagents,
-                                        onOpenSubagent = store::openSubagentInspector,
-                                        pendingJumpSeq = state.pendingJumpSeq,
-                                        pendingJumpNonce = state.pendingJumpNonce,
-                                        highlightedSeq = state.highlightedSeq,
-                                        highlightedQuery = state.highlightedQuery,
-                                        keepHighlightPersistent = state.inSessionFindOpen,
-                                        onJumpHandled = store::consumePendingJump,
-                                        onClearHighlight = store::clearHighlightedSeq,
-                                        onJumpToLatest = { store.jumpBackToLatest(activeKey) },
-                                    )
-                                }
-                            }
-                            if (state.inSessionFindOpen && state.activeSessionId != null) {
-                                DesktopInSessionFindBar(
-                                    state = state,
-                                    openNonce = inSessionFindOpenNonce,
-                                    onQueryChange = { q -> store.updateInSessionFindQuery(q) },
-                                    onPrevMatch = { store.navigateInSessionFind(-1) },
-                                    onNextMatch = { store.navigateInSessionFind(+1) },
-                                    onClose = store::closeInSessionFind,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 10.dp, end = 16.dp),
-                                )
-                            }
-                        }
-
-                        val pendingPerm = state.activeTranscript.pendingPermissions
-                            .lastOrNull { it.sessionId == state.activeSessionId }
-                            ?: if (topActiveSess?.state == SessionState.WAITING_PERMISSION) {
-                                AgentEvent.PermissionRequested(
-                                    seq = state.activeTranscript.lastSeq,
-                                    sessionId = topActiveSess.id,
-                                    ts = 0L,
-                                    requestId = "fallback_waiting_${topActiveSess.id}",
-                                    title = "正在等待你的确认\n正在同步操作选项，若未显示按钮请点击右侧刷新或回主机终端确认。",
-                                    options = emptyList(),
-                                )
-                            } else {
-                                null
-                            }
-                        if (pendingPerm != null) {
-                            InlineApprovalBanner(
-                                permission = pendingPerm,
-                                isSubmitting = state.submittingApprovalRequestId == pendingPerm.requestId,
-                                errorText = state.approvalErrorText,
-                                onRefresh = {
-                                    pendingPerm.sessionId.takeIf { it.isNotBlank() }?.let { store.selectSession(it) }
-                                },
-                                onDecision = { reqId, optId, sessId ->
-                                    store.respondApproval(reqId, optId, sessId)
-                                },
-                                onCustomAnswer = { reqId, customInput, sessId ->
-                                    store.respondApproval(reqId, "__custom__", sessId, customInput)
-                                },
-                            )
-                        }
-
-                        if (state.activeSessionId != null) {
-                            SessionContextStatusStrip(
-                                sessionUsage = state.activeSessionUsage?.takeIf { it.sessionId == state.activeSessionId },
-                                fallbackInputTokens = state.activeTranscript.inputTokens,
-                                fallbackOutputTokens = state.activeTranscript.outputTokens,
-                                onClick = {
-                                    store.refreshUsageDashboard()
-                                    showUsageDialog = true
-                                },
-                            )
-                        }
+                        DesktopActiveConversationSection(
+                            store = store,
+                            state = state,
+                            topActiveSess = topActiveSess,
+                            activeSubagents = activeSubagents,
+                            inSessionFindOpenNonce = inSessionFindOpenNonce,
+                            onFocusComposer = { focusComposerNonce++ },
+                            onOpenModelPicker = { showModelPicker = true },
+                            onOpenInspectorTab = { tab -> activeInspectorTab = tab },
+                            onOpenUsageDialog = {
+                                store.refreshUsageDashboard()
+                                showUsageDialog = true
+                            },
+                            onOpenGlobalSearch = { q -> openGlobalSearchPalette(q) },
+                            modifier = Modifier.weight(1f),
+                        )
 
                         if (!state.promptNoticeText.isNullOrBlank()) {
                             Surface(
@@ -892,8 +770,12 @@ internal fun DesktopConsoleApp(
                         }
 
                         val currentDraftKey = state.activeDraftKey
+                        val desktopLastTurnCancelled by remember(store) {
+                            store.activeTranscript.map { it.endsWithCancelledTurn }.distinctUntilChanged()
+                        }.collectAsState(initial = false)
                         DesktopComposer(
                             state = state,
+                            lastTurnCancelled = desktopLastTurnCancelled,
                             draftKey = currentDraftKey,
                             composerFocusRequester = composerFocusRequester,
                             text = promptText,
@@ -901,6 +783,7 @@ internal fun DesktopConsoleApp(
                                 store.updateSessionDraft(next, expectedDraftKey = currentDraftKey)
                             },
                             onOpenWorkspaceDialog = { showWorkspaceDialog = true },
+                            onSwitchDraftTargetHost = store::switchDraftTargetHost,
                             onOpenModelPicker = { showModelPicker = true },
                             onSelectMode = store::selectMode,
                             onSend = {
@@ -1326,20 +1209,29 @@ internal fun DesktopConsoleApp(
     }
 
     val renamingTarget = renamingSessionId?.let { targetId ->
-        state.sessions.firstOrNull { it.id == targetId }
+        val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }
+        hostSessions?.firstOrNull { it.id == targetId }
+            ?: state.sessions.firstOrNull { it.id == targetId }
+            ?: state.connectedHosts.values.firstNotNullOfOrNull { h -> h.sessions.firstOrNull { it.id == targetId } }
     }
     if (renamingTarget != null) {
+        val targetHostId = renamingSessionHostId
         RenameSessionDialog(
             session = renamingTarget,
             isRegeneratingTitle = state.regeneratingTitleSessionId == renamingTarget.id,
             onRegenerateTitle = {
                 renamingSessionId = null
+                renamingSessionHostId = null
                 store.regenerateSessionTitle(renamingTarget.id)
             },
-            onDismiss = { renamingSessionId = null },
+            onDismiss = {
+                renamingSessionId = null
+                renamingSessionHostId = null
+            },
             onConfirm = { nextTitle ->
                 renamingSessionId = null
-                store.renameSession(renamingTarget.id, nextTitle)
+                renamingSessionHostId = null
+                store.renameSession(renamingTarget.id, nextTitle, hostId = targetHostId)
             },
         )
     }
@@ -1497,6 +1389,188 @@ private fun DesktopRightInspectorPane(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DesktopActiveConversationSection(
+    store: ConsoleStore,
+    state: ConsoleUiState,
+    topActiveSess: dev.lework.protocol.SessionMeta?,
+    activeSubagents: List<dev.lework.protocol.SubagentSummary>,
+    inSessionFindOpenNonce: Int,
+    onFocusComposer: () -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenInspectorTab: (DesktopInspectorTab) -> Unit,
+    onOpenUsageDialog: () -> Unit,
+    onOpenGlobalSearch: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Isolated transcript subscription: streaming token deltas recompose ONLY this region,
+    // leaving DesktopSidebar, DesktopWorkspaceHeader, and DesktopComposer at 0 recompositions.
+    val transcript by store.activeTranscript.collectAsState()
+    val activeKey = state.activeSessionId ?: "draft"
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (state.activeSessionId == null && transcript.items.isEmpty()) {
+                CalmHomeEmptyState(
+                    state = state,
+                    onOpenRunningSession = store::selectSession,
+                    onQuickPrompt = { starter ->
+                        val localAct = parseLocalSlashAction(starter, state)
+                        if (localAct != null) {
+                            executeLocalSlashAction(
+                                action = localAct,
+                                state = state,
+                                onNewSession = {
+                                    store.startNewDraftSession()
+                                    onFocusComposer()
+                                },
+                                onOpenModelPicker = onOpenModelPicker,
+                                onOpenDiff = {
+                                    store.refreshDiffAndCheckpoints()
+                                    onOpenInspectorTab(DesktopInspectorTab.DIFF)
+                                },
+                                onOpenFiles = {
+                                    store.browseDirectory()
+                                    onOpenInspectorTab(DesktopInspectorTab.FILES)
+                                },
+                                onOpenArtifacts = {
+                                    store.refreshSessionArtifacts()
+                                    onOpenInspectorTab(DesktopInspectorTab.ARTIFACTS)
+                                },
+                                onOpenUsage = onOpenUsageDialog,
+                                onOpenSearch = { q -> onOpenGlobalSearch(q.ifBlank { null }) },
+                                onRenameSession = {},
+                                onSelectMode = store::selectMode,
+                                onSelectEffort = store::selectEffort,
+                                onShowNotice = store::showPromptNotice,
+                            )
+                        } else {
+                            store.updateSessionDraft(starter, updateMentions = false)
+                            onFocusComposer()
+                        }
+                    },
+                )
+            } else if (
+                state.activeSessionId != null &&
+                transcript.items.isEmpty() &&
+                state.loadingSessionId == state.activeSessionId
+            ) {
+                ConversationLoadingSkeleton(title = topActiveSess?.title)
+            } else {
+                val sessRunning = topActiveSess != null &&
+                    (topActiveSess.state == SessionState.RUNNING || topActiveSess.state == SessionState.WAITING_PERMISSION)
+                val planArtifact = state.activeSessionArtifacts.firstOrNull {
+                    it.actionable || it.kind == dev.lework.protocol.ArtifactKind.PLAN
+                }
+                val awaitingPlanApproval = !sessRunning && (
+                    state.selectedMode == SessionMode.PLAN ||
+                        (planArtifact != null &&
+                            topActiveSess?.state == SessionState.IDLE &&
+                            transcript.planEntries.isNotEmpty() &&
+                            transcript.planEntries.all { it.status == "pending" })
+                )
+                key(activeKey) {
+                    ConversationStreamView(
+                        sessionKey = activeKey,
+                        activeSession = topActiveSess,
+                        transcript = transcript,
+                        isSessionRunning = sessRunning,
+                        onLoadOlder = { store.loadOlderHistory(activeKey) },
+                        onCancelQueuedPrompt = store::cancelQueuedPrompt,
+                        onClearQueuedPrompts = store::clearQueuedPrompts,
+                        onEditQueuedPrompt = store::editQueuedPrompt,
+                        onSendQueuedPromptNow = store::sendQueuedPromptNow,
+                        sendingQueuedPromptIndex = state.sendingQueuedPromptIndex.takeIf {
+                            state.sendingQueuedPromptSessionId == activeKey
+                        },
+                        onDismissKeyboard = {},
+                        showInlineErrorRetry = state.turnRecoveryBanner == null,
+                        onRetryLastTurn = store::retryLastTurn,
+                        onOpenPlanArtifact = planArtifact?.let { art ->
+                            {
+                                store.openArtifact(art.id)
+                                onOpenInspectorTab(DesktopInspectorTab.ARTIFACTS)
+                            }
+                        },
+                        onApprovePlan = if (awaitingPlanApproval) {
+                            { store.approveAndExecutePlan(planArtifact?.title) }
+                        } else {
+                            null
+                        },
+                        subagents = activeSubagents,
+                        onOpenSubagent = store::openSubagentInspector,
+                        pendingJumpSeq = state.pendingJumpSeq,
+                        pendingJumpNonce = state.pendingJumpNonce,
+                        highlightedSeq = state.highlightedSeq,
+                        highlightedQuery = state.highlightedQuery,
+                        keepHighlightPersistent = state.inSessionFindOpen,
+                        onJumpHandled = store::consumePendingJump,
+                        onClearHighlight = store::clearHighlightedSeq,
+                        onJumpToLatest = { store.jumpBackToLatest(activeKey) },
+                    )
+                }
+            }
+            if (state.inSessionFindOpen && state.activeSessionId != null) {
+                DesktopInSessionFindBar(
+                    state = state,
+                    openNonce = inSessionFindOpenNonce,
+                    onQueryChange = { q -> store.updateInSessionFindQuery(q) },
+                    onPrevMatch = { store.navigateInSessionFind(-1) },
+                    onNextMatch = { store.navigateInSessionFind(+1) },
+                    onClose = store::closeInSessionFind,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 16.dp),
+                )
+            }
+        }
+
+        val pendingPerm = transcript.pendingPermissions
+            .lastOrNull { it.sessionId == state.activeSessionId }
+            ?: if (topActiveSess?.state == SessionState.WAITING_PERMISSION) {
+                AgentEvent.PermissionRequested(
+                    seq = transcript.lastSeq,
+                    sessionId = topActiveSess.id,
+                    ts = 0L,
+                    requestId = "fallback_waiting_${topActiveSess.id}",
+                    title = "正在等待你的确认\n正在同步操作选项，若未显示按钮请点击右侧刷新或回主机终端确认。",
+                    options = emptyList(),
+                )
+            } else {
+                null
+            }
+        if (pendingPerm != null) {
+            InlineApprovalBanner(
+                permission = pendingPerm,
+                isSubmitting = state.submittingApprovalRequestId == pendingPerm.requestId,
+                errorText = state.approvalErrorText,
+                onRefresh = {
+                    pendingPerm.sessionId.takeIf { it.isNotBlank() }?.let { store.selectSession(it) }
+                },
+                onDecision = { reqId, optId, sessId ->
+                    store.respondApproval(reqId, optId, sessId)
+                },
+                onCustomAnswer = { reqId, customInput, sessId ->
+                    store.respondApproval(reqId, "__custom__", sessId, customInput)
+                },
+            )
+        }
+
+        if (state.activeSessionId != null) {
+            SessionContextStatusStrip(
+                sessionUsage = state.activeSessionUsage?.takeIf { it.sessionId == state.activeSessionId },
+                fallbackInputTokens = transcript.inputTokens,
+                fallbackOutputTokens = transcript.outputTokens,
+                onClick = onOpenUsageDialog,
+            )
         }
     }
 }

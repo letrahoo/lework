@@ -46,8 +46,18 @@ class FakeHubTransport : HubTransport {
         platform = PlatformType.DARWIN,
         version = "0.3.9",
     )
+    var customHubId: String? = null
     var customHubName: String? = null
+    var customHubPlatform: PlatformType? = null
+    var customBaseUrl: String? = null
+    var disconnectCallCount: Int = 0
     var customEngines: List<EngineInfo>? = null
+
+    private fun effectiveHubInfo(): HubInfo = hubInfo.copy(
+        id = customHubId ?: hubInfo.id,
+        name = customHubName ?: hubInfo.name,
+        platform = customHubPlatform ?: hubInfo.platform,
+    )
 
     var sessions: MutableList<SessionMeta> = mutableListOf()
     val artifactsBySession: MutableMap<String, MutableList<ArtifactInfo>> = mutableMapOf()
@@ -147,13 +157,13 @@ class FakeHubTransport : HubTransport {
             discoverNullRemaining--
             return null
         }
-        val chosen = candidates.firstOrNull() ?: "https://127.0.0.1:64450"
+        val chosen = customBaseUrl ?: candidates.firstOrNull() ?: "https://127.0.0.1:64450"
         return DiscoveredEndpoint(
             baseUrl = chosen,
             wsUrl = dev.lework.security.hubWsUrlOf(chosen),
             discover = HubDiscoverResult(
                 ok = true,
-                hub = hubInfo,
+                hub = effectiveHubInfo(),
                 oauthEnabled = !simulateTailscaleSameUser,
                 oauthProvider = if (simulateTailscaleSameUser) null else "feishu",
                 oauthDisplayName = if (simulateTailscaleSameUser) null else "飞书",
@@ -220,14 +230,14 @@ class FakeHubTransport : HubTransport {
         wsConnected = true
         return HubHelloResult(
             protocolVersion = PROTOCOL_VERSION,
-            hub = hubInfo,
+            hub = effectiveHubInfo(),
             capabilities = listOf("stream", "approvals"),
         )
     }
 
     override suspend fun fetchStatus(): HubStatusResult =
         HubStatusResult(
-            hub = customHubName?.let { hubInfo.copy(name = it) } ?: hubInfo,
+            hub = effectiveHubInfo(),
             slaves = emptyList(),
             engines = customEngines ?: enginesOverride ?: listOf(
                 EngineInfo(
@@ -1323,6 +1333,7 @@ class FakeHubTransport : HubTransport {
     }
 
     override suspend fun disconnect() {
+        disconnectCallCount++
         val wasConnected = wsConnected
         wsConnected = false
         if (wasConnected && emitDisconnectOnClientClose) {

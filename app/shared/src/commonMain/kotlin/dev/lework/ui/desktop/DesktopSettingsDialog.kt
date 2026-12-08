@@ -36,6 +36,7 @@ import dev.lework.platform.runtimeLogFilePath
 import dev.lework.platform.uninstallGlobalCliCommand
 import dev.lework.protocol.ProviderConfigInput
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.HostConnectionPhase
 import dev.lework.ui.DesktopAppUpdateSection
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
@@ -425,7 +426,16 @@ internal fun DesktopSettingsDialog(
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     for (host in state.pairedHosts) {
                                         val isCurrent = host.hubId == state.hub?.id
+                                        val connState = state.connectedHosts[host.hubId]
+                                        val isOnline = connState?.phase == HostConnectionPhase.CONNECTED || isCurrent
+                                        val isReconnecting = connState?.phase == HostConnectionPhase.RECONNECTING ||
+                                            connState?.phase == HostConnectionPhase.CONNECTING
                                         val hasCustomAlias = !host.customName.isNullOrBlank() && host.customName.trim() != host.name
+                                        val statusDotColor = when {
+                                            isOnline -> Everforest.Green
+                                            isReconnecting -> Everforest.BoldGold
+                                            else -> Everforest.Grey0.copy(alpha = 0.6f)
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
                                             color = if (isCurrent) Everforest.BgGreen else Everforest.Bg1,
@@ -440,36 +450,48 @@ internal fun DesktopSettingsDialog(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                             ) {
-                                                Column(
+                                                Row(
                                                     modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
-                                                    Text(
-                                                        text = host.displayName,
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                                        color = if (isCurrent) Everforest.Green else Everforest.Fg,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(statusDotColor),
                                                     )
-                                                    if (hasCustomAlias) {
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                                    ) {
                                                         Text(
-                                                            text = "默认名称：${host.name}",
-                                                            fontSize = 10.5.sp,
-                                                            color = Everforest.CommentGrey,
+                                                            text = host.displayName,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = if (isCurrent) Everforest.Green else Everforest.Fg,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
                                                         )
-                                                    }
-                                                    host.endpoints.firstOrNull()?.let { ep ->
-                                                        Text(
-                                                            text = ep,
-                                                            fontSize = 10.5.sp,
-                                                            fontFamily = FontFamily.Monospace,
-                                                            color = Everforest.Grey0,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
+                                                        if (hasCustomAlias) {
+                                                            Text(
+                                                                text = "默认名称：${host.name}",
+                                                                fontSize = 10.5.sp,
+                                                                color = Everforest.CommentGrey,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                        host.endpoints.firstOrNull()?.let { ep ->
+                                                            Text(
+                                                                text = ep,
+                                                                fontSize = 10.5.sp,
+                                                                fontFamily = FontFamily.Monospace,
+                                                                color = Everforest.Grey0,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                                 Row(
@@ -478,16 +500,30 @@ internal fun DesktopSettingsDialog(
                                                 ) {
                                                     if (isCurrent) {
                                                         Text(
-                                                            text = "当前连接",
+                                                            text = "当前焦点",
                                                             fontSize = 11.sp,
                                                             color = Everforest.Green,
                                                         )
-                                                    } else {
+                                                    } else if (isOnline) {
                                                         Text(
-                                                            text = "切换",
+                                                            text = "已连 · 聚焦",
                                                             fontSize = 11.5.sp,
                                                             fontWeight = FontWeight.Medium,
                                                             color = Everforest.Green,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable {
+                                                                    onDismiss()
+                                                                    onSwitchHost(host.hubId)
+                                                                }
+                                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = if (isReconnecting) "重连中" else "连接",
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = if (isReconnecting) Everforest.BoldGold else Everforest.Green,
                                                             modifier = Modifier
                                                                 .clip(RoundedCornerShape(6.dp))
                                                                 .clickable {
