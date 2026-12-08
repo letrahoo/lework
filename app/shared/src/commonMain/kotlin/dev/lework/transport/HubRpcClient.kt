@@ -241,8 +241,12 @@ interface HubTransport {
     suspend fun listCheckpoints(sessionId: String): List<CheckpointInfo>
     suspend fun createCheckpoint(sessionId: String, label: String? = null): CheckpointInfo
     suspend fun restoreCheckpoint(sessionId: String, checkpointId: String)
-    suspend fun fetchUsageSummary(days: Int = 14, engineId: String? = null): UsageSummaryResult
-    suspend fun fetchUsageQuota(): UsageQuotaResult
+    suspend fun fetchUsageSummary(
+        days: Int = 14,
+        engineId: String? = null,
+        forceRefresh: Boolean = false,
+    ): UsageSummaryResult
+    suspend fun fetchUsageQuota(forceRefresh: Boolean = false): UsageQuotaResult
     suspend fun fetchSessionUsage(sessionId: String): SessionUsageResult
     suspend fun fetchProxyUsage(): ProxyUsageResult
     suspend fun fetchGitStatus(path: String): GitStatusResult
@@ -1057,14 +1061,28 @@ class HubRpcClient(
         )
     }
 
-    override suspend fun fetchUsageSummary(days: Int, engineId: String?): UsageSummaryResult =
+    override suspend fun fetchUsageSummary(
+        days: Int,
+        engineId: String?,
+        forceRefresh: Boolean,
+    ): UsageSummaryResult =
         call(
             "usage.summary",
-            encodeParams(UsageSummaryParams(days = days, engineId = engineId)),
+            encodeParams(
+                UsageSummaryParams(
+                    days = days,
+                    engineId = engineId,
+                    forceRefresh = if (forceRefresh) true else null,
+                ),
+            ),
         )
 
-    override suspend fun fetchUsageQuota(): UsageQuotaResult =
-        call("usage.quota")
+    override suspend fun fetchUsageQuota(forceRefresh: Boolean): UsageQuotaResult =
+        if (forceRefresh) {
+            call("usage.quota", encodeParams(UsageQuotaParams(forceRefresh = true)))
+        } else {
+            call("usage.quota")
+        }
 
     override suspend fun fetchSessionUsage(sessionId: String): SessionUsageResult =
         call(

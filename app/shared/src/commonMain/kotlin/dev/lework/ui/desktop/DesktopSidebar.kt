@@ -58,6 +58,8 @@ import dev.lework.ui.LocalSidebarAnimationPhase
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.ProvideSidebarAnimationPhase
 import dev.lework.ui.RemoveProjectDirectoryDialog
+import dev.lework.ui.formatTokenCompact
+import dev.lework.ui.resolveTodayUsage
 import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
@@ -1329,10 +1331,17 @@ internal fun DesktopSidebar(
                         onOpenSettings()
                     },
                 )
+                val todayTokensHint = state.usageSummary?.let { summary ->
+                    resolveTodayUsage(summary).totals.totalTokens
+                }
                 LeworkIconActionButton(
                     icon = LeworkChartColumnsIcon,
                     tooltip = "用量与额度",
-                    subtitle = "查看各编码引擎 Token 消耗与配额",
+                    subtitle = if (todayTokensHint != null && todayTokensHint > 0L) {
+                        "今日已用 ${formatTokenCompact(todayTokensHint)} Token · 查看统计与配额"
+                    } else {
+                        "查看今日与历史 Token 消耗及配额"
+                    },
                     size = DesktopControlSize,
                     iconSize = 16.5.dp,
                     testTag = "drawer_btn_usage",
