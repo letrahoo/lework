@@ -487,6 +487,7 @@ actual suspend fun loginMobileTsnet(controlUrl: String?, authKey: String?): Mobi
 
 actual suspend fun logoutMobileTsnet(): MobileTsnetStatus {
     if (JvmDesktopRuntime.isEnabled) {
+        runCatching { DesktopTsnetDaemon.callControl("/v1/logout", "POST", "{}") }
         DesktopTsnetDaemon.stopAndPurgeState()
         return MobileTsnetStatus(available = DesktopTsnetDaemon.isAvailable(), backendState = "NeedsLogin")
     }

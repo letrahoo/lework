@@ -1,3 +1,6 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import org.gradle.internal.jvm.Jvm
 import org.gradle.internal.os.OperatingSystem
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
@@ -9,9 +12,18 @@ plugins {
     alias(libs.plugins.composeCompiler)
 }
 
+val repoRootDir = rootDir.parentFile
 val macosNativeResourcesDir = layout.buildDirectory.dir("generated/macosNative")
 val macosHotkeySource = layout.projectDirectory.file("src/native/macos/LeworkMacHotkey.m")
 val macosHotkeyOutput = macosNativeResourcesDir.map { it.file("native/macos/libLeworkMacHotkey.dylib") }
+
+val desktopAppResourcesRootDir = layout.buildDirectory.dir("generated/desktopAppResources")
+val repoTsnetBinary = File(repoRootDir, "tsnet-bridge/bin/lework-tsnet")
+val stagedMacosTsnetBinary = desktopAppResourcesRootDir.map { it.file("macos/lework-tsnet") }
+val skipDesktopTsnet = (
+    (findProperty("leworkSkipDesktopTsnet") as String?)
+        ?: System.getenv("LEWORK_SKIP_DESKTOP_TSNET")
+    )?.trim()?.equals("true", ignoreCase = true) == true
 
 val compileMacosHotkeyBridge by tasks.registering(Exec::class) {
     group = "build"
@@ -47,6 +59,62 @@ val compileMacosHotkeyBridge by tasks.registering(Exec::class) {
     }
 }
 
+val stageMacosTsnetBinary by tasks.registering {
+    group = "build"
+    description = "Stages the embedded macOS lework-tsnet helper binary into Compose Desktop app resources."
+    onlyIf { OperatingSystem.current().isMacOsX && !skipDesktopTsnet }
+    inputs.files(project.files(repoTsnetBinary))
+    outputs.file(stagedMacosTsnetBinary)
+    doLast {
+        if (!repoTsnetBinary.isFile || !repoTsnetBinary.canExecute()) {
+            val buildScript = File(repoRootDir, "scripts/build-tsnet.sh")
+            if (!buildScript.isFile) {
+                throw GradleException(
+                    "Embedded lework-tsnet binary not found at ${repoTsnetBinary.absolutePath} " +
+                        "and build script is missing at ${buildScript.absolutePath}.",
+                )
+            }
+            logger.lifecycle("==> Building missing macOS lework-tsnet binary via scripts/build-tsnet.sh --host...")
+            val proc = ProcessBuilder("bash", buildScript.absolutePath, "--host")
+                .directory(repoRootDir)
+                .inheritIO()
+                .start()
+            val exitCode = proc.waitFor()
+            if (exitCode != 0) {
+                throw GradleException(
+                    "Failed to build macOS lework-tsnet binary (exit=$exitCode). " +
+                        "Run `./scripts/build-tsnet.sh --host` or install Go toolchain.",
+                )
+            }
+        }
+        if (!repoTsnetBinary.isFile || repoTsnetBinary.length() <= 0L) {
+            throw GradleException(
+                "Embedded lework-tsnet binary is missing or empty at ${repoTsnetBinary.absolutePath}. " +
+                    "Run `./scripts/build-tsnet.sh --host` first.",
+            )
+        }
+        val destFile = stagedMacosTsnetBinary.get().asFile
+        destFile.parentFile.mkdirs()
+        Files.copy(repoTsnetBinary.toPath(), destFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        runCatching {
+            Files.setPosixFilePermissions(
+                destFile.toPath(),
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE,
+                    PosixFilePermission.GROUP_READ,
+                    PosixFilePermission.GROUP_EXECUTE,
+                    PosixFilePermission.OTHERS_READ,
+                    PosixFilePermission.OTHERS_EXECUTE,
+                ),
+            )
+        }.onFailure {
+            destFile.setExecutable(true, false)
+        }
+    }
+}
+
 kotlin {
     jvm {
         compilerOptions {
@@ -71,6 +139,43 @@ kotlin {
 
 tasks.named("jvmProcessResources") {
     dependsOn(compileMacosHotkeyBridge)
+}
+
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    dependsOn(stageMacosTsnetBinary)
+}
+
+// jpackage on macOS copies app resources without preserving POSIX execute bits; restore 0755 on the
+// bundled lework-tsnet helper inside the generated .app distributable.
+tasks.matching { it.name == "createDistributable" }.configureEach {
+    doLast {
+        if (!OperatingSystem.current().isMacOsX || skipDesktopTsnet) return@doLast
+        val bundledTsnet = layout.buildDirectory
+            .file("compose/binaries/main/app/Lework.app/Contents/app/resources/lework-tsnet")
+            .get()
+            .asFile
+        if (!bundledTsnet.isFile || bundledTsnet.length() <= 0L) {
+            throw GradleException(
+                "Expected bundled lework-tsnet inside Lework.app at ${bundledTsnet.absolutePath}, but it was missing.",
+            )
+        }
+        runCatching {
+            Files.setPosixFilePermissions(
+                bundledTsnet.toPath(),
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE,
+                    PosixFilePermission.GROUP_READ,
+                    PosixFilePermission.GROUP_EXECUTE,
+                    PosixFilePermission.OTHERS_READ,
+                    PosixFilePermission.OTHERS_EXECUTE,
+                ),
+            )
+        }.onFailure {
+            bundledTsnet.setExecutable(true, false)
+        }
+    }
 }
 
 fun resolveRepoVersion(): String {
@@ -109,6 +214,7 @@ compose.desktop {
         )
         nativeDistributions {
             targetFormats(TargetFormat.Dmg)
+            appResourcesRootDir.set(desktopAppResourcesRootDir)
             modules("java.naming", "jdk.crypto.ec", "jdk.unsupported", "java.management")
             packageName = "Lework"
             packageVersion = desktopPackageVersion

@@ -247,10 +247,19 @@ jobs:
         if: needs.changes.outputs.code_changed == 'true'
         run: ./scripts/build-tsnet.sh --ios
 
+      - name: Build Go tsnet macOS Desktop binary
+        if: needs.changes.outputs.code_changed == 'true'
+        run: ./scripts/build-tsnet.sh --host
+
       - name: Compile & link iOS arm64 app bundle (unsigned)
         if: needs.changes.outputs.code_changed == 'true'
         run: ./scripts/ios-install.sh --device-compile
 
       - name: Package macOS Desktop distributable app check
         if: needs.changes.outputs.code_changed == 'true'
-        run: ./app/gradlew -p ./app :desktopApp:createDistributable --no-daemon
+        run: |
+          ./app/gradlew -p ./app :desktopApp:createDistributable --no-daemon
+          BUNDLED_TSNET="app/desktopApp/build/compose/binaries/main/app/Lework.app/Contents/app/resources/lework-tsnet"
+          test -x "$BUNDLED_TSNET"
+          ls -lh "$BUNDLED_TSNET"
+          file "$BUNDLED_TSNET"

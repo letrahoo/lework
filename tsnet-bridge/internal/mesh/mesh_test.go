@@ -330,6 +330,7 @@ func TestDesktopHostsSortAheadOfMobileClientNodes(t *testing.T) {
 			Peers: []RawPeerInfo{
 				{UserID: 42, HostName: "lework-ios-iphone", OS: "iOS", Online: true, TailscaleIPs: []string{"100.64.0.10"}},
 				{UserID: 42, HostName: "lework-android-phone", OS: "android", Online: true, TailscaleIPs: []string{"100.64.0.11"}},
+				{UserID: 42, HostName: "lework-desktop-macbook", OS: "macOS", Online: true, TailscaleIPs: []string{"100.64.0.14"}},
 				{UserID: 42, HostName: "Home Mac mini", OS: "macOS", Online: true, TailscaleIPs: []string{"100.64.0.12"}},
 				{UserID: 42, HostName: "lework-hub-devbox", OS: "linux", Online: true, TailscaleIPs: []string{"100.64.0.13"}},
 			},
@@ -347,16 +348,18 @@ func TestDesktopHostsSortAheadOfMobileClientNodes(t *testing.T) {
 	defer mgr.Close()
 
 	snap := mgr.Status(context.Background())
-	if len(snap.Peers) != 4 {
-		t.Fatalf("expected 4 peers, got %d", len(snap.Peers))
+	if len(snap.Peers) != 5 {
+		t.Fatalf("expected 5 peers, got %d", len(snap.Peers))
 	}
 	if snap.Peers[0].HostName != "lework-hub-devbox" || !snap.Peers[0].IsLeworkNode {
 		t.Fatalf("expected lework-hub-devbox first with IsLeworkNode=true, got %+v", snap.Peers[0])
 	}
 	if snap.Peers[1].HostName != "Home Mac mini" {
-		t.Fatalf("expected Home Mac mini second ahead of mobile clients, got %+v", snap.Peers[1])
+		t.Fatalf("expected Home Mac mini second ahead of client-only nodes, got %+v", snap.Peers[1])
 	}
-	if snap.Peers[2].IsLeworkNode || snap.Peers[3].IsLeworkNode {
-		t.Fatalf("mobile client nodes must not be marked IsLeworkNode: %+v", snap.Peers[2:])
+	for _, clientPeer := range snap.Peers[2:] {
+		if clientPeer.IsLeworkNode {
+			t.Fatalf("client-only nodes (mobile & lework-desktop) must not be marked IsLeworkNode: %+v", snap.Peers[2:])
+		}
 	}
 }

@@ -42,6 +42,17 @@ fi
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 export PATH="$JAVA_HOME/bin:/opt/homebrew/bin:$HOME/.local/bin:$PATH"
 
+if command -v go >/dev/null 2>&1 || [[ -x /opt/homebrew/bin/go ]] || [[ -x /usr/local/go/bin/go ]]; then
+  echo "==> Ensuring embedded macOS lework-tsnet binary is up to date..."
+  "$REPO_ROOT/scripts/build-tsnet.sh" --host
+elif [[ -x "$REPO_ROOT/tsnet-bridge/bin/lework-tsnet" ]]; then
+  echo "==> Go toolchain not found; reusing existing tsnet-bridge/bin/lework-tsnet"
+else
+  echo "Error: Go toolchain not found and tsnet-bridge/bin/lework-tsnet is missing." >&2
+  echo "Install Go or run ./scripts/build-tsnet.sh --host first so Desktop Tailscale tsnet works." >&2
+  exit 1
+fi
+
 GRADLE_VERSION_ARGS=()
 if [[ -n "$EXPLICIT_VERSION" ]]; then
   GRADLE_VERSION_ARGS+=("-PleworkVersion=$EXPLICIT_VERSION")
@@ -52,6 +63,10 @@ echo "==> Building Lework macOS Desktop app (incremental, version=${EXPLICIT_VER
 
 if [[ ! -d "$BUILT_APP" ]]; then
   echo "Error: Built app bundle not found at $BUILT_APP" >&2
+  exit 1
+fi
+if [[ ! -x "$BUILT_APP/Contents/app/resources/lework-tsnet" ]]; then
+  echo "Error: Embedded lework-tsnet binary missing or not executable inside $BUILT_APP/Contents/app/resources/" >&2
   exit 1
 fi
 
