@@ -12,6 +12,20 @@
 
 ---
 
+## [v0.9.22] - 2026-12-09
+
+### 修复
+- **bundle embedded lework-tsnet in macOS app and harden desktop mesh lifecycle**（[#90](https://github.com/letrahoo/lework/pull/90)）
+
+---
+
+## [v0.9.21] - 2026-12-09
+
+### 新增
+- **add unread completion badges, filter bar, and Dock counter for finished sessions**（[#89](https://github.com/letrahoo/lework/pull/89)）
+
+---
+
 ## [v0.9.20] - 2026-12-08
 
 ### 新增
@@ -599,7 +613,9 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.20...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.22...HEAD
+[v0.9.22]: https://github.com/letrahoo/lework/compare/v0.9.21...v0.9.22
+[v0.9.21]: https://github.com/letrahoo/lework/compare/v0.9.20...v0.9.21
 [v0.9.20]: https://github.com/letrahoo/lework/compare/v0.9.19...v0.9.20
 [v0.9.19]: https://github.com/letrahoo/lework/compare/v0.9.18...v0.9.19
 [v0.9.18]: https://github.com/letrahoo/lework/compare/v0.9.17...v0.9.18
