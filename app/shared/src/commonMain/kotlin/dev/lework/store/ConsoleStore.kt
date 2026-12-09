@@ -1445,6 +1445,9 @@ class ConsoleStore(
             automationRunningCount = state.automationRunningCount,
             automationHostTimezone = state.automationHostTimezone,
             automationSupported = state.automationSupported,
+            protocolVersion = state.hubProtocolVersion,
+            capabilities = state.hubCapabilities.ifEmpty { existing?.capabilities.orEmpty() },
+            connectedClients = state.connectedClients.ifEmpty { existing?.connectedClients.orEmpty() },
             lastConnectedAtMs = existing?.lastConnectedAtMs ?: epochMillis(),
             lastActivityAtMs = epochMillis(),
         )
@@ -1513,6 +1516,9 @@ class ConsoleStore(
                 discoveredWsUrl = freshTarget.wsUrl,
                 hubFingerprint = freshTarget.fingerprint,
                 hub = freshTarget.hub,
+                hubProtocolVersion = freshTarget.protocolVersion,
+                hubCapabilities = freshTarget.capabilities,
+                connectedClients = freshTarget.connectedClients,
                 activeHostId = targetHubId,
                 activeSessionHostId = targetHubId,
                 authUserName = freshTarget.userName,
@@ -1752,6 +1758,9 @@ class ConsoleStore(
                 workspaces = workspaces,
                 sessions = sessions,
                 automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                protocolVersion = hello.protocolVersion,
+                capabilities = hello.capabilities.toSet(),
+                connectedClients = status.connectedClients,
                 lastConnectedAtMs = connectedNow,
                 lastActivityAtMs = connectedNow,
             )
@@ -2157,6 +2166,7 @@ class ConsoleStore(
             userName = userName,
             lastConnectedAt = epochMillis(),
             customName = prev?.customName,
+            lastKnownVersion = hub.version.takeIf { it.isNotBlank() } ?: prev?.lastKnownVersion,
         )
         val nextList = (listOf(updated) + existing.filterNot { it.hubId == hub.id }).take(12)
         savePairedHosts(nextList)
@@ -4127,6 +4137,9 @@ class ConsoleStore(
                 workspaces = workspaces,
                 sessions = sessions,
                 automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                protocolVersion = hello.protocolVersion,
+                capabilities = hello.capabilities.toSet(),
+                connectedClients = status.connectedClients,
                 lastConnectedAtMs = connectedNow,
                 lastActivityAtMs = connectedNow,
             )
@@ -4166,6 +4179,9 @@ class ConsoleStore(
                     connectingTsnetHubId = null,
                     hubFingerprint = shortFp,
                     hub = status.hub,
+                    hubProtocolVersion = hello.protocolVersion,
+                    hubCapabilities = hello.capabilities.toSet(),
+                    connectedClients = status.connectedClients,
                     activeHostId = status.hub.id,
                     activeSessionHostId = status.hub.id,
                     connectedHosts = nextConnected,

@@ -86,6 +86,61 @@
       ],
       "additionalProperties": false
     },
+    "ConnectedClientInfo": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "protocolVersion": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "channel": {
+          "type": "string"
+        },
+        "remoteAddress": {
+          "type": "string"
+        },
+        "connectedAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "lastActiveAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "subscribedSessionCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "platform",
+        "version",
+        "protocolVersion",
+        "channel",
+        "connectedAt",
+        "lastActiveAt"
+      ],
+      "additionalProperties": false
+    },
     "SlashCommandSource": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",
@@ -5247,6 +5302,63 @@
                   "name",
                   "engineId",
                   "mode"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "connectedClients": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "protocolVersion": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "channel": {
+                    "type": "string"
+                  },
+                  "remoteAddress": {
+                    "type": "string"
+                  },
+                  "connectedAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastActiveAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "subscribedSessionCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "platform",
+                  "version",
+                  "protocolVersion",
+                  "channel",
+                  "connectedAt",
+                  "lastActiveAt"
                 ],
                 "additionalProperties": false
               }

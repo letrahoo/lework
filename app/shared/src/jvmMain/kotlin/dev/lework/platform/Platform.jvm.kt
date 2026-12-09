@@ -70,6 +70,7 @@ object JvmPlatformTestHooks {
     var signingExpiryHours: Int? = null
     var keyboardDismissCount: Int = 0
     var simulateDesktopLayout: Boolean = false
+    var devPreviewMode: Boolean = false
     var sshConnectSupported: Boolean = false
     var sshConfigHosts: List<String> = emptyList()
     var nextSshPairingResult: Result<String> = Result.failure(IllegalStateException("No mock SSH pairing configured"))
@@ -80,6 +81,7 @@ object JvmPlatformTestHooks {
     var fakeRuntimeLogPath: String? = null
     var appVersionOverride: String? = null
     var platformNameOverride: String? = null
+    var clientDiagnosticsOverride: ClientDiagnosticInfo? = null
     var onFetchLatestRelease: (suspend (apiUrl: String, fallbackWebUrl: String) -> Result<GitHubReleaseFetchPayload>)? = null
     var canInstallDesktopUpdate: Boolean = false
     var onInstallDesktopUpdate: (
@@ -178,6 +180,7 @@ object JvmPlatformTestHooks {
         signingExpiryHours = null
         keyboardDismissCount = 0
         simulateDesktopLayout = false
+        devPreviewMode = false
         sshConnectSupported = false
         sshConfigHosts = emptyList()
         nextSshPairingResult = Result.failure(IllegalStateException("No mock SSH pairing configured"))
@@ -188,6 +191,7 @@ object JvmPlatformTestHooks {
         fakeRuntimeLogPath = null
         appVersionOverride = null
         platformNameOverride = null
+        clientDiagnosticsOverride = null
         onFetchLatestRelease = null
         canInstallDesktopUpdate = false
         onInstallDesktopUpdate = null
@@ -206,12 +210,28 @@ actual fun platformName(): String =
 actual fun isDesktopPlatform(): Boolean =
     JvmDesktopRuntime.isEnabled || JvmPlatformTestHooks.simulateDesktopLayout
 
+actual fun isDevPreviewBuild(): Boolean =
+    if (JvmDesktopRuntime.isEnabled) JvmDesktopRuntime.isDevPreviewMode else JvmPlatformTestHooks.devPreviewMode
+
 actual fun appVersionLabel(): String {
     if (!JvmDesktopRuntime.isEnabled) {
         return JvmPlatformTestHooks.appVersionOverride?.trim()?.takeIf { it.isNotEmpty() } ?: "v0.5.0 (test)"
     }
     val ver = System.getProperty("lework.app.version")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.7.0"
     return "Lework Desktop v$ver"
+}
+
+actual fun inspectClientDiagnostics(): ClientDiagnosticInfo {
+    if (!JvmDesktopRuntime.isEnabled) {
+        return JvmPlatformTestHooks.clientDiagnosticsOverride ?: ClientDiagnosticInfo(
+            appVersion = appVersionLabel(),
+            buildChannel = if (JvmPlatformTestHooks.devPreviewMode) "dev" else "local",
+            platform = platformName(),
+            osDetail = "JVM Test",
+            signingSummary = "测试环境（未签名）",
+        )
+    }
+    return JvmDesktopRuntime.inspectClientDiagnostics()
 }
 
 actual fun epochMillis(): Long = System.currentTimeMillis()
@@ -462,7 +482,11 @@ actual fun savePinnedHubFingerprints(fingerprints: Set<String>) {
 }
 
 actual fun isMobileTsnetAvailable(): Boolean =
-    if (JvmDesktopRuntime.isEnabled) DesktopTsnetDaemon.isAvailable() else JvmPlatformTestHooks.tsnetAvailable
+    if (JvmDesktopRuntime.isEnabled) {
+        !JvmDesktopRuntime.isTsnetDisabledInDevMode() && DesktopTsnetDaemon.isAvailable()
+    } else {
+        JvmPlatformTestHooks.tsnetAvailable
+    }
 
 actual suspend fun startMobileTsnet(controlUrl: String?): MobileTsnetStatus =
     if (JvmDesktopRuntime.isEnabled) {
@@ -496,7 +520,11 @@ actual suspend fun logoutMobileTsnet(): MobileTsnetStatus {
 }
 
 actual fun loadSavedTsnetEnabled(): Boolean =
-    if (JvmDesktopRuntime.isEnabled) JvmDesktopRuntime.loadTsnetEnabled() else JvmPlatformTestHooks.tsnetEnabled
+    if (JvmDesktopRuntime.isEnabled) {
+        !JvmDesktopRuntime.isTsnetDisabledInDevMode() && JvmDesktopRuntime.loadTsnetEnabled()
+    } else {
+        JvmPlatformTestHooks.tsnetEnabled
+    }
 
 actual fun saveTsnetEnabled(enabled: Boolean, controlUrl: String?) {
     if (JvmDesktopRuntime.isEnabled) {

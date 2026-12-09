@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lework.platform.isDevPreviewBuild
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConsoleUiState
@@ -175,6 +176,7 @@ internal fun DesktopWorkspaceHeader(
     val hasArtifacts = activeSession != null &&
         (state.activeSessionArtifacts.isNotEmpty() || ((activeSession.artifactCount ?: 0) > 0))
     val isLocalHost = isLocalHubHost(state)
+    val isDevPreview = isDevPreviewBuild()
 
     dragArea(
         Modifier
@@ -187,45 +189,69 @@ internal fun DesktopWorkspaceHeader(
                 .fillMaxSize()
                 .padding(horizontal = 12.dp),
         ) {
-            if (showExpandSidebarButton) {
-                val waitingCount = state.totalWaitingPermissionCount
-                val unreadCount = state.allHostsUnreadCount
-                val runningCount = state.runningSessions.size
-                val expandTooltip = when {
-                    waitingCount > 0 -> "展开侧边栏（$waitingCount 个待审批）"
-                    unreadCount > 0 -> "展开侧边栏（$unreadCount 条未读回复）"
-                    runningCount > 0 -> "展开侧边栏（$runningCount 个进行中）"
-                    else -> "展开侧边栏"
-                }
-                val expandBadgeColor = when {
-                    waitingCount > 0 -> Everforest.BoldGold
-                    unreadCount > 0 -> Everforest.Blue
-                    else -> Everforest.Orange
-                }
-                Box(
+            if (showExpandSidebarButton || isDevPreview) {
+                Row(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .padding(start = leadingInset),
+                        .padding(start = if (showExpandSidebarButton) leadingInset else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    LeworkIconActionButton(
-                        icon = LeworkPanelLeftIcon,
-                        tooltip = expandTooltip,
-                        shortcut = "⌘B",
-                        showBadgeDot = waitingCount > 0 || unreadCount > 0 || runningCount > 0,
-                        badgeColor = expandBadgeColor,
-                        size = DesktopControlSize,
-                        iconSize = 16.dp,
-                        testTag = "desktop_btn_expand_sidebar",
-                        onClick = onExpandSidebar,
-                    )
+                    if (showExpandSidebarButton) {
+                        val waitingCount = state.totalWaitingPermissionCount
+                        val unreadCount = state.allHostsUnreadCount
+                        val runningCount = state.runningSessions.size
+                        val expandTooltip = when {
+                            waitingCount > 0 -> "展开侧边栏（$waitingCount 个待审批）"
+                            unreadCount > 0 -> "展开侧边栏（$unreadCount 条未读回复）"
+                            runningCount > 0 -> "展开侧边栏（$runningCount 个进行中）"
+                            else -> "展开侧边栏"
+                        }
+                        val expandBadgeColor = when {
+                            waitingCount > 0 -> Everforest.BoldGold
+                            unreadCount > 0 -> Everforest.Blue
+                            else -> Everforest.Orange
+                        }
+                        LeworkIconActionButton(
+                            icon = LeworkPanelLeftIcon,
+                            tooltip = expandTooltip,
+                            shortcut = "⌘B",
+                            showBadgeDot = waitingCount > 0 || unreadCount > 0 || runningCount > 0,
+                            badgeColor = expandBadgeColor,
+                            size = DesktopControlSize,
+                            iconSize = 16.dp,
+                            testTag = "desktop_btn_expand_sidebar",
+                            onClick = onExpandSidebar,
+                        )
+                    }
+                    if (isDevPreview) {
+                        Box(modifier = Modifier.testTag("desktop_dev_mode_badge")) {
+                            LeworkTooltip(
+                                label = "本地 Dev 隔离预览环境",
+                                subtitle = "仅连接隔离 Dev Hub，不干扰生产环境与全局热键",
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Everforest.BgYellow,
+                                    border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.55f)),
+                                ) {
+                                    Text(
+                                        text = "DEV",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Everforest.BoldGold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            val leftReserve: Dp = if (showExpandSidebarButton) {
-                leadingInset + DesktopControlSize + 10.dp
-            } else {
-                4.dp
-            }
+            val leftReserve: Dp = (if (showExpandSidebarButton) leadingInset + DesktopControlSize + 10.dp else 4.dp) +
+                (if (isDevPreview) 48.dp else 0.dp)
             val rightReserve: Dp = (if (showInspectorToggle) DesktopControlSize + 8.dp else 0.dp) +
                 (if (externalOpenPath.isNotBlank() && isLocalHost) DesktopControlSize + 6.dp else 0.dp) +
                 4.dp

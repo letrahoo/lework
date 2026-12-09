@@ -24,6 +24,13 @@ val skipDesktopTsnet = (
     (findProperty("leworkSkipDesktopTsnet") as String?)
         ?: System.getenv("LEWORK_SKIP_DESKTOP_TSNET")
     )?.trim()?.equals("true", ignoreCase = true) == true
+val desktopVariant = (
+    (findProperty("leworkDesktopVariant") as String?)
+        ?: System.getenv("LEWORK_DESKTOP_VARIANT")
+    )?.trim()?.lowercase().orEmpty()
+val isDevDesktopVariant = desktopVariant == "dev" || desktopVariant == "beta"
+val desktopPackageName = if (isDevDesktopVariant) "Lework Dev" else "Lework"
+val desktopBundleId = if (isDevDesktopVariant) "dev.lework.desktop.dev" else "dev.lework.desktop"
 
 val compileMacosHotkeyBridge by tasks.registering(Exec::class) {
     group = "build"
@@ -151,12 +158,12 @@ tasks.matching { it.name == "createDistributable" }.configureEach {
     doLast {
         if (!OperatingSystem.current().isMacOsX || skipDesktopTsnet) return@doLast
         val bundledTsnet = layout.buildDirectory
-            .file("compose/binaries/main/app/Lework.app/Contents/app/resources/lework-tsnet")
+            .file("compose/binaries/main/app/$desktopPackageName.app/Contents/app/resources/lework-tsnet")
             .get()
             .asFile
         if (!bundledTsnet.isFile || bundledTsnet.length() <= 0L) {
             throw GradleException(
-                "Expected bundled lework-tsnet inside Lework.app at ${bundledTsnet.absolutePath}, but it was missing.",
+                "Expected bundled lework-tsnet inside $desktopPackageName.app at ${bundledTsnet.absolutePath}, but it was missing.",
             )
         }
         runCatching {
@@ -178,20 +185,63 @@ tasks.matching { it.name == "createDistributable" }.configureEach {
     }
 }
 
+fun runGitOutput(vararg args: String): String? = runCatching {
+    val proc = ProcessBuilder("git", *args)
+        .directory(repoRootDir)
+        .redirectErrorStream(false)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText().trim()
+    if (proc.waitFor() == 0 && out.isNotEmpty()) out else null
+}.getOrNull()
+
+fun parseSemverTriple(raw: String): Triple<Int, Int, Int>? {
+    val m = Regex("""^v?(\d+)\.(\d+)\.(\d+)""").find(raw.trim()) ?: return null
+    return Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+}
+
+fun compareSemverTriple(a: Triple<Int, Int, Int>, b: Triple<Int, Int, Int>): Int =
+    compareValuesBy(a, b, { it.first }, { it.second }, { it.third })
+
+val explicitLeworkVersion = (findProperty("leworkVersion") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("LEWORK_VERSION")?.trim()?.takeIf { it.isNotEmpty() }
+
 fun resolveRepoVersion(): String {
-    val explicit = (findProperty("leworkVersion") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: System.getenv("LEWORK_VERSION")?.trim()?.takeIf { it.isNotEmpty() }
-    if (explicit != null) return explicit.removePrefix("v")
+    if (explicitLeworkVersion != null) return explicitLeworkVersion.removePrefix("v")
+    var baseStr = "0.7.0"
     val rootPkg = File(rootDir.parentFile, "package.json")
     if (rootPkg.isFile) {
         val m = Regex(""""version"\s*:\s*"([^"]+)"""").find(rootPkg.readText())
-        if (m != null) return m.groupValues[1].trim().removePrefix("v")
+        if (m != null) baseStr = m.groupValues[1].trim().removePrefix("v")
     }
-    return "0.7.0"
+    var best = parseSemverTriple(baseStr) ?: Triple(0, 7, 0)
+    val latestTag = runGitOutput("tag", "--merged", "HEAD", "--list", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-v:refname")
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { parseSemverTriple(it) != null }
+    if (latestTag != null) {
+        val parsedTag = parseSemverTriple(latestTag)
+        if (parsedTag != null && compareSemverTriple(parsedTag, best) > 0) {
+            best = parsedTag
+        }
+    }
+    val bestFormatted = "${best.first}.${best.second}.${best.third}"
+    val headTag = runGitOutput("tag", "--points-at", "HEAD", "--list", "v[0-9]*.[0-9]*.[0-9]*")
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { parseSemverTriple(it) != null }
+    val shortSha = runGitOutput("rev-parse", "--short=7", "HEAD")
+    return if (!isDevDesktopVariant && headTag != null) {
+        bestFormatted
+    } else if (!shortSha.isNullOrBlank()) {
+        "$bestFormatted-dev+$shortSha"
+    } else {
+        bestFormatted
+    }
 }
 
 fun computeDesktopPackageVersion(semver: String): String {
-    val parts = semver.removePrefix("v").split(".")
+    val cleanCore = semver.removePrefix("v").substringBefore('-').substringBefore('+')
+    val parts = cleanCore.split(".")
     val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
     val minor = parts.getOrNull(1)?.toIntOrNull() ?: 7
     val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
@@ -200,6 +250,13 @@ fun computeDesktopPackageVersion(semver: String): String {
 }
 
 val leworkVersion = resolveRepoVersion()
+val leworkBuildChannel = (findProperty("leworkBuildChannel") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("LEWORK_BUILD_CHANNEL")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: when {
+        isDevDesktopVariant -> "dev"
+        explicitLeworkVersion != null && !leworkVersion.contains("-dev") -> "release"
+        else -> "local"
+    }
 val desktopPackageVersion = (findProperty("leworkDesktopPackageVersion") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: System.getenv("LEWORK_DESKTOP_PACKAGE_VERSION")?.trim()?.takeIf { it.isNotEmpty() }
     ?: computeDesktopPackageVersion(leworkVersion)
@@ -208,21 +265,29 @@ compose.desktop {
     application {
         mainClass = "dev.lework.desktop.MainKt"
         jvmArgs(
-            "-Dapple.awt.application.name=Lework",
-            "-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua",
-            "-Dlework.app.version=$leworkVersion",
+            *(
+                buildList {
+                    add("-Dapple.awt.application.name=$desktopPackageName")
+                    add("-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua")
+                    add("-Dlework.app.version=$leworkVersion")
+                    add("-Dlework.build.channel=$leworkBuildChannel")
+                    if (isDevDesktopVariant) {
+                        add("-Dlework.desktop.dev=true")
+                    }
+                }.toTypedArray()
+            ),
         )
         nativeDistributions {
             targetFormats(TargetFormat.Dmg)
             appResourcesRootDir.set(desktopAppResourcesRootDir)
             modules("java.naming", "jdk.crypto.ec", "jdk.unsupported", "java.management")
-            packageName = "Lework"
+            packageName = desktopPackageName
             packageVersion = desktopPackageVersion
             description = "Lework Desktop Workstation — Multi-Engine & Remote Devbox Console"
             vendor = "Lework"
             macOS {
-                bundleID = "dev.lework.desktop"
-                dockName = "Lework"
+                bundleID = desktopBundleId
+                dockName = desktopPackageName
                 iconFile.set(project.file("src/jvmMain/resources/Lework.icns"))
             }
         }

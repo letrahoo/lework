@@ -64,6 +64,20 @@ data class SlaveInfo(
 )
 
 @Serializable
+data class ConnectedClientInfo(
+    val id: String,
+    val name: String,
+    val platform: String,
+    val version: String,
+    val protocolVersion: Int,
+    val channel: String,
+    val remoteAddress: String? = null,
+    val connectedAt: Long,
+    val lastActiveAt: Long,
+    val subscribedSessionCount: Int? = null,
+)
+
+@Serializable
 enum class ProviderType {
     @SerialName("subscription") SUBSCRIPTION,
     @SerialName("endpoint") ENDPOINT,
@@ -662,6 +676,7 @@ data class HubStatusResult(
     val engines: List<EngineInfo>,
     val providers: List<ProviderInfo>,
     val profiles: List<ProfileInfo>,
+    val connectedClients: List<ConnectedClientInfo> = emptyList(),
 )
 
 @Serializable

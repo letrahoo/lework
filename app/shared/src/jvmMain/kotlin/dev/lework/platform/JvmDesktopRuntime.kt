@@ -103,6 +103,52 @@ object JvmDesktopRuntime {
     var isEnabled: Boolean = false
         private set
 
+    @Volatile
+    var isDevPreviewMode: Boolean = false
+        private set
+
+    private const val DEFAULT_PROD_HUB_PORT = 64450
+    private const val DEFAULT_DEV_HUB_PORT = 64451
+
+    internal fun resolveDevPreviewMode(
+        envDesktopDev: String? = System.getenv("LEWORK_DESKTOP_DEV"),
+        envMode: String? = System.getenv("LEWORK_ENV"),
+        propDesktopDev: String? = System.getProperty("lework.desktop.dev"),
+    ): Boolean {
+        val devFlag = envDesktopDev?.trim()?.lowercase()
+        if (devFlag in setOf("1", "true", "yes", "on")) return true
+        if (devFlag in setOf("0", "false", "no", "off")) return false
+        val propFlag = propDesktopDev?.trim()?.lowercase()
+        if (propFlag in setOf("1", "true", "yes", "on")) return true
+        val mode = envMode?.trim()?.lowercase()
+        return mode == "dev" || mode == "beta"
+    }
+
+    fun detectDevPreviewMode(): Boolean = resolveDevPreviewMode()
+
+    fun isTsnetDisabledInDevMode(): Boolean =
+        isDevPreviewMode && System.getenv("LEWORK_DEV_ENABLE_TSNET")?.trim() != "1"
+
+    fun isGlobalHotkeyDisabledInDevMode(): Boolean =
+        isDevPreviewMode && System.getenv("LEWORK_DESKTOP_ENABLE_HOTKEY")?.trim() != "1"
+
+    private fun resolveDevHubPort(): Int =
+        System.getenv("LEWORK_DEV_PORT")?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }
+            ?: System.getProperty("lework.dev.port")?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }
+            ?: DEFAULT_DEV_HUB_PORT
+
+    private fun resolveDevHubFallbackUrl(): String =
+        System.getenv("LEWORK_DEV_HUB_URL")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "https://127.0.0.1:${resolveDevHubPort()}"
+
+    internal fun localHubPortOrDefault(): Int {
+        System.getenv("LEWORK_TSNET_HUB_PORT")?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }?.let { return it }
+        localMacLoopbackUrl?.substringAfter("127.0.0.1:", "")?.substringBefore('/')?.toIntOrNull()
+            ?.takeIf { it in 1..65535 }
+            ?.let { return it }
+        return if (isDevPreviewMode) resolveDevHubPort() else DEFAULT_PROD_HUB_PORT
+    }
+
     private val stateLock = Any()
     private val logLock = Any()
     private var stateFile: File = File(System.getProperty("user.home"), ".lework/desktop/client-state.json")
@@ -154,11 +200,13 @@ object JvmDesktopRuntime {
         "bitbucket.",
     )
 
-    fun initialize(customStateDir: File? = null) {
+    fun initialize(customStateDir: File? = null, devPreviewOverride: Boolean? = null) {
         synchronized(stateLock) {
+            isDevPreviewMode = devPreviewOverride ?: detectDevPreviewMode()
+            val defaultRelativeDir = if (isDevPreviewMode) ".lework-dev/desktop" else ".lework/desktop"
             val baseDir = customStateDir ?: File(
                 System.getenv("LEWORK_DESKTOP_HOME")?.takeIf { it.isNotBlank() }
-                    ?: File(System.getProperty("user.home"), ".lework/desktop").absolutePath,
+                    ?: File(System.getProperty("user.home"), defaultRelativeDir).absolutePath,
             )
             ensurePrivateDir(baseDir)
             stateFile = File(baseDir, "client-state.json")
@@ -169,7 +217,10 @@ object JvmDesktopRuntime {
             isEnabled = true
             seedLocalMacHubIfAvailable()
         }
-        logRuntimeEvent("DESKTOP", "runtime initialized stateDir=${stateFile.parentFile?.absolutePath.orEmpty()}")
+        logRuntimeEvent(
+            "DESKTOP",
+            "runtime initialized devPreview=$isDevPreviewMode stateDir=${stateFile.parentFile?.absolutePath.orEmpty()}",
+        )
         registerDesktopUriHandler()
         Runtime.getRuntime().addShutdownHook(
             Thread {
@@ -178,12 +229,102 @@ object JvmDesktopRuntime {
         )
     }
 
+    @Volatile
+    private var cachedBundleSigningPair: Pair<String, String?>? = null
+
+    private fun resolveRunningMacAppBundle(): File? {
+        val jpackagePath = System.getProperty("jpackage.app-path")?.trim()?.takeIf { it.isNotEmpty() }
+        if (jpackagePath != null) {
+            var cursor: File? = File(jpackagePath)
+            while (cursor != null) {
+                if (cursor.name.endsWith(".app", ignoreCase = true) && cursor.isDirectory) return cursor
+                cursor = cursor.parentFile
+            }
+        }
+        val appRes = System.getProperty("compose.application.resources.dir")?.trim()?.takeIf { it.isNotEmpty() }
+        if (appRes != null) {
+            var cursor: File? = File(appRes)
+            while (cursor != null) {
+                if (cursor.name.endsWith(".app", ignoreCase = true) && cursor.isDirectory) return cursor
+                cursor = cursor.parentFile
+            }
+        }
+        return null
+    }
+
+    private fun inspectMacBundleSigning(): Pair<String, String?> {
+        cachedBundleSigningPair?.let { return it }
+        val osName = System.getProperty("os.name").orEmpty()
+        if (!osName.contains("Mac", ignoreCase = true)) {
+            return ("桌面端构建" to null).also { cachedBundleSigningPair = it }
+        }
+        val bundle = resolveRunningMacAppBundle()
+            ?: return ("源码直跑（未打包）" to null).also { cachedBundleSigningPair = it }
+        val result = runCatching {
+            val proc = ProcessBuilder("/usr/bin/codesign", "-dvv", bundle.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText()
+            proc.waitFor(3, TimeUnit.SECONDS)
+            val authority = Regex("""(?m)^Authority=(.+)$""").find(out)?.groupValues?.get(1)?.trim()
+            val team = Regex("""(?m)^TeamIdentifier=(.+)$""").find(out)?.groupValues?.get(1)?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("not set", ignoreCase = true) }
+            val signature = Regex("""(?m)^Signature=(.+)$""").find(out)?.groupValues?.get(1)?.trim()
+            val summary = when {
+                authority?.startsWith("Developer ID Application:") == true ->
+                    if (team != null) "Developer ID（Team $team）" else "Developer ID"
+                authority?.startsWith("Apple Development:") == true ->
+                    if (team != null) "Apple Development（Team $team）" else "Apple Development"
+                !authority.isNullOrBlank() ->
+                    if (team != null) "$authority（Team $team）" else authority
+                signature.equals("adhoc", ignoreCase = true) -> "Ad-hoc（未正式签名）"
+                else -> "未检测到签名"
+            }
+            val detail = listOfNotNull(
+                authority?.let { "Authority: $it" },
+                team?.let { "Team: $it" },
+                "Bundle: ${bundle.name}",
+            ).joinToString(" · ").takeIf { it.isNotBlank() }
+            summary to detail
+        }.getOrElse {
+            "签名检测不可用" to bundle.name
+        }
+        cachedBundleSigningPair = result
+        return result
+    }
+
+    fun inspectClientDiagnostics(): ClientDiagnosticInfo {
+        val rawVer = System.getProperty("lework.app.version")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.7.0"
+        val channel = System.getProperty("lework.build.channel")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: when {
+                isDevPreviewMode -> "dev"
+                rawVer.contains("-dev") -> "local"
+                else -> "release"
+            }
+        val osDetail = listOf(
+            System.getProperty("os.name").orEmpty().trim(),
+            System.getProperty("os.version").orEmpty().trim(),
+            System.getProperty("os.arch").orEmpty().trim().takeIf { it.isNotEmpty() }?.let { "($it)" }.orEmpty(),
+        ).filter { it.isNotEmpty() }.joinToString(" ")
+        val (signSummary, signDetail) = inspectMacBundleSigning()
+        return ClientDiagnosticInfo(
+            appVersion = "v$rawVer",
+            buildChannel = channel,
+            platform = "macOS Desktop",
+            osDetail = osDetail,
+            signingSummary = signSummary,
+            signingDetail = signDetail,
+            bundleId = if (isDevPreviewMode) "dev.lework.desktop.dev" else "dev.lework.desktop",
+        )
+    }
+
     fun runtimeLogPath(): String = synchronized(logLock) { runtimeLogFile.absolutePath }
 
     internal fun desktopBaseDir(): File = synchronized(stateLock) {
+        val defaultRelativeDir = if (isDevPreviewMode) ".lework-dev/desktop" else ".lework/desktop"
         stateFile.parentFile ?: File(
             System.getenv("LEWORK_DESKTOP_HOME")?.takeIf { it.isNotBlank() }
-                ?: File(System.getProperty("user.home"), ".lework/desktop").absolutePath,
+                ?: File(System.getProperty("user.home"), defaultRelativeDir).absolutePath,
         )
     }
 
@@ -389,9 +530,10 @@ object JvmDesktopRuntime {
      */
     private fun seedLocalMacHubIfAvailable() {
         runCatching {
+            val defaultHubDir = if (isDevPreviewMode) ".lework-dev" else ".lework"
             val leworkHome = File(
                 System.getenv("LEWORK_HOME")?.takeIf { it.isNotBlank() }
-                    ?: File(System.getProperty("user.home"), ".lework").absolutePath,
+                    ?: File(System.getProperty("user.home"), defaultHubDir).absolutePath,
             )
             val seed = readLocalMacHubSeed(leworkHome) ?: run {
                 val cfgExists = File(leworkHome, "config.json").isFile
@@ -406,7 +548,22 @@ object JvmDesktopRuntime {
             }
             localMacHubId = seed.hubId
             localMacLoopbackUrl = seed.loopbackUrl
-            persisted = applyLocalMacHubSeed(persisted, seed)
+            val seededState = applyLocalMacHubSeed(persisted, seed)
+            persisted = if (isDevPreviewMode) {
+                // Hard-bind Dev preview client strictly to its isolated Dev Hub so it can never
+                // accidentally roam onto Production hosts stored from another environment.
+                val devHost = seededState.pairedHosts.firstOrNull { it.hubId == seed.hubId }
+                seededState.copy(
+                    pairedHosts = listOfNotNull(devHost?.copy(endpoints = listOf(seed.loopbackUrl))),
+                    activeHostId = seed.hubId,
+                    savedToken = seed.token,
+                    lastGoodUrl = seed.loopbackUrl,
+                    savedRelayUrls = emptyList(),
+                    tsnetEnabled = false,
+                )
+            } else {
+                seededState
+            }
             persistLocked()
             logRuntimeEvent(
                 "DESKTOP",
@@ -465,11 +622,25 @@ object JvmDesktopRuntime {
         combinedDiscoveredUrls: List<String>,
         lastGoodUrl: String?,
         savedRelayUrls: List<String>,
+        isDevPreview: Boolean = false,
+        devHubFallbackUrl: String? = null,
     ): List<String> {
+        val loopback = localLoopbackUrl?.takeIf { it.isNotBlank() }
+        if (isDevPreview) {
+            val localHostEndpoints = localHubId?.let { id ->
+                pairedHosts.firstOrNull { it.hubId == id }?.endpoints
+            }.orEmpty().filter { url ->
+                val lower = url.lowercase()
+                (lower.startsWith("https://127.0.0.1:") || lower.startsWith("https://localhost:")) &&
+                    !lower.endsWith(":$DEFAULT_PROD_HUB_PORT") &&
+                    !lower.contains(":$DEFAULT_PROD_HUB_PORT/")
+            }
+            val safeFallback = devHubFallbackUrl?.trim()?.takeIf { it.isNotEmpty() }
+            return (listOfNotNull(loopback) + localHostEndpoints + listOfNotNull(safeFallback)).distinct()
+        }
         val activeHostEndpoints = activeHostId?.let { id ->
             pairedHosts.firstOrNull { it.hubId == id }?.endpoints
         }.orEmpty()
-        val loopback = localLoopbackUrl?.takeIf { it.isNotBlank() }
         val ordered = if (loopback != null && (activeHostId == null || activeHostId == localHubId)) {
             listOf(loopback) +
                 activeHostEndpoints +
@@ -477,7 +648,7 @@ object JvmDesktopRuntime {
                 combinedDiscoveredUrls +
                 listOfNotNull(lastGoodUrl) +
                 savedRelayUrls +
-                listOf("https://127.0.0.1:64450")
+                listOf("https://127.0.0.1:$DEFAULT_PROD_HUB_PORT")
         } else {
             activeHostEndpoints +
                 listOfNotNull(localLoopbackUrl) +
@@ -485,7 +656,7 @@ object JvmDesktopRuntime {
                 combinedDiscoveredUrls +
                 listOfNotNull(lastGoodUrl) +
                 savedRelayUrls +
-                listOf("https://127.0.0.1:64450")
+                listOf("https://127.0.0.1:$DEFAULT_PROD_HUB_PORT")
         }
         return ordered.distinct()
     }
@@ -507,20 +678,30 @@ object JvmDesktopRuntime {
     }
 
     fun candidateUrls(): List<String> = synchronized(stateLock) {
-        val tunnelUrls = sshTunnelProcesses.values.map { "https://127.0.0.1:${it.first}" }
+        val tunnelUrls = if (isDevPreviewMode) {
+            emptyList()
+        } else {
+            sshTunnelProcesses.values.map { "https://127.0.0.1:${it.first}" }
+        }
         buildCandidateUrls(
             activeHostId = persisted.activeHostId,
             pairedHosts = persisted.pairedHosts,
             localHubId = localMacHubId,
             localLoopbackUrl = localMacLoopbackUrl,
             tunnelUrls = tunnelUrls,
-            combinedDiscoveredUrls = _combinedUrls.value,
+            combinedDiscoveredUrls = if (isDevPreviewMode) emptyList() else _combinedUrls.value,
             lastGoodUrl = persisted.lastGoodUrl,
-            savedRelayUrls = persisted.savedRelayUrls,
+            savedRelayUrls = if (isDevPreviewMode) emptyList() else persisted.savedRelayUrls,
+            isDevPreview = isDevPreviewMode,
+            devHubFallbackUrl = if (isDevPreviewMode) resolveDevHubFallbackUrl() else null,
         )
     }
 
     fun startBonjourDiscovery() {
+        if (isDevPreviewMode) {
+            logRuntimeEvent("DISCOVERY", "bonjour discovery disabled in dev preview mode")
+            return
+        }
         val dnsSd = File("/usr/bin/dns-sd")
         if (!dnsSd.canExecute()) return
         if (dnsSdBrowseProc?.isAlive == true) return
@@ -1752,7 +1933,7 @@ internal object DesktopTsnetDaemon {
                 "--hostname",
                 sanitizedHostname(),
                 "--hub-port",
-                "64450",
+                JvmDesktopRuntime.localHubPortOrDefault().toString(),
             )
             if (!controlUrl.isNullOrBlank()) {
                 cmd.add("--control-url")

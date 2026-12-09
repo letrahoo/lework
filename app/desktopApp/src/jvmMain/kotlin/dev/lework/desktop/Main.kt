@@ -49,7 +49,8 @@ import java.awt.event.WindowFocusListener
 import javax.swing.SwingUtilities
 
 fun main(args: Array<String>) {
-    System.setProperty("apple.awt.application.name", "Lework")
+    val isDevPreview = JvmDesktopRuntime.detectDevPreviewMode()
+    System.setProperty("apple.awt.application.name", if (isDevPreview) "Lework Dev" else "Lework")
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
 
     JvmDesktopRuntime.initialize()
@@ -84,9 +85,10 @@ fun main(args: Array<String>) {
         val modalEscapeDispatcher = remember { ModalEscapeDispatcher() }
         var windowRef by remember { mutableStateOf<ComposeWindow?>(null) }
 
-        val hostTitle = uiState.hub?.let {
+        val baseTitle = uiState.hub?.let {
             uiState.activeHostDisplayName.takeIf { name -> name.isNotBlank() }
         }?.let { "Lework — $it" } ?: "Lework"
+        val hostTitle = if (JvmDesktopRuntime.isDevPreviewMode) "[DEV] $baseTitle" else baseTitle
 
         val windowState = rememberWindowState(
             position = WindowPosition.Aligned(Alignment.Center),
@@ -171,7 +173,9 @@ fun main(args: Array<String>) {
         }
 
         // Politely check GitHub Releases for newer Lework builds on launch and every 2 hours while open.
+        // Skip background auto-checks in local Dev preview mode so testing isn't distracted by release prompts.
         LaunchedEffect(store) {
+            if (JvmDesktopRuntime.isDevPreviewMode) return@LaunchedEffect
             delay(3_500L)
             while (isActive) {
                 store.checkForAppUpdates(manual = false)
@@ -181,7 +185,7 @@ fun main(args: Array<String>) {
 
         DisposableEffect(Unit) {
             val isMac = MacGlobalHotkeyBridge.isMacOs
-            if (isMac) {
+            if (isMac && !JvmDesktopRuntime.isGlobalHotkeyDisabledInDevMode()) {
                 MacGlobalHotkeyBridge.registerToggleHotKeyAsync(
                     onTriggered = { appIsActive, appIsHidden ->
                         handleToggleWindow(

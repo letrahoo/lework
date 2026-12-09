@@ -441,6 +441,9 @@ data class ConsoleUiState(
     val hubFingerprint: String? = null,
     val connectionError: String? = null,
     val hub: HubInfo? = null,
+    val hubProtocolVersion: Int = PROTOCOL_VERSION,
+    val hubCapabilities: Set<String> = emptySet(),
+    val connectedClients: List<ConnectedClientInfo> = emptyList(),
     val slaves: List<SlaveInfo> = emptyList(),
     val engines: List<EngineInfo> = emptyList(),
     val providers: List<ProviderInfo> = emptyList(),
@@ -644,6 +647,13 @@ data class ConsoleUiState(
             workspaces = syncedWorkspaces,
             engines = syncedEngines,
             providers = syncedProviders,
+            protocolVersion = this@ConsoleUiState.hubProtocolVersion,
+            capabilities = if (this@ConsoleUiState.hubCapabilities.isNotEmpty()) this@ConsoleUiState.hubCapabilities else capabilities,
+            connectedClients = if (this@ConsoleUiState.connectedClients.isNotEmpty() || connectedClients.isEmpty()) {
+                this@ConsoleUiState.connectedClients
+            } else {
+                connectedClients
+            },
             baseUrl = this@ConsoleUiState.discoveredBaseUrl.ifBlank { baseUrl },
             wsUrl = this@ConsoleUiState.discoveredWsUrl.ifBlank { wsUrl },
             phase = when (this@ConsoleUiState.connectionStatus) {

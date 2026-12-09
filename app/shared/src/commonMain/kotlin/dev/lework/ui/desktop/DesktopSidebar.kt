@@ -51,6 +51,7 @@ import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.SessionProjectGroup
 import dev.lework.store.SidebarGroupingMode
+import dev.lework.store.formatHubVersionBadge
 import dev.lework.store.hostScopedKey
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
@@ -460,9 +461,18 @@ internal fun DesktopSidebar(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (hasCustomAlias) {
+                                    val hostVer = formatHubVersionBadge(
+                                        connState?.hub?.version
+                                            ?: if (host.hubId == state.hub?.id) state.hub?.version else null
+                                            ?: host.lastKnownVersion,
+                                    )
+                                    val metaSub = listOfNotNull(
+                                        if (hasCustomAlias) host.name else null,
+                                        hostVer,
+                                    ).joinToString(" · ")
+                                    if (metaSub.isNotEmpty()) {
                                         Text(
-                                            text = host.name,
+                                            text = metaSub,
                                             fontSize = 10.sp,
                                             color = Everforest.Grey0,
                                             maxLines = 1,

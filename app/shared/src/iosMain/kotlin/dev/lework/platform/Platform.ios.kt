@@ -501,9 +501,51 @@ actual fun platformName(): String =
 
 actual fun appVersionLabel(): String {
     val info = NSBundle.mainBundle.infoDictionary
-    val shortVer = info?.get("CFBundleShortVersionString") as? String ?: "0.5.0"
+    val displayVer = (info?.get("LeworkDisplayVersion") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val shortVer = displayVer ?: (info?.get("CFBundleShortVersionString") as? String ?: "0.5.0")
     val buildVer = info?.get("CFBundleVersion") as? String ?: "1"
     return "v$shortVer ($buildVer)"
+}
+
+actual fun inspectClientDiagnostics(): ClientDiagnosticInfo {
+    val info = NSBundle.mainBundle.infoDictionary
+    val displayVer = (info?.get("LeworkDisplayVersion") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val shortVer = displayVer ?: (info?.get("CFBundleShortVersionString") as? String ?: "0.5.0")
+    val buildVer = info?.get("CFBundleVersion") as? String ?: "1"
+    val channel = (info?.get("LeworkBuildChannel") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: if (shortVer.contains("-dev")) "local" else "release"
+    val bundleId = NSBundle.mainBundle.bundleIdentifier
+    val prov = parseIosProvisioningMetadata()
+    val signSummary = when {
+        prov == null -> "未嵌入描述文件（模拟器或未签名）"
+        prov.ttlDays != null && prov.ttlDays <= 14 -> {
+            val daysPart = prov.remainingDays?.let { " · 剩 ${it} 天" }.orEmpty()
+            val teamPart = prov.teamId?.let { " · Team $it" }.orEmpty()
+            "个人开发（${prov.ttlDays} 天$teamPart$daysPart）"
+        }
+        else -> {
+            val ttlPart = prov.ttlDays?.let { "${it} 天" } ?: "付费开发者"
+            val daysPart = prov.remainingDays?.let { " · 剩 ${it} 天" }.orEmpty()
+            val teamPart = prov.teamId?.let { " · Team $it" }.orEmpty()
+            "Apple 开发者（$ttlPart$teamPart$daysPart）"
+        }
+    }
+    val signDetail = prov?.let { p ->
+        listOfNotNull(
+            p.teamName?.let { "Team: $it" },
+            p.teamId?.let { "ID: $it" },
+            p.expirationIso?.let { "Expires: ${it.substringBefore('T')}" },
+        ).joinToString(" · ").takeIf { it.isNotBlank() }
+    }
+    return ClientDiagnosticInfo(
+        appVersion = "v$shortVer ($buildVer)",
+        buildChannel = channel,
+        platform = platformName(),
+        osDetail = "${UIDevice.currentDevice.model} · ${platformName()}",
+        signingSummary = signSummary,
+        signingDetail = signDetail,
+        bundleId = bundleId,
+    )
 }
 
 actual fun epochMillis(): Long =
@@ -1134,7 +1176,18 @@ actual fun decodeImageBytes(bytes: ByteArray): ImageBitmap? = runCatching {
     }
 }.getOrNull()
 
-actual fun signingExpiryRemainingHours(): Int? {
+private data class IosProvisioningMetadata(
+    val teamId: String?,
+    val teamName: String?,
+    val ttlDays: Int?,
+    val expirationIso: String?,
+    val remainingHours: Int?,
+) {
+    val remainingDays: Int?
+        get() = remainingHours?.let { (it / 24).coerceAtLeast(0) }
+}
+
+private fun parseIosProvisioningMetadata(): IosProvisioningMetadata? {
     val path = NSBundle.mainBundle.pathForResource("embedded", ofType = "mobileprovision") ?: return null
     val data = NSData.create(contentsOfFile = path) ?: return null
     val len = data.length.toInt()
@@ -1144,12 +1197,30 @@ actual fun signingExpiryRemainingHours(): Int? {
     val latin1 = buildString(rawBytes.size) {
         for (b in rawBytes) append((b.toInt() and 0xFF).toChar())
     }
-    val match = Regex("<key>ExpirationDate</key>\\s*<date>([^<]+)</date>").find(latin1) ?: return null
-    val iso = match.groupValues[1].trim()
-    val expEpochSec = parseIso8601UtcEpochSeconds(iso) ?: return null
-    val nowEpochSec = NSDate().timeIntervalSince1970.toLong()
-    val remainingHours = ((expEpochSec - nowEpochSec) / 3600L).toInt()
-    // Only surface reminder for short-lived personal provisioning profiles (<= 8 days horizon)
+    val expIso = Regex("<key>ExpirationDate</key>\\s*<date>([^<]+)</date>").find(latin1)?.groupValues?.get(1)?.trim()
+    val expEpochSec = expIso?.let { parseIso8601UtcEpochSeconds(it) }
+    val remainingHours = expEpochSec?.let {
+        val nowEpochSec = NSDate().timeIntervalSince1970.toLong()
+        ((it - nowEpochSec) / 3600L).toInt()
+    }
+    val teamId = Regex("<key>TeamIdentifier</key>\\s*<array>\\s*<string>([^<]+)</string>")
+        .find(latin1)?.groupValues?.get(1)?.trim()
+    val teamName = Regex("<key>TeamName</key>\\s*<string>([^<]+)</string>")
+        .find(latin1)?.groupValues?.get(1)?.trim()
+    val ttlDays = Regex("<key>TimeToLive</key>\\s*<integer>(\\d+)</integer>")
+        .find(latin1)?.groupValues?.get(1)?.toIntOrNull()
+    return IosProvisioningMetadata(
+        teamId = teamId,
+        teamName = teamName,
+        ttlDays = ttlDays,
+        expirationIso = expIso,
+        remainingHours = remainingHours,
+    )
+}
+
+actual fun signingExpiryRemainingHours(): Int? {
+    val remainingHours = parseIosProvisioningMetadata()?.remainingHours ?: return null
+    // Only surface reminder when provisioning profile is within <= 8 days of expiry
     return if (remainingHours <= 192) remainingHours else null
 }
 
@@ -1190,6 +1261,8 @@ actual fun dismissNativeKeyboard() {
 }
 
 actual fun isDesktopPlatform(): Boolean = false
+
+actual fun isDevPreviewBuild(): Boolean = false
 
 actual fun readTextFromClipboard(): String? =
     UIPasteboard.generalPasteboard.string?.takeIf { it.isNotBlank() }

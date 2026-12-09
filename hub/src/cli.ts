@@ -8,10 +8,10 @@ import type { TLSSocket } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import qrcode from 'qrcode-terminal'
 import { WebSocket } from 'ws'
-import type { HubRole } from '@lework/protocol'
+import type { ConnectedClientInfo, HubRole, MethodResult } from '@lework/protocol'
 import { collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjour.ts'
 import { loadOrCreateConfig } from './config.ts'
-import { HUB_VERSION } from './version.ts'
+import { HUB_BUILD_CHANNEL, HUB_VERSION } from './version.ts'
 import { encodePairingDeepLink, type QrPairingPayload } from './auth/pair-manager.ts'
 import { IssuedTokenStore } from './auth/token-store.ts'
 import { TsnetManager, type TsnetStatusSnapshot } from './auth/tsnet-manager.ts'
@@ -158,7 +158,7 @@ async function main(): Promise<void> {
     const server = new HubServer({ config: cfg })
     const { port, host } = await server.start()
     const lanIps = listLanAddresses()
-    console.log(`Lework hubd (${cfg.role}) listening on https://${host}:${port}`)
+    console.log(`Lework hubd v${HUB_VERSION} [${HUB_BUILD_CHANNEL}] (${cfg.role}) listening on https://${host}:${port}`)
     console.log(`  Hub ID      : ${cfg.hubId} (${cfg.name})`)
     console.log(`  Fingerprint : ${shortFingerprint(server.tlsFingerprint)} (sha256 ${server.tlsFingerprint})`)
     console.log('  Token       : (hidden — run `lework pair` to display)')
@@ -176,17 +176,47 @@ async function main(): Promise<void> {
   }
 
   if (sub === 'status') {
-    const server = new HubServer({ config: cfg })
-    const status = await server.buildStatus()
+    const tls = loadOrCreateHubTls({ commonName: `lework-${cfg.hubId}` })
+    const liveStatus = await callLocalHubAdmin<MethodResult<'hub.status'>>({
+      port: cfg.port,
+      expectedFp: tls.fingerprint,
+      token: cfg.token,
+      method: 'GET',
+      pathname: '/v1/status',
+      timeoutMs: 2_500,
+    })
+    const status = liveStatus ?? (await new HubServer({ config: cfg }).buildStatus())
+    const isLive = liveStatus !== null
     const lanIps = listLanAddresses()
+    const statusChannel = isLive
+      ? status.hub.version.includes('-dev')
+        ? 'local'
+        : 'release'
+      : HUB_BUILD_CHANNEL
     console.log(`Hub: ${status.hub.name} [${status.hub.id}]`)
+    console.log(`  State    : ${isLive ? 'ONLINE (live daemon)' : `OFFLINE (not listening on 127.0.0.1:${cfg.port})`}`)
     console.log(`  Role     : ${status.hub.role}`)
     console.log(`  Platform : ${status.hub.platform}`)
-    console.log(`  Version  : ${status.hub.version}`)
+    console.log(`  Version  : ${status.hub.version} (${statusChannel})`)
     console.log(`  Listen   : ${cfg.host}:${cfg.port}`)
     console.log(`  LAN IPs  : ${lanIps.join(', ') || 'none'}`)
     console.log(`  Token    : ${cfg.token.slice(0, 4)}…  (run \`lework pair\` to display)`)
-    console.log(`  TLS FP   : ${shortFingerprint(loadOrCreateHubTls({ commonName: `lework-${cfg.hubId}` }).fingerprint)}`)
+    console.log(`  TLS FP   : ${shortFingerprint(tls.fingerprint)}`)
+    const clients = status.connectedClients ?? []
+    console.log(`\nConnected Clients (${clients.length}):`)
+    if (!isLive) {
+      console.log('  (hubd offline — start `lework serve` to inspect active clients)')
+    } else if (clients.length === 0) {
+      console.log('  (none)')
+    } else {
+      for (const c of clients) {
+        const activeAgoSec = Math.max(0, Math.round((Date.now() - c.lastActiveAt) / 1000))
+        const subs = c.subscribedSessionCount ?? 0
+        console.log(
+          `  - ${c.id} · ${c.name} [${c.platform}] v${c.version} (proto v${c.protocolVersion}) via ${c.channel} · active ${activeAgoSec}s ago · subs=${subs}`,
+        )
+      }
+    }
     console.log('\nProviders:')
     for (const p of status.providers) {
       console.log(`  - [${p.healthy ? 'ONLINE ' : 'OFFLINE'}] ${p.name} (${p.type})`)
@@ -194,6 +224,47 @@ async function main(): Promise<void> {
     console.log('\nProfiles:')
     for (const prof of status.profiles) {
       console.log(`  - ${prof.name} [engine=${prof.engineId}, mode=${prof.mode}]`)
+    }
+    return
+  }
+
+  if (sub === 'clients') {
+    const asJson = args.includes('--json')
+    const tls = loadOrCreateHubTls({ commonName: `lework-${cfg.hubId}` })
+    const liveStatus = await callLocalHubAdmin<MethodResult<'hub.status'>>({
+      port: cfg.port,
+      expectedFp: tls.fingerprint,
+      token: cfg.token,
+      method: 'GET',
+      pathname: '/v1/status',
+      timeoutMs: 2_500,
+    })
+    if (!liveStatus) {
+      if (asJson) {
+        console.log(JSON.stringify({ online: false, clients: [] }, null, 2))
+      } else {
+        console.log(`Hub is offline (not listening on 127.0.0.1:${cfg.port}).`)
+      }
+      return
+    }
+    const clients: ConnectedClientInfo[] = liveStatus.connectedClients ?? []
+    if (asJson) {
+      console.log(JSON.stringify({ online: true, hub: liveStatus.hub, clients }, null, 2))
+      return
+    }
+    console.log(`Connected Clients on ${liveStatus.hub.name} v${liveStatus.hub.version} (${clients.length}):`)
+    if (clients.length === 0) {
+      console.log('  (no active clients connected)')
+      return
+    }
+    for (const c of clients) {
+      const connectedStr = new Date(c.connectedAt).toLocaleTimeString()
+      const activeAgoSec = Math.max(0, Math.round((Date.now() - c.lastActiveAt) / 1000))
+      const subs = c.subscribedSessionCount ?? 0
+      const remote = c.remoteAddress ? ` (${c.remoteAddress})` : ''
+      console.log(
+        `  - ${c.id.padEnd(5)} ${c.name} [${c.platform}] v${c.version} · proto v${c.protocolVersion} · ${c.channel}${remote} · since ${connectedStr} · active ${activeAgoSec}s ago · subs=${subs}`,
+      )
     }
     return
   }
@@ -936,7 +1007,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Usage: lework <serve|service|config|status|engines|slaves|pair|tsnet|notify|automations|install-cli|token rotate|tokens|slave-token|join|service-config> [--role master|slave] [--port N]',
+    'Usage: lework <serve|service|config|status|clients|engines|slaves|pair|tsnet|notify|automations|install-cli|token rotate|tokens|slave-token|join|service-config> [--role master|slave] [--port N]',
   )
 }
 

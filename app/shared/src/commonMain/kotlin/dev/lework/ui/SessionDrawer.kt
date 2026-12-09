@@ -56,6 +56,7 @@ import dev.lework.platform.PairedHost
 import dev.lework.platform.appVersionLabel
 import dev.lework.platform.copyTextToClipboard
 import dev.lework.platform.epochMillis
+import dev.lework.platform.inspectClientDiagnostics
 import dev.lework.platform.signingExpiryRemainingHours
 import dev.lework.protocol.*
 import dev.lework.store.*
@@ -104,12 +105,26 @@ internal fun TasksSidebarContent(
     var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
     var removingProjectGroup by remember { mutableStateOf<SessionProjectGroup?>(null) }
     var confirmingLogout by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var mobileDiagCopyCount by remember { mutableIntStateOf(0) }
+    var copiedMobileDiag by remember { mutableStateOf(false) }
     var copiedResignCount by remember { mutableIntStateOf(0) }
     var copiedResign by remember { mutableStateOf(false) }
     var pendingManualUpdateCheckFromSeq by remember { mutableStateOf<Int?>(null) }
     var showInlineUpToDate by remember { mutableStateOf(false) }
     var showInlineUpdateError by remember { mutableStateOf(false) }
     val remainingSignHours = remember { signingExpiryRemainingHours() }
+    val mobileDiagnostics = remember { inspectClientDiagnostics() }
+    val hubCapabilityHint = remember(state.hubCapabilities) {
+        evaluateHubCapabilityHint(state.hubCapabilities)
+    }
+    LaunchedEffect(mobileDiagCopyCount) {
+        if (mobileDiagCopyCount > 0) {
+            copiedMobileDiag = true
+            delay(1_600L)
+            copiedMobileDiag = false
+        }
+    }
     val dismissKeyboard = rememberKeyboardDismisser()
     val drawerListState = rememberLazyListState()
     val isDraggingDrawerList by drawerListState.interactionSource.collectIsDraggedAsState()
@@ -215,7 +230,7 @@ internal fun TasksSidebarContent(
                         )
                     }
                     Text(
-                        text = "个人开发描述文件有效期 7 天，连电脑执行重装即可无损续期。",
+                        text = "应用签名描述文件即将到期，连电脑执行重装即可无损续期。",
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         color = Everforest.Grey2,
@@ -438,9 +453,18 @@ internal fun TasksSidebarContent(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (hasCustomAlias) {
+                                    val hostVer = formatHubVersionBadge(
+                                        connState?.hub?.version
+                                            ?: if (isCurrent) state.hub?.version else null
+                                            ?: host.lastKnownVersion,
+                                    )
+                                    val subLine = listOfNotNull(
+                                        if (hasCustomAlias) host.name else null,
+                                        hostVer,
+                                    ).joinToString(" · ")
+                                    if (subLine.isNotEmpty()) {
                                         Text(
-                                            text = host.name,
+                                            text = subLine,
                                             fontSize = 10.sp,
                                             color = Everforest.Grey0,
                                             maxLines = 1,
@@ -488,6 +512,17 @@ internal fun TasksSidebarContent(
                                 }
                             }
                         }
+                    }
+                    if (hubCapabilityHint != null) {
+                        Text(
+                            text = hubCapabilityHint.summaryZh,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.5.sp,
+                            color = Everforest.BoldGold,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("drawer_hub_upgrade_hint"),
+                        )
                     }
                 }
             }
@@ -1606,20 +1641,154 @@ internal fun TasksSidebarContent(
                             .testTag("drawer_update_error"),
                     )
                 }
-                state.hubFingerprint?.let { fp ->
-                    // Same short code as `lework pair` prints on the host — compare to rule out impostors
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val leftFooterText = state.hubFingerprint?.let { fp ->
+                        "已加密 · 主机指纹 $fp"
+                    } ?: state.hub?.let { activeHub ->
+                        "主机 ${formatHubVersionBadge(activeHub.version) ?: activeHub.version}"
+                    }
+                    if (leftFooterText != null) {
+                        Text(
+                            text = leftFooterText,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            color = Everforest.Grey0.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                     Text(
-                        text = "已加密 · 主机指纹 $fp",
+                        text = "诊断",
                         fontSize = 10.sp,
                         lineHeight = 13.sp,
-                        color = Everforest.Grey0.copy(alpha = 0.85f),
+                        color = Everforest.CommentGrey,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { showDiagnosticsDialog = true }
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .testTag("drawer_diagnostics_btn"),
                     )
                 }
             }
         }
         }
+    }
+
+    if (showDiagnosticsDialog) {
+        ModalEscapeEffect(onDismiss = { showDiagnosticsDialog = false })
+        AlertDialog(
+            onDismissRequest = { showDiagnosticsDialog = false },
+            containerColor = Everforest.Bg1,
+            titleContentColor = Everforest.Fg,
+            textContentColor = Everforest.Grey2,
+            modifier = Modifier.testTag("mobile_diagnostics_dialog"),
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("版本与诊断摘要", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Everforest.Bg2,
+                    ) {
+                        Text(
+                            text = buildChannelLabelZh(mobileDiagnostics.buildChannel),
+                            fontSize = 10.sp,
+                            color = Everforest.BoldGold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "客户端：${mobileDiagnostics.appVersion}",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.Fg,
+                    )
+                    if (mobileDiagnostics.signingSummary.isNotBlank()) {
+                        Text(
+                            text = "签名：${mobileDiagnostics.signingSummary}",
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.Grey2,
+                        )
+                    }
+                    state.hub?.let { activeHub ->
+                        val hubVer = formatHubVersionBadge(activeHub.version) ?: activeHub.version
+                        Text(
+                            text = "当前主机：${state.activeHostDisplayName} $hubVer（协议 v${state.hubProtocolVersion}）",
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.Grey2,
+                        )
+                    }
+                    if (hubCapabilityHint != null) {
+                        Text(
+                            text = hubCapabilityHint.summaryZh,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = Everforest.BoldGold,
+                        )
+                    }
+                    if (state.connectedClients.isNotEmpty()) {
+                        Text(
+                            text = "当前主机活跃客户端（${state.connectedClients.size}）：",
+                            fontSize = 11.sp,
+                            color = Everforest.CommentGrey,
+                        )
+                        for (c in state.connectedClients.take(4)) {
+                            Text(
+                                text = "· ${c.name} [${c.platform}] v${c.version} · ${c.channel}",
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Everforest.Grey1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val report = formatClientDiagnosticReport(
+                            diagnostics = mobileDiagnostics,
+                            state = state,
+                            channelLabel = connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus),
+                        )
+                        if (copyTextToClipboard(report)) {
+                            mobileDiagCopyCount++
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Everforest.Green,
+                        contentColor = Everforest.Bg0,
+                    ),
+                    modifier = Modifier.testTag("mobile_btn_copy_diagnostic_summary"),
+                ) {
+                    Text(if (copiedMobileDiag) "已复制" else "复制诊断摘要")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiagnosticsDialog = false }) {
+                    Text("关闭", color = Everforest.Grey1)
+                }
+            },
+        )
     }
 
     if (confirmingLogout) {
