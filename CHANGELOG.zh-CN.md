@@ -12,6 +12,13 @@
 
 ---
 
+## [v0.9.23] - 2026-12-09
+
+### 新增
+- **Apple Developer signing & notarization, Dev/Beta preview (#37), and version governance (#66)**（[#92](https://github.com/letrahoo/lework/pull/92)）
+
+---
+
 ## [v0.9.22] - 2026-12-09
 
 ### 修复
@@ -613,7 +620,8 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.22...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.23...HEAD
+[v0.9.23]: https://github.com/letrahoo/lework/compare/v0.9.22...v0.9.23
 [v0.9.22]: https://github.com/letrahoo/lework/compare/v0.9.21...v0.9.22
 [v0.9.21]: https://github.com/letrahoo/lework/compare/v0.9.20...v0.9.21
 [v0.9.20]: https://github.com/letrahoo/lework/compare/v0.9.19...v0.9.20
