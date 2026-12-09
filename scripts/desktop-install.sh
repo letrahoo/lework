@@ -3,8 +3,10 @@
 # Preserves all user settings, paired hosts, TLS pins, and tokens stored under ~/.lework/.
 #
 # Usage:
-#   ./scripts/desktop-install.sh              # Build, install to /Applications/Lework.app, and relaunch
-#   ./scripts/desktop-install.sh --no-launch  # Build and install without launching
+#   ./scripts/desktop-install.sh                      # Build, auto-sign, install to /Applications/Lework.app, and relaunch
+#   ./scripts/desktop-install.sh --no-launch          # Build, auto-sign, and install without launching
+#   ./scripts/desktop-install.sh --no-sign            # Skip local Apple Developer / Developer ID signing
+#   ./scripts/desktop-install.sh --sign-identity "..." # Sign with a specific Keychain identity
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,17 +14,26 @@ APP_DIR="$REPO_ROOT/app"
 BUILT_APP="$APP_DIR/desktopApp/build/compose/binaries/main/app/Lework.app"
 TARGET_APP="/Applications/Lework.app"
 LAUNCH=1
+DO_SIGN=1
+REQUIRE_SIGNING=0
+SIGN_IDENTITY="${APPLE_DEVELOPER_ID_APPLICATION:-${LEWORK_MACOS_SIGN_IDENTITY:-}}"
 EXPLICIT_VERSION="${LEWORK_VERSION:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-launch) LAUNCH=0; shift ;;
+    --no-sign) DO_SIGN=0; shift ;;
+    --require-signing) REQUIRE_SIGNING=1; shift ;;
+    --sign-identity)
+      SIGN_IDENTITY="${2:-}"
+      shift 2
+      ;;
     --version)
       EXPLICIT_VERSION="${2:-}"
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $0 [--no-launch] [--version X.Y.Z]"
+      echo "Usage: $0 [--no-launch] [--no-sign] [--require-signing] [--sign-identity <id>] [--version X.Y.Z]"
       exit 0
       ;;
     *)
@@ -32,10 +43,25 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+BUILD_CHANNEL="${LEWORK_BUILD_CHANNEL:-local}"
 if [[ -z "$EXPLICIT_VERSION" ]]; then
-  LATEST_TAG="$(git -C "$REPO_ROOT" tag --merged HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname 2>/dev/null | head -n 1 || true)"
-  if [[ -n "$LATEST_TAG" ]]; then
-    EXPLICIT_VERSION="${LATEST_TAG#v}"
+  RESOLVED_RT="$(node -e '
+    const { pathToFileURL } = require("node:url");
+    import(pathToFileURL(process.argv[1]).href).then(m => {
+      const rt = m.resolveRuntimeVersion();
+      process.stdout.write(`${rt.version}\t${rt.channel}`);
+    }).catch(() => {});
+  ' "$REPO_ROOT/scripts/resolve-version.mjs" 2>/dev/null || true)"
+  if [[ -n "$RESOLVED_RT" ]]; then
+    EXPLICIT_VERSION="${RESOLVED_RT%%$'\t'*}"
+    if [[ -z "${LEWORK_BUILD_CHANNEL:-}" ]]; then
+      BUILD_CHANNEL="${RESOLVED_RT#*$'\t'}"
+    fi
+  else
+    LATEST_TAG="$(git -C "$REPO_ROOT" tag --merged HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$LATEST_TAG" ]]; then
+      EXPLICIT_VERSION="${LATEST_TAG#v}"
+    fi
   fi
 fi
 
@@ -53,7 +79,7 @@ else
   exit 1
 fi
 
-GRADLE_VERSION_ARGS=()
+GRADLE_VERSION_ARGS=("-PleworkBuildChannel=$BUILD_CHANNEL")
 if [[ -n "$EXPLICIT_VERSION" ]]; then
   GRADLE_VERSION_ARGS+=("-PleworkVersion=$EXPLICIT_VERSION")
 fi
@@ -68,6 +94,17 @@ fi
 if [[ ! -x "$BUILT_APP/Contents/app/resources/lework-tsnet" ]]; then
   echo "Error: Embedded lework-tsnet binary missing or not executable inside $BUILT_APP/Contents/app/resources/" >&2
   exit 1
+fi
+
+if [[ "$DO_SIGN" -eq 1 && -x "$REPO_ROOT/scripts/macos-sign-and-notarize.sh" ]]; then
+  SIGN_ARGS=(--app "$BUILT_APP" --allow-dev-identity)
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    SIGN_ARGS+=(--identity "$SIGN_IDENTITY")
+  fi
+  if [[ "$REQUIRE_SIGNING" -eq 1 ]]; then
+    SIGN_ARGS+=(--require-signing)
+  fi
+  "$REPO_ROOT/scripts/macos-sign-and-notarize.sh" "${SIGN_ARGS[@]}"
 fi
 
 echo "==> Stopping any running Lework Desktop instance..."
@@ -90,7 +127,9 @@ xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
 touch "$TARGET_APP"
 
 APP_VER="$(sed -n 's/.*-Dlework\.app\.version=//p' "$TARGET_APP/Contents/app/Lework.cfg" 2>/dev/null | head -n 1 || true)"
-echo "==> Installed $TARGET_APP (version: ${APP_VER:-unknown})"
+SIGN_AUTH="$(codesign -dvv "$TARGET_APP" 2>&1 | sed -n 's/^Authority=//p' | head -n 1 || true)"
+SIGN_TEAM="$(codesign -dvv "$TARGET_APP" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -n 1 || true)"
+echo "==> Installed $TARGET_APP (version: ${APP_VER:-unknown}, sign: ${SIGN_AUTH:-ad-hoc}, team: ${SIGN_TEAM:-none})"
 
 if [[ "$LAUNCH" -eq 1 ]]; then
   echo "==> Launching $TARGET_APP..."
