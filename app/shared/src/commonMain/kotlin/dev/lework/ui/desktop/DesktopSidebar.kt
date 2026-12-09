@@ -65,6 +65,8 @@ import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
 import dev.lework.ui.SidebarRunningFilterPill
 import dev.lework.ui.SidebarSessionLeadingIndicator
+import dev.lework.ui.SidebarUnreadDot
+import dev.lework.ui.SidebarUnreadSummaryBar
 import dev.lework.ui.WorkspaceActionFeedbackBanner
 import dev.lework.ui.buildSidebarSessionSubtitle
 import dev.lework.ui.connectionChannelLabel
@@ -95,6 +97,10 @@ internal fun DesktopSidebar(
     onOpenGlobalSearch: (initialQuery: String) -> Unit = {},
     onToggleArchivedView: (Boolean) -> Unit,
     onToggleOnlyRunning: () -> Unit = {},
+    onToggleOnlyUnread: () -> Unit = {},
+    onMarkSessionRead: (sessionId: String, hostId: String?) -> Unit = { _, _ -> },
+    onMarkSessionUnread: (sessionId: String, hostId: String?) -> Unit = { _, _ -> },
+    onMarkAllSessionsRead: () -> Unit = {},
     onTogglePinnedCollapsed: () -> Unit = {},
     onToggleGroupingMode: () -> Unit = {},
     onToggleProjectGroupCollapsed: (String) -> Unit = {},
@@ -466,10 +472,13 @@ internal fun DesktopSidebar(
                                 }
                                 val hostRunning = connState?.runningSessionCount ?: 0
                                 val hostWaiting = connState?.waitingPermissionCount ?: 0
-                                if (hostRunning > 0 || hostWaiting > 0) {
+                                val hostUnread = state.unreadCountForHost(host.hubId)
+                                if (hostRunning > 0 || hostWaiting > 0 || hostUnread > 0) {
                                     SidebarHeaderActivityBadges(
                                         runningCount = (hostRunning - hostWaiting).coerceAtLeast(0),
                                         waitingCount = hostWaiting,
+                                        unreadCount = hostUnread,
+                                        unreadBadgeTestTag = "host_switcher_unread_${host.hubId}",
                                     )
                                 }
                                 val statusBadge = when {
@@ -813,9 +822,11 @@ internal fun DesktopSidebar(
             state.connectedHosts,
             state.sidebarHostFilterId,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
             state.effectiveActiveHostId,
         ) {
             state.unifiedPinnedSidebarSessions()
@@ -825,9 +836,11 @@ internal fun DesktopSidebar(
             state.connectedHosts,
             state.sidebarHostFilterId,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
             state.effectiveActiveHostId,
         ) {
             state.unifiedFloatingWaitingSessions(excludePinned = true)
@@ -840,9 +853,11 @@ internal fun DesktopSidebar(
             state.connectedHosts,
             state.sidebarHostFilterId,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
             state.workspaces,
             state.sessionDrafts,
             state.sessionAttachedImages,
@@ -857,9 +872,11 @@ internal fun DesktopSidebar(
             state.connectedHosts,
             state.sidebarHostFilterId,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
             state.effectiveActiveHostId,
         ) {
             state.unifiedFlatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)
@@ -896,7 +913,8 @@ internal fun DesktopSidebar(
             showCollapseAll = isGroupedByProject &&
                 activeGroupsForBar.size > 1 &&
                 state.drawerSearchQuery.isBlank() &&
-                !state.drawerOnlyRunning,
+                !state.drawerOnlyRunning &&
+                !state.drawerOnlyUnread,
             anyGroupExpanded = anyGroupExpanded,
             runningCount = state.totalActiveRunningCount,
             onlyRunning = state.drawerOnlyRunning,
@@ -917,6 +935,16 @@ internal fun DesktopSidebar(
             },
         )
 
+        if (!state.drawerShowArchived && (state.totalUnreadCount > 0 || state.drawerOnlyUnread)) {
+            SidebarUnreadSummaryBar(
+                unreadCount = state.totalUnreadCount,
+                onlyUnread = state.drawerOnlyUnread,
+                onToggleOnlyUnread = onToggleOnlyUnread,
+                onMarkAllRead = onMarkAllSessionsRead,
+                modifier = Modifier.padding(top = 5.dp),
+            )
+        }
+
         if (!state.workspaceActionError.isNullOrBlank() || !state.workspaceActionNotice.isNullOrBlank()) {
             WorkspaceActionFeedbackBanner(
                 errorText = state.workspaceActionError,
@@ -934,6 +962,7 @@ internal fun DesktopSidebar(
             state.effectiveActiveHostId,
             state.drawerShowArchived,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
             state.sidebarGroupingMode,
             collapsedGroupKeys,
             pinnedCollapsed,
@@ -1056,12 +1085,19 @@ internal fun DesktopSidebar(
                 if (pinnedList.isNotEmpty()) {
                     val pinnedRunningCount = pinnedList.count { it.session.state == SessionState.RUNNING }
                     val pinnedWaitingCount = pinnedList.count { it.session.state == SessionState.WAITING_PERMISSION }
+                    val pinnedUnreadCount = pinnedList.count { item ->
+                        !item.session.archived &&
+                            item.session.state != SessionState.RUNNING &&
+                            item.session.state != SessionState.WAITING_PERMISSION &&
+                            state.isSessionUnread(item.session.id, item.hostId.takeIf { it.isNotBlank() })
+                    }
                     item(key = "hdr_pinned") {
                         DesktopPinnedSectionHeader(
                             count = pinnedList.size,
                             collapsed = pinnedCollapsed,
                             runningCount = pinnedRunningCount,
                             waitingCount = pinnedWaitingCount,
+                            unreadCount = pinnedUnreadCount,
                             onToggleCollapse = onTogglePinnedCollapsed,
                         )
                     }
@@ -1069,11 +1105,16 @@ internal fun DesktopSidebar(
                         items(pinnedList, key = { "pin_${it.compositeId}" }) { item ->
                             val sess = item.session
                             val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+                            val isUnread = !sess.archived &&
+                                sess.state != SessionState.RUNNING &&
+                                sess.state != SessionState.WAITING_PERMISSION &&
+                                state.isSessionUnread(sess.id, itemHostId)
                             DesktopSessionRow(
                                 session = sess,
                                 selected = state.isActiveSession(sess.id, itemHostId),
                                 isPinned = true,
                                 allowPin = true,
+                                isUnread = isUnread,
                                 hostDisplayName = if (isUnifiedAllHosts) item.hostDisplayName else null,
                                 draftPreview = state.draftPreviewFor(sess.id, itemHostId),
                                 onClick = {
@@ -1083,6 +1124,8 @@ internal fun DesktopSidebar(
                                 onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                                 onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
                                 onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
+                                onMarkRead = { onMarkSessionRead(sess.id, itemHostId) },
+                                onMarkUnread = { onMarkSessionUnread(sess.id, itemHostId) },
                             )
                         }
                     }
@@ -1159,6 +1202,7 @@ internal fun DesktopSidebar(
                 if (noMainItems && pinnedList.isEmpty() && waitingList.isEmpty()) {
                     item(key = "empty_history") {
                         val emptyHistoryText = when {
+                            state.drawerOnlyUnread -> "所有回复都已读完"
                             state.drawerOnlyRunning -> "当前没有进行中或待审批的会话"
                             state.drawerSearchQuery.isNotBlank() -> "未找到匹配的会话记录"
                             state.drawerEngineFilter != null -> "暂无 ${shortEngineLabel(state.drawerEngineFilter)} 的历史会话"
@@ -1197,11 +1241,16 @@ internal fun DesktopSidebar(
                         }
                         if (!collapsed) {
                             items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+                                val isUnread = !sess.archived &&
+                                    sess.state != SessionState.RUNNING &&
+                                    sess.state != SessionState.WAITING_PERMISSION &&
+                                    state.isSessionUnread(sess.id, groupHostId)
                                 DesktopSessionRow(
                                     session = sess,
                                     selected = state.isActiveSession(sess.id, groupHostId),
                                     isPinned = false,
                                     allowPin = true,
+                                    isUnread = isUnread,
                                     groupedProjectDisplayName = group.displayName,
                                     draftPreview = state.draftPreviewFor(sess.id, groupHostId),
                                     onClick = {
@@ -1211,6 +1260,8 @@ internal fun DesktopSidebar(
                                     onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
                                     onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
                                     onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
+                                    onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
+                                    onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
                                 )
                             }
                         }
@@ -1219,11 +1270,16 @@ internal fun DesktopSidebar(
                     items(flatTimeList, key = { it.compositeId }) { item ->
                         val sess = item.session
                         val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+                        val isUnread = !sess.archived &&
+                            sess.state != SessionState.RUNNING &&
+                            sess.state != SessionState.WAITING_PERMISSION &&
+                            state.isSessionUnread(sess.id, itemHostId)
                         DesktopSessionRow(
                             session = sess,
                             selected = state.isActiveSession(sess.id, itemHostId),
                             isPinned = false,
                             allowPin = true,
+                            isUnread = isUnread,
                             hostDisplayName = if (isUnifiedAllHosts) item.hostDisplayName else null,
                             draftPreview = state.draftPreviewFor(sess.id, itemHostId),
                             onClick = {
@@ -1233,6 +1289,8 @@ internal fun DesktopSidebar(
                             onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
+                            onMarkRead = { onMarkSessionRead(sess.id, itemHostId) },
+                            onMarkUnread = { onMarkSessionUnread(sess.id, itemHostId) },
                         )
                     }
                 }
@@ -1512,6 +1570,7 @@ private fun DesktopPinnedSectionHeader(
     collapsed: Boolean,
     runningCount: Int,
     waitingCount: Int,
+    unreadCount: Int = 0,
     onToggleCollapse: () -> Unit,
 ) {
     val hoverSource = remember { MutableInteractionSource() }
@@ -1556,6 +1615,8 @@ private fun DesktopPinnedSectionHeader(
         SidebarHeaderActivityBadges(
             runningCount = runningCount,
             waitingCount = waitingCount,
+            unreadCount = unreadCount,
+            unreadBadgeTestTag = "pinned_unread_badge",
         )
     }
 }
@@ -1766,6 +1827,8 @@ private fun DesktopProjectGroupHeader(
         SidebarHeaderActivityBadges(
             runningCount = group.runningCount,
             waitingCount = group.waitingPermissionCount,
+            unreadCount = group.unreadCount,
+            unreadBadgeTestTag = "project_group_unread_${group.key}",
         )
         if (collapsed && group.draftCount > 0) {
             Box(
@@ -1836,6 +1899,7 @@ private fun DesktopSessionRow(
     selected: Boolean,
     isPinned: Boolean,
     allowPin: Boolean,
+    isUnread: Boolean = false,
     groupedProjectDisplayName: String? = null,
     hostDisplayName: String? = null,
     draftPreview: String? = null,
@@ -1843,6 +1907,8 @@ private fun DesktopSessionRow(
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onToggleArchive: () -> Unit,
+    onMarkRead: () -> Unit = {},
+    onMarkUnread: () -> Unit = {},
 ) {
     val rowHoverSource = remember { MutableInteractionSource() }
     val isRowHovered by rowHoverSource.collectIsHoveredAsState()
@@ -1850,13 +1916,18 @@ private fun DesktopSessionRow(
 
     val isWaiting = session.state == SessionState.WAITING_PERMISSION
     val isRunning = session.state == SessionState.RUNNING
-    val titleColor = if (selected) Everforest.BoldGold else Everforest.Fg
+    val effectiveUnread = isUnread && !session.archived && !isRunning && !isWaiting
+    val titleColor = when {
+        selected -> Everforest.BoldGold
+        effectiveUnread -> Everforest.BoldFg
+        else -> Everforest.Fg
+    }
     val nowMs = if (isRunning) {
         LocalSidebarAnimationPhase.current.nowMs.value
     } else {
         remember(session.id, session.updatedAt) { epochMillis() }
     }
-    val subtitleAnnotated = remember(session, selected, groupedProjectDisplayName, hostDisplayName, draftPreview, nowMs) {
+    val subtitleAnnotated = remember(session, selected, groupedProjectDisplayName, hostDisplayName, draftPreview, nowMs, effectiveUnread) {
         buildSidebarSessionSubtitle(
             session = session,
             selected = selected,
@@ -1864,6 +1935,7 @@ private fun DesktopSessionRow(
             draftPreview = draftPreview,
             nowMs = nowMs,
             hostDisplayName = hostDisplayName,
+            isUnread = effectiveUnread,
         )
     }
     val showsDraftPreviewTag = !selected && draftPreview != null && !isWaiting && !isRunning
@@ -1884,13 +1956,69 @@ private fun DesktopSessionRow(
         Modifier
     }
 
-    Box(modifier = Modifier.fillMaxWidth().then(groupedIndentModifier)) {
+    LeworkDesktopContextMenuHost(
+        modifier = Modifier.fillMaxWidth().then(groupedIndentModifier),
+        entriesProvider = {
+            buildList {
+                if (!session.archived && !isRunning && !isWaiting) {
+                    if (effectiveUnread) {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "mark_read_${session.id}",
+                                label = "标为已读",
+                                icon = Icons.Rounded.DoneAll,
+                                accent = true,
+                                onClick = onMarkRead,
+                            ),
+                        )
+                    } else {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "mark_unread_${session.id}",
+                                label = "标为未读",
+                                icon = Icons.Rounded.MarkChatUnread,
+                                onClick = onMarkUnread,
+                            ),
+                        )
+                    }
+                    add(LeworkContextMenuEntry.Divider)
+                }
+                if (allowPin && !session.archived) {
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "pin_${session.id}",
+                            label = if (isPinned) "取消置顶" else "置顶会话",
+                            icon = LeworkPinIcon,
+                            onClick = onTogglePin,
+                        ),
+                    )
+                }
+                add(
+                    LeworkContextMenuEntry.Action(
+                        id = "rename_${session.id}",
+                        label = "重命名会话",
+                        icon = Icons.Rounded.Edit,
+                        onClick = onRename,
+                    ),
+                )
+                add(
+                    LeworkContextMenuEntry.Action(
+                        id = "archive_${session.id}",
+                        label = if (session.archived) "移出归档" else "归档会话",
+                        icon = if (session.archived) Icons.Rounded.Unarchive else Icons.Rounded.Inventory2,
+                        onClick = onToggleArchive,
+                    ),
+                )
+            }
+        },
+    ) {
         Surface(
             shape = RoundedCornerShape(9.dp),
             color = when {
                 selected -> Everforest.Bg2
                 isRowHovered -> Everforest.Bg1
                 isWaiting -> Everforest.BgYellow.copy(alpha = 0.24f)
+                effectiveUnread -> Everforest.BgBlue.copy(alpha = 0.22f)
                 else -> Color.Transparent
             },
             modifier = Modifier
@@ -1922,7 +2050,7 @@ private fun DesktopSessionRow(
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (selected || effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
                 )
                 Text(
                     text = subtitleAnnotated,
@@ -1938,11 +2066,23 @@ private fun DesktopSessionRow(
             }
 
             if (showInlineActions) {
-                // Direct Desktop Hover Inline Action Buttons: [重命名] [归档] [置顶 Pin]
+                // Direct Desktop Hover Inline Action Buttons: [标为已读 (if unread)] [重命名] [归档] [置顶 Pin]
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (effectiveUnread) {
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.DoneAll,
+                            tooltip = "标为已读",
+                            idleTint = Everforest.Blue,
+                            hoverTint = Everforest.Blue,
+                            size = 24.dp,
+                            iconSize = 13.5.dp,
+                            testTag = "session_mark_read_${session.id}",
+                            onClick = onMarkRead,
+                        )
+                    }
                     LeworkIconActionButton(
                         icon = Icons.Rounded.Edit,
                         tooltip = "重命名会话",
@@ -2008,18 +2148,40 @@ private fun DesktopSessionRow(
                         )
                     }
                 } else if (!selected && draftPreview != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Everforest.BgRed,
-                        border = BorderStroke(1.dp, Everforest.SoftRed.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("session_draft_badge_${session.id}"),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Text(
-                            text = "草稿",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Everforest.SoftRed,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        if (effectiveUnread) {
+                            LeworkTooltip(label = "有新回复未读，点击查看") {
+                                SidebarUnreadDot(
+                                    size = 6.5.dp,
+                                    modifier = Modifier.testTag("session_unread_dot_${session.id}"),
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Everforest.BgRed,
+                            border = BorderStroke(1.dp, Everforest.SoftRed.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("session_draft_badge_${session.id}"),
+                        ) {
+                            Text(
+                                text = "草稿",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Everforest.SoftRed,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                } else if (effectiveUnread) {
+                    LeworkTooltip(label = "有新回复未读，点击查看") {
+                        SidebarUnreadDot(
+                            size = 7.dp,
+                            modifier = Modifier
+                                .padding(end = 3.dp)
+                                .testTag("session_unread_dot_${session.id}"),
                         )
                     }
                 }

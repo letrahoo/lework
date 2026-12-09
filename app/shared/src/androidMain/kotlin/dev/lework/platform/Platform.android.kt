@@ -750,6 +750,18 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
         ?: memPrefs.collapsedProjectGroupKeys
+    val unreadKeys = p.getString("pref_unread_sessions", null)
+        ?.split('|')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.distinct()
+        ?: memPrefs.unreadSessionKeys
+    val trackedActiveKeys = p.getString("pref_tracked_active_sessions", null)
+        ?.split('|')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.distinct()
+        ?: memPrefs.trackedActiveSessionKeys
     return SavedSessionPrefs(
         engineId = p.getString("pref_engine", null)?.ifBlank { null } ?: memPrefs.engineId,
         providerId = p.getString("pref_provider", null)?.ifBlank { null },
@@ -762,6 +774,8 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         dismissedUpdateTag = p.getString("pref_dismissed_update_tag", null)?.ifBlank { null },
         sidebarGroupByProject = p.getBoolean("pref_sidebar_group_by_project", memPrefs.sidebarGroupByProject),
         collapsedProjectGroupKeys = collapsedGroups,
+        unreadSessionKeys = unreadKeys,
+        trackedActiveSessionKeys = trackedActiveKeys,
     )
 }
 
@@ -779,6 +793,8 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         ?.putString("pref_dismissed_update_tag", prefs.dismissedUpdateTag)
         ?.putBoolean("pref_sidebar_group_by_project", prefs.sidebarGroupByProject)
         ?.putString("pref_collapsed_project_groups", prefs.collapsedProjectGroupKeys.joinToString("|"))
+        ?.putString("pref_unread_sessions", prefs.unreadSessionKeys.distinct().joinToString("|"))
+        ?.putString("pref_tracked_active_sessions", prefs.trackedActiveSessionKeys.distinct().joinToString("|"))
         ?.apply()
 }
 

@@ -2,15 +2,19 @@ package dev.lework.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -263,16 +267,46 @@ internal fun SidebarSessionLeadingIndicator(
 }
 
 /**
- * Compact header status chips (`[! N]` and `[↻ N]`) shown on collapsible `已置顶` and Project group headers
- * so active background tasks remain immediately visible even when a group is collapsed.
+ * Crisp Everforest blue unread dot with a subtle soft halo, signaling a completed turn
+ * the user hasn't read yet without clashing with green (`RUNNING`), gold (`WAITING_PERMISSION`),
+ * or soft-red (`DRAFT` / `ERROR`).
+ */
+@Composable
+internal fun SidebarUnreadDot(
+    size: Dp = 7.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size + 3.dp)) {
+        val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+        val dotRadius = (size.toPx() * 0.5f).coerceAtLeast(1f)
+        val haloRadius = (minOf(this.size.width, this.size.height) * 0.5f).coerceAtLeast(dotRadius)
+        drawCircle(
+            color = Everforest.Blue.copy(alpha = 0.24f),
+            radius = haloRadius,
+            center = center,
+        )
+        drawCircle(
+            color = Everforest.Blue,
+            radius = dotRadius,
+            center = center,
+        )
+    }
+}
+
+/**
+ * Compact header status chips (`[! N]`, `[↻ N]`, and `[• N]`) shown on collapsible `已置顶`,
+ * Project group headers, and multi-host switcher entries so active or unread tasks remain
+ * immediately visible even when a group is collapsed.
  */
 @Composable
 internal fun SidebarHeaderActivityBadges(
     runningCount: Int,
     waitingCount: Int,
+    unreadCount: Int = 0,
+    unreadBadgeTestTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (runningCount <= 0 && waitingCount <= 0) return
+    if (runningCount <= 0 && waitingCount <= 0 && unreadCount <= 0) return
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -324,6 +358,130 @@ internal fun SidebarHeaderActivityBadges(
                         softWrap = false,
                     )
                 }
+            }
+        }
+        if (unreadCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Everforest.BgBlue.copy(alpha = 0.9f),
+                border = BorderStroke(0.8.dp, Everforest.Blue.copy(alpha = 0.45f)),
+                modifier = if (unreadBadgeTestTag != null) Modifier.testTag(unreadBadgeTestTag) else Modifier,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(Everforest.Blue),
+                    )
+                    Text(
+                        text = "$unreadCount",
+                        fontSize = 9.5.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.Blue,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Context-aware unread summary bar shown only when unread completed replies exist (or while
+ * the unread-only filter is active). Lets users toggle unread-only filtering or mark all read
+ * in one click without crowding the sidebar view toolbar at narrow widths (220dp).
+ */
+@Composable
+internal fun SidebarUnreadSummaryBar(
+    unreadCount: Int,
+    onlyUnread: Boolean,
+    onToggleOnlyUnread: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (unreadCount <= 0 && !onlyUnread) return
+    val containerColor = if (onlyUnread) {
+        Everforest.BgBlue.copy(alpha = 0.72f)
+    } else {
+        Everforest.BgBlue.copy(alpha = 0.34f)
+    }
+    val borderColor = if (onlyUnread) {
+        Everforest.Blue.copy(alpha = 0.65f)
+    } else {
+        Everforest.Blue.copy(alpha = 0.36f)
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("drawer_unread_summary_bar"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 26.dp)
+                .padding(start = 7.dp, end = 6.dp, top = 2.5.dp, bottom = 2.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable(onClick = onToggleOnlyUnread)
+                    .padding(horizontal = 2.dp, vertical = 1.dp)
+                    .testTag("drawer_btn_filter_unread"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                SidebarUnreadDot(size = 6.dp)
+                Text(
+                    text = when {
+                        onlyUnread && unreadCount > 0 -> "仅看未读 ($unreadCount)"
+                        onlyUnread -> "未读已清空 · 返回"
+                        else -> "$unreadCount 条未读回复"
+                    },
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (onlyUnread) Everforest.BoldFg else Everforest.Blue,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (onlyUnread) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "取消未读筛选",
+                        tint = Everforest.Blue,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+            if (unreadCount > 0) {
+                Text(
+                    text = "全部已读",
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Everforest.Blue,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .clickable(onClick = onMarkAllRead)
+                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        .testTag("drawer_btn_mark_all_read"),
+                )
             }
         }
     }
@@ -436,6 +594,7 @@ internal fun buildSidebarSessionSubtitle(
     draftPreview: String?,
     nowMs: Long,
     hostDisplayName: String? = null,
+    isUnread: Boolean = false,
 ): AnnotatedString {
     val wsList = session.workspaces?.filter { it.isNotBlank() }?.distinct().orEmpty()
     val primaryPath = session.worktree?.baseRepoPath ?: wsList.firstOrNull() ?: session.cwd
@@ -517,7 +676,14 @@ internal fun buildSidebarSessionSubtitle(
             }
             inProjectGroup -> {
                 var hasSegment = false
+                if (isUnread) {
+                    withStyle(SpanStyle(color = Everforest.Blue, fontWeight = FontWeight.Medium)) {
+                        append("已回复")
+                    }
+                    hasSegment = true
+                }
                 if (session.automation != null) {
+                    if (hasSegment) withStyle(SpanStyle(color = Everforest.Grey0)) { append(" · ") }
                     withStyle(SpanStyle(color = Everforest.BoldGold, fontWeight = FontWeight.Medium)) {
                         append("定时")
                     }
@@ -546,6 +712,12 @@ internal fun buildSidebarSessionSubtitle(
                 }
             }
             else -> {
+                if (isUnread) {
+                    withStyle(SpanStyle(color = Everforest.Blue, fontWeight = FontWeight.Medium)) {
+                        append("已回复")
+                    }
+                    withStyle(SpanStyle(color = Everforest.Grey0)) { append(" · ") }
+                }
                 if (session.automation != null) {
                     withStyle(SpanStyle(color = Everforest.BoldGold, fontWeight = FontWeight.Medium)) {
                         append("定时")

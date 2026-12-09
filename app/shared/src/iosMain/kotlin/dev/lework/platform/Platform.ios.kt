@@ -639,6 +639,18 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         .split('|')
         .map { it.trim() }
         .filter { it.isNotEmpty() }
+    val unreadKeys = d.stringForKey("lework_pref_unread_sessions")
+        .orEmpty()
+        .split('|')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    val trackedActiveKeys = d.stringForKey("lework_pref_tracked_active_sessions")
+        .orEmpty()
+        .split('|')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
     val groupByProject = when (d.stringForKey("lework_pref_sidebar_group_by_project")?.trim()?.lowercase()) {
         "false" -> false
         else -> true
@@ -655,6 +667,8 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         dismissedUpdateTag = d.stringForKey("lework_pref_dismissed_update_tag")?.ifBlank { null },
         sidebarGroupByProject = groupByProject,
         collapsedProjectGroupKeys = collapsedGroups,
+        unreadSessionKeys = unreadKeys,
+        trackedActiveSessionKeys = trackedActiveKeys,
     )
 }
 
@@ -691,6 +705,22 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         )
     } else {
         d.removeObjectForKey("lework_pref_collapsed_project_groups")
+    }
+    if (prefs.unreadSessionKeys.isNotEmpty()) {
+        d.setObject(
+            prefs.unreadSessionKeys.distinct().joinToString("|"),
+            forKey = "lework_pref_unread_sessions",
+        )
+    } else {
+        d.removeObjectForKey("lework_pref_unread_sessions")
+    }
+    if (prefs.trackedActiveSessionKeys.isNotEmpty()) {
+        d.setObject(
+            prefs.trackedActiveSessionKeys.distinct().joinToString("|"),
+            forKey = "lework_pref_tracked_active_sessions",
+        )
+    } else {
+        d.removeObjectForKey("lework_pref_tracked_active_sessions")
     }
     d.synchronize()
 }

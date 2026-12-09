@@ -18,6 +18,8 @@ data class SavedSessionPrefs(
     val dismissedUpdateTag: String? = null,
     val sidebarGroupByProject: Boolean = true,
     val collapsedProjectGroupKeys: List<String> = emptyList(),
+    val unreadSessionKeys: List<String> = emptyList(),
+    val trackedActiveSessionKeys: List<String> = emptyList(),
 )
 
 @Serializable

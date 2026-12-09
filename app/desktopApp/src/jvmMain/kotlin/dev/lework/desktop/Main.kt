@@ -38,6 +38,7 @@ import dev.lework.ui.ModalEscapeDispatcher
 import dev.lework.ui.rememberLeworkBrandPainter
 import java.awt.Desktop
 import java.awt.Dimension
+import java.awt.Taskbar
 import dev.lework.ui.desktop.LocalWindowChromeLeadingInset
 import dev.lework.ui.desktop.LocalWindowDragArea
 import java.awt.Frame
@@ -153,6 +154,15 @@ fun main(args: Array<String>) {
             }
         }
 
+        val dockAttentionCount = if (uiState.hasEnteredWorkspace) {
+            uiState.allHostsUnreadCount + uiState.totalWaitingPermissionCount
+        } else {
+            0
+        }
+        LaunchedEffect(dockAttentionCount) {
+            updateDesktopDockBadge(dockAttentionCount)
+        }
+
         // Bring window to foreground when a pairing deep link (`lework://...`) arrives while hidden.
         LaunchedEffect(incomingPairingUri) {
             if (!incomingPairingUri.isNullOrBlank()) {
@@ -213,6 +223,7 @@ fun main(args: Array<String>) {
             }
 
             onDispose {
+                updateDesktopDockBadge(0)
                 MacGlobalHotkeyBridge.unregister()
                 reopenListener?.let { listener ->
                     runCatching {
@@ -305,6 +316,12 @@ fun main(args: Array<String>) {
                         shortcut = KeyShortcut(Key.R, meta = true),
                         onClick = store::refreshHostSessions,
                     )
+                    if (uiState.totalUnreadCount > 0) {
+                        Item(
+                            text = "全部标为已读 (${uiState.totalUnreadCount})",
+                            onClick = store::markAllSessionsRead,
+                        )
+                    }
                     Item(
                         text = "收起 / 展开侧边栏",
                         shortcut = KeyShortcut(Key.B, meta = true),
@@ -406,6 +423,23 @@ fun main(args: Array<String>) {
                     registerGlobalCliSignal = registerGlobalCliSignal,
                 )
             }
+        }
+    }
+}
+
+private fun updateDesktopDockBadge(count: Int) {
+    runCatching {
+        if (!Taskbar.isTaskbarSupported()) return
+        val taskbar = Taskbar.getTaskbar()
+        val label = when {
+            count <= 0 -> null
+            count > 99 -> "99+"
+            else -> count.toString()
+        }
+        if (taskbar.isSupported(Taskbar.Feature.ICON_BADGE_TEXT)) {
+            taskbar.setIconBadge(label)
+        } else if (taskbar.isSupported(Taskbar.Feature.ICON_BADGE_NUMBER)) {
+            taskbar.setIconBadge(if (count <= 0) null else count.coerceAtMost(99).toString())
         }
     }
 }

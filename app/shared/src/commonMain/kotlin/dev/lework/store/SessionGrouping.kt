@@ -45,6 +45,7 @@ data class SessionProjectGroup(
     val runningCount: Int,
     val waitingPermissionCount: Int,
     val draftCount: Int,
+    val unreadCount: Int = 0,
     val hostId: String = "",
     val hostDisplayName: String? = null,
 )
@@ -131,6 +132,7 @@ internal fun buildSessionProjectGroups(
     sessions: List<SessionMeta>,
     workspaces: List<Workspace> = emptyList(),
     hasDraftForSession: (String) -> Boolean = { false },
+    isUnreadForSession: (String) -> Boolean = { false },
     prioritizeActiveProjects: Boolean = true,
     includePinnedWorkspaces: Boolean = false,
     pinnedWorkspaceSearchQuery: String = "",
@@ -195,6 +197,12 @@ internal fun buildSessionProjectGroups(
         val runningCount = sortedSessions.count { it.state == SessionState.RUNNING }
         val waitingCount = sortedSessions.count { it.state == SessionState.WAITING_PERMISSION }
         val draftCount = sortedSessions.count { hasDraftForSession(it.id) }
+        val unreadCount = sortedSessions.count {
+            !it.archived &&
+                it.state != SessionState.RUNNING &&
+                it.state != SessionState.WAITING_PERMISSION &&
+                isUnreadForSession(it.id)
+        }
         SessionProjectGroup(
             key = key,
             displayName = displayName,
@@ -207,6 +215,7 @@ internal fun buildSessionProjectGroups(
             runningCount = runningCount,
             waitingPermissionCount = waitingCount,
             draftCount = draftCount,
+            unreadCount = unreadCount,
         )
     }.sortedWith(
         compareBy<SessionProjectGroup> { if (it.isFallback) 1 else 0 }
@@ -221,6 +230,7 @@ internal fun buildMultiHostSessionProjectGroups(
     hosts: List<HostConnectionState>,
     sessionsByHost: Map<String, List<SessionMeta>>,
     hasDraftForSession: (hostId: String, sessionId: String) -> Boolean = { _, _ -> false },
+    isUnreadForSession: (hostId: String, sessionId: String) -> Boolean = { _, _ -> false },
     prioritizeActiveProjects: Boolean = true,
     includePinnedWorkspaces: Boolean = false,
     pinnedWorkspaceSearchQuery: String = "",
@@ -233,6 +243,7 @@ internal fun buildMultiHostSessionProjectGroups(
             sessions = hostSessions,
             workspaces = host.workspaces,
             hasDraftForSession = { sid -> hasDraftForSession(host.hubId, sid) },
+            isUnreadForSession = { sid -> isUnreadForSession(host.hubId, sid) },
             prioritizeActiveProjects = prioritizeActiveProjects,
             includePinnedWorkspaces = includePinnedWorkspaces,
             pinnedWorkspaceSearchQuery = pinnedWorkspaceSearchQuery,

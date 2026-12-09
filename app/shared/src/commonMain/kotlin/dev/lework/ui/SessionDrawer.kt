@@ -82,6 +82,10 @@ internal fun TasksSidebarContent(
     onSearchQueryChange: (String) -> Unit = {},
     onToggleArchivedView: (Boolean) -> Unit = {},
     onToggleOnlyRunning: () -> Unit = {},
+    onToggleOnlyUnread: () -> Unit = {},
+    onMarkSessionRead: (String) -> Unit = {},
+    onMarkSessionUnread: (String) -> Unit = {},
+    onMarkAllSessionsRead: () -> Unit = {},
     onToggleGroupingMode: () -> Unit = {},
     onToggleProjectGroupCollapsed: (String) -> Unit = {},
     onAddDirectory: () -> Unit = {},
@@ -444,6 +448,15 @@ internal fun TasksSidebarContent(
                                         )
                                     }
                                 }
+                                val hostUnread = state.unreadCountForHost(host.hubId)
+                                if (hostUnread > 0) {
+                                    SidebarHeaderActivityBadges(
+                                        runningCount = 0,
+                                        waitingCount = 0,
+                                        unreadCount = hostUnread,
+                                        unreadBadgeTestTag = "host_switcher_unread_${host.hubId}",
+                                    )
+                                }
                                 val statusLabel = when {
                                     isCurrent -> "当前"
                                     isConnected -> "已连"
@@ -800,27 +813,33 @@ internal fun TasksSidebarContent(
         val pinnedList = remember(
             state.sessions,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
         ) {
             state.pinnedSidebarSessions()
         }
         val waitingList = remember(
             state.sessions,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
         ) {
             state.floatingWaitingSessions(excludePinned = true)
         }
         val projectGroups = remember(
             state.sessions,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
             state.workspaces,
             state.sessionDrafts,
             state.sessionAttachedImages,
@@ -832,9 +851,11 @@ internal fun TasksSidebarContent(
         val flatTimeList = remember(
             state.sessions,
             state.pinnedSessionIds,
+            state.unreadSessionKeys,
             state.drawerSearchQuery,
             state.drawerEngineFilter,
             state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
         ) {
             state.flatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)
         }
@@ -857,6 +878,22 @@ internal fun TasksSidebarContent(
             state.activeSessionId,
         ) {
             state.archivedProjectGroups
+        }
+
+        if (!state.drawerShowArchived && (state.totalUnreadCount > 0 || state.drawerOnlyUnread)) {
+            SidebarUnreadSummaryBar(
+                unreadCount = state.totalUnreadCount,
+                onlyUnread = state.drawerOnlyUnread,
+                onToggleOnlyUnread = {
+                    dismissKeyboard()
+                    onToggleOnlyUnread()
+                },
+                onMarkAllRead = {
+                    dismissKeyboard()
+                    onMarkAllSessionsRead()
+                },
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
 
         LazyColumn(
@@ -975,6 +1012,12 @@ internal fun TasksSidebarContent(
                     }
                 }
                 if (pinnedList.isNotEmpty()) {
+                    val pinnedUnreadCount = pinnedList.count { sess ->
+                        !sess.archived &&
+                            sess.state != SessionState.RUNNING &&
+                            sess.state != SessionState.WAITING_PERMISSION &&
+                            state.isSessionUnread(sess.id)
+                    }
                     item(key = "hdr_pinned") {
                         Row(
                             modifier = Modifier
@@ -1001,14 +1044,26 @@ internal fun TasksSidebarContent(
                                 fontSize = 10.sp,
                                 color = Everforest.BoldGold.copy(alpha = 0.78f),
                             )
+                            Spacer(Modifier.weight(1f))
+                            SidebarHeaderActivityBadges(
+                                runningCount = 0,
+                                waitingCount = 0,
+                                unreadCount = pinnedUnreadCount,
+                                unreadBadgeTestTag = "pinned_unread_badge",
+                            )
                         }
                     }
                     items(pinnedList, key = { "pin_${it.id}" }) { sess ->
+                        val isUnread = !sess.archived &&
+                            sess.state != SessionState.RUNNING &&
+                            sess.state != SessionState.WAITING_PERMISSION &&
+                            state.isSessionUnread(sess.id)
                         SessionDrawerRow(
                             session = sess,
                             selected = sess.id == state.activeSessionId,
                             isPinned = true,
                             allowPin = true,
+                            isUnread = isUnread,
                             draftPreview = state.draftPreviewFor(sess.id),
                             onClick = {
                                 dismissKeyboard()
@@ -1026,6 +1081,14 @@ internal fun TasksSidebarContent(
                             onToggleArchive = {
                                 dismissKeyboard()
                                 onToggleArchiveSession(sess.id, !sess.archived)
+                            },
+                            onMarkRead = {
+                                dismissKeyboard()
+                                onMarkSessionRead(sess.id)
+                            },
+                            onMarkUnread = {
+                                dismissKeyboard()
+                                onMarkSessionUnread(sess.id)
                             },
                         )
                     }
@@ -1120,6 +1183,7 @@ internal fun TasksSidebarContent(
                 if (noMainItems && pinnedList.isEmpty() && waitingList.isEmpty()) {
                     item(key = "empty_history") {
                         val emptyHistoryText = when {
+                            state.drawerOnlyUnread -> "所有回复都已读完"
                             state.drawerOnlyRunning -> "当前没有进行中或待审批的会话"
                             state.drawerSearchQuery.isNotBlank() -> "未找到匹配的会话记录"
                             state.drawerEngineFilter != null -> "暂无 ${shortEngineLabel(state.drawerEngineFilter)} 的历史会话"
@@ -1160,11 +1224,16 @@ internal fun TasksSidebarContent(
                         }
                         if (!collapsed) {
                             items(group.sessions, key = { it.id }) { sess ->
+                                val isUnread = !sess.archived &&
+                                    sess.state != SessionState.RUNNING &&
+                                    sess.state != SessionState.WAITING_PERMISSION &&
+                                    state.isSessionUnread(sess.id)
                                 SessionDrawerRow(
                                     session = sess,
                                     selected = sess.id == state.activeSessionId,
                                     isPinned = false,
                                     allowPin = true,
+                                    isUnread = isUnread,
                                     groupedProjectDisplayName = group.displayName,
                                     draftPreview = state.draftPreviewFor(sess.id),
                                     onClick = {
@@ -1184,17 +1253,30 @@ internal fun TasksSidebarContent(
                                         dismissKeyboard()
                                         onToggleArchiveSession(sess.id, !sess.archived)
                                     },
+                                    onMarkRead = {
+                                        dismissKeyboard()
+                                        onMarkSessionRead(sess.id)
+                                    },
+                                    onMarkUnread = {
+                                        dismissKeyboard()
+                                        onMarkSessionUnread(sess.id)
+                                    },
                                 )
                             }
                         }
                     }
                 } else {
                     items(flatTimeList, key = { it.id }) { sess ->
+                        val isUnread = !sess.archived &&
+                            sess.state != SessionState.RUNNING &&
+                            sess.state != SessionState.WAITING_PERMISSION &&
+                            state.isSessionUnread(sess.id)
                         SessionDrawerRow(
                             session = sess,
                             selected = sess.id == state.activeSessionId,
                             isPinned = false,
                             allowPin = true,
+                            isUnread = isUnread,
                             draftPreview = state.draftPreviewFor(sess.id),
                             onClick = {
                                 showHostSwitcher = false
@@ -1213,6 +1295,14 @@ internal fun TasksSidebarContent(
                             onToggleArchive = {
                                 dismissKeyboard()
                                 onToggleArchiveSession(sess.id, !sess.archived)
+                            },
+                            onMarkRead = {
+                                dismissKeyboard()
+                                onMarkSessionRead(sess.id)
+                            },
+                            onMarkUnread = {
+                                dismissKeyboard()
+                                onMarkSessionUnread(sess.id)
                             },
                         )
                     }
@@ -1855,6 +1945,8 @@ private fun MobileProjectGroupHeader(
         SidebarHeaderActivityBadges(
             runningCount = group.runningCount,
             waitingCount = group.waitingPermissionCount,
+            unreadCount = group.unreadCount,
+            unreadBadgeTestTag = "project_group_unread_${group.key}",
         )
         if (collapsed && group.draftCount > 0) {
             Box(
@@ -1920,6 +2012,7 @@ private fun SessionDrawerRow(
     selected: Boolean,
     isPinned: Boolean = false,
     allowPin: Boolean = false,
+    isUnread: Boolean = false,
     showQuickUnarchive: Boolean = false,
     groupedProjectDisplayName: String? = null,
     draftPreview: String? = null,
@@ -1928,23 +2021,31 @@ private fun SessionDrawerRow(
     onRename: () -> Unit = {},
     onRegenerateTitle: () -> Unit = {},
     onToggleArchive: () -> Unit = {},
+    onMarkRead: () -> Unit = {},
+    onMarkUnread: () -> Unit = {},
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isWaiting = session.state == SessionState.WAITING_PERMISSION
     val isRunning = session.state == SessionState.RUNNING
-    val titleColor = if (selected) Everforest.BoldGold else Everforest.Fg
+    val effectiveUnread = isUnread && !session.archived && !isRunning && !isWaiting
+    val titleColor = when {
+        selected -> Everforest.BoldGold
+        effectiveUnread -> Everforest.BoldFg
+        else -> Everforest.Fg
+    }
     val nowMs = if (isRunning) {
         LocalSidebarAnimationPhase.current.nowMs.value
     } else {
         remember(session.id, session.updatedAt) { epochMillis() }
     }
-    val subtitleAnnotated = remember(session, selected, groupedProjectDisplayName, draftPreview, nowMs) {
+    val subtitleAnnotated = remember(session, selected, groupedProjectDisplayName, draftPreview, nowMs, effectiveUnread) {
         buildSidebarSessionSubtitle(
             session = session,
             selected = selected,
             groupedProjectDisplayName = groupedProjectDisplayName,
             draftPreview = draftPreview,
             nowMs = nowMs,
+            isUnread = effectiveUnread,
         )
     }
     val showsDraftPreviewTag = !selected && draftPreview != null && !isWaiting && !isRunning
@@ -1955,6 +2056,7 @@ private fun SessionDrawerRow(
             color = when {
                 selected -> Everforest.Bg2
                 isWaiting -> Everforest.BgYellow.copy(alpha = 0.24f)
+                effectiveUnread -> Everforest.BgBlue.copy(alpha = 0.22f)
                 else -> Color.Transparent
             },
             modifier = Modifier
@@ -1984,7 +2086,7 @@ private fun SessionDrawerRow(
                         color = titleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (selected || effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
                     )
                     Text(
                         text = subtitleAnnotated,
@@ -2026,20 +2128,36 @@ private fun SessionDrawerRow(
                         )
                     }
                 } else if (!selected && draftPreview != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Everforest.BgRed,
-                        border = BorderStroke(1.dp, Everforest.SoftRed.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("session_draft_badge_${session.id}"),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Text(
-                            text = "草稿",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Everforest.SoftRed,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
+                        if (effectiveUnread) {
+                            SidebarUnreadDot(
+                                size = 6.5.dp,
+                                modifier = Modifier.testTag("session_unread_dot_${session.id}"),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Everforest.BgRed,
+                            border = BorderStroke(1.dp, Everforest.SoftRed.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("session_draft_badge_${session.id}"),
+                        ) {
+                            Text(
+                                text = "草稿",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Everforest.SoftRed,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
                     }
+                } else if (effectiveUnread) {
+                    SidebarUnreadDot(
+                        size = 7.dp,
+                        modifier = Modifier.testTag("session_unread_dot_${session.id}"),
+                    )
                 }
                 if (showQuickUnarchive) {
                     IconButton(
@@ -2077,6 +2195,30 @@ private fun SessionDrawerRow(
             onDismissRequest = { menuExpanded = false },
             containerColor = Everforest.Bg1,
         ) {
+            if (!session.archived && !isRunning && !isWaiting) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (effectiveUnread) "标为已读" else "标为未读",
+                            fontSize = 13.sp,
+                            color = if (effectiveUnread) Everforest.Blue else Everforest.Fg,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (effectiveUnread) Icons.Rounded.DoneAll else Icons.Rounded.MarkChatUnread,
+                            contentDescription = null,
+                            tint = Everforest.Blue,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("session_menu_toggle_unread_${session.id}"),
+                    onClick = {
+                        menuExpanded = false
+                        if (effectiveUnread) onMarkRead() else onMarkUnread()
+                    },
+                )
+            }
             if (allowPin && !session.archived) {
                 DropdownMenuItem(
                     text = {
