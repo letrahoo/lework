@@ -64,15 +64,35 @@ RESOLVED_IOS_META="$(node -e '
   const now = new Date();
   const p = n => String(n).padStart(2, "0");
   const build = `${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}.${p(now.getUTCHours())}${p(now.getUTCMinutes())}`;
-  process.stdout.write(`${fmt(best)}\t${build}`);
+  let headTag = "";
+  let shortSha = "";
+  try {
+    headTag = execFileSync("git", ["tag", "--points-at", "HEAD", "--list", "v[0-9]*.[0-9]*.[0-9]*"], {
+      cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]
+    }).split("\n").map(s => s.trim()).find(s => parse(s)) || "";
+    shortSha = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], {
+      cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+  } catch {}
+  const semverStr = fmt(best);
+  const displayVer = (headTag || !shortSha) ? semverStr : `${semverStr}-dev+${shortSha}`;
+  const channel = headTag ? "release" : "local";
+  process.stdout.write(`${semverStr}\t${build}\t${displayVer}\t${channel}`);
 ' "$REPO_ROOT")"
-EFFECTIVE_IOS_VERSION="${LEWORK_IOS_VERSION:-${RESOLVED_IOS_META%%$'\t'*}}"
-EFFECTIVE_IOS_BUILD="${LEWORK_IOS_BUILD_VERSION:-${RESOLVED_IOS_META#*$'\t'}}"
+IFS=$'\t' read -r _IOS_VER _IOS_BUILD _IOS_DISPLAY_VER _IOS_CHANNEL <<< "$RESOLVED_IOS_META"
+EFFECTIVE_IOS_VERSION="${LEWORK_IOS_VERSION:-$_IOS_VER}"
+EFFECTIVE_IOS_BUILD="${LEWORK_IOS_BUILD_VERSION:-$_IOS_BUILD}"
+EFFECTIVE_IOS_DISPLAY_VERSION="${LEWORK_IOS_DISPLAY_VERSION:-$_IOS_DISPLAY_VER}"
+EFFECTIVE_IOS_CHANNEL="${LEWORK_BUILD_CHANNEL:-$_IOS_CHANNEL}"
 mkdir -p "$DERIVED_DATA"
 GENERATED_INFO_PLIST="$DERIVED_DATA/Generated-Info.plist"
 cp "$IOS_DIR/iosApp/Info.plist" "$GENERATED_INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $EFFECTIVE_IOS_VERSION" "$GENERATED_INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $EFFECTIVE_IOS_BUILD" "$GENERATED_INFO_PLIST"
+/usr/libexec/PlistBuddy -c "Set :LeworkDisplayVersion $EFFECTIVE_IOS_DISPLAY_VERSION" "$GENERATED_INFO_PLIST" 2>/dev/null || \
+  /usr/libexec/PlistBuddy -c "Add :LeworkDisplayVersion string $EFFECTIVE_IOS_DISPLAY_VERSION" "$GENERATED_INFO_PLIST"
+/usr/libexec/PlistBuddy -c "Set :LeworkBuildChannel $EFFECTIVE_IOS_CHANNEL" "$GENERATED_INFO_PLIST" 2>/dev/null || \
+  /usr/libexec/PlistBuddy -c "Add :LeworkBuildChannel string $EFFECTIVE_IOS_CHANNEL" "$GENERATED_INFO_PLIST"
 
 MODE="${1:---simulator}"
 
@@ -135,6 +155,33 @@ if [[ "$MODE" == "--install" ]]; then
   fi
 
   if [[ -z "$TEAM_ID" ]]; then
+    # Prefer a paid Apple Developer Team ID (any Developer ID Application cert or non-free Xcode team)
+    # when both a legacy Personal Team and a paid team exist on the same Mac.
+    TEAM_ID="$(security find-certificate -a -c "Developer ID Application" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
+    TEAM_ID="$(python3 - <<'PY' 2>/dev/null || true
+import plistlib, subprocess
+try:
+    raw = subprocess.check_output(['defaults', 'export', 'com.apple.dt.Xcode', '-'])
+    data = plistlib.loads(raw)
+    teams_map = data.get('IDEProvisioningTeamByIdentifier') or {}
+    for entries in teams_map.values():
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and not entry.get('isFreeProvisioningTeam', False):
+                    tid = str(entry.get('teamID') or '').strip()
+                    if len(tid) == 10:
+                        print(tid)
+                        raise SystemExit(0)
+except SystemExit:
+    raise
+except Exception:
+    pass
+PY
+)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
     TEAM_ID="$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
   fi
   if [[ -z "$TEAM_ID" ]]; then
@@ -179,6 +226,32 @@ if [[ "$MODE" == "--install" ]]; then
   APP_BUNDLE="$DERIVED_DATA/Build/Products/${IOS_BUILD_CONFIG}-iphoneos/iosApp.app"
   echo "==> Verifying signature..."
   codesign --verify --deep --strict "$APP_BUNDLE"
+  if [[ -f "$APP_BUNDLE/embedded.mobileprovision" ]]; then
+    PROFILE_SUMMARY="$(security cms -D -i "$APP_BUNDLE/embedded.mobileprovision" 2>/dev/null | python3 -c '
+import plistlib, sys
+from datetime import datetime, timezone
+try:
+    p = plistlib.loads(sys.stdin.buffer.read())
+    team_name = p.get("TeamName", "?")
+    team_id = (p.get("TeamIdentifier") or ["?"])[0]
+    app_id = (p.get("Entitlements") or {}).get("application-identifier", "?")
+    exp = p.get("ExpirationDate")
+    ttl = p.get("TimeToLive", "?")
+    days_left = "?"
+    exp_str = "?"
+    if isinstance(exp, datetime):
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        days_left = max(0, int((exp - datetime.now(timezone.utc)).total_seconds() // 86400))
+        exp_str = exp.strftime("%Y-%m-%d")
+    print(f"Team={team_name} ({team_id}), AppID={app_id}, TTL={ttl}d, Expires={exp_str} ({days_left}d left)")
+except Exception:
+    pass
+' || true)"
+    if [[ -n "$PROFILE_SUMMARY" ]]; then
+      echo "==> Embedded Provisioning Profile: $PROFILE_SUMMARY"
+    fi
+  fi
 
   echo "==> Installing $APP_BUNDLE to device $DEVICE_ID..."
   xcrun devicectl device install app --device "$DEVICE_ID" "$APP_BUNDLE"

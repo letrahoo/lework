@@ -98,5 +98,6 @@ Lework 经常由多个 AI 会话或 git worktree 并行迭代。**开工前**与
    ```
    若修改了 `commonMain` UI/平台桥接或 Gradle 配置，建议同步验证 `:androidApp:assembleDebug`（及 macOS 上的 `:shared:compileKotlinIosSimulatorArm64`）。
 5. **用户体验自查**：凡涉及 UI、交互流程、提示文案或 CLI 输出的改动，提 PR 前须按 [docs/UX_PRINCIPLES.md](docs/UX_PRINCIPLES.md) 第 4 节逐条完成 8 项 UX 自查。
-6. **分支纪律**：严禁直接推送 `main` 或覆盖他人分支；rebase 更新己方分支时使用 `git push --force-with-lease`。
-7. **双语 Changelog 同步**：常规功能/修复 PR **不要**各自去改 `CHANGELOG.md` / `CHANGELOG.zh-CN.md`（避免并行 PR 争抢 `Unreleased` 同一行且合入前无法预知最终 tag）。每次 `Release Android & Desktop` 发版后，`.github/workflows/changelog-sync.yml` 会自动运行 `node scripts/update-changelog.mjs --write` 并在独立的滚动分支 `docs/changelog-sync` 同步双语条目（带 `[skip release]`，不触发空发版）；本地亦可随时执行 `pnpm changelog:sync` / `pnpm changelog:check`。
+6. **本地 Dev/Beta 隔离真机验收**：凡涉及 UI 交互、历史回放或 Hub 运行时行为改动，提 PR 合入 `main` 发 Release 前，应优先通过 `pnpm dev:preview`（或 `./scripts/dev-preview.sh --package-app` 打包独立的 `/Applications/Lework Dev.app`）在隔离环境（`LEWORK_HOME=~/.lework-dev`、`127.0.0.1:64451`、`LEWORK_DESKTOP_DEV=1`）完成肉眼验收，避免污染日常主力生产环境（`~/.lework` / `:64450` / `/Applications/Lework.app`）。
+7. **分支纪律**：严禁直接推送 `main` 或覆盖他人分支；rebase 更新己方分支时使用 `git push --force-with-lease`。
+8. **双语 Changelog 同步**：常规功能/修复 PR **不要**各自去改 `CHANGELOG.md` / `CHANGELOG.zh-CN.md`（避免并行 PR 争抢 `Unreleased` 同一行且合入前无法预知最终 tag）。每次 `Release Android & Desktop` 发版后，`.github/workflows/changelog-sync.yml` 会自动运行 `node scripts/update-changelog.mjs --write` 并在独立的滚动分支 `docs/changelog-sync` 同步双语条目（带 `[skip release]`，不触发空发版）；本地亦可随时执行 `pnpm changelog:sync` / `pnpm changelog:check`。

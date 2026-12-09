@@ -30,6 +30,7 @@ import dev.lework.platform.GlobalCliInstallStatus
 import dev.lework.platform.PairedHost
 import dev.lework.platform.appVersionLabel
 import dev.lework.platform.copyTextToClipboard
+import dev.lework.platform.inspectClientDiagnostics
 import dev.lework.platform.inspectGlobalCliStatus
 import dev.lework.platform.installGlobalCliCommand
 import dev.lework.platform.runtimeLogFilePath
@@ -37,6 +38,10 @@ import dev.lework.platform.uninstallGlobalCliCommand
 import dev.lework.protocol.ProviderConfigInput
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
+import dev.lework.store.buildChannelLabelZh
+import dev.lework.store.evaluateHubCapabilityHint
+import dev.lework.store.formatClientDiagnosticReport
+import dev.lework.store.formatHubVersionBadge
 import dev.lework.ui.DesktopAppUpdateSection
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
@@ -73,6 +78,8 @@ internal fun DesktopSettingsDialog(
     var copiedLogPath by remember { mutableStateOf(false) }
     var pathExportCopyCount by remember { mutableIntStateOf(0) }
     var copiedPathExport by remember { mutableStateOf(false) }
+    var diagnosticCopyCount by remember { mutableIntStateOf(0) }
+    var copiedDiagnostic by remember { mutableStateOf(false) }
     var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
     var confirmingRemoveHost by remember { mutableStateOf<PairedHost?>(null) }
     var confirmingLogout by remember { mutableStateOf(false) }
@@ -82,6 +89,10 @@ internal fun DesktopSettingsDialog(
     var cliFeedbackIsError by remember { mutableStateOf(false) }
     val onlineCount = state.engines.count { it.status.ready }
     val logPath = remember { runtimeLogFilePath() }
+    val diagnostics = remember { inspectClientDiagnostics() }
+    val hubCapabilityHint = remember(state.hubCapabilities) {
+        evaluateHubCapabilityHint(state.hubCapabilities)
+    }
 
     LaunchedEffect(fingerprintCopyCount) {
         if (fingerprintCopyCount > 0) {
@@ -102,6 +113,13 @@ internal fun DesktopSettingsDialog(
             copiedPathExport = true
             delay(1_800L)
             copiedPathExport = false
+        }
+    }
+    LaunchedEffect(diagnosticCopyCount) {
+        if (diagnosticCopyCount > 0) {
+            copiedDiagnostic = true
+            delay(1_600L)
+            copiedDiagnostic = false
         }
     }
 
@@ -293,6 +311,43 @@ internal fun DesktopSettingsDialog(
                                 )
                             }
 
+                            state.hub?.let { activeHub ->
+                                val hubVerBadge = formatHubVersionBadge(activeHub.version) ?: activeHub.version
+                                val clientCountPart = if (state.connectedClients.isNotEmpty()) {
+                                    " · ${state.connectedClients.size} 台客户端在线"
+                                } else {
+                                    ""
+                                }
+                                Text(
+                                    text = "主机版本：$hubVerBadge · 协议 v${state.hubProtocolVersion}$clientCountPart",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Everforest.Grey2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("settings_current_hub_version"),
+                                )
+                            }
+
+                            if (hubCapabilityHint != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Everforest.BgYellow,
+                                    border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_hub_upgrade_hint"),
+                                ) {
+                                    Text(
+                                        text = hubCapabilityHint.summaryZh,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                        color = Everforest.BoldGold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+
                             state.hubFingerprint?.let { fp ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -465,14 +520,36 @@ internal fun DesktopSettingsDialog(
                                                         modifier = Modifier.weight(1f),
                                                         verticalArrangement = Arrangement.spacedBy(1.dp),
                                                     ) {
-                                                        Text(
-                                                            text = host.displayName,
-                                                            fontSize = 12.5.sp,
-                                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                                            color = if (isCurrent) Everforest.Green else Everforest.Fg,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
+                                                        val hostVer = formatHubVersionBadge(
+                                                            connState?.hub?.version
+                                                                ?: if (isCurrent) state.hub?.version else null
+                                                                ?: host.lastKnownVersion,
                                                         )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = host.displayName,
+                                                                fontSize = 12.5.sp,
+                                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                                color = if (isCurrent) Everforest.Green else Everforest.Fg,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f, fill = false),
+                                                            )
+                                                            if (hostVer != null) {
+                                                                Text(
+                                                                    text = hostVer,
+                                                                    fontSize = 10.sp,
+                                                                    fontFamily = FontFamily.Monospace,
+                                                                    color = Everforest.Grey1,
+                                                                    maxLines = 1,
+                                                                    softWrap = false,
+                                                                    modifier = Modifier.testTag("settings_host_version_${host.hubId}"),
+                                                                )
+                                                            }
+                                                        }
                                                         if (hasCustomAlias) {
                                                             Text(
                                                                 text = "默认名称：${host.name}",
@@ -610,6 +687,108 @@ internal fun DesktopSettingsDialog(
                             onCheckForUpdates = onCheckForUpdates,
                             onOpenUpdateDialog = onOpenAppUpdateDialog,
                         )
+                    }
+
+                    // Section: Client & Hub Version / Signing Diagnostic Summary
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Everforest.Bg0,
+                        border = BorderStroke(1.dp, Everforest.Bg2),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_diagnostic_summary_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "版本与诊断摘要",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Everforest.Fg,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Everforest.Bg2,
+                                    ) {
+                                        Text(
+                                            text = buildChannelLabelZh(diagnostics.buildChannel),
+                                            fontSize = 10.sp,
+                                            color = Everforest.BoldGold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (copiedDiagnostic) "已复制" else "复制诊断摘要",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Everforest.Green,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            val report = formatClientDiagnosticReport(
+                                                diagnostics = diagnostics,
+                                                state = state,
+                                                channelLabel = connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus),
+                                            )
+                                            if (copyTextToClipboard(report)) {
+                                                diagnosticCopyCount++
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("settings_btn_copy_diagnostic_summary"),
+                                )
+                            }
+                            Text(
+                                text = "客户端：${diagnostics.appVersion} · ${diagnostics.signingSummary.ifBlank { diagnostics.platform }}",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Everforest.Grey2,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            state.hub?.let { activeHub ->
+                                val hubVer = formatHubVersionBadge(activeHub.version) ?: activeHub.version
+                                Text(
+                                    text = "当前主机：${state.activeHostDisplayName} $hubVer（协议 v${state.hubProtocolVersion}）",
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Everforest.Grey1,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (state.connectedClients.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "当前主机活跃客户端（${state.connectedClients.size}）",
+                                        fontSize = 10.5.sp,
+                                        color = Everforest.CommentGrey,
+                                    )
+                                    for (client in state.connectedClients.take(4)) {
+                                        Text(
+                                            text = "· ${client.name} [${client.platform}] v${client.version} · ${client.channel}",
+                                            fontSize = 10.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = Everforest.Grey1,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (!logPath.isNullOrBlank()) {

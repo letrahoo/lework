@@ -127,6 +127,7 @@ data class PairedHost(
     val userName: String = "Owner",
     val lastConnectedAt: Long = 0L,
     val customName: String? = null,
+    val lastKnownVersion: String? = null,
 ) {
     val displayName: String
         get() = customName?.trim()?.takeIf { it.isNotEmpty() } ?: name
@@ -211,9 +212,22 @@ data class LocalDateTimeParts(
     val second: Int,
 )
 
+@Serializable
+data class ClientDiagnosticInfo(
+    val appVersion: String,
+    val buildChannel: String,
+    val platform: String,
+    val osDetail: String = "",
+    val signingSummary: String = "",
+    val signingDetail: String? = null,
+    val bundleId: String? = null,
+)
+
 expect fun platformName(): String
 expect fun isDesktopPlatform(): Boolean
+expect fun isDevPreviewBuild(): Boolean
 expect fun appVersionLabel(): String
+expect fun inspectClientDiagnostics(): ClientDiagnosticInfo
 expect fun epochMillis(): Long
 expect fun localDateTimeParts(epochMs: Long): LocalDateTimeParts
 expect fun observeAppForeground(): StateFlow<Boolean>

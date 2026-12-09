@@ -7,6 +7,7 @@ import {
   AgentEvent,
   HubInfo,
   SlaveInfo,
+  ConnectedClientInfo,
   SlashCommandSource,
   SlashCommandInfo,
   EngineInfo,
@@ -81,6 +82,7 @@ const bundle = {
   definitions: {
     HubInfo: z.toJSONSchema(HubInfo),
     SlaveInfo: z.toJSONSchema(SlaveInfo),
+    ConnectedClientInfo: z.toJSONSchema(ConnectedClientInfo),
     SlashCommandSource: z.toJSONSchema(SlashCommandSource),
     SlashCommandInfo: z.toJSONSchema(SlashCommandInfo),
     EngineInfo: z.toJSONSchema(EngineInfo),
@@ -270,6 +272,20 @@ data class SlaveInfo(
     val online: Boolean,
     val engines: List<String>,
     val lastSeenAt: Long,
+)
+
+@Serializable
+data class ConnectedClientInfo(
+    val id: String,
+    val name: String,
+    val platform: String,
+    val version: String,
+    val protocolVersion: Int,
+    val channel: String,
+    val remoteAddress: String? = null,
+    val connectedAt: Long,
+    val lastActiveAt: Long,
+    val subscribedSessionCount: Int? = null,
 )
 
 @Serializable
@@ -871,6 +887,7 @@ data class HubStatusResult(
     val engines: List<EngineInfo>,
     val providers: List<ProviderInfo>,
     val profiles: List<ProfileInfo>,
+    val connectedClients: List<ConnectedClientInfo> = emptyList(),
 )
 
 @Serializable

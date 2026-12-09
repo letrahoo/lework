@@ -90,6 +90,20 @@ export const SlaveInfo = z.object({
 })
 export type SlaveInfo = z.infer<typeof SlaveInfo>
 
+export const ConnectedClientInfo = z.object({
+  id: z.string(),
+  name: z.string(),
+  platform: z.string(),
+  version: z.string(),
+  protocolVersion: z.number().int(),
+  channel: z.string(),
+  remoteAddress: z.string().optional(),
+  connectedAt: z.number().int(),
+  lastActiveAt: z.number().int(),
+  subscribedSessionCount: z.number().int().nonnegative().optional(),
+})
+export type ConnectedClientInfo = z.infer<typeof ConnectedClientInfo>
+
 export const ProviderType = z.enum(['subscription', 'endpoint'])
 export const ProviderAdapterKind = z.enum(['cpa', 'generic'])
 export type ProviderAdapterKind = z.infer<typeof ProviderAdapterKind>
@@ -986,6 +1000,7 @@ export const Methods = {
       engines: z.array(EngineInfo),
       providers: z.array(ProviderInfo),
       profiles: z.array(ProfileInfo),
+      connectedClients: z.array(ConnectedClientInfo).optional(),
     }),
   },
   'slave.list': {

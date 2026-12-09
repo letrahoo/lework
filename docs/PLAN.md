@@ -339,19 +339,19 @@ sequenceDiagram
 - **v1：可插拔 Webhook / IM 机器人通知**。Hub 在 `permission.requested`、`turn.done`、`error` 时通过可配置的 Webhook（如通用 HTTP Webhook、Bark、Telegram、飞书/Slack 机器人等）推送通知并附带 deep link `lework://session/<id>` 拉起 App，无需自建 APNs 服务端。
 - **v2（可选）**：个人团队不支持 APNs；如未来升级付费开发者账号，再接入推送与 Live Activity（灵动岛显示运行中任务）。
 
-### 6.3 iOS 签名：本机个人开发团队
+### 6.3 Apple 签名：付费开发者账号（iOS + macOS 桌面端）
 
-采用 Apple 个人开发团队 + Xcode 自动管理签名，真机开发包直装，不走企业分发 / TestFlight / App Store。
+支持 Apple 付费开发者账号（也兼容免费个人开发团队降级），覆盖 iOS 真机 1 年有效期自动签名与 macOS `Developer ID Application` 签名 + Apple 公证（Notarization）。
 
 | 项 | 配置 | 说明 |
 | --- | --- | --- |
-| 签名证书 | `Apple Development` | Xcode 自动匹配本机个人开发证书 |
-| Team ID | 通过 `APPLE_TEAM_ID` 传入 | 本地开发团队 ID |
-| 签名方式 | `CODE_SIGN_STYLE: Automatic` + `CODE_SIGN_IDENTITY: Apple Development` | 自动管理描述文件 |
-| Bundle ID | `dev.lework.app` | 支持通过 `LEWORK_IOS_BUNDLE_ID` 自定义 |
+| iOS 签名证书 | `Apple Development` | Xcode 自动管理；付费开发者描述文件有效期 **1 年（365 天）**，免费个人团队为 7 天 |
+| macOS 签名证书 | `Developer ID Application`（本地回退 `Apple Development`） | 经 `scripts/macos-sign-and-notarize.sh` 对嵌套 JDK/Skiko/JAR dylib/`lework-tsnet` 与 `.app`/`.dmg` 开启 Hardened Runtime 签名 |
+| macOS 公证 | `xcrun notarytool` + `xcrun stapler` | GitHub Release CI 支持 App Store Connect API Key（`LEWORK_APPLE_API_KEY_BASE64`/`ID`/`ISSUER_ID`）或 Apple ID 凭据自动公证装订 |
+| Team ID | 优先自动识别付费团队，支持 `~/.lework/ios.env` / `APPLE_TEAM_ID` | 可用 `./scripts/apple-setup-secrets.sh --update-ios-env` 一键写入 |
+| iOS Bundle ID | `dev.lework.app` | 默认值；支持通过 `LEWORK_IOS_BUNDLE_ID` 自定义 |
 | 工程生成 | XcodeGen `project.yml` + preBuild 脚本 `./gradlew :shared:embedAndSignAppleFrameworkForXcode` | 编译嵌入 KMP `Shared` framework |
-| 安装 | 手机开启开发者模式 → `xcrun devicectl` 有线/无线安装 | 封装为 `scripts/ios-install.sh` |
-| 验签 | `codesign --verify --deep --strict` | 打包脚本内置 |
+| 安装与验签 | `scripts/ios-install.sh` / `scripts/desktop-install.sh` + `codesign --verify --deep --strict` | 自动打印描述文件有效期 / Team ID / 签名权威 |
 
 **个人团队的约束与应对**
 

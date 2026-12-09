@@ -76,15 +76,19 @@ Pre-built **macOS Desktop (`.dmg`)** and **Android (`.apk`)** binaries are publi
 Build from source (requires **JDK 17**):
 
 ```bash
-# macOS Desktop: build & install to /Applications/Lework.app
+# macOS Desktop: build, auto-sign (Developer ID / Apple Development), & install to /Applications/Lework.app
 pnpm desktop:install
 
 # Android APK
 ./app/gradlew -p app :androidApp:assembleDebug
 
-# iOS (requires macOS, Xcode, xcodegen)
+# iOS (requires macOS, Xcode, xcodegen; paid Apple Developer gives 1-year provisioning on dev.lework.app)
 ./scripts/ios-install.sh --simulator
-APPLE_TEAM_ID=<YOUR_TEAM_ID> ./scripts/ios-install.sh --install [DEVICE_UDID]
+APPLE_TEAM_ID=<YOUR_TEAM_ID> LEWORK_IOS_BUNDLE_ID=dev.lework.app ./scripts/ios-install.sh --install [DEVICE_UDID]
+
+# Configure ~/.lework/ios.env & optional GitHub Actions macOS Developer ID / Notarization secrets
+./scripts/apple-setup-secrets.sh --status
+./scripts/apple-setup-secrets.sh --update-ios-env --bundle-id dev.lework.app
 ```
 
 ### 3. Verify & Test

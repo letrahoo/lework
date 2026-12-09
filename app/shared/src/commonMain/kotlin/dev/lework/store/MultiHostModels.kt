@@ -4,8 +4,10 @@ import dev.lework.platform.MobileTsnetStatus
 import dev.lework.protocol.AgentEvent
 import dev.lework.protocol.AutomationDefinition
 import dev.lework.protocol.AutomationRun
+import dev.lework.protocol.ConnectedClientInfo
 import dev.lework.protocol.EngineInfo
 import dev.lework.protocol.HubInfo
+import dev.lework.protocol.PROTOCOL_VERSION
 import dev.lework.protocol.ProviderInfo
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
@@ -52,6 +54,9 @@ data class HostConnectionState(
     val automationRunningCount: Int = 0,
     val automationHostTimezone: String = "UTC",
     val automationSupported: Boolean = true,
+    val protocolVersion: Int = PROTOCOL_VERSION,
+    val capabilities: Set<String> = emptySet(),
+    val connectedClients: List<ConnectedClientInfo> = emptyList(),
     val lastConnectedAtMs: Long = 0L,
     val lastActivityAtMs: Long = 0L,
 ) {

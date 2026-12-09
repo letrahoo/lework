@@ -14,6 +14,7 @@
  *
  * Usage:
  *   node scripts/resolve-version.mjs --next [--bump auto|patch|minor|major] [--version X.Y.Z] [--json] [--github-output]
+ *   node scripts/resolve-version.mjs --runtime [--json]
  *   node scripts/resolve-version.mjs --check
  *   node scripts/resolve-version.mjs --sync <X.Y.Z>
  */
@@ -93,6 +94,41 @@ function getHeadTag() {
     if (parseSemver(trimmed)) return trimmed
   }
   return ''
+}
+
+function getHeadShortSha() {
+  return git(['rev-parse', '--short=7', 'HEAD'])
+}
+
+export function resolveRuntimeVersion() {
+  const baseRaw = readJsonVersion('package.json')
+  const baseSemver = parseSemver(baseRaw)
+  if (!baseSemver) {
+    throw new Error(`Invalid SemVer in package.json: "${baseRaw}"`)
+  }
+  const latest = getLatestReachableTag()
+  const headTag = getHeadTag()
+  const shortSha = getHeadShortSha()
+  const effectiveSemver =
+    latest && compareSemver(latest.semver, baseSemver) > 0 ? latest.semver : baseSemver
+  const semver = formatSemver(effectiveSemver)
+  const isRelease =
+    process.env.LEWORK_RELEASE_BUILD === '1' ||
+    (Boolean(headTag) && process.env.LEWORK_ENV !== 'dev' && process.env.LEWORK_BUILD_CHANNEL !== 'local')
+  const version = isRelease || !shortSha ? semver : `${semver}-dev+${shortSha}`
+  const channel = process.env.LEWORK_BUILD_CHANNEL?.trim() || (isRelease ? 'release' : 'local')
+  return {
+    version,
+    semver,
+    channel,
+    baseVersion: baseRaw,
+    latestTag: latest?.tag ?? '',
+    headTag,
+    shortSha,
+    androidVersionCode: computeAndroidVersionCode(effectiveSemver),
+    desktopPackageVersion: computeDesktopPackageVersion(effectiveSemver),
+    iosBuildVersion: computeIosBuildVersion(),
+  }
 }
 
 function bumpSemver(v, mode) {
@@ -238,6 +274,17 @@ function main() {
   const args = process.argv.slice(2)
   if (args.includes('--check')) {
     runCheck()
+    return
+  }
+  if (args.includes('--runtime')) {
+    const rt = resolveRuntimeVersion()
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(rt, null, 2))
+    } else {
+      console.log(
+        `version=${rt.version} semver=${rt.semver} channel=${rt.channel} latestTag=${rt.latestTag || 'none'} shortSha=${rt.shortSha || 'none'}`,
+      )
+    }
     return
   }
   const syncIdx = args.indexOf('--sync')

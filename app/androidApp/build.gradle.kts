@@ -42,20 +42,62 @@ val useDefaultDebugSigning =
     (findProperty("leworkDebugDefaultSigning") as String?)?.equals("true", ignoreCase = true) == true ||
         System.getenv("LEWORK_DEBUG_DEFAULT_SIGNING")?.trim() in setOf("1", "true", "TRUE")
 
+val repoRootDir = rootDir.parentFile
+val explicitAndroidVersion = (findProperty("leworkVersion") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("LEWORK_VERSION")?.trim()?.takeIf { it.isNotEmpty() }
+
+fun runGitOutput(vararg args: String): String? = runCatching {
+    val proc = ProcessBuilder("git", *args)
+        .directory(repoRootDir)
+        .redirectErrorStream(false)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText().trim()
+    if (proc.waitFor() == 0 && out.isNotEmpty()) out else null
+}.getOrNull()
+
+fun parseSemverTriple(raw: String): Triple<Int, Int, Int>? {
+    val m = Regex("""^v?(\d+)\.(\d+)\.(\d+)""").find(raw.trim()) ?: return null
+    return Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+}
+
+fun compareSemverTriple(a: Triple<Int, Int, Int>, b: Triple<Int, Int, Int>): Int =
+    compareValuesBy(a, b, { it.first }, { it.second }, { it.third })
+
 fun resolveRepoVersion(): String {
-    val explicit = (findProperty("leworkVersion") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: System.getenv("LEWORK_VERSION")?.trim()?.takeIf { it.isNotEmpty() }
-    if (explicit != null) return explicit.removePrefix("v")
-    val rootPkg = File(rootDir.parentFile, "package.json")
+    if (explicitAndroidVersion != null) return explicitAndroidVersion.removePrefix("v")
+    var baseStr = "0.7.0"
+    val rootPkg = File(repoRootDir, "package.json")
     if (rootPkg.isFile) {
         val m = Regex(""""version"\s*:\s*"([^"]+)"""").find(rootPkg.readText())
-        if (m != null) return m.groupValues[1].trim().removePrefix("v")
+        if (m != null) baseStr = m.groupValues[1].trim().removePrefix("v")
     }
-    return "0.7.0"
+    var best = parseSemverTriple(baseStr) ?: Triple(0, 7, 0)
+    val latestTag = runGitOutput("tag", "--merged", "HEAD", "--list", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-v:refname")
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { parseSemverTriple(it) != null }
+    if (latestTag != null) {
+        val parsedTag = parseSemverTriple(latestTag)
+        if (parsedTag != null && compareSemverTriple(parsedTag, best) > 0) {
+            best = parsedTag
+        }
+    }
+    val bestFormatted = "${best.first}.${best.second}.${best.third}"
+    val headTag = runGitOutput("tag", "--points-at", "HEAD", "--list", "v[0-9]*.[0-9]*.[0-9]*")
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { parseSemverTriple(it) != null }
+    val shortSha = runGitOutput("rev-parse", "--short=7", "HEAD")
+    return if (headTag != null || shortSha.isNullOrBlank()) {
+        bestFormatted
+    } else {
+        "$bestFormatted-dev+$shortSha"
+    }
 }
 
 fun computeAndroidVersionCode(semver: String): Int {
-    val parts = semver.removePrefix("v").split(".")
+    val cleanCore = semver.removePrefix("v").substringBefore('-').substringBefore('+')
+    val parts = cleanCore.split(".")
     val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
     val minor = parts.getOrNull(1)?.toIntOrNull() ?: 7
     val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
@@ -66,6 +108,9 @@ val resolvedVersionName = resolveRepoVersion()
 val resolvedVersionCode = (findProperty("leworkVersionCode") as String?)?.trim()?.toIntOrNull()
     ?: System.getenv("LEWORK_VERSION_CODE")?.trim()?.toIntOrNull()
     ?: computeAndroidVersionCode(resolvedVersionName)
+val resolvedBuildChannel = (findProperty("leworkBuildChannel") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("LEWORK_BUILD_CHANNEL")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: if (explicitAndroidVersion != null && !resolvedVersionName.contains("-dev")) "release" else "local"
 
 android {
     namespace = "dev.lework.android"
@@ -77,6 +122,7 @@ android {
         targetSdk = 36
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
+        resValue("string", "lework_build_channel", resolvedBuildChannel)
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }

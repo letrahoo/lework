@@ -642,6 +642,8 @@ private fun prefs() =
 
 actual fun platformName(): String = "Android ${Build.VERSION.RELEASE}"
 
+actual fun isDevPreviewBuild(): Boolean = false
+
 actual fun appVersionLabel(): String {
     val ctx = AndroidPlatformRuntime.appContext
     if (ctx != null) {
@@ -658,6 +660,77 @@ actual fun appVersionLabel(): String {
         }
     }
     return "v0.7.0"
+}
+
+actual fun inspectClientDiagnostics(): ClientDiagnosticInfo {
+    val ctx = AndroidPlatformRuntime.appContext
+    val osDetail = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})".trim()
+    if (ctx == null) {
+        return ClientDiagnosticInfo(
+            appVersion = appVersionLabel(),
+            buildChannel = "local",
+            platform = platformName(),
+            osDetail = osDetail,
+            signingSummary = "未初始化上下文",
+        )
+    }
+    var versionLabel = appVersionLabel()
+    var rawVersionName = ""
+    runCatching {
+        val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        rawVersionName = info.versionName?.trim().orEmpty()
+    }
+    val channelResId = ctx.resources.getIdentifier("lework_build_channel", "string", ctx.packageName)
+    val channel = if (channelResId != 0) {
+        runCatching { ctx.getString(channelResId).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    } ?: if (rawVersionName.contains("-dev")) "local" else "release"
+
+    var sha256Full: String? = null
+    runCatching {
+        val pm = ctx.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val pkgInfo = pm.getPackageInfo(ctx.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = pkgInfo.signingInfo
+            if (signingInfo != null) {
+                if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+            } else {
+                null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(ctx.packageName, android.content.pm.PackageManager.GET_SIGNATURES).signatures
+        }
+        val firstBytes = signatures?.firstOrNull()?.toByteArray()
+        if (firstBytes != null) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(firstBytes)
+            sha256Full = digest.joinToString(":") { b ->
+                val v = b.toInt() and 0xFF
+                val hi = "0123456789ABCDEF"[v ushr 4]
+                val lo = "0123456789ABCDEF"[v and 0x0F]
+                "$hi$lo"
+            }
+        }
+    }
+    val shortSign = sha256Full?.let { full ->
+        val parts = full.split(":")
+        if (parts.size >= 8) {
+            "SHA-256 ${parts.take(4).joinToString(":")}…${parts.takeLast(4).joinToString(":")}"
+        } else {
+            "SHA-256 $full"
+        }
+    } ?: "未读取到签名指纹"
+
+    return ClientDiagnosticInfo(
+        appVersion = versionLabel,
+        buildChannel = channel,
+        platform = platformName(),
+        osDetail = osDetail,
+        signingSummary = shortSign,
+        signingDetail = sha256Full,
+        bundleId = ctx.packageName,
+    )
 }
 
 actual fun epochMillis(): Long = System.currentTimeMillis()

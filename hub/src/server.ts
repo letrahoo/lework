@@ -15,6 +15,7 @@ import {
   type AutomationDefinition,
   type AutomationInput,
   type AutomationRun,
+  type ConnectedClientInfo,
   type GitApplyWorktreeMode,
   type HubInfo,
   type MethodName,
@@ -80,12 +81,35 @@ interface ClientConn {
   id: number
   ws: WebSocket
   remoteAddr: string
+  channel: string
   connectedAtMs: number
+  lastActiveAtMs: number
   clientLabel: string | null
+  clientName: string | null
+  clientPlatform: string | null
+  clientVersion: string | null
+  protocolVersion: number | null
   authenticated: boolean
   isAlive: boolean
   subscribedSessions: Set<string>
   helloTimer: NodeJS.Timeout | null
+}
+
+export function inferClientChannel(remoteAddr: string): string {
+  const clean = remoteAddr.trim().replace(/^::ffff:/i, '').toLowerCase()
+  if (!clean || clean === '127.0.0.1' || clean === '::1' || clean === 'localhost') {
+    return 'loopback'
+  }
+  const m = clean.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/)
+  if (m) {
+    const a = Number(m[1])
+    const b = Number(m[2])
+    if (a === 100 && b >= 64 && b <= 127) return 'tailscale'
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return 'lan'
+  }
+  if (clean.startsWith('fd7a:115c:a1e0:')) return 'tailscale'
+  if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return 'lan'
+  return 'remote'
 }
 
 export interface HubServerOptions {
@@ -397,7 +421,29 @@ export class HubServer {
       engines,
       providers,
       profiles: this.registry.listProfiles(),
+      connectedClients: this.getConnectedClients(),
     }
+  }
+
+  getConnectedClients(): ConnectedClientInfo[] {
+    const out: ConnectedClientInfo[] = []
+    for (const c of this.clients) {
+      if (!c.authenticated || c.ws.readyState !== WebSocket.OPEN) continue
+      const cleanRemote = c.remoteAddr.replace(/^::ffff:/i, '')
+      out.push({
+        id: `c_${c.id}`,
+        name: c.clientName ?? 'client',
+        platform: c.clientPlatform ?? 'unknown',
+        version: c.clientVersion ?? 'unknown',
+        protocolVersion: c.protocolVersion ?? PROTOCOL_VERSION,
+        channel: c.channel,
+        ...(cleanRemote && cleanRemote !== 'unknown' ? { remoteAddress: cleanRemote } : {}),
+        connectedAt: c.connectedAtMs,
+        lastActiveAt: c.lastActiveAtMs,
+        subscribedSessionCount: c.subscribedSessions.size,
+      })
+    }
+    return out.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
   }
 
   discoverWorkspaces(): Workspace[] {
@@ -864,12 +910,19 @@ export class HubServer {
   }
 
   private handleConnection(ws: WebSocket, remoteAddr = 'unknown'): void {
+    const now = Date.now()
     const conn: ClientConn = {
       id: this.nextClientConnId++,
       ws,
       remoteAddr,
-      connectedAtMs: Date.now(),
+      channel: inferClientChannel(remoteAddr),
+      connectedAtMs: now,
+      lastActiveAtMs: now,
       clientLabel: null,
+      clientName: null,
+      clientPlatform: null,
+      clientVersion: null,
+      protocolVersion: null,
       authenticated: false,
       isAlive: true,
       subscribedSessions: new Set(),
@@ -886,9 +939,11 @@ export class HubServer {
 
     ws.on('pong', () => {
       conn.isAlive = true
+      conn.lastActiveAtMs = Date.now()
     })
     ws.on('message', raw => {
       conn.isAlive = true
+      conn.lastActiveAtMs = Date.now()
       void this.handleWsMessage(conn, String(raw))
     })
 
@@ -991,6 +1046,11 @@ export class HubServer {
         const cName = p.client?.name?.trim() || 'client'
         const cPlatform = p.client?.platform?.trim() || 'unknown'
         const cVer = p.client?.version?.trim() || '?'
+        conn.clientName = cName
+        conn.clientPlatform = cPlatform
+        conn.clientVersion = cVer
+        conn.protocolVersion = p.protocolVersion
+        conn.lastActiveAtMs = Date.now()
         conn.clientLabel = `${cName}/${cPlatform}@${cVer}`.slice(0, 80)
         if (conn.helloTimer) {
           clearTimeout(conn.helloTimer)
@@ -1023,6 +1083,7 @@ export class HubServer {
             'feature.artifacts.v1',
             'feature.search.v1',
             'feature.automations.v1',
+            'hub.observability.v1',
           ],
         }
       }
