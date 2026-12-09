@@ -255,6 +255,10 @@ private fun MobileConsoleApp(
                             onSearchQueryChange = store::setDrawerSearchQuery,
                             onToggleArchivedView = store::setDrawerShowArchived,
                             onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
+                            onToggleOnlyUnread = store::toggleDrawerOnlyUnread,
+                            onMarkSessionRead = { sid -> store.markSessionRead(sid) },
+                            onMarkSessionUnread = { sid -> store.markSessionUnread(sid) },
+                            onMarkAllSessionsRead = store::markAllSessionsRead,
                             onToggleGroupingMode = store::toggleSidebarGroupingMode,
                             onToggleProjectGroupCollapsed = store::toggleProjectGroupCollapsed,
                             onAddDirectory = {
@@ -1264,8 +1268,10 @@ private fun MinimalTopBar(
         ?.let { if (it.length > 24) it.take(23) + "…" else it }
         ?: "默认模型"
     val externalSourceLabel = activeModelSpec?.externalProviderLabel(state.providers)
+    val waitingCount = state.totalWaitingPermissionCount
+    val unreadCount = state.allHostsUnreadCount
     val hasActiveTasks = state.runningSessions.isNotEmpty()
-    val hasUpdateDot = !hasActiveTasks && state.appUpdate.hasVisibleBanner
+    val hasUpdateDot = waitingCount == 0 && unreadCount == 0 && !hasActiveTasks && state.appUpdate.hasVisibleBanner
 
     Row(
         modifier = Modifier
@@ -1281,11 +1287,52 @@ private fun MinimalTopBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Menu,
-                    contentDescription = "菜单",
+                    contentDescription = when {
+                        waitingCount > 0 -> "菜单（$waitingCount 个待审批）"
+                        unreadCount > 0 -> "菜单（$unreadCount 条未读回复）"
+                        else -> "菜单"
+                    },
                     tint = Everforest.Fg,
                 )
             }
-            if (hasActiveTasks) {
+            if (waitingCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 10.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Everforest.BoldGold)
+                        .testTag("topbar_waiting_badge_dot"),
+                )
+            } else if (unreadCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Everforest.Blue,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 5.dp)
+                        .heightIn(min = 15.dp)
+                        .widthIn(min = 15.dp)
+                        .testTag("topbar_unread_badge_dot"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    ) {
+                        Text(
+                            text = if (unreadCount > 99) "99+" else "$unreadCount",
+                            fontSize = 9.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.BgDim,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else if (hasActiveTasks) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)

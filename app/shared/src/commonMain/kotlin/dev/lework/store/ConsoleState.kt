@@ -470,10 +470,12 @@ data class ConsoleUiState(
     val selectedMode: SessionMode = SessionMode.AUTO,
     val favoriteModelKeys: List<String> = emptyList(),
     val pinnedSessionIds: List<String> = emptyList(),
+    val unreadSessionKeys: Set<String> = emptySet(),
     val sidebarGroupingMode: SidebarGroupingMode = SidebarGroupingMode.PROJECT,
     val collapsedProjectGroupKeys: Set<String> = emptySet(),
     val pinnedSectionCollapsed: Boolean = false,
     val drawerOnlyRunning: Boolean = false,
+    val drawerOnlyUnread: Boolean = false,
     val regeneratingTitleSessionId: String? = null,
     val selectedWorkspacePath: String = "",
     val selectedExtraWorkspaces: List<String> = emptyList(),
@@ -714,6 +716,27 @@ data class ConsoleUiState(
         val scoped = hostScopedKey(hostId, sessionId)
         if (scoped in pinnedSessionIds) return true
         return sessionId in pinnedSessionIds && (hostId == null || !isMultiHostActive)
+    }
+
+    fun isSessionUnread(sessionId: String, hostId: String? = effectiveActiveHostId): Boolean {
+        if (unreadSessionKeys.isEmpty() || sessionId.isBlank()) return false
+        val cleanHost = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanHost != null && hostScopedKey(cleanHost, sessionId) in unreadSessionKeys) {
+            return true
+        }
+        return sessionId in unreadSessionKeys && (cleanHost == null || !isMultiHostActive)
+    }
+
+    fun unreadCountForHost(hubId: String): Int {
+        if (unreadSessionKeys.isEmpty() || hubId.isBlank()) return 0
+        val hostSessions = connectedHosts[hubId]?.overlayActiveTopLevelIfCurrent()?.sessions
+            ?: if (hubId == effectiveActiveHostId) sessions else emptyList()
+        return hostSessions.count { sess ->
+            !sess.archived &&
+                sess.state != SessionState.RUNNING &&
+                sess.state != SessionState.WAITING_PERMISSION &&
+                isSessionUnread(sess.id, hubId)
+        }
     }
 
     private fun resolveDraftLookupKey(sessionId: String?, hostId: String? = effectiveActiveHostId): String {
@@ -961,6 +984,55 @@ data class ConsoleUiState(
     private fun SidebarSessionItem.isPinnedInState(): Boolean =
         isPinnedSession(session.id, hostId.takeIf { it.isNotBlank() })
 
+    private fun SidebarSessionItem.isUnreadInState(): Boolean =
+        !session.archived &&
+            session.state != SessionState.RUNNING &&
+            session.state != SessionState.WAITING_PERMISSION &&
+            isSessionUnread(session.id, hostId.takeIf { it.isNotBlank() })
+
+    private fun allConnectedSourceItems(): List<SidebarSessionItem> {
+        val hosts = orderedConnectedHosts
+        if (hosts.isNotEmpty()) {
+            return hosts.flatMap { host ->
+                host.sessions.map { sess ->
+                    SidebarSessionItem(
+                        hostId = host.hubId,
+                        hostDisplayName = host.displayName,
+                        session = sess,
+                    )
+                }
+            }
+        }
+        val fallbackHostId = effectiveActiveHostId.orEmpty()
+        val fallbackHostName = activeHostDisplayName
+        return sessions.map { sess ->
+            SidebarSessionItem(
+                hostId = fallbackHostId,
+                hostDisplayName = fallbackHostName,
+                session = sess,
+            )
+        }
+    }
+
+    val unifiedUnreadSessions: List<SidebarSessionItem>
+        get() = sidebarSourceItems()
+            .filter { it.isUnreadInState() }
+            .sortedWith(sidebarItemComparator)
+
+    /** Total non-archived unread completed sessions in the current sidebar scope (respecting engine & host filter). */
+    val totalUnreadCount: Int
+        get() = unifiedUnreadSessions.count { drawerEngineFilter == null || it.session.engineId == drawerEngineFilter }
+
+    /** Total unread completed sessions across all connected hosts (for collapsed sidebar, mobile menu & Dock badge). */
+    val allHostsUnreadCount: Int
+        get() = allConnectedSourceItems().count { it.isUnreadInState() }
+
+    /** Total sessions awaiting user approval across all connected hosts. */
+    val totalWaitingPermissionCount: Int
+        get() = allConnectedSourceItems().count {
+            !it.session.archived && it.session.state == SessionState.WAITING_PERMISSION
+        }
+
     val unifiedRunningSessions: List<SidebarSessionItem>
         get() = sidebarSourceItems()
             .filter {
@@ -1018,22 +1090,22 @@ data class ConsoleUiState(
     val totalActiveRunningCount: Int
         get() = unifiedRunningSessions.count { drawerEngineFilter == null || it.session.engineId == drawerEngineFilter }
 
-    /** When filtering via the sidebar search box or running-only filter, temporarily auto-expand all project groups. */
+    /** When filtering via the sidebar search box, running-only, or unread-only filter, temporarily auto-expand all project groups. */
     val effectiveCollapsedProjectGroupKeys: Set<String>
-        get() = if (drawerSearchQuery.isNotBlank() || drawerOnlyRunning) emptySet() else collapsedProjectGroupKeys
+        get() = if (drawerSearchQuery.isNotBlank() || drawerOnlyRunning || drawerOnlyUnread) emptySet() else collapsedProjectGroupKeys
 
-    /** Auto-expand the pinned section during search or running-only filter so matching pinned tasks stay visible. */
+    /** Auto-expand the pinned section during search, running-only, or unread-only filter so matching pinned tasks stay visible. */
     val effectivePinnedSectionCollapsed: Boolean
-        get() = pinnedSectionCollapsed && drawerSearchQuery.isBlank() && !drawerOnlyRunning
+        get() = pinnedSectionCollapsed && drawerSearchQuery.isBlank() && !drawerOnlyRunning && !drawerOnlyUnread
 
     private fun unifiedFilteredActiveSessionsForSidebar(): List<SidebarSessionItem> {
         val allActive = unifiedFilteredRunningSessions() + unifiedFilteredHistorySessions()
-        return if (drawerOnlyRunning) {
-            allActive.filter {
+        return when {
+            drawerOnlyRunning -> allActive.filter {
                 it.session.state == SessionState.RUNNING || it.session.state == SessionState.WAITING_PERMISSION
             }
-        } else {
-            allActive
+            drawerOnlyUnread -> allActive.filter { it.isUnreadInState() }
+            else -> allActive
         }
     }
 
@@ -1066,7 +1138,7 @@ data class ConsoleUiState(
         unifiedPinnedSidebarSessions().map { it.session }
 
     fun unifiedFloatingWaitingSessions(excludePinned: Boolean = true): List<SidebarSessionItem> {
-        if (drawerOnlyRunning) return emptyList()
+        if (drawerOnlyRunning || drawerOnlyUnread) return emptyList()
         return unifiedFilteredRunningSessions().filter {
             it.session.state == SessionState.WAITING_PERMISSION && (!excludePinned || !it.isPinnedInState())
         }
@@ -1113,8 +1185,9 @@ data class ConsoleUiState(
                 hosts = hosts,
                 sessionsByHost = sessionsByHost,
                 hasDraftForSession = { hostId, sid -> !isActiveSession(sid, hostId) && hasDraft(sid, hostId) },
+                isUnreadForSession = { hostId, sid -> isSessionUnread(sid, hostId) },
                 prioritizeActiveProjects = true,
-                includePinnedWorkspaces = !drawerOnlyRunning && drawerEngineFilter == null,
+                includePinnedWorkspaces = !drawerOnlyRunning && !drawerOnlyUnread && drawerEngineFilter == null,
                 pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
             )
         }
@@ -1127,8 +1200,11 @@ data class ConsoleUiState(
                 !isActiveSession(sid, singleHostId.takeIf { it.isNotBlank() }) &&
                     hasDraft(sid, singleHostId.takeIf { it.isNotBlank() })
             },
+            isUnreadForSession = { sid ->
+                isSessionUnread(sid, singleHostId.takeIf { it.isNotBlank() })
+            },
             prioritizeActiveProjects = true,
-            includePinnedWorkspaces = !drawerOnlyRunning && drawerEngineFilter == null,
+            includePinnedWorkspaces = !drawerOnlyRunning && !drawerOnlyUnread && drawerEngineFilter == null,
             pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
         ).map { g ->
             if (singleHostId.isNotEmpty()) g.copy(hostId = singleHostId) else g

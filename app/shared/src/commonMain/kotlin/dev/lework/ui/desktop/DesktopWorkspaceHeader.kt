@@ -40,6 +40,7 @@ import dev.lework.store.ConsoleUiState
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.ExternalAppOpenerButton
+import dev.lework.ui.SidebarUnreadDot
 import dev.lework.ui.isLocalHubHost
 
 internal enum class DesktopInspectorTab {
@@ -187,6 +188,20 @@ internal fun DesktopWorkspaceHeader(
                 .padding(horizontal = 12.dp),
         ) {
             if (showExpandSidebarButton) {
+                val waitingCount = state.totalWaitingPermissionCount
+                val unreadCount = state.allHostsUnreadCount
+                val runningCount = state.runningSessions.size
+                val expandTooltip = when {
+                    waitingCount > 0 -> "展开侧边栏（$waitingCount 个待审批）"
+                    unreadCount > 0 -> "展开侧边栏（$unreadCount 条未读回复）"
+                    runningCount > 0 -> "展开侧边栏（$runningCount 个进行中）"
+                    else -> "展开侧边栏"
+                }
+                val expandBadgeColor = when {
+                    waitingCount > 0 -> Everforest.BoldGold
+                    unreadCount > 0 -> Everforest.Blue
+                    else -> Everforest.Orange
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -194,10 +209,10 @@ internal fun DesktopWorkspaceHeader(
                 ) {
                     LeworkIconActionButton(
                         icon = LeworkPanelLeftIcon,
-                        tooltip = "展开侧边栏",
+                        tooltip = expandTooltip,
                         shortcut = "⌘B",
-                        showBadgeDot = state.runningSessions.isNotEmpty(),
-                        badgeColor = Everforest.Orange,
+                        showBadgeDot = waitingCount > 0 || unreadCount > 0 || runningCount > 0,
+                        badgeColor = expandBadgeColor,
                         size = DesktopControlSize,
                         iconSize = 16.dp,
                         testTag = "desktop_btn_expand_sidebar",
@@ -515,6 +530,11 @@ private fun SessionSwitcherDropdown(
                 val sess = item.session
                 val itemHostId = item.hostId.takeIf { it.isNotBlank() }
                 val current = state.isActiveSession(sess.id, itemHostId)
+                val isUnread = !current &&
+                    !sess.archived &&
+                    sess.state != SessionState.RUNNING &&
+                    sess.state != SessionState.WAITING_PERMISSION &&
+                    state.isSessionUnread(sess.id, itemHostId)
                 DropdownMenuItem(
                     text = {
                         Row(
@@ -529,8 +549,12 @@ private fun SessionSwitcherDropdown(
                                     sess.title
                                 },
                                 fontSize = 12.5.sp,
-                                color = if (current) Everforest.CodeGreen else Everforest.Fg,
-                                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                color = when {
+                                    current -> Everforest.CodeGreen
+                                    isUnread -> Everforest.BoldFg
+                                    else -> Everforest.Fg
+                                },
+                                fontWeight = if (current || isUnread) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -550,6 +574,11 @@ private fun SessionSwitcherDropdown(
                                                 Everforest.Orange
                                             },
                                         ),
+                                )
+                            } else if (isUnread) {
+                                SidebarUnreadDot(
+                                    size = 6.dp,
+                                    modifier = Modifier.testTag("switcher_unread_dot_${sess.id}"),
                                 )
                             }
                         }

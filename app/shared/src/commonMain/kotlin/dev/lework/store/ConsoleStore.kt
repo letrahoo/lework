@@ -53,6 +53,8 @@ class ConsoleStore(
         const val APP_UPDATE_CHECK_INTERVAL_MS = 2L * 60L * 60L * 1_000L
         private const val PRIMARY_PLACEHOLDER_HUB_ID = "__primary__"
         private const val STAGGERED_BG_RESUME_DELAY_MS = 350L
+        private const val MAX_PERSISTED_UNREAD_KEYS = 200
+        private const val MANUAL_CANCEL_SUPPRESS_MS = 30_000L
     }
 
     private val canSpawnAdditionalTransports: Boolean =
@@ -89,6 +91,7 @@ class ConsoleStore(
             selectedMode = parseMode(initialPrefs.mode),
             favoriteModelKeys = initialPrefs.favoriteModelKeys,
             pinnedSessionIds = initialPrefs.pinnedSessionIds,
+            unreadSessionKeys = initialPrefs.unreadSessionKeys.toSet(),
             sidebarGroupingMode = if (initialPrefs.sidebarGroupByProject) {
                 SidebarGroupingMode.PROJECT
             } else {
@@ -198,6 +201,8 @@ class ConsoleStore(
     private var consecutiveBonjourAutoRetries: Int = 0
     private var lastBackgroundAtMs: Long = 0L
     private var lastForegroundResumeAtMs: Long = 0L
+    private val trackedActiveSessionKeys = initialPrefs.trackedActiveSessionKeys.toMutableSet()
+    private val manuallyCancelledSessionKeys = mutableMapOf<String, Long>()
 
     private fun currentEffectiveHubId(state: ConsoleUiState = _state.value): String =
         state.effectiveActiveHostId ?: PRIMARY_PLACEHOLDER_HUB_ID
@@ -510,6 +515,7 @@ class ConsoleStore(
                     )
                 } else if (wasBackground) {
                     wasBackground = false
+                    markActiveSessionReadIfVisible()
                     val nowMs = epochMillis()
                     val bgMs = if (lastBackgroundAtMs > 0L) (nowMs - lastBackgroundAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
                     val sinceLastResumeMs = if (lastForegroundResumeAtMs > 0L) {
@@ -777,6 +783,267 @@ class ConsoleStore(
         }
     }
 
+    private fun sessionTrackingKey(hostId: String?, sessionId: String): String {
+        val cleanHost = hostId?.trim()?.takeIf { it.isNotEmpty() && it != PRIMARY_PLACEHOLDER_HUB_ID }
+        return if (cleanHost != null) hostScopedKey(cleanHost, sessionId) else sessionId
+    }
+
+    private fun matchingTrackingKeys(
+        hostId: String?,
+        sessionId: String,
+        state: ConsoleUiState = _state.value,
+    ): Set<String> {
+        val cleanHost = hostId?.trim()?.takeIf { it.isNotEmpty() && it != PRIMARY_PLACEHOLDER_HUB_ID }
+        val out = LinkedHashSet<String>(2)
+        if (cleanHost != null) {
+            out.add(hostScopedKey(cleanHost, sessionId))
+        }
+        val includeBare = cleanHost == null ||
+            !state.isMultiHostActive ||
+            cleanHost == state.effectiveActiveHostId
+        if (includeBare) {
+            out.add(sessionId)
+        }
+        return out
+    }
+
+    private fun isUserActivelyViewingSession(
+        state: ConsoleUiState,
+        hostId: String?,
+        sessionId: String,
+    ): Boolean {
+        if (!state.hasEnteredWorkspace) return false
+        if (!observeAppForeground().value) return false
+        val normalizedHost = hostId?.trim()?.takeIf { it.isNotEmpty() && it != PRIMARY_PLACEHOLDER_HUB_ID }
+        return state.isActiveSession(sessionId, normalizedHost)
+    }
+
+    private fun pruneExpiredManualCancelMarks(nowMs: Long) {
+        if (manuallyCancelledSessionKeys.isEmpty()) return
+        val iter = manuallyCancelledSessionKeys.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (nowMs - entry.value > MANUAL_CANCEL_SUPPRESS_MS) {
+                iter.remove()
+            }
+        }
+    }
+
+    private fun isSessionRecentlyManuallyCancelled(
+        hostId: String?,
+        sessionId: String,
+        state: ConsoleUiState,
+        nowMs: Long,
+    ): Boolean {
+        pruneExpiredManualCancelMarks(nowMs)
+        return matchingTrackingKeys(hostId, sessionId, state).any { it in manuallyCancelledSessionKeys }
+    }
+
+    private fun recordSessionManuallyCancelled(
+        hostId: String?,
+        sessionId: String,
+        nowMs: Long = epochMillis(),
+    ) {
+        if (sessionId.isBlank()) return
+        val cur = _state.value
+        val keys = matchingTrackingKeys(hostId, sessionId, cur)
+        val canonical = sessionTrackingKey(hostId, sessionId)
+        manuallyCancelledSessionKeys[canonical] = nowMs
+        var prefsChanged = trackedActiveSessionKeys.removeAll(keys)
+        _state.update { s ->
+            val nextUnread = s.unreadSessionKeys - keys
+            if (nextUnread.size != s.unreadSessionKeys.size) {
+                prefsChanged = true
+                val nextOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty()
+                s.copy(unreadSessionKeys = nextUnread, drawerOnlyUnread = nextOnlyUnread)
+            } else {
+                s
+            }
+        }
+        if (prefsChanged) {
+            persistCurrentPrefs()
+        }
+    }
+
+    private fun recordSessionDispatchedPrompt(hostId: String?, sessionId: String) {
+        if (sessionId.isBlank()) return
+        val cur = _state.value
+        val keys = matchingTrackingKeys(hostId, sessionId, cur)
+        val canonical = sessionTrackingKey(hostId, sessionId)
+        for (k in keys) {
+            manuallyCancelledSessionKeys.remove(k)
+        }
+        var prefsChanged = trackedActiveSessionKeys.removeAll(keys)
+        if (trackedActiveSessionKeys.add(canonical)) {
+            prefsChanged = true
+        }
+        _state.update { s ->
+            val nextUnread = s.unreadSessionKeys - keys
+            if (nextUnread.size != s.unreadSessionKeys.size) {
+                prefsChanged = true
+                val nextOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty()
+                s.copy(unreadSessionKeys = nextUnread, drawerOnlyUnread = nextOnlyUnread)
+            } else {
+                s
+            }
+        }
+        if (prefsChanged) {
+            persistCurrentPrefs()
+        }
+    }
+
+    private fun markActiveSessionReadIfVisible() {
+        val cur = _state.value
+        val sid = cur.activeSessionId ?: return
+        if (!cur.hasEnteredWorkspace || !observeAppForeground().value) return
+        val hostId = cur.effectiveActiveHostId
+        if (!cur.isSessionUnread(sid, hostId)) return
+        markSessionRead(sid, hostId)
+    }
+
+    /**
+     * Reconciles unread & tracked-active sets against a single incoming [SessionMeta] update.
+     * Returns `(nextUnreadKeys, prefsChanged)`.
+     */
+    private fun reconcileSingleSessionUnread(
+        state: ConsoleUiState,
+        hostId: String?,
+        prevMeta: SessionMeta?,
+        updated: SessionMeta,
+        nowMs: Long,
+    ): Pair<Set<String>, Boolean> {
+        val cleanHost = hostId?.trim()?.takeIf { it.isNotEmpty() && it != PRIMARY_PLACEHOLDER_HUB_ID }
+        val keys = matchingTrackingKeys(cleanHost, updated.id, state)
+        val canonical = sessionTrackingKey(cleanHost, updated.id)
+        val wasTrackedActive = keys.any { it in trackedActiveSessionKeys }
+        val wasPrevActive = prevMeta?.state == SessionState.RUNNING ||
+            prevMeta?.state == SessionState.WAITING_PERMISSION
+        val isNowActive = !updated.archived &&
+            (updated.state == SessionState.RUNNING || updated.state == SessionState.WAITING_PERMISSION)
+        val isNowCompleted = !updated.archived &&
+            (updated.state == SessionState.IDLE || updated.state == SessionState.ERROR)
+
+        var nextUnread = state.unreadSessionKeys
+        var prefsChanged = false
+
+        when {
+            updated.archived -> {
+                if (trackedActiveSessionKeys.removeAll(keys)) prefsChanged = true
+                val pruned = nextUnread - keys
+                if (pruned.size != nextUnread.size) {
+                    nextUnread = pruned
+                    prefsChanged = true
+                }
+            }
+            isNowActive -> {
+                for (k in keys) manuallyCancelledSessionKeys.remove(k)
+                val hadDifferentKey = keys.any { it != canonical && it in trackedActiveSessionKeys }
+                if (hadDifferentKey) {
+                    trackedActiveSessionKeys.removeAll(keys)
+                    prefsChanged = true
+                }
+                if (trackedActiveSessionKeys.add(canonical)) {
+                    prefsChanged = true
+                }
+                val cleared = nextUnread - keys
+                if (cleared.size != nextUnread.size) {
+                    nextUnread = cleared
+                    prefsChanged = true
+                }
+            }
+            isNowCompleted -> {
+                if (trackedActiveSessionKeys.removeAll(keys)) prefsChanged = true
+                val transitionedFromActive = wasTrackedActive || wasPrevActive
+                val fastReplyCompleted = prevMeta != null &&
+                    !wasPrevActive &&
+                    prevMeta.lastSeq > 0 &&
+                    updated.lastSeq > prevMeta.lastSeq
+                if (transitionedFromActive || fastReplyCompleted) {
+                    val transcriptCancelled =
+                        cachedTranscriptFor(cleanHost.orEmpty(), updated.id, state)?.endsWithCancelledTurn == true
+                    val cancelled = transcriptCancelled ||
+                        isSessionRecentlyManuallyCancelled(cleanHost, updated.id, state, nowMs)
+                    if (cancelled) {
+                        val cleared = nextUnread - keys
+                        if (cleared.size != nextUnread.size) {
+                            nextUnread = cleared
+                            prefsChanged = true
+                        }
+                    } else if (!isUserActivelyViewingSession(state, cleanHost, updated.id)) {
+                        val updatedUnread = (nextUnread - keys) + canonical
+                        if (updatedUnread != nextUnread) {
+                            nextUnread = updatedUnread
+                            prefsChanged = true
+                        }
+                    }
+                }
+            }
+        }
+        return nextUnread to prefsChanged
+    }
+
+    /**
+     * Reconciles unread & tracked-active sets against a full `session.list` snapshot for [hostId].
+     * Never marks pre-existing idle history sessions as unread; accurately catches sessions that
+     * finished while offline, locked, backgrounded, or across app restarts.
+     */
+    private fun reconcileSessionListUnread(
+        state: ConsoleUiState,
+        hostId: String?,
+        previousSessions: List<SessionMeta>,
+        incomingSessions: List<SessionMeta>,
+        nowMs: Long,
+    ): Pair<Set<String>, Boolean> {
+        val cleanHost = hostId?.trim()?.takeIf { it.isNotEmpty() && it != PRIMARY_PLACEHOLDER_HUB_ID }
+        val prevById = previousSessions.associateBy { it.id }
+        var curUnread = state.unreadSessionKeys
+        var anyChanged = false
+
+        for (sess in incomingSessions) {
+            val (nextUnread, changed) = reconcileSingleSessionUnread(
+                state = state.copy(unreadSessionKeys = curUnread),
+                hostId = cleanHost,
+                prevMeta = prevById[sess.id],
+                updated = sess,
+                nowMs = nowMs,
+            )
+            curUnread = nextUnread
+            if (changed) anyChanged = true
+        }
+
+        val liveNonArchivedIds = incomingSessions.asSequence()
+            .filterNot { it.archived }
+            .map { it.id }
+            .toHashSet()
+
+        fun belongsToThisHost(key: String): Pair<Boolean, String> {
+            val (kHost, kSid) = parseHostScopedKey(key)
+            return when {
+                kHost != null -> (cleanHost != null && kHost == cleanHost) to kSid
+                else -> (!state.isMultiHostActive || cleanHost == null || cleanHost == state.effectiveActiveHostId) to kSid
+            }
+        }
+
+        val prunedUnread = curUnread.filterNotTo(LinkedHashSet()) { key ->
+            val (belongs, sid) = belongsToThisHost(key)
+            belongs && sid !in liveNonArchivedIds
+        }
+        if (prunedUnread.size != curUnread.size) {
+            curUnread = prunedUnread
+            anyChanged = true
+        }
+        val activeIter = trackedActiveSessionKeys.iterator()
+        while (activeIter.hasNext()) {
+            val key = activeIter.next()
+            val (belongs, sid) = belongsToThisHost(key)
+            if (belongs && sid !in liveNonArchivedIds) {
+                activeIter.remove()
+                anyChanged = true
+            }
+        }
+        return curUnread to anyChanged
+    }
+
     private fun handleHostSessionUpdated(hubId: String, updated: SessionMeta) {
         val nowMs = epochMillis()
         val curState = _state.value
@@ -789,14 +1056,24 @@ class ConsoleStore(
         if (!isActiveHost) {
             // Non-active background host: update ONLY its lightweight HostConnectionState entry.
             // Zero data-plane `stream.subscribe`, zero active composer / banner disruption.
+            var unreadPrefsChanged = false
             _state.update { s ->
                 val hostEntry = s.connectedHosts[realHubId] ?: return@update s
                 val existingIdx = hostEntry.sessions.indexOfFirst { it.id == updated.id }
+                val prevMeta = if (existingIdx >= 0) hostEntry.sessions[existingIdx] else null
                 val nextSessions = if (existingIdx >= 0) {
                     hostEntry.sessions.toMutableList().also { it[existingIdx] = updated }
                 } else {
                     listOf(updated) + hostEntry.sessions
                 }
+                val (nextUnread, changed) = reconcileSingleSessionUnread(
+                    state = s,
+                    hostId = realHubId,
+                    prevMeta = prevMeta,
+                    updated = updated,
+                    nowMs = nowMs,
+                )
+                if (changed) unreadPrefsChanged = true
                 val prevTranscript = transcriptsByHostSession[HostSessionKey(realHubId, updated.id)]
                 if (prevTranscript != null) {
                     val withLifecycle = prevTranscript.syncPlanLifecycleWithSessionState(updated.state)
@@ -819,7 +1096,14 @@ class ConsoleStore(
                     sessions = nextSessions,
                     lastActivityAtMs = nowMs,
                 )
-                s.copy(connectedHosts = s.connectedHosts + (realHubId to updatedHost))
+                s.copy(
+                    connectedHosts = s.connectedHosts + (realHubId to updatedHost),
+                    unreadSessionKeys = nextUnread,
+                    drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
+                )
+            }
+            if (unreadPrefsChanged) {
+                persistCurrentPrefs()
             }
             return
         }
@@ -829,6 +1113,7 @@ class ConsoleStore(
             prevActive != null &&
                 (prevActive.state == SessionState.RUNNING || prevActive.state == SessionState.WAITING_PERMISSION) &&
                 updated.state == SessionState.IDLE
+        var unreadPrefsChanged = false
         _state.update { s ->
             val pendingOverride = pendingModelSwitchBySession[updated.id]?.second
             val mergedUpdated = if (pendingOverride != null) {
@@ -842,11 +1127,20 @@ class ConsoleStore(
                 updated
             }
             val existing = s.sessions.indexOfFirst { it.id == mergedUpdated.id }
+            val prevMeta = if (existing >= 0) s.sessions[existing] else null
             val nextList = if (existing >= 0) {
                 s.sessions.toMutableList().also { it[existing] = mergedUpdated }
             } else {
                 listOf(mergedUpdated) + s.sessions
             }
+            val (nextUnread, changed) = reconcileSingleSessionUnread(
+                state = s,
+                hostId = realHubId,
+                prevMeta = prevMeta,
+                updated = mergedUpdated,
+                nowMs = nowMs,
+            )
+            if (changed) unreadPrefsChanged = true
             val syncMode = if (s.activeSessionId == mergedUpdated.id && mergedUpdated.mode != null) {
                 mergedUpdated.mode
             } else {
@@ -918,6 +1212,8 @@ class ConsoleStore(
             s.copy(
                 sessions = nextList,
                 connectedHosts = nextConnectedHosts,
+                unreadSessionKeys = nextUnread,
+                drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
                 selectedMode = syncMode,
                 selectedProviderId = syncProvider,
                 selectedModelId = syncModel,
@@ -926,6 +1222,9 @@ class ConsoleStore(
                 inspectedSubagent = syncedSubagent,
                 transcripts = nextTranscripts,
             )
+        }
+        if (unreadPrefsChanged) {
+            persistCurrentPrefs()
         }
         reconcileDesktopRunningWarmSubscriptions(_state.value.sessions)
         if (transitionedToIdle && _state.value.activeSessionId == updated.id) {
@@ -1498,6 +1797,38 @@ class ConsoleStore(
                 } else {
                     s.pinnedSessionIds
                 }
+                val migratedUnread = if (migrateFromHostId != null) {
+                    val prevSessionIds = s.sessions.map { it.id }.toSet()
+                    s.unreadSessionKeys.mapTo(LinkedHashSet()) { key ->
+                        if (HOST_KEY_SEPARATOR !in key && key in prevSessionIds) {
+                            hostScopedKey(migrateFromHostId, key)
+                        } else {
+                            key
+                        }
+                    }
+                } else {
+                    s.unreadSessionKeys
+                }
+                if (migrateFromHostId != null) {
+                    val prevSessionIds = s.sessions.map { it.id }.toSet()
+                    val migratedTracked = trackedActiveSessionKeys.mapTo(LinkedHashSet()) { key ->
+                        if (HOST_KEY_SEPARATOR !in key && key in prevSessionIds) {
+                            hostScopedKey(migrateFromHostId, key)
+                        } else {
+                            key
+                        }
+                    }
+                    trackedActiveSessionKeys.clear()
+                    trackedActiveSessionKeys.addAll(migratedTracked)
+                }
+                val prevHostSessions = s.connectedHosts[realHubId]?.sessions.orEmpty()
+                val (reconciledUnread, _) = reconcileSessionListUnread(
+                    state = s.copy(connectedHosts = updatedMap, unreadSessionKeys = migratedUnread),
+                    hostId = realHubId,
+                    previousSessions = prevHostSessions,
+                    incomingSessions = sessions,
+                    nowMs = connectedNow,
+                )
                 s.copy(
                     connectedHosts = updatedMap,
                     pairedHosts = loadPairedHosts(),
@@ -1505,8 +1836,11 @@ class ConsoleStore(
                     sessionAttachedImages = migratedImages,
                     sessionAttachedFiles = migratedFiles,
                     pinnedSessionIds = migratedPins,
+                    unreadSessionKeys = reconciledUnread,
+                    drawerOnlyUnread = s.drawerOnlyUnread && reconciledUnread.isNotEmpty(),
                 )
             }
+            persistCurrentPrefs()
             val protectedIds = setOfNotNull(_state.value.effectiveActiveHostId, realHubId)
             val evictedHosts = hostPool.releaseExcessHosts(maxConcurrent, protectedIds)
             if (evictedHosts.isNotEmpty()) {
@@ -1649,17 +1983,32 @@ class ConsoleStore(
                         runCatching { transport.listSessions() }.getOrNull()
                     }
                     if (refreshed != null) {
+                        var unreadChanged = false
+                        val nowMs = epochMillis()
                         _state.update { s ->
                             val curEntry = s.connectedHosts[host.hubId] ?: return@update s
+                            val (nextUnread, changed) = reconcileSessionListUnread(
+                                state = s,
+                                hostId = host.hubId,
+                                previousSessions = curEntry.sessions,
+                                incomingSessions = refreshed,
+                                nowMs = nowMs,
+                            )
+                            if (changed) unreadChanged = true
                             s.copy(
                                 connectedHosts = s.connectedHosts + (
                                     host.hubId to curEntry.copy(
                                         sessions = refreshed,
                                         phase = HostConnectionPhase.CONNECTED,
-                                        lastActivityAtMs = epochMillis(),
+                                        lastActivityAtMs = nowMs,
                                     )
                                 ),
+                                unreadSessionKeys = nextUnread,
+                                drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
                             )
+                        }
+                        if (unreadChanged) {
+                            persistCurrentPrefs()
                         }
                         continue
                     }
@@ -1694,6 +2043,8 @@ class ConsoleStore(
                 dismissedUpdateTag = st.appUpdate.dismissedTag,
                 sidebarGroupByProject = st.sidebarGroupingMode == SidebarGroupingMode.PROJECT,
                 collapsedProjectGroupKeys = st.collapsedProjectGroupKeys.sorted(),
+                unreadSessionKeys = st.unreadSessionKeys.take(MAX_PERSISTED_UNREAD_KEYS),
+                trackedActiveSessionKeys = trackedActiveSessionKeys.take(MAX_PERSISTED_UNREAD_KEYS),
             ),
         )
     }
@@ -3118,20 +3469,39 @@ class ConsoleStore(
                     val liveSessions = withTimeout(fastProbeTimeoutMs) { rpc.listSessions() }
                     consecutiveReconnectFailures = 0
                     logRuntimeEvent("RESUME", "fast-path ok sessions=${liveSessions.size}")
+                    var unreadChanged = false
+                    val nowMs = epochMillis()
                     _state.update { s ->
                         val activeId = s.effectiveActiveHostId
+                        val (nextUnread, changed) = reconcileSessionListUnread(
+                            state = s,
+                            hostId = activeId,
+                            previousSessions = s.sessions,
+                            incomingSessions = liveSessions,
+                            nowMs = nowMs,
+                        )
+                        if (changed) unreadChanged = true
                         val nextConnected = activeId?.let { id ->
                             s.connectedHosts[id]?.let { entry ->
                                 s.connectedHosts + (
                                     id to entry.copy(
                                         sessions = liveSessions,
                                         phase = HostConnectionPhase.CONNECTED,
-                                        lastActivityAtMs = epochMillis(),
+                                        lastActivityAtMs = nowMs,
                                     )
                                 )
                             }
                         } ?: s.connectedHosts
-                        s.copy(sessions = liveSessions, connectedHosts = nextConnected, connectionError = null)
+                        s.copy(
+                            sessions = liveSessions,
+                            connectedHosts = nextConnected,
+                            unreadSessionKeys = nextUnread,
+                            drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
+                            connectionError = null,
+                        )
+                    }
+                    if (unreadChanged) {
+                        persistCurrentPrefs()
                     }
                     val activeId = _state.value.activeSessionId
                     if (activeId != null) {
@@ -3456,6 +3826,8 @@ class ConsoleStore(
         saveActiveHostId(null)
         saveAuthSession(null, null)
         HubTrust.clearPins()
+        trackedActiveSessionKeys.clear()
+        manuallyCancelledSessionKeys.clear()
         _state.update {
             it.copy(
                 canReturnToWorkspace = false,
@@ -3469,8 +3841,11 @@ class ConsoleStore(
                 connectedHosts = emptyMap(),
                 sidebarHostFilterId = null,
                 transcripts = emptyMap(),
+                unreadSessionKeys = emptySet(),
+                drawerOnlyUnread = false,
             )
         }
+        persistCurrentPrefs()
         bootstrapOrConnect()
     }
 
@@ -3668,6 +4043,25 @@ class ConsoleStore(
             )
             _state.update {
                 val nextConnected = it.connectedHosts + (status.hub.id to hostEntry)
+                val prevHostSessions = if (switchedDifferentHost) {
+                    it.connectedHosts[status.hub.id]?.sessions.orEmpty()
+                } else {
+                    it.sessions
+                }
+                val (reconciledUnread, _) = reconcileSessionListUnread(
+                    state = it.copy(
+                        hasEnteredWorkspace = true,
+                        hub = status.hub,
+                        activeHostId = status.hub.id,
+                        activeSessionHostId = status.hub.id,
+                        activeSessionId = resolvedActiveId,
+                        connectedHosts = nextConnected,
+                    ),
+                    hostId = status.hub.id,
+                    previousSessions = prevHostSessions,
+                    incomingSessions = sessions,
+                    nowMs = connectedNow,
+                )
                 it.copy(
                     hasEnteredWorkspace = true,
                     canReturnToWorkspace = false,
@@ -3682,6 +4076,8 @@ class ConsoleStore(
                     activeHostId = status.hub.id,
                     activeSessionHostId = status.hub.id,
                     connectedHosts = nextConnected,
+                    unreadSessionKeys = reconciledUnread,
+                    drawerOnlyUnread = it.drawerOnlyUnread && reconciledUnread.isNotEmpty(),
                     slaves = status.slaves,
                     engines = uiEngines,
                     providers = status.providers,
@@ -3880,11 +4276,27 @@ class ConsoleStore(
                         }.awaitAll()
                     }
                     val nowMs = epochMillis()
+                    var unreadChanged = false
                     _state.update { s ->
                         var nextConnected = s.connectedHosts
                         var nextActiveSessions = s.sessions
+                        var nextUnread = s.unreadSessionKeys
                         for ((hid, list) in fetchedByHost) {
                             if (list == null) continue
+                            val prevList = if (hid == s.effectiveActiveHostId) {
+                                s.sessions
+                            } else {
+                                nextConnected[hid]?.sessions.orEmpty()
+                            }
+                            val (reconciled, changed) = reconcileSessionListUnread(
+                                state = s.copy(unreadSessionKeys = nextUnread),
+                                hostId = hid,
+                                previousSessions = prevList,
+                                incomingSessions = list,
+                                nowMs = nowMs,
+                            )
+                            nextUnread = reconciled
+                            if (changed) unreadChanged = true
                             nextConnected[hid]?.let { entry ->
                                 nextConnected = nextConnected + (
                                     hid to entry.copy(sessions = list, lastActivityAtMs = nowMs)
@@ -3901,13 +4313,27 @@ class ConsoleStore(
                         s.copy(
                             sessions = nextActiveSessions,
                             connectedHosts = nextConnected,
+                            unreadSessionKeys = nextUnread,
+                            drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
                             inspectedSubagent = syncedSub,
                         )
+                    }
+                    if (unreadChanged) {
+                        persistCurrentPrefs()
                     }
                 } else {
                     val sessions = rpc.listSessions()
                     val nowMs = epochMillis()
+                    var unreadChanged = false
                     _state.update { s ->
+                        val (nextUnread, changed) = reconcileSessionListUnread(
+                            state = s,
+                            hostId = activeHubId,
+                            previousSessions = s.sessions,
+                            incomingSessions = sessions,
+                            nowMs = nowMs,
+                        )
+                        if (changed) unreadChanged = true
                         val nextConnected = activeHubId?.let { hid ->
                             s.connectedHosts[hid]?.let { entry ->
                                 s.connectedHosts + (hid to entry.copy(sessions = sessions, lastActivityAtMs = nowMs))
@@ -3920,8 +4346,13 @@ class ConsoleStore(
                         s.copy(
                             sessions = sessions,
                             connectedHosts = nextConnected,
+                            unreadSessionKeys = nextUnread,
+                            drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
                             inspectedSubagent = syncedSub,
                         )
+                    }
+                    if (unreadChanged) {
+                        persistCurrentPrefs()
                     }
                 }
             } catch (ce: CancellationException) {
@@ -3949,11 +4380,121 @@ class ConsoleStore(
 
     fun setDrawerOnlyRunning(onlyRunning: Boolean) {
         if (_state.value.drawerOnlyRunning == onlyRunning) return
-        _state.update { it.copy(drawerOnlyRunning = onlyRunning) }
+        _state.update {
+            it.copy(
+                drawerOnlyRunning = onlyRunning,
+                drawerOnlyUnread = if (onlyRunning) false else it.drawerOnlyUnread,
+            )
+        }
     }
 
     fun toggleDrawerOnlyRunning() {
-        _state.update { it.copy(drawerOnlyRunning = !it.drawerOnlyRunning) }
+        _state.update {
+            val next = !it.drawerOnlyRunning
+            it.copy(
+                drawerOnlyRunning = next,
+                drawerOnlyUnread = if (next) false else it.drawerOnlyUnread,
+            )
+        }
+    }
+
+    fun setDrawerOnlyUnread(onlyUnread: Boolean) {
+        if (_state.value.drawerOnlyUnread == onlyUnread) return
+        _state.update {
+            it.copy(
+                drawerOnlyUnread = onlyUnread,
+                drawerOnlyRunning = if (onlyUnread) false else it.drawerOnlyRunning,
+            )
+        }
+    }
+
+    fun toggleDrawerOnlyUnread() {
+        _state.update {
+            val next = !it.drawerOnlyUnread
+            it.copy(
+                drawerOnlyUnread = next,
+                drawerOnlyRunning = if (next) false else it.drawerOnlyRunning,
+            )
+        }
+    }
+
+    fun markSessionRead(sessionId: String, hostId: String? = null) {
+        if (sessionId.isBlank()) return
+        val resolvedHost = resolveHostIdForSession(sessionId, hostId)
+        var changed = false
+        _state.update { s ->
+            val keys = matchingTrackingKeys(resolvedHost, sessionId, s)
+            val nextUnread = s.unreadSessionKeys - keys
+            if (nextUnread.size == s.unreadSessionKeys.size) {
+                s
+            } else {
+                changed = true
+                val nextState = s.copy(unreadSessionKeys = nextUnread)
+                if (nextState.drawerOnlyUnread && nextState.totalUnreadCount == 0) {
+                    nextState.copy(drawerOnlyUnread = false)
+                } else {
+                    nextState
+                }
+            }
+        }
+        if (changed) {
+            persistCurrentPrefs()
+        }
+    }
+
+    fun markSessionUnread(sessionId: String, hostId: String? = null) {
+        if (sessionId.isBlank()) return
+        val resolvedHost = resolveHostIdForSession(sessionId, hostId)
+        val cur = _state.value
+        val targetMeta = if (resolvedHost == null || resolvedHost == cur.effectiveActiveHostId) {
+            cur.sessions.firstOrNull { it.id == sessionId }
+        } else {
+            cur.connectedHosts[resolvedHost]?.sessions?.firstOrNull { it.id == sessionId }
+        }
+        if (targetMeta != null && (targetMeta.archived || targetMeta.state == SessionState.RUNNING || targetMeta.state == SessionState.WAITING_PERMISSION)) {
+            return
+        }
+        val canonical = sessionTrackingKey(resolvedHost, sessionId)
+        var changed = false
+        _state.update { s ->
+            val keys = matchingTrackingKeys(resolvedHost, sessionId, s)
+            val nextUnread = (s.unreadSessionKeys - keys) + canonical
+            if (nextUnread == s.unreadSessionKeys) {
+                s
+            } else {
+                changed = true
+                s.copy(unreadSessionKeys = nextUnread)
+            }
+        }
+        if (changed) {
+            persistCurrentPrefs()
+        }
+    }
+
+    fun markAllSessionsRead() {
+        var changed = false
+        _state.update { s ->
+            val toRemove = buildSet {
+                for (item in s.unifiedUnreadSessions) {
+                    if (s.drawerEngineFilter != null && item.session.engineId != s.drawerEngineFilter) continue
+                    val itemHost = item.hostId.takeIf { it.isNotBlank() }
+                    addAll(matchingTrackingKeys(itemHost, item.session.id, s))
+                }
+            }
+            val nextUnread = if (toRemove.isNotEmpty()) s.unreadSessionKeys - toRemove else s.unreadSessionKeys
+            if (nextUnread.size != s.unreadSessionKeys.size || s.drawerOnlyUnread) {
+                changed = nextUnread.size != s.unreadSessionKeys.size
+                s.copy(
+                    unreadSessionKeys = nextUnread,
+                    drawerOnlyUnread = false,
+                )
+            } else {
+                s
+            }
+        }
+        if (changed) {
+            persistCurrentPrefs()
+        }
     }
 
     fun togglePinnedSectionCollapsed() {
@@ -4135,16 +4676,40 @@ class ConsoleStore(
             "已将会话移出归档。"
         }
         promptNoticeUndoArchiveHostId = if (archived) targetHostId else null
+        var unreadChanged = false
+        if (archived) {
+            val keys = matchingTrackingKeys(targetHostId, sessionId, _state.value)
+            if (trackedActiveSessionKeys.removeAll(keys)) {
+                unreadChanged = true
+            }
+        }
         _state.update { s ->
-            updateSessionMetaOnHost(s, targetHostId, sessionId) { item ->
+            val base = updateSessionMetaOnHost(s, targetHostId, sessionId) { item ->
                 item.copy(archived = archived, archivedAt = if (archived) nowMs else null)
-            }.copy(
+            }
+            val nextUnread = if (archived) {
+                val pruned = base.unreadSessionKeys - matchingTrackingKeys(targetHostId, sessionId, base)
+                if (pruned.size != base.unreadSessionKeys.size) unreadChanged = true
+                pruned
+            } else {
+                base.unreadSessionKeys
+            }
+            val nextState = base.copy(
+                unreadSessionKeys = nextUnread,
                 promptNoticeText = optimisticNotice,
                 promptNoticeActionLabel = if (archived) "撤销" else null,
                 promptNoticeUndoArchiveSessionId = if (archived) sessionId else null,
                 promptNoticeRestoreDraftText = null,
                 promptNoticeRestoreDraftSessionId = null,
             )
+            if (nextState.drawerOnlyUnread && nextState.totalUnreadCount == 0) {
+                nextState.copy(drawerOnlyUnread = false)
+            } else {
+                nextState
+            }
+        }
+        if (unreadChanged) {
+            persistCurrentPrefs()
         }
         showPromptNotice(notice)
         scope.launch {
@@ -5091,6 +5656,7 @@ class ConsoleStore(
         val effectiveHub = resolvedHostId ?: currentEffectiveHubId()
         val meta = _state.value.sessions.firstOrNull { it.id == sessionId }
         var uncollapsedGroup = false
+        var clearedUnread = false
         _state.update { s ->
             val targetEngineId = meta?.engineId ?: s.selectedEngineId
             val eng = s.engines.firstOrNull { it.id == targetEngineId }
@@ -5137,7 +5703,12 @@ class ConsoleStore(
             } else {
                 s.drawerOnlyRunning
             }
-            s.copy(
+            val unreadKeysToClear = matchingTrackingKeys(resolvedHostId ?: s.effectiveActiveHostId, sessionId, s)
+            val nextUnread = s.unreadSessionKeys - unreadKeysToClear
+            if (nextUnread.size != s.unreadSessionKeys.size) {
+                clearedUnread = true
+            }
+            val updated = s.copy(
                 activeSessionId = sessionId,
                 activeSessionHostId = resolvedHostId ?: s.effectiveActiveHostId,
                 canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.connectedHosts, resolvedHostId ?: s.effectiveActiveHostId, sessionId) != null,
@@ -5145,6 +5716,7 @@ class ConsoleStore(
                 collapsedProjectGroupKeys = nextCollapsed,
                 pinnedSectionCollapsed = nextPinnedCollapsed,
                 drawerOnlyRunning = nextOnlyRunning,
+                unreadSessionKeys = nextUnread,
                 loadingSessionId = if (alreadyCached) null else sessionId,
                 checkpoints = emptyList(),
                 activeSessionUsage = null,
@@ -5177,8 +5749,13 @@ class ConsoleStore(
                 currentBrowsePath = meta?.cwd ?: s.currentBrowsePath,
                 currentDiffWorkspacePath = meta?.cwd ?: s.selectedWorkspacePath,
             )
+            if (updated.drawerOnlyUnread && updated.totalUnreadCount == 0) {
+                updated.copy(drawerOnlyUnread = false)
+            } else {
+                updated
+            }
         }
-        if (uncollapsedGroup) {
+        if (uncollapsedGroup || clearedUnread) {
             persistCurrentPrefs()
         }
         val targetTransport = transportForHost(resolvedHostId)
@@ -5961,6 +6538,7 @@ class ConsoleStore(
                 reasoningEffort = snapshot.effort,
                 mode = snapshot.mode,
             )
+            recordSessionDispatchedPrompt(targetHostId ?: _state.value.effectiveActiveHostId, sessionId)
             return sessionId
         } catch (e: RpcCallException) {
             // If `sessionId` was a pre-restart `sess_*` ID that is now persisted on disk as `host:*`,
@@ -6004,6 +6582,7 @@ class ConsoleStore(
                     reasoningEffort = snapshot.effort,
                     mode = snapshot.mode,
                 )
+                recordSessionDispatchedPrompt(targetHostId ?: _state.value.effectiveActiveHostId, remapped.id)
                 return remapped.id
             } else {
                 throw e
@@ -6294,6 +6873,7 @@ class ConsoleStore(
         val activeId = _state.value.activeSessionId ?: return
         if (cancellingSessionId == activeId) return
         cancellingSessionId = activeId
+        recordSessionManuallyCancelled(_state.value.effectiveActiveHostId, activeId)
         val prevLiveStatus = _state.value.sessions.firstOrNull { it.id == activeId }?.liveStatusText
         _state.update { s ->
             s.copy(
@@ -6703,6 +7283,7 @@ class ConsoleStore(
     ) {
         val targetSessionId = sessionId ?: _state.value.activeSessionId ?: return
         if (_state.value.submittingApprovalRequestId == requestId) return
+        markSessionRead(targetSessionId, _state.value.effectiveActiveHostId)
         val existingPerm = _state.value.transcripts[targetSessionId]?.pendingPermissions
             ?.lastOrNull { it.requestId == requestId }
         val isQuestion = existingPerm?.interactionKind == InteractionKind.QUESTION ||
@@ -7537,6 +8118,41 @@ class ConsoleStore(
         for (ev in events) {
             if (ev is AgentEvent.UserMessage && ev.text.isNotBlank()) {
                 lastSubmittedPromptBySession[sessionId] = ev.text
+            }
+            if (ev is AgentEvent.TurnDone) {
+                val nowMs = epochMillis()
+                val eventHostId = if (hubId == PRIMARY_PLACEHOLDER_HUB_ID) curState.effectiveActiveHostId else hubId
+                if (ev.stopReason == "cancelled") {
+                    recordSessionManuallyCancelled(eventHostId, sessionId, nowMs)
+                } else {
+                    val keys = matchingTrackingKeys(eventHostId, sessionId, curState)
+                    val canonical = sessionTrackingKey(eventHostId, sessionId)
+                    var prefsChanged = trackedActiveSessionKeys.removeAll(keys)
+                    val targetMeta = if (eventHostId == null || eventHostId == curState.effectiveActiveHostId) {
+                        curState.sessions.firstOrNull { it.id == sessionId }
+                    } else {
+                        curState.connectedHosts[eventHostId]?.sessions?.firstOrNull { it.id == sessionId }
+                    }
+                    val cancelled = isSessionRecentlyManuallyCancelled(eventHostId, sessionId, curState, nowMs)
+                    if (
+                        !cancelled &&
+                        targetMeta?.archived != true &&
+                        !isUserActivelyViewingSession(curState, eventHostId, sessionId)
+                    ) {
+                        _state.update { s ->
+                            val nextUnread = (s.unreadSessionKeys - keys) + canonical
+                            if (nextUnread != s.unreadSessionKeys) {
+                                prefsChanged = true
+                                s.copy(unreadSessionKeys = nextUnread)
+                            } else {
+                                s
+                            }
+                        }
+                    }
+                    if (prefsChanged) {
+                        persistCurrentPrefs()
+                    }
+                }
             }
         }
         if (!isFromActiveHost) {
