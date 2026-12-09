@@ -45,13 +45,16 @@ done
 
 BUILD_CHANNEL="${LEWORK_BUILD_CHANNEL:-local}"
 if [[ -z "$EXPLICIT_VERSION" ]]; then
-  RESOLVED_RT="$(node -e '
-    const { pathToFileURL } = require("node:url");
-    import(pathToFileURL(process.argv[1]).href).then(m => {
-      const rt = m.resolveRuntimeVersion();
-      process.stdout.write(`${rt.version}\t${rt.channel}`);
-    }).catch(() => {});
-  ' "$REPO_ROOT/scripts/resolve-version.mjs" 2>/dev/null || true)"
+  RESOLVED_RT="$(node "$REPO_ROOT/scripts/resolve-version.mjs" --runtime --json 2>/dev/null | node -e '
+    let raw = "";
+    process.stdin.on("data", c => (raw += c));
+    process.stdin.on("end", () => {
+      try {
+        const rt = JSON.parse(raw);
+        if (rt && rt.version) process.stdout.write(`${rt.version}\t${rt.channel || "local"}`);
+      } catch {}
+    });
+  ' 2>/dev/null || true)"
   if [[ -n "$RESOLVED_RT" ]]; then
     EXPLICIT_VERSION="${RESOLVED_RT%%$'\t'*}"
     if [[ -z "${LEWORK_BUILD_CHANNEL:-}" ]]; then
