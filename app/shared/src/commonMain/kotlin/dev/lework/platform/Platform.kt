@@ -40,9 +40,11 @@ fun MobileTsnetPeer.isMobileClientNode(): Boolean {
     val cleanDns = dnsName.trim().lowercase()
     return cleanHost.startsWith("lework-ios") ||
         cleanHost.startsWith("lework-android") ||
+        cleanHost.startsWith("lework-desktop") ||
         cleanHost.startsWith("levi-remote-") ||
         cleanDns.startsWith("lework-ios") ||
         cleanDns.startsWith("lework-android") ||
+        cleanDns.startsWith("lework-desktop") ||
         cleanDns.startsWith("levi-remote-")
 }
 

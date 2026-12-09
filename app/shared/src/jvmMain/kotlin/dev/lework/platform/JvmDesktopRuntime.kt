@@ -180,6 +180,19 @@ object JvmDesktopRuntime {
 
     fun runtimeLogPath(): String = synchronized(logLock) { runtimeLogFile.absolutePath }
 
+    internal fun desktopBaseDir(): File = synchronized(stateLock) {
+        stateFile.parentFile ?: File(
+            System.getenv("LEWORK_DESKTOP_HOME")?.takeIf { it.isNotBlank() }
+                ?: File(System.getProperty("user.home"), ".lework/desktop").absolutePath,
+        )
+    }
+
+    internal fun tsnetStateDir(): File = File(desktopBaseDir(), "tsnet")
+
+    internal fun ensurePrivateDirectory(dir: File) {
+        ensurePrivateDir(dir)
+    }
+
     fun logRuntimeEvent(tag: String, message: String) {
         val line = formatRuntimeLogLine(System.currentTimeMillis(), tag, message)
         if (System.getenv("LEWORK_DEBUG_LOG") == "1" || System.getProperty("lework.debug.log") == "true") {
@@ -1599,8 +1612,6 @@ internal object DesktopTsnetDaemon {
     private var proc: Process? = null
     private var controlPort: Int = 0
     private var secret: String = ""
-    @Volatile
-    private var lastStderr: String = ""
 
     @Serializable
     private data class ConfigurePayload(
@@ -1608,27 +1619,101 @@ internal object DesktopTsnetDaemon {
         val authKey: String = "",
     )
 
-    fun resolveBinary(): File? {
-        val envBin = System.getenv("LEWORK_TSNET_BIN")?.trim()?.takeIf { it.isNotEmpty() }
-        if (envBin != null) {
-            val f = File(envBin)
+    fun resolveBinary(): File? = resolveBinary(
+        envBin = System.getenv("LEWORK_TSNET_BIN"),
+        appResourcesDir = System.getProperty("compose.application.resources.dir"),
+        userDir = File(System.getProperty("user.dir")),
+        userHome = File(System.getProperty("user.home")),
+        extractedBinDir = File(JvmDesktopRuntime.desktopBaseDir(), "bin"),
+    )
+
+    internal fun resolveBinary(
+        envBin: String?,
+        appResourcesDir: String?,
+        userDir: File,
+        userHome: File,
+        systemBinDirs: List<File> = listOf(File("/opt/homebrew/bin"), File("/usr/local/bin")),
+        extractedBinDir: File = File(userHome, ".lework/desktop/bin"),
+    ): File? {
+        val cleanEnv = envBin?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanEnv != null) {
+            val f = File(cleanEnv)
             if (f.isFile && f.canExecute()) return f
         }
-        val appResDir = System.getProperty("compose.application.resources.dir")?.trim()
-        if (!appResDir.isNullOrEmpty()) {
-            val bundled = File(appResDir, "lework-tsnet")
-            if (bundled.isFile && bundled.canExecute()) return bundled
+        val cleanAppRes = appResourcesDir?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanAppRes != null) {
+            val bundled = File(cleanAppRes, "lework-tsnet")
+            if (bundled.isFile && bundled.length() > 0L) {
+                if (bundled.canExecute()) return bundled
+                runCatching { bundled.setExecutable(true, false) }
+                if (bundled.canExecute()) return bundled
+                // jpackage on macOS strips POSIX +x from app resources, and /Applications or mounted
+                // DMGs may be read-only for the active user. Materialize an owner-only executable copy.
+                materializeExecutableCopy(bundled, extractedBinDir)?.let { return it }
+            }
         }
-        val userDir = File(System.getProperty("user.dir"))
-        val candidates = listOf(
-            File(userDir, "tsnet-bridge/bin/lework-tsnet"),
-            File(userDir.parentFile ?: userDir, "tsnet-bridge/bin/lework-tsnet"),
-            File(System.getProperty("user.home"), ".lework/bin/lework-tsnet"),
-            File("/opt/homebrew/bin/lework-tsnet"),
-            File("/usr/local/bin/lework-tsnet"),
-        )
+        val candidates = buildList {
+            add(File(userDir, "tsnet-bridge/bin/lework-tsnet"))
+            userDir.parentFile?.let { add(File(it, "tsnet-bridge/bin/lework-tsnet")) }
+            userDir.parentFile?.parentFile?.let { add(File(it, "tsnet-bridge/bin/lework-tsnet")) }
+            add(File(userHome, ".lework/bin/lework-tsnet"))
+            for (dir in systemBinDirs) {
+                add(File(dir, "lework-tsnet"))
+            }
+        }
         return candidates.firstOrNull { it.isFile && it.canExecute() }
     }
+
+    private fun sha256HexOfFile(file: File): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        digest.digest().toHex().lowercase()
+    }.getOrNull()
+
+    private fun materializeExecutableCopy(source: File, targetDir: File): File? = runCatching {
+        val sourceHash = sha256HexOfFile(source) ?: return@runCatching null
+        JvmDesktopRuntime.ensurePrivateDirectory(targetDir)
+        val target = File(targetDir, "lework-tsnet")
+        val stampFile = File(targetDir, "lework-tsnet.sha256")
+        val existingHash = if (stampFile.isFile) runCatching { stampFile.readText().trim() }.getOrNull() else null
+        if (target.isFile && target.canExecute() && target.length() == source.length() && existingHash == sourceHash) {
+            return@runCatching target
+        }
+        val tmp = File(targetDir, "lework-tsnet.tmp.${ProcessHandle.current().pid()}")
+        Files.copy(source.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        runCatching {
+            Files.setPosixFilePermissions(
+                tmp.toPath(),
+                setOf(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE,
+                ),
+            )
+        }.onFailure {
+            tmp.setExecutable(true, true)
+        }
+        try {
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: Throwable) {
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        runCatching {
+            stampFile.writeText("$sourceHash\n")
+            Files.setPosixFilePermissions(
+                stampFile.toPath(),
+                setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+            )
+        }
+        target.takeIf { it.isFile && it.canExecute() }
+    }.getOrNull()
 
     fun isAvailable(): Boolean = resolveBinary() != null
 
@@ -1642,12 +1727,18 @@ internal object DesktopTsnetDaemon {
         return "lework-desktop-${raw.ifEmpty { "mac" }}".take(48)
     }
 
-    suspend fun ensureStarted(controlUrl: String?): Boolean = mutex.withLock {
+    suspend fun ensureStarted(
+        controlUrl: String?,
+        customBinary: File? = null,
+        customStateDir: File? = null,
+    ): Boolean = mutex.withLock {
         if (proc?.isAlive == true && controlPort > 0) return@withLock true
-        val bin = resolveBinary() ?: return@withLock false
+        val bin = customBinary ?: resolveBinary() ?: return@withLock false
         withContext(Dispatchers.IO) {
             stopSync()
-            val stateDir = File(System.getProperty("user.home"), ".lework/desktop/tsnet").apply { mkdirs() }
+            val stateDir = (customStateDir ?: JvmDesktopRuntime.tsnetStateDir()).also {
+                JvmDesktopRuntime.ensurePrivateDirectory(it)
+            }
             val secBytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
             val newSecret = secBytes.joinToString("") { "%02x".format(it) }
             val fwdBytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
@@ -1668,17 +1759,19 @@ internal object DesktopTsnetDaemon {
                 cmd.add(controlUrl.trim())
             }
 
-            lastStderr = ""
             val pb = ProcessBuilder(cmd).apply {
                 environment()["LEWORK_TSNET_SECRET"] = newSecret
                 environment()["LEWORK_FORWARDER_SECRET"] = newForwarderSecret
             }
-            val started = runCatching { pb.start() }.getOrNull() ?: return@withContext false
+            val started = runCatching { pb.start() }.getOrNull() ?: run {
+                JvmDesktopRuntime.logRuntimeEvent("TSNET", "failed to spawn binary=${bin.name}")
+                return@withContext false
+            }
+            // Bridge stderr can contain credentials; drain without retaining or exposing to UI.
             Thread {
                 runCatching {
-                    started.errorStream.bufferedReader().forEachLine { line ->
-                        val t = line.trim()
-                        if (t.isNotEmpty()) lastStderr = t.take(240)
+                    started.errorStream.bufferedReader().useLines { lines ->
+                        lines.forEach { /* drain */ }
                     }
                 }
             }.apply { isDaemon = true }.start()
@@ -1700,6 +1793,8 @@ internal object DesktopTsnetDaemon {
                 }
             }
             if (foundPort <= 0) {
+                val exit = runCatching { if (started.isAlive) "timeout" else started.exitValue().toString() }.getOrDefault("unknown")
+                JvmDesktopRuntime.logRuntimeEvent("TSNET", "daemon did not report ready binary=${bin.name} exit=$exit")
                 runCatching { started.destroy() }
                 return@withContext false
             }
@@ -1711,29 +1806,35 @@ internal object DesktopTsnetDaemon {
             controlPort = foundPort
             secret = newSecret
             JvmDesktopRuntime.tsnetForwarderSecret = newForwarderSecret
+            JvmDesktopRuntime.logRuntimeEvent("TSNET", "daemon started binary=${bin.name} controlPort=$foundPort")
             true
         }
     }
 
     fun stopSync() {
+        val hadProc = proc != null
         runCatching { proc?.destroy() }
         proc = null
         controlPort = 0
         secret = ""
         JvmDesktopRuntime.tsnetForwarderSecret = ""
         JvmDesktopRuntime.updateTsnetProxies(emptyList())
+        if (hadProc) {
+            JvmDesktopRuntime.logRuntimeEvent("TSNET", "daemon stopped")
+        }
     }
 
-    suspend fun stopAndPurgeState() = mutex.withLock {
+    suspend fun stopAndPurgeState(customStateDir: File? = null) = mutex.withLock {
         withContext(Dispatchers.IO) {
             stopSync()
-            runCatching { File(System.getProperty("user.home"), ".lework/desktop/tsnet").deleteRecursively() }
+            runCatching { (customStateDir ?: JvmDesktopRuntime.tsnetStateDir()).deleteRecursively() }
         }
     }
 
     suspend fun callControl(path: String, method: String = "GET", jsonBody: String? = null): MobileTsnetStatus {
-        val avail = isAvailable()
-        if (!avail || controlPort <= 0 || secret.isEmpty()) {
+        val active = proc?.isAlive == true && controlPort > 0 && secret.isNotEmpty()
+        val avail = active || isAvailable()
+        if (!active) {
             return MobileTsnetStatus(available = avail, backendState = if (avail) "Stopped" else "Unavailable")
         }
         return withContext(Dispatchers.IO) {
@@ -1754,9 +1855,19 @@ internal object DesktopTsnetDaemon {
                 val stream = if (conn.responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
                 val raw = stream.bufferedReader().use { it.readText() }
                 val parsed = ProtocolJson.decodeFromString(MobileTsnetStatus.serializer(), raw)
-                val withAvail = parsed.copy(available = true)
-                val proxies = withAvail.peers.mapNotNull { it.localProxyUrl?.takeIf { u -> u.isNotBlank() } }
-                JvmDesktopRuntime.updateTsnetProxies(proxies)
+                val orderedPeers = prioritizeTsnetPeers(
+                    parsed.peers,
+                    JvmDesktopRuntime.loadPairedHosts(),
+                    JvmDesktopRuntime.loadActiveHostId(),
+                )
+                val withAvail = parsed.copy(available = true, peers = orderedPeers)
+                val nonClientProxies = orderedPeers
+                    .filterNot { it.isMobileClientNode() }
+                    .mapNotNull { it.localProxyUrl?.takeIf { u -> u.isNotBlank() } }
+                val allProxies = (
+                    nonClientProxies + orderedPeers.mapNotNull { it.localProxyUrl?.takeIf { u -> u.isNotBlank() } }
+                ).distinct()
+                JvmDesktopRuntime.updateTsnetProxies(allProxies)
                 withAvail
             }.getOrElse { err ->
                 MobileTsnetStatus(
@@ -1770,10 +1881,11 @@ internal object DesktopTsnetDaemon {
 
     suspend fun configureAndCall(controlUrl: String?, authKey: String?, nextPath: String): MobileTsnetStatus {
         if (!ensureStarted(controlUrl)) {
+            val avail = isAvailable()
             return MobileTsnetStatus(
-                available = isAvailable(),
-                backendState = if (isAvailable()) "Error" else "Unavailable",
-                error = if (isAvailable()) (lastStderr.takeIf { it.isNotBlank() } ?: "Failed to start desktop tsnet daemon") else null,
+                available = avail,
+                backendState = if (avail) "Error" else "Unavailable",
+                error = if (avail) "Failed to start embedded desktop tsnet daemon" else null,
             )
         }
         if (!controlUrl.isNullOrBlank() || !authKey.isNullOrBlank()) {

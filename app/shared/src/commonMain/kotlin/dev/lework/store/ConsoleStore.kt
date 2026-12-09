@@ -1726,7 +1726,7 @@ class ConsoleStore(
             upsertPairedHost(
                 hub = status.hub,
                 fingerprint = observedFp,
-                endpoints = (if (isDesktopPlatform()) listOf(normalizedBase) + hello.endpoints else hello.endpoints + listOf(normalizedBase)) + hello.relayUrls,
+                endpoints = buildPersistedHostEndpoints(normalizedBase, hello.endpoints, hello.relayUrls),
                 userName = userName,
                 makeActive = activateAfterConnect,
             )
@@ -1893,7 +1893,6 @@ class ConsoleStore(
         val remainingSlots = (maxConcurrent - alreadyConnected.size).coerceAtLeast(0)
         if (remainingSlots <= 0) return
 
-        val tsnetPeers = _state.value.tsnetStatus.peers
         val candidates = loadPairedHosts()
             .filter { it.hubId != activeHubId && it.hubId !in alreadyConnected }
             .sortedByDescending { it.lastConnectedAt }
@@ -1902,6 +1901,7 @@ class ConsoleStore(
 
         backgroundMultiHostJob?.cancel()
         backgroundMultiHostJob = scope.launch {
+            val tsnetPeers = ensureTsnetPeersLoadedForMultiHost()
             for ((index, host) in candidates.withIndex()) {
                 if (!isActive) break
                 val token = loadHostAccessToken(host.hubId)?.takeIf { it.isNotBlank() } ?: continue
@@ -1912,13 +1912,17 @@ class ConsoleStore(
                 }
                 launch {
                     val tempTransport = hostPool.getOrCreateTransport(host.hubId, epochMillis()).transport
-                    val discovered = runCatching {
+                    val discovered = try {
                         tempTransport.discoverIntranetHub(
                             candidates = endpointCandidates,
                             waitWindowMs = 4_500L,
                             preferredHubId = host.hubId,
                         )
-                    }.getOrNull()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
                     if (discovered != null) {
                         connectAdditionalHost(
                             hubId = host.hubId,
@@ -1933,6 +1937,80 @@ class ConsoleStore(
                 }
             }
         }
+    }
+
+    private fun isEmbeddedTsnetProxyUrl(url: String): Boolean {
+        val norm = normalizeHubBaseUrl(url)
+        if (norm.isEmpty()) return false
+        return _state.value.tsnetStatus.peers.any { peer ->
+            val proxy = peer.localProxyUrl?.let(::normalizeHubBaseUrl).orEmpty()
+            proxy.isNotEmpty() && proxy == norm
+        }
+    }
+
+    private fun buildPersistedHostEndpoints(
+        connectedBaseUrl: String,
+        helloEndpoints: List<String>,
+        relayUrls: List<String>,
+    ): List<String> {
+        val normalizedConnected = normalizeHubBaseUrl(connectedBaseUrl)
+        val advertised = helloEndpoints + relayUrls
+        // Never persist ephemeral loopback tsnet forwarder ports (`127.0.0.1:<randomPort>`) ahead of
+        // real LAN / Tailscale endpoints — they change on every daemon restart.
+        if (isEmbeddedTsnetProxyUrl(normalizedConnected) && advertised.isNotEmpty()) {
+            return advertised
+        }
+        return (
+            if (isDesktopPlatform()) {
+                listOf(normalizedConnected) + helloEndpoints
+            } else {
+                helloEndpoints + listOf(normalizedConnected)
+            }
+            ) + relayUrls
+    }
+
+    private suspend fun ensureTsnetPeersLoadedForMultiHost(): List<MobileTsnetPeer> {
+        val existing = _state.value.tsnetStatus.peers
+        if (existing.any { !it.localProxyUrl.isNullOrBlank() }) {
+            return existing
+        }
+        if (!isMobileTsnetAvailable() || !loadSavedTsnetEnabled()) {
+            return existing
+        }
+        var cur = withTimeoutOrNull(10_000L) {
+            try {
+                startMobileTsnet(loadSavedTsnetControlUrl())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (cur != null) {
+            _state.update { it.copy(tsnetStatus = cur) }
+        }
+        if (cur?.backendState != "Running") {
+            return cur?.peers ?: _state.value.tsnetStatus.peers
+        }
+        var attempt = 0
+        while (attempt < 4 && cur?.peers?.none { !it.localProxyUrl.isNullOrBlank() } == true) {
+            delay(800L)
+            val next = withTimeoutOrNull(5_000L) {
+                try {
+                    queryMobileTsnetStatus()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (next != null) {
+                cur = next
+                _state.update { it.copy(tsnetStatus = next) }
+            }
+            attempt++
+        }
+        return cur?.peers ?: _state.value.tsnetStatus.peers
     }
 
     private fun buildEndpointCandidatesForPairedHost(
@@ -1955,9 +2033,15 @@ class ConsoleStore(
         for (peer in tsnetPeers) {
             val proxy = peer.localProxyUrl?.let { normalizeHubBaseUrl(it) }.orEmpty()
             if (proxy.isEmpty()) continue
-            val matches = peer.tailscaleIp.lowercase() in knownHostTokens ||
-                peer.hostName.lowercase() in knownHostTokens ||
-                peer.dnsName.trimEnd('.').lowercase() in knownHostTokens
+            val cleanHost = peer.hostName.trim().lowercase()
+            val strippedHubHost = cleanHost.removePrefix("lework-hub-")
+            val cleanDns = peer.dnsName.trim().trimEnd('.').lowercase()
+            val shortDns = cleanDns.substringBefore('.')
+            val matches = peer.tailscaleIp.trim().lowercase() in knownHostTokens ||
+                (cleanHost.isNotEmpty() && cleanHost in knownHostTokens) ||
+                (strippedHubHost.isNotEmpty() && strippedHubHost in knownHostTokens) ||
+                (cleanDns.isNotEmpty() && cleanDns in knownHostTokens) ||
+                (shortDns.isNotEmpty() && shortDns in knownHostTokens)
             if (matches) {
                 out.add(proxy)
             }
@@ -2994,31 +3078,40 @@ class ConsoleStore(
         if (canSpawnAdditionalTransports && _state.value.hasEnteredWorkspace && _state.value.connectedHosts.isNotEmpty()) {
             val hostMeta = loadPairedHosts().firstOrNull { it.hubId == hubId }
             val hostToken = loadHostAccessToken(hubId)
-            val endpoints = hostMeta?.let { buildEndpointCandidatesForPairedHost(it, _state.value.tsnetStatus.peers) }.orEmpty()
-            if (!hostToken.isNullOrBlank() && endpoints.isNotEmpty()) {
+            val initialEndpoints = hostMeta?.let { buildEndpointCandidatesForPairedHost(it, _state.value.tsnetStatus.peers) }.orEmpty()
+            val canWarmTsnet = isMobileTsnetAvailable() && loadSavedTsnetEnabled()
+            if (hostMeta != null && !hostToken.isNullOrBlank() && (initialEndpoints.isNotEmpty() || canWarmTsnet)) {
                 logRuntimeEvent("HOST", "switchPairedHost non-destructive pool connect target=$hubId")
                 scope.launch {
-                    val tempTransport = hostPool.getOrCreateTransport(hubId, epochMillis()).transport
-                    val found = runCatching {
-                        tempTransport.discoverIntranetHub(
-                            candidates = endpoints,
-                            waitWindowMs = 6_500L,
-                            preferredHubId = hubId,
-                        )
-                    }.getOrNull()
-                    if (found != null) {
-                        val ok = connectAdditionalHost(
-                            hubId = hubId,
-                            baseUrl = found.baseUrl,
-                            token = hostToken,
-                            expectedFingerprint = hostMeta?.fingerprint?.takeIf { it.length == 64 },
-                            activateAfterConnect = true,
-                        )
-                        if (ok) return@launch
-                    } else {
-                        hostPool.removeAndDisconnect(hubId)
+                    val tsnetPeers = ensureTsnetPeersLoadedForMultiHost()
+                    val endpoints = buildEndpointCandidatesForPairedHost(hostMeta, tsnetPeers)
+                    if (endpoints.isNotEmpty()) {
+                        val tempTransport = hostPool.getOrCreateTransport(hubId, epochMillis()).transport
+                        val found = try {
+                            tempTransport.discoverIntranetHub(
+                                candidates = endpoints,
+                                waitWindowMs = 6_500L,
+                                preferredHubId = hubId,
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (found != null) {
+                            val ok = connectAdditionalHost(
+                                hubId = hubId,
+                                baseUrl = found.baseUrl,
+                                token = hostToken,
+                                expectedFingerprint = hostMeta.fingerprint.takeIf { it.length == 64 },
+                                activateAfterConnect = true,
+                            )
+                            if (ok) return@launch
+                        } else {
+                            hostPool.removeAndDisconnect(hubId)
+                        }
                     }
-                    showPromptNotice("暂未连上主机「${hostMeta?.displayName ?: hubId}」，当前连接不受影响")
+                    showPromptNotice("暂未连上主机「${hostMeta.displayName}」，当前连接不受影响")
                 }
                 return
             }
@@ -3937,7 +4030,7 @@ class ConsoleStore(
             upsertPairedHost(
                 hub = status.hub,
                 fingerprint = observedFp,
-                endpoints = (if (isDesktopPlatform()) listOf(baseUrl) + hello.endpoints else hello.endpoints + listOf(baseUrl)) + hello.relayUrls,
+                endpoints = buildPersistedHostEndpoints(baseUrl, hello.endpoints, hello.relayUrls),
                 userName = resolvedUserName,
             )
             val uiEngines = status.engines.filterNot { it.id == "mock" }
