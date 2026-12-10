@@ -654,7 +654,7 @@ internal fun DesktopSettingsDialog(
                                 fontWeight = FontWeight.SemiBold,
                                 color = Everforest.Fg,
                             )
-                            DesktopShortcutRow("全局唤起 / 隐藏窗口", "⌃⌘E", "关闭窗口到后台", "⌘W")
+                            DesktopShortcutRow("全局唤起 / 隐藏窗口", "⇧⌘E", "关闭窗口到后台", "⌘W")
                             DesktopShortcutRow("关闭当前弹层", "Esc", "打开设置", "⌘,")
                             DesktopShortcutRow("新建会话", "⌘N", "收起 / 展开侧边栏", "⌘B")
                             DesktopShortcutRow("切换相邻会话", "⌥↑ / ⌥↓", "切换前 9 个会话", "⌘1~9")
