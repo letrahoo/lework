@@ -1413,7 +1413,10 @@ class ConsoleStore(
 
     /** Freezes the currently active host's top-level fields back into `connectedHosts` before switching. */
     private fun snapshotActiveHostIntoMap(state: ConsoleUiState): Map<String, HostConnectionState> {
+        if (!state.hasEnteredWorkspace) return state.connectedHosts
         val activeHub = state.hub ?: return state.connectedHosts
+        val ownerId = state.topLevelWorkspaceHostId?.takeIf { it.isNotBlank() } ?: activeHub.id
+        if (ownerId != activeHub.id) return state.connectedHosts
         val existing = state.connectedHosts[activeHub.id]
         val displayName = state.pairedHosts.firstOrNull { it.hubId == activeHub.id }?.displayName
             ?: existing?.displayName
@@ -1465,7 +1468,7 @@ class ConsoleStore(
     ): Boolean {
         val current = _state.value
         val targetHost = current.connectedHosts[targetHubId] ?: return false
-        val prevHubId = current.effectiveActiveHostId
+        val prevHubId = current.topLevelWorkspaceHostId?.takeIf { it.isNotBlank() } ?: current.effectiveActiveHostId
         val switchingHost = prevHubId != null && prevHubId != targetHubId
         val nowMs = epochMillis()
         hostPool.touch(targetHubId, nowMs)
@@ -1521,6 +1524,7 @@ class ConsoleStore(
                 connectedClients = freshTarget.connectedClients,
                 activeHostId = targetHubId,
                 activeSessionHostId = targetHubId,
+                topLevelWorkspaceHostId = targetHubId,
                 authUserName = freshTarget.userName,
                 connectedHosts = snapshottedHosts,
                 slaves = freshTarget.slaves,
@@ -1998,11 +2002,16 @@ class ConsoleStore(
         if (cur != null) {
             _state.update { it.copy(tsnetStatus = cur) }
         }
-        if (cur?.backendState != "Running") {
+        val terminalStates = setOf("NeedsLogin", "NeedsMachineAuth", "Unavailable", "Error")
+        if (cur?.backendState in terminalStates) {
             return cur?.peers ?: _state.value.tsnetStatus.peers
         }
         var attempt = 0
-        while (attempt < 4 && cur?.peers?.none { !it.localProxyUrl.isNullOrBlank() } == true) {
+        while (
+            attempt < 8 &&
+            cur?.backendState !in terminalStates &&
+            (cur?.backendState != "Running" || cur?.peers?.none { !it.localProxyUrl.isNullOrBlank() } == true)
+        ) {
             delay(800L)
             val next = withTimeoutOrNull(5_000L) {
                 try {
@@ -3162,6 +3171,9 @@ class ConsoleStore(
                 retryingTurn = false,
                 activeHostId = hubId,
                 activeSessionHostId = hubId,
+                topLevelWorkspaceHostId = null,
+                workspaces = emptyList(),
+                sessions = emptyList(),
                 activeSessionId = null,
                 authUserName = hostMeta?.userName ?: it.authUserName,
                 sessionDrafts = emptyMap(),
@@ -3220,10 +3232,12 @@ class ConsoleStore(
         }
         val clipPreview = detectClipboardPairingPreview()
         _state.update {
+            val frozenHosts = if (wasInWorkspace) snapshotActiveHostIntoMap(it) else it.connectedHosts
             it.copy(
                 hasEnteredWorkspace = false,
                 canReturnToWorkspace = wasInWorkspace,
                 returnWorkspaceHostName = if (wasInWorkspace) prev.activeHostDisplayName else null,
+                connectedHosts = frozenHosts,
                 clipboardPairingPreview = clipPreview,
                 connectionStatus = ConnectionStatus.NEEDS_AUTH,
                 oauthEnabled = false,
@@ -3886,6 +3900,9 @@ class ConsoleStore(
                 connectedHosts = emptyMap(),
                 sidebarHostFilterId = null,
                 activeSessionHostId = null,
+                topLevelWorkspaceHostId = null,
+                workspaces = emptyList(),
+                sessions = emptyList(),
                 transcripts = emptyMap(),
                 canNavigateSessionHistoryBack = false,
                 canNavigateSessionHistoryForward = false,
@@ -3941,6 +3958,9 @@ class ConsoleStore(
                 pairedHosts = emptyList(),
                 activeHostId = null,
                 activeSessionHostId = null,
+                topLevelWorkspaceHostId = null,
+                workspaces = emptyList(),
+                sessions = emptyList(),
                 connectedHosts = emptyMap(),
                 sidebarHostFilterId = null,
                 transcripts = emptyMap(),
@@ -4184,6 +4204,7 @@ class ConsoleStore(
                     connectedClients = status.connectedClients,
                     activeHostId = status.hub.id,
                     activeSessionHostId = status.hub.id,
+                    topLevelWorkspaceHostId = status.hub.id,
                     connectedHosts = nextConnected,
                     unreadSessionKeys = reconciledUnread,
                     drawerOnlyUnread = it.drawerOnlyUnread && reconciledUnread.isNotEmpty(),
@@ -5499,7 +5520,14 @@ class ConsoleStore(
                     } else {
                         s.selectedWorkspacePath
                     }
+                    val activeId = s.topLevelWorkspaceHostId ?: s.effectiveActiveHostId
+                    val nextConnected = activeId?.let { id ->
+                        s.connectedHosts[id]?.let { host ->
+                            s.connectedHosts + (id to host.copy(workspaces = res.workspaces, lastActivityAtMs = epochMillis()))
+                        }
+                    } ?: s.connectedHosts
                     s.copy(
+                        connectedHosts = nextConnected,
                         workspaces = res.workspaces,
                         selectedWorkspacePath = nextSelected,
                         currentBrowsePath = if (shouldSelect) added.path else s.currentBrowsePath,
@@ -5554,7 +5582,14 @@ class ConsoleStore(
                     } else {
                         s.selectedWorkspacePath
                     }
+                    val activeId = s.topLevelWorkspaceHostId ?: s.effectiveActiveHostId
+                    val nextConnected = activeId?.let { id ->
+                        s.connectedHosts[id]?.let { host ->
+                            s.connectedHosts + (id to host.copy(workspaces = updatedWorkspaces, lastActivityAtMs = epochMillis()))
+                        }
+                    } ?: s.connectedHosts
                     s.copy(
+                        connectedHosts = nextConnected,
                         workspaces = updatedWorkspaces,
                         selectedWorkspacePath = nextSelected,
                         selectedExtraWorkspaces = s.selectedExtraWorkspaces.filterNot { it == clean },
