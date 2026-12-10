@@ -24,7 +24,7 @@ class DesktopWindowToggleControllerTest {
     @Test
     fun showsWhenHiddenUnfocusedClosedOrMinimized() {
         val showCases = listOf(
-            // Previously hidden via Ctrl+Cmd+E or Cmd+H
+            // Previously hidden via Cmd+Shift+E or Cmd+H
             DesktopWindowSnapshot(appIsActive = false, appIsHidden = true, windowIsVisible = true, windowIsMinimized = false),
             // Visible behind another application window
             DesktopWindowSnapshot(appIsActive = false, appIsHidden = false, windowIsVisible = true, windowIsMinimized = false),
@@ -55,10 +55,10 @@ class DesktopWindowToggleControllerTest {
     }
 
     @Test
-    fun macHotkeyConstantsMatchCarbonCtrlCmdE() {
+    fun macHotkeyConstantsMatchCarbonCmdShiftE() {
         assertEquals(0x0E, MacGlobalHotkeyBridge.MAC_VK_ANSI_E)
         assertEquals(0x0100, MacGlobalHotkeyBridge.MAC_MOD_CMD)
-        assertEquals(0x1000, MacGlobalHotkeyBridge.MAC_MOD_CTRL)
-        assertEquals(0x1100, MacGlobalHotkeyBridge.TOGGLE_MODIFIERS)
+        assertEquals(0x0200, MacGlobalHotkeyBridge.MAC_MOD_SHIFT)
+        assertEquals(0x0300, MacGlobalHotkeyBridge.TOGGLE_MODIFIERS)
     }
 }

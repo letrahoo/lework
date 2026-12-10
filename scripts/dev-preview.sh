@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run an isolated local Dev/Beta Lework Hub (`127.0.0.1:64451`) + Desktop Preview Client alongside
 # your daily Production Lework Hub (`:64450`) and `/Applications/Lework.app` without interfering with
-# `~/.lework`, Bonjour discovery, Tailscale mesh, or the Production `Ctrl+Cmd+E` global hotkey.
+# `~/.lework`, Bonjour discovery, Tailscale mesh, or the Production `Cmd+Shift+E` global hotkey.
 #
 # Usage:
 #   ./scripts/dev-preview.sh                         # Start isolated Dev Hub + Dev Desktop Client

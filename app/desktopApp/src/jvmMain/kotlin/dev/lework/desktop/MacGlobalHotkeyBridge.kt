@@ -12,7 +12,7 @@ import javax.swing.SwingUtilities
  * macOS native bridge backed by Carbon `RegisterEventHotKey` + AppKit `NSApp` (bundled as
  * `native/macos/libLeworkMacHotkey.dylib`).
  *
- * Uses official Carbon hotkey registration so `Ctrl + Cmd + E` works system-wide from any
+ * Uses official Carbon hotkey registration so `Cmd + Shift + E` works system-wide from any
  * application without requiring macOS Accessibility / Input Monitoring permissions.
  * Gracefully degrades to no-op on non-macOS JVMs (Linux / Windows CI & desktop runs).
  */
@@ -23,11 +23,11 @@ internal object MacGlobalHotkeyBridge {
     /** Carbon `cmdKey` (`1 << 8`). */
     const val MAC_MOD_CMD: Int = 0x0100
 
-    /** Carbon `controlKey` (`1 << 12`). */
-    const val MAC_MOD_CTRL: Int = 0x1000
+    /** Carbon `shiftKey` (`1 << 9`). */
+    const val MAC_MOD_SHIFT: Int = 0x0200
 
-    /** Combined `Ctrl + Cmd` modifier mask (`cmdKey | controlKey`). */
-    const val TOGGLE_MODIFIERS: Int = MAC_MOD_CMD or MAC_MOD_CTRL
+    /** Combined `Cmd + Shift` modifier mask (`cmdKey | shiftKey`). */
+    const val TOGGLE_MODIFIERS: Int = MAC_MOD_CMD or MAC_MOD_SHIFT
 
     private const val RESOURCE_PATH = "/native/macos/libLeworkMacHotkey.dylib"
 
@@ -86,7 +86,7 @@ internal object MacGlobalHotkeyBridge {
         registered = false
         runCatching {
             nativeUnregisterToggleHotKey()
-            logRuntimeEvent("HOTKEY", "unregistered macOS global hotkey Ctrl+Cmd+E")
+            logRuntimeEvent("HOTKEY", "unregistered macOS global hotkey Cmd+Shift+E")
         }.onFailure { err ->
             logRuntimeEvent("HOTKEY", "unregister failed: ${err.message.orEmpty()}")
         }
@@ -123,13 +123,13 @@ internal object MacGlobalHotkeyBridge {
             val status = nativeRegisterToggleHotKey(keyCode, modifiers)
             if (status == 0) {
                 registered = true
-                logRuntimeEvent("HOTKEY", "registered macOS global hotkey Ctrl+Cmd+E (keyCode=0x${keyCode.toString(16)})")
+                logRuntimeEvent("HOTKEY", "registered macOS global hotkey Cmd+Shift+E (keyCode=0x${keyCode.toString(16)})")
                 true
             } else {
                 registered = false
                 logRuntimeEvent(
                     "HOTKEY",
-                    "failed to register macOS global hotkey Ctrl+Cmd+E osStatus=$status (may conflict with another app)",
+                    "failed to register macOS global hotkey Cmd+Shift+E osStatus=$status (may conflict with another app)",
                 )
                 false
             }

@@ -191,7 +191,7 @@ fun main(args: Array<String>) {
                         handleToggleWindow(
                             appIsActive = appIsActive,
                             appIsHidden = appIsHidden,
-                            source = "hotkey-ctrl-cmd-e",
+                            source = "hotkey-cmd-shift-e",
                         )
                     },
                     onResult = { ok ->
@@ -243,7 +243,7 @@ fun main(args: Array<String>) {
             onCloseRequest = {
                 if (MacGlobalHotkeyBridge.isMacOs) {
                     // Match macOS WeChat/Slack convention: closing the window hides to Dock so
-                    // `Ctrl + Cmd + E` or clicking the Dock icon brings Lework back immediately.
+                    // `Cmd + Shift + E` or clicking the Dock icon brings Lework back immediately.
                     hideWindow(reason = "close-button", keepComposeVisible = false)
                 } else {
                     logRuntimeEvent("APP", "window close requested")
@@ -388,8 +388,8 @@ fun main(args: Array<String>) {
                     // When the macOS Carbon global hotkey is active, omit the AWT menu accelerator
                     // to prevent double-firing; keep the visual shortcut hint in the label.
                     Item(
-                        text = if (globalHotkeyActive) "显示 / 隐藏 Lework (⌃⌘E)" else "显示 / 隐藏 Lework",
-                        shortcut = if (globalHotkeyActive) null else KeyShortcut(Key.E, meta = true, ctrl = true),
+                        text = if (globalHotkeyActive) "显示 / 隐藏 Lework (⇧⌘E)" else "显示 / 隐藏 Lework",
+                        shortcut = if (globalHotkeyActive) null else KeyShortcut(Key.E, meta = true, shift = true),
                         onClick = {
                             val focused = windowRef?.isFocused == true
                             handleToggleWindow(
