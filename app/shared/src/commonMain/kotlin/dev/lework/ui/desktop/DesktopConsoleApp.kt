@@ -1245,7 +1245,7 @@ internal fun DesktopConsoleApp(
             onRegenerateTitle = {
                 renamingSessionId = null
                 renamingSessionHostId = null
-                store.regenerateSessionTitle(renamingTarget.id)
+                store.regenerateSessionTitle(renamingTarget.id, hostId = targetHostId)
             },
             onDismiss = {
                 renamingSessionId = null

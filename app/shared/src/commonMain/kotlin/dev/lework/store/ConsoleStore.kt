@@ -4659,19 +4659,21 @@ class ConsoleStore(
         persistCurrentPrefs()
     }
 
-    fun regenerateSessionTitle(sessionId: String) {
+    fun regenerateSessionTitle(sessionId: String, hostId: String? = null) {
         if (sessionId.isBlank()) return
         if (_state.value.regeneratingTitleSessionId == sessionId) return
+        val targetHostId = resolveHostIdForSession(sessionId, hostId)
+        val targetTransport = transportForHost(targetHostId)
+        val isTargetActive = targetHostId == null || targetHostId == _state.value.effectiveActiveHostId
         _state.update { it.copy(regeneratingTitleSessionId = sessionId) }
         scope.launch {
             try {
-                if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                if (isTargetActive && _state.value.connectionStatus != ConnectionStatus.CONNECTED) {
                     ensureConnectedForSend(forceReconnect = false)
                 }
-                val updated = rpc.regenerateSessionTitle(sessionId)
+                val updated = targetTransport.regenerateSessionTitle(sessionId)
                 _state.update { s ->
-                    s.copy(
-                        sessions = s.sessions.map { item -> if (item.id == updated.id) updated else item },
+                    updateSessionMetaOnHost(s, targetHostId, updated.id) { updated }.copy(
                         regeneratingTitleSessionId = if (s.regeneratingTitleSessionId == sessionId) null else s.regeneratingTitleSessionId,
                     )
                 }

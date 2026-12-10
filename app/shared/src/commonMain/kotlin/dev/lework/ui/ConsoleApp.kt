@@ -113,6 +113,7 @@ private fun MobileConsoleApp(
     var showDiffSheet by remember { mutableStateOf(false) }
     var showArtifactsSheet by remember { mutableStateOf(false) }
     var renamingSessionId by remember { mutableStateOf<String?>(null) }
+    var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
     val activeDraftKey = state.activeDraftKey
     val activeDraftText = state.activeDraftText
     var promptField by remember(activeDraftKey) {
@@ -225,6 +226,10 @@ private fun MobileConsoleApp(
                                 store.startNewDraftInWorkspace(path)
                                 scope.launch { drawerState.close() }
                             },
+                            onNewSessionInHostWorkspace = { path, hostId ->
+                                store.startNewDraftInWorkspace(path, hostId)
+                                scope.launch { drawerState.close() }
+                            },
                             onOpenUsage = {
                                 store.refreshUsageDashboard()
                                 showUsageSheet = true
@@ -240,12 +245,18 @@ private fun MobileConsoleApp(
                                 store.selectSession(sid)
                                 scope.launch { drawerState.close() }
                             },
+                            onSelectSessionOnHost = { sid, hostId ->
+                                store.selectSession(sid, hostId)
+                                scope.launch { drawerState.close() }
+                            },
                             onRefresh = store::refreshHostSessions,
                             onLogout = store::logout,
                             onSwitchHost = { hubId ->
                                 scope.launch { drawerState.close() }
                                 store.switchPairedHost(hubId)
                             },
+                            onSelectHostFilter = store::setSidebarHostFilter,
+                            onReconnectHost = store::reconnectHost,
                             onRenameHost = store::renamePairedHost,
                             onPairAnotherHost = {
                                 scope.launch { drawerState.close() }
@@ -257,7 +268,9 @@ private fun MobileConsoleApp(
                             onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
                             onToggleOnlyUnread = store::toggleDrawerOnlyUnread,
                             onMarkSessionRead = { sid -> store.markSessionRead(sid) },
+                            onMarkSessionReadOnHost = store::markSessionRead,
                             onMarkSessionUnread = { sid -> store.markSessionUnread(sid) },
+                            onMarkSessionUnreadOnHost = store::markSessionUnread,
                             onMarkAllSessionsRead = store::markAllSessionsRead,
                             onToggleGroupingMode = store::toggleSidebarGroupingMode,
                             onToggleProjectGroupCollapsed = store::toggleProjectGroupCollapsed,
@@ -268,9 +281,19 @@ private fun MobileConsoleApp(
                             onRemoveProjectDirectory = store::removeWorkspaceDirectory,
                             onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                             onTogglePinSession = store::togglePinSession,
-                            onRequestRenameSession = { sess -> renamingSessionId = sess.id },
+                            onTogglePinSessionOnHost = store::togglePinSession,
+                            onRequestRenameSession = { sess ->
+                                renamingSessionId = sess.id
+                                renamingSessionHostId = state.effectiveActiveHostId
+                            },
+                            onRequestRenameSessionOnHost = { sess, hostId ->
+                                renamingSessionId = sess.id
+                                renamingSessionHostId = hostId
+                            },
                             onRegenerateSessionTitle = store::regenerateSessionTitle,
+                            onRegenerateSessionTitleOnHost = store::regenerateSessionTitle,
                             onToggleArchiveSession = store::archiveSession,
+                            onToggleArchiveSessionOnHost = store::archiveSession,
                             onOpenAppUpdate = {
                                 store.openAppUpdateDialog()
                             },
@@ -318,6 +341,7 @@ private fun MobileConsoleApp(
                 if (topActiveSess != null) {
                     ActiveSessionTitleStrip(
                         session = topActiveSess,
+                        activeHostDisplayName = if (state.isMultiHostActive) state.activeHostDisplayName else null,
                         artifactCount = state.activeSessionArtifacts.size,
                         onOpenArtifacts = {
                             dismissKeyboard()
@@ -327,6 +351,7 @@ private fun MobileConsoleApp(
                         onRename = {
                             dismissKeyboard()
                             renamingSessionId = topActiveSess.id
+                            renamingSessionHostId = state.effectiveActiveHostId
                         },
                         onToggleArchive = {
                             dismissKeyboard()
@@ -582,6 +607,7 @@ private fun MobileConsoleApp(
                                     store.showPromptNotice("已将当前会话重命名为「$title」")
                                 } else {
                                     renamingSessionId = sid
+                                    renamingSessionHostId = state.effectiveActiveHostId
                                 }
                             }
                         },
@@ -628,6 +654,7 @@ private fun MobileConsoleApp(
                         dismissKeyboard()
                         showWorkspaceSheet = true
                     },
+                    onSwitchDraftTargetHost = store::switchDraftTargetHost,
                     onSelectMode = store::selectMode,
                     onCycleEffort = {
                         val efforts = state.availableEfforts
@@ -1031,20 +1058,29 @@ private fun MobileConsoleApp(
     }
 
     val renamingTarget = renamingSessionId?.let { targetId ->
-        state.sessions.firstOrNull { it.id == targetId }
+        val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }
+        hostSessions?.firstOrNull { it.id == targetId }
+            ?: state.sessions.firstOrNull { it.id == targetId }
+            ?: state.connectedHosts.values.firstNotNullOfOrNull { h -> h.sessions.firstOrNull { it.id == targetId } }
     }
     if (renamingTarget != null) {
+        val targetHostId = renamingSessionHostId
         RenameSessionDialog(
             session = renamingTarget,
             isRegeneratingTitle = state.regeneratingTitleSessionId == renamingTarget.id,
             onRegenerateTitle = {
                 renamingSessionId = null
-                store.regenerateSessionTitle(renamingTarget.id)
+                renamingSessionHostId = null
+                store.regenerateSessionTitle(renamingTarget.id, hostId = targetHostId)
             },
-            onDismiss = { renamingSessionId = null },
+            onDismiss = {
+                renamingSessionId = null
+                renamingSessionHostId = null
+            },
             onConfirm = { nextTitle ->
                 renamingSessionId = null
-                store.renameSession(renamingTarget.id, nextTitle)
+                renamingSessionHostId = null
+                store.renameSession(renamingTarget.id, nextTitle, hostId = targetHostId)
             },
         )
     }
@@ -1120,6 +1156,7 @@ internal fun PendingDeepLinkPairingDialog(
 @Composable
 private fun ActiveSessionTitleStrip(
     session: SessionMeta,
+    activeHostDisplayName: String? = null,
     artifactCount: Int = 0,
     onOpenArtifacts: () -> Unit = {},
     onRename: () -> Unit,
@@ -1142,6 +1179,27 @@ private fun ActiveSessionTitleStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            if (!activeHostDisplayName.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Everforest.Bg1,
+                    border = BorderStroke(0.8.dp, Everforest.Aqua.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = activeHostDisplayName,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.Aqua,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .testTag("topbar_active_host_badge")
+                            .widthIn(max = 96.dp)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
             if (session.archived) {
                 Surface(
                     shape = RoundedCornerShape(4.dp),
