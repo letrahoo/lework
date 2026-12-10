@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.PairedHost
 import dev.lework.platform.epochMillis
+import dev.lework.protocol.PortalItem
+import dev.lework.protocol.QuickActionSpec
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConnectionStatus
@@ -244,6 +246,9 @@ internal fun DesktopSidebar(
     onNewSessionInHostWorkspace: (path: String, hostId: String?) -> Unit = { path, _ -> onNewSessionInWorkspace(path) },
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
+    onOpenPortalItem: (PortalItem) -> Unit = {},
+    onRefreshPortals: () -> Unit = {},
+    onOpenQuickAction: (QuickActionSpec) -> Unit = {},
     onOpenSettings: () -> Unit,
     onCollapseSidebar: () -> Unit,
     showCollapseButton: Boolean = true,
@@ -1098,7 +1103,7 @@ internal fun DesktopSidebar(
             onlyRunning = state.drawerOnlyRunning,
             showRunningFilter = !state.drawerShowArchived &&
                 (state.totalActiveRunningCount > 0 || state.drawerOnlyRunning),
-            showAddDirectory = !state.drawerShowArchived,
+            showAddDirectory = !state.drawerShowArchived && !state.isFamilyMemberRole && state.selectedEngineRequiresWorkspace,
             addDirectorySubtitle = if (state.isLocalHubHost) {
                 "从本机选择文件夹加入左侧项目"
             } else {
@@ -1539,6 +1544,25 @@ internal fun DesktopSidebar(
                     }
                 }
             }
+            if (state.portals.isNotEmpty() || state.quickActions.isNotEmpty()) {
+                item(key = "desktop_plugin_portals_section") {
+                    dev.lework.ui.SidebarPluginPortalSection(
+                        portals = state.portals,
+                        quickActions = state.quickActions,
+                        portalsRefreshing = state.portalsRefreshing,
+                        searchQuery = state.drawerSearchQuery,
+                        onOpenPortal = { item ->
+                            showHostSwitcher = false
+                            onOpenPortalItem(item)
+                        },
+                        onRefreshPortals = onRefreshPortals,
+                        onOpenQuickAction = { spec ->
+                            showHostSwitcher = false
+                            onOpenQuickAction(spec)
+                        },
+                    )
+                }
+            }
         }
 
         if (state.appUpdate.hasVisibleBanner && !state.appUpdate.showMinimizedProgress) {
@@ -1584,47 +1608,49 @@ internal fun DesktopSidebar(
                         onOpenSettings()
                     },
                 )
-                val todayTokensHint = resolveAggregatedTodayTokensHint(state)
-                LeworkIconActionButton(
-                    icon = LeworkChartColumnsIcon,
-                    tooltip = "用量与额度",
-                    subtitle = if (todayTokensHint != null && todayTokensHint.first > 0L) {
-                        val scopePrefix = if (todayTokensHint.second > 1) {
-                            "${todayTokensHint.second} 台主机今日已用"
+                if (!state.isFamilyMemberRole) {
+                    val todayTokensHint = resolveAggregatedTodayTokensHint(state)
+                    LeworkIconActionButton(
+                        icon = LeworkChartColumnsIcon,
+                        tooltip = "用量与额度",
+                        subtitle = if (todayTokensHint != null && todayTokensHint.first > 0L) {
+                            val scopePrefix = if (todayTokensHint.second > 1) {
+                                "${todayTokensHint.second} 台主机今日已用"
+                            } else {
+                                "今日已用"
+                            }
+                            "$scopePrefix ${formatTokenCompact(todayTokensHint.first)} Token · 查看统计与配额"
                         } else {
-                            "今日已用"
-                        }
-                        "$scopePrefix ${formatTokenCompact(todayTokensHint.first)} Token · 查看统计与配额"
-                    } else {
-                        "查看今日与历史 Token 消耗及配额"
-                    },
-                    size = DesktopControlSize,
-                    iconSize = 16.5.dp,
-                    testTag = "drawer_btn_usage",
-                    onClick = {
-                        showHostSwitcher = false
-                        onOpenUsage()
-                    },
-                )
-                LeworkIconActionButton(
-                    icon = Icons.Rounded.Schedule,
-                    tooltip = when {
-                        state.automationInboxCount > 0 -> "定时任务（${state.automationInboxCount} 条待查看）"
-                        state.automationRunningCount > 0 -> "定时任务（${state.automationRunningCount} 个运行中）"
-                        else -> "定时任务"
-                    },
-                    shortcut = "⇧⌘T",
-                    subtitle = "${state.automations.count { it.enabled }} 个已启用 · 后台定时调度与降噪收件箱",
-                    showBadgeDot = state.automationInboxCount > 0 || state.automationRunningCount > 0,
-                    badgeColor = if (state.automationInboxCount > 0) Everforest.BoldGold else Everforest.Green,
-                    size = DesktopControlSize,
-                    iconSize = 17.dp,
-                    testTag = "drawer_btn_automations",
-                    onClick = {
-                        showHostSwitcher = false
-                        onOpenAutomations()
-                    },
-                )
+                            "查看今日与历史 Token 消耗及配额"
+                        },
+                        size = DesktopControlSize,
+                        iconSize = 16.5.dp,
+                        testTag = "drawer_btn_usage",
+                        onClick = {
+                            showHostSwitcher = false
+                            onOpenUsage()
+                        },
+                    )
+                    LeworkIconActionButton(
+                        icon = Icons.Rounded.Schedule,
+                        tooltip = when {
+                            state.automationInboxCount > 0 -> "定时任务（${state.automationInboxCount} 条待查看）"
+                            state.automationRunningCount > 0 -> "定时任务（${state.automationRunningCount} 个运行中）"
+                            else -> "定时任务"
+                        },
+                        shortcut = "⇧⌘T",
+                        subtitle = "${state.automations.count { it.enabled }} 个已启用 · 后台定时调度与降噪收件箱",
+                        showBadgeDot = state.automationInboxCount > 0 || state.automationRunningCount > 0,
+                        badgeColor = if (state.automationInboxCount > 0) Everforest.BoldGold else Everforest.Green,
+                        size = DesktopControlSize,
+                        iconSize = 17.dp,
+                        testTag = "drawer_btn_automations",
+                        onClick = {
+                            showHostSwitcher = false
+                            onOpenAutomations()
+                        },
+                    )
+                }
             }
 
             if (state.sessionsRefreshing) {

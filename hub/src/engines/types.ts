@@ -9,9 +9,17 @@ import type {
   ReasoningEffort,
   SessionMode,
   SlashCommandInfo,
+  ViewerRole,
 } from '@lework/protocol'
 
 export type EmitAgentEvent = (body: AgentEventBody) => void
+
+export interface TurnExecutionContext {
+  viewerRole: ViewerRole
+  tokenKid?: string
+  grants?: string[]
+  grantSelections?: Record<string, string[]>
+}
 
 export interface StagedPromptImage extends PromptImageAttachment {
   stagedPath: string
@@ -48,6 +56,7 @@ export interface EngineSession {
     text: string,
     images?: StagedPromptImage[],
     files?: StagedPromptFile[],
+    turnContext?: TurnExecutionContext,
   ): Promise<void>
   cancel(): Promise<void>
   respondPermission(requestId: string, optionId: string | null, customInput?: string): Promise<void>
@@ -64,5 +73,7 @@ export interface EngineAdapter {
   readonly kind: EngineInfo['kind']
   probe(): Promise<EngineStatus>
   capabilities(): EngineCapabilities
+  listModels?(): Promise<ModelOption[]> | ModelOption[]
+  defaultModel?(): string | undefined
   openSession(init: EngineSessionInit): Promise<EngineSession>
 }

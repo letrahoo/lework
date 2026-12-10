@@ -93,6 +93,9 @@ interface AndroidNativeDelegate {
         )
     }
     fun cancelPendingUpdateInstall() = Unit
+    fun authenticateBiometric(reason: String, onResult: (Boolean) -> Unit) {
+        onResult(true)
+    }
 }
 
 object AndroidPlatformRuntime {
@@ -1234,4 +1237,13 @@ actual fun canPickLocalDirectory(): Boolean = false
 
 actual fun requestLocalDirectoryPick(initialPath: String?, onResult: (String?) -> Unit) {
     onResult(null)
+}
+
+actual fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit) {
+    val delegate = AndroidPlatformRuntime.nativeDelegate
+    if (delegate != null) {
+        delegate.authenticateBiometric(reason, onResult)
+    } else {
+        onResult(true)
+    }
 }

@@ -256,15 +256,21 @@ internal fun DesktopWorkspaceHeader(
                 }
             }
 
-            val showPrPill = state.githubPr.isGitHubReady &&
+            val showWorkspaceTools = state.selectedEngineRequiresWorkspace && !state.isFamilyMemberRole
+            val showPrPill = showWorkspaceTools &&
+                state.githubPr.isGitHubReady &&
                 (state.githubPr.currentBranchPr != null || state.githubPr.prs.any { it.state == dev.lework.protocol.GitHubPrState.OPEN })
             val leftReserve: Dp = (if (showExpandSidebarButton) leadingInset + DesktopControlSize + 10.dp else 4.dp) +
                 (if (isDevPreview) 48.dp else 0.dp)
-            val rightReserve: Dp = (if (showInspectorToggle) DesktopControlSize + 8.dp else 0.dp) +
-                (DesktopControlSize + 6.dp) +
-                (if (externalOpenPath.isNotBlank() && isLocalHost) DesktopControlSize + 6.dp else 0.dp) +
-                (if (showPrPill) 128.dp else 0.dp) +
+            val rightReserve: Dp = if (!showWorkspaceTools) {
                 4.dp
+            } else {
+                (if (showInspectorToggle) DesktopControlSize + 8.dp else 0.dp) +
+                    (DesktopControlSize + 6.dp) +
+                    (if (externalOpenPath.isNotBlank() && isLocalHost) DesktopControlSize + 6.dp else 0.dp) +
+                    (if (showPrPill) 128.dp else 0.dp) +
+                    4.dp
+            }
             val useSymmetricCenter = maxWidth >= 560.dp
             val startPad = if (useSymmetricCenter) maxOf(leftReserve, rightReserve) else leftReserve
             val endPad = if (useSymmetricCenter) maxOf(leftReserve, rightReserve) else rightReserve
@@ -290,59 +296,61 @@ internal fun DesktopWorkspaceHeader(
             }
 
             // Right: GitHub PR status pill + external app opener (local hosts only) + right inspector drawer toggle
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (showPrPill) {
-                    val curPr = state.githubPr.currentBranchPr
-                    LeworkTooltip(
-                        label = if (curPr != null) "PR #${curPr.number} · ${curPr.title}" else "查看 GitHub 拉取请求",
-                        shortcut = "⇧⌘G",
-                    ) {
-                        GitHubPrStatusPill(
-                            ghState = state.githubPr,
-                            active = activeInspectorTab == DesktopInspectorTab.PULL_REQUESTS,
-                            onClick = onOpenPullRequests,
+            if (showWorkspaceTools) {
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (showPrPill) {
+                        val curPr = state.githubPr.currentBranchPr
+                        LeworkTooltip(
+                            label = if (curPr != null) "PR #${curPr.number} · ${curPr.title}" else "查看 GitHub 拉取请求",
+                            shortcut = "⇧⌘G",
+                        ) {
+                            GitHubPrStatusPill(
+                                ghState = state.githubPr,
+                                active = activeInspectorTab == DesktopInspectorTab.PULL_REQUESTS,
+                                onClick = onOpenPullRequests,
+                            )
+                        }
+                    }
+                    if (externalOpenPath.isNotBlank()) {
+                        ExternalAppOpenerButton(
+                            targetPath = externalOpenPath,
+                            isLocalHost = isLocalHost,
+                            compact = false,
+                            testTag = "topbar_btn_open_external_app",
                         )
                     }
-                }
-                if (externalOpenPath.isNotBlank()) {
-                    ExternalAppOpenerButton(
-                        targetPath = externalOpenPath,
-                        isLocalHost = isLocalHost,
-                        compact = false,
-                        testTag = "topbar_btn_open_external_app",
-                    )
-                }
-                LeworkIconActionButton(
-                    icon = Icons.Rounded.Terminal,
-                    tooltip = if (terminalOpen) "收起内置终端" else "打开内置终端",
-                    shortcut = "⌃`",
-                    active = terminalOpen,
-                    activeTint = Everforest.CodeGreen,
-                    showBadgeDot = hasActiveTerminals && !terminalOpen,
-                    badgeColor = Everforest.CodeGreen,
-                    size = DesktopControlSize,
-                    iconSize = 16.dp,
-                    testTag = "topbar_btn_terminal",
-                    onClick = onToggleTerminal,
-                )
-                if (showInspectorToggle) {
                     LeworkIconActionButton(
-                        icon = LeworkPanelRightIcon,
-                        tooltip = if (activeInspectorTab != null) "收起右侧面板" else "打开右侧面板",
-                        shortcut = "⇧⌘D",
-                        active = activeInspectorTab != null,
-                        activeTint = Everforest.Fg,
-                        showBadgeDot = hasArtifacts && activeInspectorTab == null,
-                        badgeColor = Everforest.BoldGold,
+                        icon = Icons.Rounded.Terminal,
+                        tooltip = if (terminalOpen) "收起内置终端" else "打开内置终端",
+                        shortcut = "⌃`",
+                        active = terminalOpen,
+                        activeTint = Everforest.CodeGreen,
+                        showBadgeDot = hasActiveTerminals && !terminalOpen,
+                        badgeColor = Everforest.CodeGreen,
                         size = DesktopControlSize,
                         iconSize = 16.dp,
-                        testTag = "topbar_btn_inspector",
-                        onClick = onToggleInspector,
+                        testTag = "topbar_btn_terminal",
+                        onClick = onToggleTerminal,
                     )
+                    if (showInspectorToggle) {
+                        LeworkIconActionButton(
+                            icon = LeworkPanelRightIcon,
+                            tooltip = if (activeInspectorTab != null) "收起右侧面板" else "打开右侧面板",
+                            shortcut = "⇧⌘D",
+                            active = activeInspectorTab != null,
+                            activeTint = Everforest.Fg,
+                            showBadgeDot = hasArtifacts && activeInspectorTab == null,
+                            badgeColor = Everforest.BoldGold,
+                            size = DesktopControlSize,
+                            iconSize = 16.dp,
+                            testTag = "topbar_btn_inspector",
+                            onClick = onToggleInspector,
+                        )
+                    }
                 }
             }
         }
@@ -560,27 +568,29 @@ private fun SessionSwitcherDropdown(
             modifier = Modifier.testTag("switcher_new_session"),
         )
 
-        DropdownMenuItem(
-            text = { Text("切换工作区目录", fontSize = 12.5.sp, color = Everforest.Fg) },
-            leadingIcon = {
-                Icon(Icons.Rounded.FolderOpen, null, tint = Everforest.CommentGrey, modifier = Modifier.size(15.dp))
-            },
-            trailingIcon = {
-                Text(
-                    text = wsShort,
-                    fontSize = 11.sp,
-                    color = Everforest.Grey1,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 96.dp),
-                )
-            },
-            onClick = {
-                onDismiss()
-                onOpenWorkspaceDialog()
-            },
-            modifier = Modifier.testTag("switcher_open_workspace"),
-        )
+        if (state.selectedEngineRequiresWorkspace && !state.isFamilyMemberRole) {
+            DropdownMenuItem(
+                text = { Text("切换工作区目录", fontSize = 12.5.sp, color = Everforest.Fg) },
+                leadingIcon = {
+                    Icon(Icons.Rounded.FolderOpen, null, tint = Everforest.CommentGrey, modifier = Modifier.size(15.dp))
+                },
+                trailingIcon = {
+                    Text(
+                        text = wsShort,
+                        fontSize = 11.sp,
+                        color = Everforest.Grey1,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 96.dp),
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onOpenWorkspaceDialog()
+                },
+                modifier = Modifier.testTag("switcher_open_workspace"),
+            )
+        }
 
         val recent = state.unifiedVisibleSidebarSessions
             .filter { !it.session.archived }

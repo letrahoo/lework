@@ -1428,7 +1428,11 @@ class ConsoleStore(
         val ownerId = state.topLevelWorkspaceHostId?.takeIf { it.isNotBlank() } ?: activeHub.id
         if (ownerId != activeHub.id) return state.connectedHosts
         val existing = state.connectedHosts[activeHub.id]
-        val displayName = state.pairedHosts.firstOrNull { it.hubId == activeHub.id }?.displayName
+        val paired = state.pairedHosts.firstOrNull { it.hubId == activeHub.id }
+        val displayName = paired?.customName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: state.hubBrand?.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existing?.brand?.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: paired?.displayName
             ?: existing?.displayName
             ?: activeHub.name
         val phase = when (state.connectionStatus) {
@@ -1461,6 +1465,10 @@ class ConsoleStore(
             protocolVersion = state.hubProtocolVersion,
             capabilities = state.hubCapabilities.ifEmpty { existing?.capabilities.orEmpty() },
             connectedClients = state.connectedClients.ifEmpty { existing?.connectedClients.orEmpty() },
+            brand = state.hubBrand ?: existing?.brand,
+            viewerRole = state.viewerRole,
+            portals = state.portals,
+            quickActions = state.quickActions,
             lastConnectedAtMs = existing?.lastConnectedAtMs ?: epochMillis(),
             lastActivityAtMs = epochMillis(),
         )
@@ -1532,6 +1540,13 @@ class ConsoleStore(
                 hubProtocolVersion = freshTarget.protocolVersion,
                 hubCapabilities = freshTarget.capabilities,
                 connectedClients = freshTarget.connectedClients,
+                hubBrand = freshTarget.brand,
+                viewerRole = freshTarget.viewerRole,
+                portals = freshTarget.portals,
+                quickActions = freshTarget.quickActions,
+                activeQuickAction = null,
+                quickActionBusy = false,
+                quickActionError = null,
                 activeHostId = targetHubId,
                 activeSessionHostId = targetHubId,
                 topLevelWorkspaceHostId = targetHubId,
@@ -1753,7 +1768,13 @@ class ConsoleStore(
             saveHostAccessToken(realHubId, token)
 
             val uiEngines = status.engines.filterNot { it.id == "mock" }
-            val displayName = loadPairedHosts().firstOrNull { it.hubId == realHubId }?.displayName ?: status.hub.name
+            val resolvedBrand = status.brand ?: hello.brand
+            val resolvedViewerRole = status.viewerRole ?: hello.viewerRole ?: ViewerRole.OWNER
+            val latestPaired = loadPairedHosts().firstOrNull { it.hubId == realHubId }
+            val displayName = latestPaired?.customName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: resolvedBrand?.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: latestPaired?.displayName
+                ?: status.hub.name
             val connectedNow = epochMillis()
             val entry = HostConnectionState(
                 hubId = realHubId,
@@ -1771,10 +1792,15 @@ class ConsoleStore(
                 providers = status.providers,
                 workspaces = workspaces,
                 sessions = sessions,
-                automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
+                    (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
                 protocolVersion = hello.protocolVersion,
                 capabilities = hello.capabilities.toSet(),
                 connectedClients = status.connectedClients,
+                brand = resolvedBrand,
+                viewerRole = resolvedViewerRole,
+                portals = status.portals,
+                quickActions = status.quickActions,
                 lastConnectedAtMs = connectedNow,
                 lastActivityAtMs = connectedNow,
             )
@@ -4177,7 +4203,13 @@ class ConsoleStore(
             lastRealtimeActivityMs = connectedNow
             val shortFp = observedFp?.let { HubAttestation.shortFingerprint(it) }
                 ?: pinnedFp?.let { HubAttestation.shortFingerprint(it) }
-            val hostDisplayName = loadPairedHosts().firstOrNull { it.hubId == status.hub.id }?.displayName ?: status.hub.name
+            val resolvedBrand = status.brand ?: hello.brand
+            val resolvedViewerRole = status.viewerRole ?: hello.viewerRole ?: ViewerRole.OWNER
+            val latestPaired = loadPairedHosts().firstOrNull { it.hubId == status.hub.id }
+            val hostDisplayName = latestPaired?.customName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: resolvedBrand?.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: latestPaired?.displayName
+                ?: status.hub.name
             val hostEntry = HostConnectionState(
                 hubId = status.hub.id,
                 hub = status.hub,
@@ -4193,10 +4225,15 @@ class ConsoleStore(
                 providers = status.providers,
                 workspaces = workspaces,
                 sessions = sessions,
-                automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
+                    (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
                 protocolVersion = hello.protocolVersion,
                 capabilities = hello.capabilities.toSet(),
                 connectedClients = status.connectedClients,
+                brand = resolvedBrand,
+                viewerRole = resolvedViewerRole,
+                portals = status.portals,
+                quickActions = status.quickActions,
                 lastConnectedAtMs = connectedNow,
                 lastActivityAtMs = connectedNow,
             )
@@ -4239,6 +4276,14 @@ class ConsoleStore(
                     hubProtocolVersion = hello.protocolVersion,
                     hubCapabilities = hello.capabilities.toSet(),
                     connectedClients = status.connectedClients,
+                    hubBrand = resolvedBrand,
+                    viewerRole = resolvedViewerRole,
+                    portals = status.portals,
+                    portalsRefreshing = false,
+                    quickActions = status.quickActions,
+                    activeQuickAction = if (switchedDifferentHost) null else it.activeQuickAction,
+                    quickActionBusy = if (switchedDifferentHost) false else it.quickActionBusy,
+                    quickActionError = if (switchedDifferentHost) null else it.quickActionError,
                     activeHostId = status.hub.id,
                     activeSessionHostId = status.hub.id,
                     topLevelWorkspaceHostId = status.hub.id,
@@ -4283,7 +4328,8 @@ class ConsoleStore(
                     automationInboxCount = if (switchedDifferentHost) 0 else it.automationInboxCount,
                     automationRunningCount = if (switchedDifferentHost) 0 else it.automationRunningCount,
                     automationError = null,
-                    automationSupported = hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities,
+                    automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
+                        (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
                     hostDirBrowserOpen = if (switchedDifferentHost) false else it.hostDirBrowserOpen,
                     hostDirBrowserLoading = if (switchedDifferentHost) false else it.hostDirBrowserLoading,
                     hostDirBrowserPath = if (switchedDifferentHost) "" else it.hostDirBrowserPath,
@@ -4304,11 +4350,11 @@ class ConsoleStore(
             subscribedHostId = status.hub.id
             reconcileDesktopRunningWarmSubscriptions(sessions)
             checkForAppUpdates(manual = false)
-            if (HUB_SELF_UPDATE_CAPABILITY in hello.capabilities) {
+            if (resolvedViewerRole == ViewerRole.OWNER && HUB_SELF_UPDATE_CAPABILITY in hello.capabilities) {
                 reconcilePostUpgradeReconnect(status.hub.id, status.hub.version)
                 refreshHubUpdateStatus(hubId = status.hub.id, silent = true)
             }
-            if (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities) {
+            if (resolvedViewerRole == ViewerRole.OWNER && (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities)) {
                 refreshAutomations(silent = true)
             }
 
@@ -6590,6 +6636,7 @@ class ConsoleStore(
         val targetHostId: String?,
         val targetSessionId: String?,
         val engineId: String,
+        val requiresWorkspace: Boolean,
         val workspacePath: String,
         val extraWorkspaces: List<String>,
         val useWorktree: Boolean,
@@ -6598,6 +6645,8 @@ class ConsoleStore(
         val modelId: String?,
         val effort: ReasoningEffort,
         val mode: SessionMode,
+        val grants: List<String>?,
+        val grantSelections: Map<String, List<String>>?,
         val targetSessionMeta: SessionMeta?,
     )
 
@@ -6607,14 +6656,43 @@ class ConsoleStore(
     ): PromptDispatchSnapshot {
         val meta = targetSessionId?.let { sid -> state.sessions.firstOrNull { it.id == sid } }
         val isCrossSessionTarget = targetSessionId != null && targetSessionId != state.activeSessionId
+        val resolvedEngineId = if (isCrossSessionTarget) meta?.engineId ?: state.selectedEngineId else state.selectedEngineId
+        val engineInfo = state.engines.firstOrNull { it.id == resolvedEngineId }
+        val requiresWs = engineInfo?.capabilities?.requiresWorkspace != false
+        val engineGrantSpecs = engineInfo?.grantSpecs.orEmpty()
+            .let { specs -> if (state.isFamilyMemberRole) specs.filterNot { it.ownerOnly } else specs }
+        val draftLookupKey = state.draftKeyFor(targetSessionId, state.effectiveActiveHostId)
+        val resolvedGrants: List<String>? = if (engineGrantSpecs.isEmpty()) {
+            null
+        } else {
+            val validIds = engineGrantSpecs.map { it.id }.toSet()
+            val saved = state.enabledTurnGrantsByDraft[draftLookupKey]
+            val enabledSet = if (saved != null) {
+                saved.intersect(validIds)
+            } else {
+                engineGrantSpecs.filter { it.defaultEnabled }.map { it.id }.toSet()
+            }
+            engineGrantSpecs.map { it.id }.filter { it in enabledSet }
+        }
+        val resolvedGrantSelections: Map<String, List<String>>? = if (resolvedGrants == null) {
+            null
+        } else {
+            val rawSelections = state.turnGrantSelectionsByDraft[draftLookupKey].orEmpty()
+            rawSelections
+                .filterKeys { it in resolvedGrants }
+                .mapValues { (_, list) -> list.filter { it.isNotBlank() }.distinct() }
+                .filterValues { it.isNotEmpty() }
+                .takeIf { it.isNotEmpty() }
+        }
         return PromptDispatchSnapshot(
             targetHostId = state.effectiveActiveHostId,
             targetSessionId = targetSessionId,
-            engineId = if (isCrossSessionTarget) meta?.engineId ?: state.selectedEngineId else state.selectedEngineId,
-            workspacePath = meta?.cwd?.takeIf { it.isNotBlank() } ?: state.selectedWorkspacePath,
-            extraWorkspaces = if (isCrossSessionTarget) emptyList() else state.selectedExtraWorkspaces,
-            useWorktree = if (isCrossSessionTarget) false else state.draftUseWorktree,
-            worktreeBranch = if (isCrossSessionTarget) "" else state.draftWorktreeBranch,
+            engineId = resolvedEngineId,
+            requiresWorkspace = requiresWs,
+            workspacePath = if (!requiresWs) "" else (meta?.cwd?.takeIf { it.isNotBlank() } ?: state.selectedWorkspacePath),
+            extraWorkspaces = if (!requiresWs || isCrossSessionTarget) emptyList() else state.selectedExtraWorkspaces,
+            useWorktree = if (!requiresWs || isCrossSessionTarget) false else state.draftUseWorktree,
+            worktreeBranch = if (!requiresWs || isCrossSessionTarget) "" else state.draftWorktreeBranch,
             providerId = if (isCrossSessionTarget) meta?.providerId else state.selectedProviderId,
             modelId = if (isCrossSessionTarget) meta?.model else state.selectedModelId,
             effort = if (isCrossSessionTarget) {
@@ -6627,6 +6705,8 @@ class ConsoleStore(
             } else {
                 state.selectedMode
             },
+            grants = resolvedGrants,
+            grantSelections = resolvedGrantSelections,
             targetSessionMeta = meta,
         )
     }
@@ -6648,10 +6728,18 @@ class ConsoleStore(
                 "当前主机没有可用于此任务的引擎，请检查安装和授权后重新连接。"
             }
             val hostWorkspaces = targetHostId?.let { cur.connectedHosts[it]?.workspaces } ?: cur.workspaces
-            val cwd = snapshot.workspacePath.ifEmpty {
-                hostWorkspaces.firstOrNull()?.path ?: error("未找到可用工作区目录")
+            val cwd = if (!snapshot.requiresWorkspace) {
+                ""
+            } else {
+                snapshot.workspacePath.ifEmpty {
+                    hostWorkspaces.firstOrNull()?.path ?: error("未找到可用工作区目录")
+                }
             }
-            val allWs = (listOf(cwd) + snapshot.extraWorkspaces).filter { it.isNotBlank() }.distinct()
+            val allWs = if (!snapshot.requiresWorkspace) {
+                emptyList()
+            } else {
+                (listOf(cwd) + snapshot.extraWorkspaces).filter { it.isNotBlank() }.distinct()
+            }
             val created = targetTransport.createSession(
                 engineId = snapshot.engineId,
                 cwd = cwd,
@@ -6699,18 +6787,41 @@ class ConsoleStore(
             created.id
         }
 
+        suspend fun dispatchPromptToSession(sid: String) {
+            val handoffEngineId = snapshot.engineId.takeIf {
+                snapshot.targetSessionMeta != null && it != snapshot.targetSessionMeta.engineId
+            }
+            if (snapshot.grants != null || snapshot.grantSelections != null) {
+                targetTransport.sendPromptWithGrants(
+                    sessionId = sid,
+                    engineId = handoffEngineId,
+                    text = trimmed,
+                    images = attachedImages.takeIf { it.isNotEmpty() },
+                    files = attachedFiles.takeIf { it.isNotEmpty() },
+                    providerId = snapshot.providerId,
+                    modelId = snapshot.modelId,
+                    reasoningEffort = snapshot.effort,
+                    mode = snapshot.mode,
+                    grants = snapshot.grants,
+                    grantSelections = snapshot.grantSelections,
+                )
+            } else {
+                targetTransport.sendPrompt(
+                    sessionId = sid,
+                    engineId = handoffEngineId,
+                    text = trimmed,
+                    images = attachedImages.takeIf { it.isNotEmpty() },
+                    files = attachedFiles.takeIf { it.isNotEmpty() },
+                    providerId = snapshot.providerId,
+                    modelId = snapshot.modelId,
+                    reasoningEffort = snapshot.effort,
+                    mode = snapshot.mode,
+                )
+            }
+        }
+
         try {
-            targetTransport.sendPrompt(
-                sessionId = sessionId,
-                engineId = snapshot.engineId.takeIf { snapshot.targetSessionMeta != null && it != snapshot.targetSessionMeta.engineId },
-                text = trimmed,
-                images = attachedImages.takeIf { it.isNotEmpty() },
-                files = attachedFiles.takeIf { it.isNotEmpty() },
-                providerId = snapshot.providerId,
-                modelId = snapshot.modelId,
-                reasoningEffort = snapshot.effort,
-                mode = snapshot.mode,
-            )
+            dispatchPromptToSession(sessionId)
             recordSessionDispatchedPrompt(targetHostId ?: _state.value.effectiveActiveHostId, sessionId)
             return sessionId
         } catch (e: RpcCallException) {
@@ -6745,17 +6856,7 @@ class ConsoleStore(
                 if (stillViewingOld) {
                     runCatching { subscribeAndCatchUp(remapped.id, targetHostId = targetHostId) }
                 }
-                targetTransport.sendPrompt(
-                    sessionId = remapped.id,
-                    engineId = snapshot.engineId.takeIf { snapshot.targetSessionMeta != null && it != snapshot.targetSessionMeta.engineId },
-                    text = trimmed,
-                    images = attachedImages.takeIf { it.isNotEmpty() },
-                    files = attachedFiles.takeIf { it.isNotEmpty() },
-                    providerId = snapshot.providerId,
-                    modelId = snapshot.modelId,
-                    reasoningEffort = snapshot.effort,
-                    mode = snapshot.mode,
-                )
+                dispatchPromptToSession(remapped.id)
                 recordSessionDispatchedPrompt(targetHostId ?: _state.value.effectiveActiveHostId, remapped.id)
                 return remapped.id
             } else {
@@ -11174,6 +11275,166 @@ class ConsoleStore(
     fun clearGitHubPrFeedback() {
         _state.update { s ->
             s.copy(githubPr = s.githubPr.copy(actionNotice = null, actionError = null))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Hub Plugin Architecture (`hub.plugins.v1`): TurnGrants, Portals & QuickActions
+    // -------------------------------------------------------------------------
+
+    fun toggleTurnGrant(grantId: String) {
+        val cleanId = grantId.trim()
+        if (cleanId.isEmpty()) return
+        _state.update { s ->
+            val specs = s.activeGrantSpecs
+            if (specs.none { it.id == cleanId }) return@update s
+            val draftKey = s.activeDraftKey
+            val currentEnabled = s.effectiveEnabledTurnGrants
+            val nextEnabled = if (cleanId in currentEnabled) {
+                currentEnabled - cleanId
+            } else {
+                currentEnabled + cleanId
+            }
+            s.copy(
+                enabledTurnGrantsByDraft = s.enabledTurnGrantsByDraft + (draftKey to nextEnabled),
+            )
+        }
+    }
+
+    fun setTurnGrantSelections(grantId: String, selectedOptionIds: List<String>) {
+        val cleanId = grantId.trim()
+        if (cleanId.isEmpty()) return
+        _state.update { s ->
+            val spec = s.activeGrantSpecs.firstOrNull { it.id == cleanId } ?: return@update s
+            val maxSel = spec.maxSelections ?: Int.MAX_VALUE
+            val validOptionIds = spec.options.map { it.id }.toSet()
+            val cleaned = selectedOptionIds
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && (validOptionIds.isEmpty() || it in validOptionIds) }
+                .distinct()
+                .take(maxSel.coerceAtLeast(1))
+            val draftKey = s.activeDraftKey
+            val prevForDraft = s.turnGrantSelectionsByDraft[draftKey].orEmpty()
+            val nextForDraft = if (cleaned.isEmpty()) {
+                prevForDraft - cleanId
+            } else {
+                prevForDraft + (cleanId to cleaned)
+            }
+            val currentEnabled = s.effectiveEnabledTurnGrants
+            val nextEnabled = if (cleaned.isNotEmpty()) currentEnabled + cleanId else currentEnabled - cleanId
+            s.copy(
+                turnGrantSelectionsByDraft = s.turnGrantSelectionsByDraft + (draftKey to nextForDraft),
+                enabledTurnGrantsByDraft = s.enabledTurnGrantsByDraft + (draftKey to nextEnabled),
+            )
+        }
+    }
+
+    fun refreshPortals(refreshHealth: Boolean = true) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val hostId = _state.value.effectiveActiveHostId
+        val targetTransport = transportForHost(hostId)
+        _state.update { it.copy(portalsRefreshing = true) }
+        scope.launch {
+            val fetched = runCatching { targetTransport.listPortals(refreshHealth = refreshHealth) }.getOrNull()
+            _state.update { s ->
+                val sameHost = hostId == null || s.effectiveActiveHostId == hostId
+                val updatedPortals = fetched ?: s.portals
+                val updatedHosts = if (fetched != null && hostId != null && hostId in s.connectedHosts) {
+                    val cur = s.connectedHosts[hostId]
+                    if (cur != null) s.connectedHosts + (hostId to cur.copy(portals = fetched)) else s.connectedHosts
+                } else {
+                    s.connectedHosts
+                }
+                s.copy(
+                    portals = if (sameHost) updatedPortals else s.portals,
+                    portalsRefreshing = false,
+                    connectedHosts = updatedHosts,
+                )
+            }
+        }
+    }
+
+    fun openPortalItem(item: PortalItem) {
+        val url = item.url.trim()
+        if (!isSafeExternalLink(url)) {
+            showPromptNotice("该应用入口地址不受信任，已阻止打开")
+            return
+        }
+        if (item.requireBiometric) {
+            requestBiometricAuth("打开「${item.title}」前请验证身份") { passed ->
+                if (passed) {
+                    openExternalUrl(url)
+                } else {
+                    showPromptNotice("未通过身份验证，已取消打开「${item.title}」")
+                }
+            }
+        } else {
+            openExternalUrl(url)
+        }
+    }
+
+    fun openQuickAction(spec: QuickActionSpec) {
+        _state.update {
+            it.copy(
+                activeQuickAction = spec,
+                quickActionBusy = false,
+                quickActionError = null,
+            )
+        }
+    }
+
+    fun dismissQuickAction() {
+        _state.update {
+            it.copy(
+                activeQuickAction = null,
+                quickActionBusy = false,
+                quickActionError = null,
+            )
+        }
+    }
+
+    fun submitQuickAction(actionId: String, values: Map<String, String>) {
+        val spec = _state.value.activeQuickAction?.takeIf { it.id == actionId } ?: return
+        for (field in spec.fields) {
+            if (field.required && values[field.id]?.trim().isNullOrEmpty()) {
+                _state.update { it.copy(quickActionError = "请填写「${field.label}」") }
+                return
+            }
+        }
+        val hostId = _state.value.effectiveActiveHostId
+        val targetTransport = transportForHost(hostId)
+        _state.update { it.copy(quickActionBusy = true, quickActionError = null) }
+        scope.launch {
+            runCatching {
+                targetTransport.invokeQuickAction(actionId = actionId, values = values)
+            }.onSuccess { res ->
+                if (res.ok) {
+                    val msg = res.message.trim().takeIf { it.isNotEmpty() } ?: "已完成「${spec.title}」"
+                    _state.update {
+                        it.copy(
+                            activeQuickAction = null,
+                            quickActionBusy = false,
+                            quickActionError = null,
+                        )
+                    }
+                    showPromptNotice(msg)
+                    res.url?.trim()?.takeIf { isSafeExternalLink(it) }?.let { openExternalUrl(it) }
+                } else {
+                    _state.update {
+                        it.copy(
+                            quickActionBusy = false,
+                            quickActionError = res.message.trim().takeIf { m -> m.isNotEmpty() } ?: "执行失败，请稍后重试",
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        quickActionBusy = false,
+                        quickActionError = err.message?.trim()?.takeIf { m -> m.isNotEmpty() } ?: "请求失败，请检查与主机的连接",
+                    )
+                }
+            }
         }
     }
 }

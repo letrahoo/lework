@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import type { ViewerRole } from '@lework/protocol'
 
 const PAIR_CODE_TTL_MS = 5 * 60 * 1000
 const MAX_ACTIVE_PAIR_CODES = 16
@@ -6,6 +7,13 @@ const MAX_ACTIVE_PAIR_CODES = 16
 interface PendingPairTicket {
   codeHash: Buffer
   expiresAt: number
+  role: ViewerRole
+  label?: string
+}
+
+export interface ConsumedPairTicket {
+  role: ViewerRole
+  label?: string
 }
 
 export interface QrPairingPayload {
@@ -35,7 +43,10 @@ export interface QrPairingPayload {
 export class PairingTicketManager {
   private readonly tickets = new Map<string, PendingPairTicket>()
 
-  issueTicket(): { pairCode: string; expiresInSec: number } {
+  issueTicket(opts?: {
+    role?: ViewerRole
+    label?: string
+  }): { pairCode: string; expiresInSec: number; role: ViewerRole; label?: string } {
     this.prune()
     if (this.tickets.size >= MAX_ACTIVE_PAIR_CODES) {
       const oldestKey = this.tickets.keys().next().value
@@ -45,28 +56,41 @@ export class PairingTicketManager {
     const secret = crypto.randomBytes(18).toString('base64url')
     const pairCode = `lwp_${id}_${secret}`
     const codeHash = crypto.createHash('sha256').update(pairCode, 'utf8').digest()
+    const role: ViewerRole = opts?.role ?? 'owner'
+    const label = opts?.label?.trim().slice(0, 64) || undefined
     this.tickets.set(id, {
       codeHash,
       expiresAt: Date.now() + PAIR_CODE_TTL_MS,
+      role,
+      ...(label ? { label } : {}),
     })
-    return { pairCode, expiresInSec: Math.floor(PAIR_CODE_TTL_MS / 1000) }
+    return {
+      pairCode,
+      expiresInSec: Math.floor(PAIR_CODE_TTL_MS / 1000),
+      role,
+      ...(label ? { label } : {}),
+    }
   }
 
-  consumeTicket(pairCode: string): boolean {
+  consumeTicket(pairCode: string): ConsumedPairTicket | null {
     this.prune()
     const m = /^lwp_([0-9a-f]{12})_[A-Za-z0-9_-]{16,40}$/.exec(pairCode.trim())
-    if (!m) return false
+    if (!m) return null
     const id = m[1]!
     const entry = this.tickets.get(id)
-    if (!entry) return false
+    if (!entry) return null
     // Single-use: delete immediately on first attempt to prevent brute-force / replay
     this.tickets.delete(id)
-    if (entry.expiresAt <= Date.now()) return false
+    if (entry.expiresAt <= Date.now()) return null
     const candidateHash = crypto.createHash('sha256').update(pairCode.trim(), 'utf8').digest()
-    return (
+    const matched =
       candidateHash.length === entry.codeHash.length &&
       crypto.timingSafeEqual(candidateHash, entry.codeHash)
-    )
+    if (!matched) return null
+    return {
+      role: entry.role,
+      ...(entry.label ? { label: entry.label } : {}),
+    }
   }
 
   private prune(): void {

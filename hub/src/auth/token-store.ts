@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { ViewerRole } from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
 import { tokenAttestKey, tokenKid } from '../security/tls.ts'
 
@@ -16,6 +17,7 @@ export interface IssuedTokenRecord {
   keyHash: string
   sub: string
   name: string
+  role?: ViewerRole
   issuedAt: number
   expiresAt: number
 }
@@ -31,7 +33,13 @@ export class IssuedTokenStore {
     this.load()
   }
 
-  record(token: string, sub: string, name: string, expiresAt: number): IssuedTokenRecord {
+  record(
+    token: string,
+    sub: string,
+    name: string,
+    expiresAt: number,
+    role: ViewerRole = 'owner',
+  ): IssuedTokenRecord {
     this.syncFromDisk()
     this.prune()
     const rec: IssuedTokenRecord = {
@@ -39,6 +47,7 @@ export class IssuedTokenStore {
       keyHash: tokenAttestKey(token).toString('hex'),
       sub,
       name,
+      role,
       issuedAt: Date.now(),
       expiresAt,
     }
@@ -47,15 +56,20 @@ export class IssuedTokenStore {
     return rec
   }
 
-  isActive(token: string): boolean {
+  resolveActive(token: string): IssuedTokenRecord | null {
     this.syncFromDisk()
     const hash = tokenAttestKey(token)
     const now = Date.now()
-    return this.records.some(r => {
+    const found = this.records.find(r => {
       if (r.expiresAt <= now) return false
       const stored = Buffer.from(r.keyHash, 'hex')
       return stored.length === hash.length && crypto.timingSafeEqual(stored, hash)
     })
+    return found ?? null
+  }
+
+  isActive(token: string): boolean {
+    return this.resolveActive(token) !== null
   }
 
   attestKeyForKid(kid: string): Buffer | null {

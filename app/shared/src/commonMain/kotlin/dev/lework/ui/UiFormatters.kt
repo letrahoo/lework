@@ -94,6 +94,7 @@ internal fun shortEngineLabel(engineId: String): String = when (engineId) {
     "agy" -> "AGY"
     "pi" -> "Pi"
     "dsh" -> "DSH"
+    "levi" -> "Levi"
     else -> engineId
 }
 
@@ -103,6 +104,7 @@ internal fun engineAccentColor(engineId: String): Color = when (engineId) {
     "agy" -> Everforest.Blue
     "pi" -> Everforest.Aqua
     "dsh" -> Everforest.Purple
+    "levi" -> Everforest.CodeGreen
     else -> Everforest.Grey2
 }
 

@@ -6,13 +6,17 @@ import dev.lework.protocol.AutomationDefinition
 import dev.lework.protocol.AutomationRun
 import dev.lework.protocol.ConnectedClientInfo
 import dev.lework.protocol.EngineInfo
+import dev.lework.protocol.HubBrand
 import dev.lework.protocol.HubInfo
 import dev.lework.protocol.HubUpdateStatus
 import dev.lework.protocol.PROTOCOL_VERSION
+import dev.lework.protocol.PortalItem
 import dev.lework.protocol.ProviderInfo
+import dev.lework.protocol.QuickActionSpec
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.protocol.SlaveInfo
+import dev.lework.protocol.ViewerRole
 import dev.lework.protocol.Workspace
 
 const val DESKTOP_MAX_CONCURRENT_HOSTS = 6
@@ -59,6 +63,10 @@ data class HostConnectionState(
     val capabilities: Set<String> = emptySet(),
     val connectedClients: List<ConnectedClientInfo> = emptyList(),
     val hubUpdateStatus: HubUpdateStatus? = null,
+    val brand: HubBrand? = null,
+    val viewerRole: ViewerRole = ViewerRole.OWNER,
+    val portals: List<PortalItem> = emptyList(),
+    val quickActions: List<QuickActionSpec> = emptyList(),
     val lastConnectedAtMs: Long = 0L,
     val lastActivityAtMs: Long = 0L,
 ) {

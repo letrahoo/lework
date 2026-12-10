@@ -366,3 +366,6 @@ expect suspend fun installAndroidApkUpdate(
     checksumsUrl: String?,
     onProgress: (fraction: Float?, statusText: String) -> Unit,
 ): Result<String>
+
+// Biometric / device-owner authentication gate for sensitive plugin portal items
+expect fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit)

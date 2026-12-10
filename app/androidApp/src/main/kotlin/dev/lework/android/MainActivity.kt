@@ -341,6 +341,66 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
         }
     }
 
+    override fun authenticateBiometric(reason: String, onResult: (Boolean) -> Unit) {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                onResult(true)
+                return@runOnUiThread
+            }
+            val km = getSystemService(android.app.KeyguardManager::class.java)
+            if (km == null || !km.isDeviceSecure) {
+                onResult(true)
+                return@runOnUiThread
+            }
+            val hasBiometricHardware = packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    (packageManager.hasSystemFeature(PackageManager.FEATURE_FACE) ||
+                        packageManager.hasSystemFeature(PackageManager.FEATURE_IRIS)))
+            if (!hasBiometricHardware) {
+                onResult(true)
+                return@runOnUiThread
+            }
+            runCatching {
+                val cancellationSignal = android.os.CancellationSignal()
+                val promptBuilder = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                    .setTitle("身份确认")
+                    .setDescription(reason)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    promptBuilder.setDeviceCredentialAllowed(true)
+                } else {
+                    promptBuilder.setNegativeButton(
+                        "取消",
+                        ContextCompat.getMainExecutor(this),
+                    ) { _, _ -> onResult(false) }
+                }
+                val prompt = promptBuilder.build()
+                prompt.authenticate(
+                    cancellationSignal,
+                    ContextCompat.getMainExecutor(this),
+                    object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(
+                            result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?,
+                        ) {
+                            onResult(true)
+                        }
+
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                            if (errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS ||
+                                errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
+                            ) {
+                                onResult(true)
+                            } else {
+                                onResult(false)
+                            }
+                        }
+                    },
+                )
+            }.onFailure {
+                onResult(true)
+            }
+        }
+    }
+
     private fun maybeResumePendingUpdateInstall() {
         if (pendingUpdateInstallCallback != null) return
         val resumableApk = AndroidReleaseUpdater.consumeResumablePendingApk(applicationContext) ?: return
