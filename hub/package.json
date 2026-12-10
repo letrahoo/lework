@@ -10,6 +10,7 @@
     "hubd": "./bin/hubd.js"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "start": "tsx src/cli.ts serve",
     "cli": "tsx src/cli.ts",
     "test": "vitest run",

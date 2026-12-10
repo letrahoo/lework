@@ -4,6 +4,14 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import {
   PROTOCOL_VERSION,
+  HUB_SELF_UPDATE_CAPABILITY,
+  HubRuntimeMode,
+  HubUpdatePhase,
+  HubUpdateApplyMode,
+  HubUpdateStatus,
+  HubUpdateCheckParams,
+  HubUpdateApplyParams,
+  HubUpdateConfigureParams,
   AgentEvent,
   HubInfo,
   SlaveInfo,
@@ -104,6 +112,13 @@ const bundle = {
   protocolVersion: PROTOCOL_VERSION,
   definitions: {
     HubInfo: z.toJSONSchema(HubInfo),
+    HubRuntimeMode: z.toJSONSchema(HubRuntimeMode),
+    HubUpdatePhase: z.toJSONSchema(HubUpdatePhase),
+    HubUpdateApplyMode: z.toJSONSchema(HubUpdateApplyMode),
+    HubUpdateStatus: z.toJSONSchema(HubUpdateStatus),
+    HubUpdateCheckParams: z.toJSONSchema(HubUpdateCheckParams),
+    HubUpdateApplyParams: z.toJSONSchema(HubUpdateApplyParams),
+    HubUpdateConfigureParams: z.toJSONSchema(HubUpdateConfigureParams),
     SlaveInfo: z.toJSONSchema(SlaveInfo),
     ConnectedClientInfo: z.toJSONSchema(ConnectedClientInfo),
     SlashCommandSource: z.toJSONSchema(SlashCommandSource),
@@ -2129,6 +2144,86 @@ data class AutomationRunUpdatedNotification(
 @Serializable
 data class WorkspacesUpdatedNotification(
     val workspaces: List<Workspace>,
+)
+
+const val HUB_SELF_UPDATE_CAPABILITY: String = "${HUB_SELF_UPDATE_CAPABILITY}"
+
+@Serializable
+enum class HubRuntimeMode {
+    @SerialName("managed") MANAGED,
+    @SerialName("source") SOURCE,
+    @SerialName("dev_preview") DEV_PREVIEW,
+}
+
+@Serializable
+enum class HubUpdatePhase {
+    @SerialName("idle") IDLE,
+    @SerialName("checking") CHECKING,
+    @SerialName("available") AVAILABLE,
+    @SerialName("waiting_idle") WAITING_IDLE,
+    @SerialName("downloading") DOWNLOADING,
+    @SerialName("verifying") VERIFYING,
+    @SerialName("staging") STAGING,
+    @SerialName("restarting") RESTARTING,
+    @SerialName("up_to_date") UP_TO_DATE,
+    @SerialName("failed") FAILED,
+    @SerialName("rolled_back") ROLLED_BACK,
+}
+
+@Serializable
+enum class HubUpdateApplyMode {
+    @SerialName("now") NOW,
+    @SerialName("on_idle") ON_IDLE,
+}
+
+@Serializable
+data class HubUpdateStatus(
+    val supported: Boolean,
+    val runtimeMode: HubRuntimeMode = HubRuntimeMode.SOURCE,
+    val currentVersion: String,
+    val currentCommit: String? = null,
+    val platform: String = "",
+    val arch: String = "",
+    val autoUpdateOnIdle: Boolean = false,
+    val phase: HubUpdatePhase = HubUpdatePhase.IDLE,
+    val hasUpdate: Boolean = false,
+    val latestVersion: String? = null,
+    val latestTag: String? = null,
+    val releaseNotes: String? = null,
+    val releaseUrl: String? = null,
+    val publishedAt: String? = null,
+    val assetName: String? = null,
+    val assetSizeBytes: Long? = null,
+    val progressFraction: Double? = null,
+    val busyTaskCount: Int = 0,
+    val pendingApplyMode: HubUpdateApplyMode? = null,
+    val message: String? = null,
+    val error: String? = null,
+    val unsupportedReason: String? = null,
+    val previousVersion: String? = null,
+    val lastCheckedAt: Long? = null,
+    val lastUpdatedAt: Long? = null,
+)
+
+@Serializable
+data class HubUpdateCheckParams(
+    val force: Boolean? = null,
+)
+
+@Serializable
+data class HubUpdateApplyParams(
+    val mode: HubUpdateApplyMode? = null,
+    val forceWhenBusy: Boolean? = null,
+)
+
+@Serializable
+data class HubUpdateConfigureParams(
+    val autoUpdateOnIdle: Boolean,
+)
+
+@Serializable
+data class HubUpdateChangedNotification(
+    val status: HubUpdateStatus,
 )
 `
 

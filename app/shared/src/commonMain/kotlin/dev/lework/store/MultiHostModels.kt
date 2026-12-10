@@ -7,6 +7,7 @@ import dev.lework.protocol.AutomationRun
 import dev.lework.protocol.ConnectedClientInfo
 import dev.lework.protocol.EngineInfo
 import dev.lework.protocol.HubInfo
+import dev.lework.protocol.HubUpdateStatus
 import dev.lework.protocol.PROTOCOL_VERSION
 import dev.lework.protocol.ProviderInfo
 import dev.lework.protocol.SessionMeta
@@ -57,6 +58,7 @@ data class HostConnectionState(
     val protocolVersion: Int = PROTOCOL_VERSION,
     val capabilities: Set<String> = emptySet(),
     val connectedClients: List<ConnectedClientInfo> = emptyList(),
+    val hubUpdateStatus: HubUpdateStatus? = null,
     val lastConnectedAtMs: Long = 0L,
     val lastActivityAtMs: Long = 0L,
 ) {

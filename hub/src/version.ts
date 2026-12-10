@@ -9,6 +9,8 @@ export interface HubRuntimeVersionInfo {
   channel: 'release' | 'local'
   latestTag?: string
   gitSha?: string
+  commit?: string
+  fromManifest?: boolean
 }
 
 interface SemverTriple {
@@ -48,6 +50,26 @@ function readHubPackageVersion(): string {
   return '0.7.0'
 }
 
+interface ReleaseManifestMetadata {
+  version: string
+  tag?: string
+  commit?: string
+}
+
+function readReleaseManifest(bundleRoot: string): ReleaseManifestMetadata | null {
+  try {
+    const raw = fs.readFileSync(path.join(bundleRoot, 'RELEASE_MANIFEST.json'), 'utf8')
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (typeof parsed.version !== 'string' || !parsed.version.trim()) return null
+    const cleanVer = parsed.version.trim().replace(/^v/i, '')
+    const tag = typeof parsed.tag === 'string' && parsed.tag.trim() ? parsed.tag.trim() : undefined
+    const commit = typeof parsed.commit === 'string' && parsed.commit.trim() ? parsed.commit.trim() : undefined
+    return { version: cleanVer, ...(tag ? { tag } : {}), ...(commit ? { commit } : {}) }
+  } catch {
+    return null
+  }
+}
+
 export interface ResolveHubVersionOptions {
   packageVersion?: string
   repoDir?: string
@@ -69,6 +91,19 @@ export function resolveHubRuntimeVersion(opts: ResolveHubVersionOptions = {}): H
   }
 
   const defaultRepoDir = opts.repoDir ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+  const manifest = readReleaseManifest(defaultRepoDir)
+  if (manifest) {
+    const isDev = manifest.version.includes('-dev') || env.LEWORK_ENV === 'dev' || env.LEWORK_BUILD_CHANNEL?.trim() === 'local'
+    const baseVersion = manifest.version.split(/[-+]/)[0] || pkgVersion
+    return {
+      version: manifest.version,
+      baseVersion,
+      channel: isDev ? 'local' : 'release',
+      ...(manifest.tag ? { latestTag: manifest.tag } : {}),
+      ...(manifest.commit ? { gitSha: manifest.commit.slice(0, 7), commit: manifest.commit } : {}),
+      fromManifest: true,
+    }
+  }
   const runGit =
     opts.gitRunner ??
     ((args: string[]) => {

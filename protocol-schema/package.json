@@ -10,6 +10,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "gen": "tsx scripts/gen-json-schema.ts",
     "test": "vitest run",
     "check": "tsc --noEmit"

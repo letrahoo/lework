@@ -1154,6 +1154,84 @@ export const AutomationRun = z.object({
 })
 export type AutomationRun = z.infer<typeof AutomationRun>
 
+// ---------------------------------------------------------------------------
+// Remote Hub Self-Update & Managed Runtime models
+// ---------------------------------------------------------------------------
+
+export const HUB_SELF_UPDATE_CAPABILITY = 'hub.self-update.v1'
+
+export const HubRuntimeMode = z.enum(['managed', 'source', 'dev_preview'])
+export type HubRuntimeMode = z.infer<typeof HubRuntimeMode>
+
+export const HubUpdatePhase = z.enum([
+  'idle',
+  'checking',
+  'available',
+  'waiting_idle',
+  'downloading',
+  'verifying',
+  'staging',
+  'restarting',
+  'up_to_date',
+  'failed',
+  'rolled_back',
+])
+export type HubUpdatePhase = z.infer<typeof HubUpdatePhase>
+
+export const HubUpdateApplyMode = z.enum(['now', 'on_idle'])
+export type HubUpdateApplyMode = z.infer<typeof HubUpdateApplyMode>
+
+export const HubUpdateStatus = z.object({
+  supported: z.boolean(),
+  runtimeMode: HubRuntimeMode,
+  currentVersion: z.string(),
+  currentCommit: z.string().optional(),
+  platform: z.string(),
+  arch: z.string(),
+  autoUpdateOnIdle: z.boolean(),
+  phase: HubUpdatePhase,
+  hasUpdate: z.boolean(),
+  latestVersion: z.string().optional(),
+  latestTag: z.string().optional(),
+  releaseNotes: z.string().optional(),
+  releaseUrl: z.string().optional(),
+  publishedAt: z.string().optional(),
+  assetName: z.string().optional(),
+  assetSizeBytes: z.number().int().nonnegative().optional(),
+  progressFraction: z.number().min(0).max(1).optional(),
+  busyTaskCount: z.number().int().nonnegative(),
+  pendingApplyMode: HubUpdateApplyMode.optional(),
+  message: z.string().optional(),
+  error: z.string().optional(),
+  unsupportedReason: z.string().optional(),
+  previousVersion: z.string().optional(),
+  lastCheckedAt: z.number().int().optional(),
+  lastUpdatedAt: z.number().int().optional(),
+})
+export type HubUpdateStatus = z.infer<typeof HubUpdateStatus>
+
+export const HubUpdateCheckParams = z
+  .object({
+    force: z.boolean().optional(),
+  })
+  .strict()
+export type HubUpdateCheckParams = z.infer<typeof HubUpdateCheckParams>
+
+export const HubUpdateApplyParams = z
+  .object({
+    mode: HubUpdateApplyMode.optional(),
+    forceWhenBusy: z.boolean().optional(),
+  })
+  .strict()
+export type HubUpdateApplyParams = z.infer<typeof HubUpdateApplyParams>
+
+export const HubUpdateConfigureParams = z
+  .object({
+    autoUpdateOnIdle: z.boolean(),
+  })
+  .strict()
+export type HubUpdateConfigureParams = z.infer<typeof HubUpdateConfigureParams>
+
 export const Methods = {
   'hub.hello': {
     params: z.object({ protocolVersion: z.number().int(), token: z.string().min(8).max(1024), client: ClientInfo }),
@@ -1177,6 +1255,26 @@ export const Methods = {
       profiles: z.array(ProfileInfo),
       connectedClients: z.array(ConnectedClientInfo).optional(),
     }),
+  },
+  'hub.update.status': {
+    params: z.object({}).strict().optional(),
+    result: HubUpdateStatus,
+  },
+  'hub.update.check': {
+    params: HubUpdateCheckParams.optional(),
+    result: HubUpdateStatus,
+  },
+  'hub.update.apply': {
+    params: HubUpdateApplyParams.optional(),
+    result: HubUpdateStatus,
+  },
+  'hub.update.cancel': {
+    params: z.object({}).strict().optional(),
+    result: HubUpdateStatus,
+  },
+  'hub.update.configure': {
+    params: HubUpdateConfigureParams,
+    result: HubUpdateStatus,
   },
   'slave.list': {
     params: z.object({}).optional(),
@@ -1663,6 +1761,8 @@ export const Notifications = {
   }),
   /** Registered or discovered workspace directories changed. Sent to all authenticated clients. */
   'workspaces.updated': z.object({ workspaces: z.array(Workspace) }),
+  /** Host Hub self-update state progressed or completed. Sent to all authenticated clients. */
+  'hub.update.changed': z.object({ status: HubUpdateStatus }),
 } as const
 
 export type NotificationName = keyof typeof Notifications

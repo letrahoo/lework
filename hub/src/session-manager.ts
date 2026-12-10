@@ -33,6 +33,7 @@ import { SleepInhibitor } from './platform/index.ts'
 import type { ModelRegistry } from './registry/model-registry.ts'
 import { isExternalProviderId } from './registry/provider-adapters.ts'
 import { HubRpcError, isSensitivePath, resolveAllowedWorkspacePath } from './security/path-guard.ts'
+import { IdleUpdateGate } from './updates/idle-gate.ts'
 import {
   listSessionArtifacts,
   readSessionArtifact,
@@ -133,10 +134,12 @@ export class SessionManager {
     private readonly callbacks: SessionManagerCallbacks,
     private readonly registry?: ModelRegistry,
     customHostInspector?: HostTaskInspector,
+    readonly updateGate: IdleUpdateGate = new IdleUpdateGate(),
   ) {
     this.workspaceRootsProvider = typeof workspaceRoots === 'function' ? workspaceRoots : () => workspaceRoots
     const inspectorCallbacks = {
       onEvents: (events: AgentEvent[]) => {
+        if (events.length > 0) this.updateGate.noteActivity()
         for (const ev of events) {
           // Only broadcast host-tailed events if not superseded by a Hub-managed session
           if (!this.isSupersededByHubSession(ev.sessionId)) {
@@ -145,6 +148,7 @@ export class SessionManager {
         }
       },
       onSessionUpdated: (meta: SessionMeta) => {
+        this.updateGate.noteActivity()
         if (!this.isSupersededByHubSession(meta.id)) {
           const decorated = this.metaStore.applyToMeta(meta)
           this.callbacks.onSessionUpdated(decorated)
@@ -269,6 +273,39 @@ export class SessionManager {
       title: managed.autoTitle,
       ...(subagents && subagents.length > 0 ? { subagents } : {}),
     })
+  }
+
+  /**
+   * Counts active sessions, queued prompts, pending closes, and active native host sessions
+   * that would be interrupted by an immediate Hub restart.
+   */
+  countUpdateBlockingWork(): number {
+    let count = this.pendingCloses.size
+    const activeState = (st: SessionMeta['state']) => st === 'running' || st === 'waiting_permission'
+    for (const managed of this.sessions.values()) {
+      if (
+        !managed.handle ||
+        managed.queuedTurns.length > 0 ||
+        activeState(managed.meta.state) ||
+        Boolean(managed.meta.subagents?.some(sub => activeState(sub.state)))
+      ) {
+        count++
+      }
+    }
+    try {
+      for (const hostSess of this.hostInspector.discoverHostSessions(false)) {
+        if (this.isSupersededByHubSession(hostSess.id)) continue
+        if (
+          activeState(hostSess.state) ||
+          Boolean(hostSess.subagents?.some(sub => activeState(sub.state)))
+        ) {
+          count++
+        }
+      }
+    } catch {
+      // ignore host discovery errors during busy count inspection
+    }
+    return count
   }
 
   listSessions(engineId?: string): SessionMeta[] {
@@ -2385,6 +2422,7 @@ export class SessionManager {
     if (managed.cancelled && body.type === 'error') {
       return
     }
+    this.updateGate.noteActivity()
     let normalizedBody: AgentEventBody =
       body.type === 'error' ? { ...body, message: formatEngineTurnError(body.message) } : body
     if (normalizedBody.type === 'turn.done') {

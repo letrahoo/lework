@@ -47,6 +47,10 @@ sealed interface IncomingRpcFrame {
         val workspaces: List<Workspace>,
     ) : IncomingRpcFrame
 
+    data class HubUpdateChanged(
+        val status: HubUpdateStatus,
+    ) : IncomingRpcFrame
+
     data object Unknown : IncomingRpcFrame
 }
 
@@ -116,6 +120,12 @@ fun decodeIncomingRpcFrame(raw: String): IncomingRpcFrame {
                 ProtocolJson.decodeFromJsonElement<WorkspacesUpdatedNotification>(params)
             }.getOrNull()
             if (n != null) IncomingRpcFrame.WorkspacesNotification(n.workspaces) else IncomingRpcFrame.Unknown
+        }
+        "hub.update.changed" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<HubUpdateChangedNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.HubUpdateChanged(n.status) else IncomingRpcFrame.Unknown
         }
         else -> IncomingRpcFrame.Unknown
     }

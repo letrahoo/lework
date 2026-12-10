@@ -3,6 +3,7 @@ package dev.lework.store
 import dev.lework.protocol.AgentEvent
 import dev.lework.protocol.AutomationRunUpdatedNotification
 import dev.lework.protocol.AutomationUpdatedNotification
+import dev.lework.protocol.HubUpdateStatus
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.Workspace
 import dev.lework.transport.HubTransport
@@ -25,6 +26,7 @@ internal class MultiHostConnectionPool(
         fun onHostAutomationUpdated(hubId: String, notification: AutomationUpdatedNotification)
         fun onHostAutomationRunUpdated(hubId: String, notification: AutomationRunUpdatedNotification)
         fun onHostWorkspacesUpdated(hubId: String, workspaces: List<Workspace>)
+        fun onHostHubUpdateChanged(hubId: String, status: HubUpdateStatus)
         fun onHostDisconnected(hubId: String, reason: String)
     }
 
@@ -225,6 +227,11 @@ internal class MultiHostConnectionPool(
             launch {
                 transport.workspaceUpdates.collect { workspaces ->
                     listener?.onHostWorkspacesUpdated(hubId, workspaces)
+                }
+            }
+            launch {
+                transport.hubUpdateChanges.collect { status ->
+                    listener?.onHostHubUpdateChanged(hubId, status)
                 }
             }
             launch {

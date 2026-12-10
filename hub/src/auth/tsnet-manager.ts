@@ -81,6 +81,7 @@ export function resolveTsnetBinaryPath(custom?: string | null): string | null {
   const envBin = process.env.LEWORK_TSNET_BIN?.trim()
   if (envBin && fs.existsSync(envBin)) return envBin
   const candidates = [
+    path.join(repoRoot, 'bin', 'lework-tsnet'),
     path.join(repoRoot, 'tsnet-bridge', 'bin', 'lework-tsnet'),
     path.join(defaultDataDir(), 'bin', 'lework-tsnet'),
     findExecutable('lework-tsnet'),

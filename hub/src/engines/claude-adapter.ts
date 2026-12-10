@@ -1,6 +1,7 @@
 import { readClaudeLocalSettings } from '../storage/host-history/engine-settings.ts'
 import { probeCliAuth } from './cli-auth-status.ts'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
@@ -91,7 +92,23 @@ export class ClaudeCodeAdapter implements EngineAdapter {
     if (!acpBin) {
       throw new Error('claude-agent-acp binary is not available')
     }
-    const mergedEnv = { ...this.opts.env, ...init.env }
+    const mergedEnv: NodeJS.ProcessEnv = { ...this.opts.env, ...init.env }
+    // In zero-source Hub runtime bundles, the ~350MB platform-specific SDK binary is omitted;
+    // point claude-agent-acp at the host's installed `claude` CLI when not already configured.
+    if (!mergedEnv.CLAUDE_CODE_EXECUTABLE && !process.env.CLAUDE_CODE_EXECUTABLE) {
+      const sdkPlatformPkg = path.join(
+        hubRoot,
+        'node_modules',
+        '@anthropic-ai',
+        `claude-agent-sdk-${process.platform}-${process.arch}`,
+      )
+      if (!fs.existsSync(sdkPlatformPkg)) {
+        const hostClaude = findExecutable('claude')
+        if (hostClaude) {
+          mergedEnv.CLAUDE_CODE_EXECUTABLE = hostClaude
+        }
+      }
+    }
     const session = new ClaudeAcpSession(init, acpBin, this.opts.acpArgs ?? [], mergedEnv)
     await session.start()
     return session

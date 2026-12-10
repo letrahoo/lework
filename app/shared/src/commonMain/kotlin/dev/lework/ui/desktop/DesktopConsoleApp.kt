@@ -1253,6 +1253,14 @@ internal fun DesktopConsoleApp(
                     showSettingsDialog = false
                     store.openAppUpdateDialog()
                 },
+                onCheckHubUpdate = { store.checkForHubUpdate(force = true) },
+                onApplyHubUpdate = { mode, forceWhenBusy ->
+                    store.applyHubUpdate(mode = mode, forceWhenBusy = forceWhenBusy)
+                },
+                onCancelHubUpdate = { store.cancelHubUpdate() },
+                onToggleHubAutoUpdate = { enabled ->
+                    store.configureHubAutoUpdate(enabled = enabled)
+                },
                 autoInstallGlobalCliNonce = autoInstallGlobalCliNonce,
                 onLogout = store::logout,
             )

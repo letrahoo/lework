@@ -195,7 +195,9 @@ export function ensureUserCliLinks(
   repoRoot: string,
   targetBinDir: string = path.join(os.homedir(), '.local', 'bin'),
 ): string[] {
-  const launcher = path.join(repoRoot, 'hub', 'bin', 'hub.js')
+  const managedLauncher = path.join(repoRoot, 'current', 'hub', 'bin', 'hub.js')
+  const sourceLauncher = path.join(repoRoot, 'hub', 'bin', 'hub.js')
+  const launcher = fs.existsSync(managedLauncher) ? managedLauncher : sourceLauncher
   if (!fs.existsSync(launcher)) return []
   try {
     fs.chmodSync(launcher, 0o755)
@@ -237,11 +239,15 @@ export function ensureUserCliLinks(
 export function generateServiceDescriptor(opts: {
   role: 'master' | 'slave' | 'standalone'
   repoRoot: string
+  managedRuntimeDir?: string
   nodeBin?: string
   platformOverride?: SupportedPlatform
 }): { platform: SupportedPlatform; unitOrLabel: string; pathHint: string; content: string } {
   const platform = opts.platformOverride ?? detectPlatform()
   const nodeBin = opts.nodeBin ?? process.execPath
+  const managedRuntimeDir = opts.managedRuntimeDir?.trim()
+    ? path.resolve(opts.managedRuntimeDir.trim())
+    : undefined
   const hubTsx = path.join(opts.repoRoot, 'hub', 'node_modules', '.bin', 'tsx')
   const rootTsx = path.join(opts.repoRoot, 'node_modules', '.bin', 'tsx')
   const tsxBin = [hubTsx, rootTsx].find(p => fs.existsSync(p))
@@ -255,15 +261,21 @@ export function generateServiceDescriptor(opts: {
     ]),
   ]
   const pathValue = servicePathDirs.join(':')
-  const execArgs = tsxBin
-    ? [tsxBin, cliEntry, 'serve', '--role', opts.role]
-    : [nodeBin, '--experimental-transform-types', cliEntry, 'serve', '--role', opts.role]
+  const workingDir = managedRuntimeDir ?? opts.repoRoot
+  const execArgs = managedRuntimeDir
+    ? [nodeBin, path.join(managedRuntimeDir, 'bin', 'lework-hub-launcher.mjs'), 'serve', '--role', opts.role]
+    : tsxBin
+      ? [tsxBin, cliEntry, 'serve', '--role', opts.role]
+      : [nodeBin, '--experimental-transform-types', cliEntry, 'serve', '--role', opts.role]
 
   if (platform === 'darwin') {
     const label = `dev.lework.hub-${opts.role}`
     const pathHint = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`)
     const logDir = path.join(home, 'Library', 'Logs')
     const xmlArgs = execArgs.map(a => `    <string>${a}</string>`).join('\n')
+    const runtimeEnvXml = managedRuntimeDir
+      ? `\n    <key>LEWORK_RUNTIME_DIR</key>\n    <string>${managedRuntimeDir}</string>`
+      : ''
     const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -275,11 +287,11 @@ export function generateServiceDescriptor(opts: {
 ${xmlArgs}
   </array>
   <key>WorkingDirectory</key>
-  <string>${opts.repoRoot}</string>
+  <string>${workingDir}</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>${pathValue}</string>
+    <string>${pathValue}</string>${runtimeEnvXml}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -299,14 +311,15 @@ ${xmlArgs}
   const unitName = `lework-hub-${opts.role}.service`
   const pathHint = path.join(home, '.config', 'systemd', 'user', unitName)
   const execStart = execArgs.map(a => (a.includes(' ') ? `"${a}"` : a)).join(' ')
+  const runtimeEnvLine = managedRuntimeDir ? `\nEnvironment="LEWORK_RUNTIME_DIR=${managedRuntimeDir}"` : ''
   const content = `[Unit]
 Description=Lework Hub (${opts.role})
 After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=${opts.repoRoot}
-Environment="PATH=${pathValue}"
+WorkingDirectory=${workingDir}
+Environment="PATH=${pathValue}"${runtimeEnvLine}
 ExecStart=${execStart}
 Restart=always
 RestartSec=3
