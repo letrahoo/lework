@@ -12,6 +12,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.10.14] - 2026-12-10
+
+### Fixed
+- **harden macOS launchd service install/cutover and local status probe** ([#116](https://github.com/letrahoo/lework/pull/116))
+
+---
+
+## [v0.10.13] - 2026-12-10
+
+### Fixed
+- **修复引擎交接期间取消和重启设置恢复** ([#115](https://github.com/letrahoo/lework/pull/115))
+
+---
+
 ## [v0.10.12] - 2026-12-10
 
 ### Added
@@ -712,7 +726,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.12...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.14...HEAD
+[v0.10.14]: https://github.com/letrahoo/lework/compare/v0.10.13...v0.10.14
+[v0.10.13]: https://github.com/letrahoo/lework/compare/v0.10.12...v0.10.13
 [v0.10.12]: https://github.com/letrahoo/lework/compare/v0.10.11...v0.10.12
 [v0.10.11]: https://github.com/letrahoo/lework/compare/v0.10.10...v0.10.11
 [v0.10.10]: https://github.com/letrahoo/lework/compare/v0.10.9...v0.10.10
