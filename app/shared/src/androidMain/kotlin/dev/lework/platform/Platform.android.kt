@@ -751,6 +751,28 @@ actual fun localDateTimeParts(epochMs: Long): LocalDateTimeParts {
     )
 }
 
+private val androidKnownTimezoneIds: Set<String> by lazy {
+    java.util.TimeZone.getAvailableIDs().mapTo(HashSet()) { it.lowercase() }
+}
+
+actual fun localTimezoneId(): String =
+    runCatching { java.util.TimeZone.getDefault().id }.getOrNull()?.takeIf { it.isNotBlank() } ?: "UTC"
+
+actual fun timezoneOffsetMinutes(timezoneId: String, epochMs: Long): Int? {
+    val clean = timezoneId.trim()
+    if (clean.isEmpty()) return null
+    val lower = clean.lowercase()
+    val valid = lower in androidKnownTimezoneIds ||
+        lower == "utc" ||
+        lower == "gmt" ||
+        lower.startsWith("gmt+") ||
+        lower.startsWith("gmt-")
+    if (!valid) return null
+    return runCatching {
+        java.util.TimeZone.getTimeZone(clean).getOffset(epochMs) / 60_000
+    }.getOrNull()
+}
+
 actual fun observeAppForeground(): StateFlow<Boolean> = AndroidPlatformRuntime.foregroundFlow.asStateFlow()
 
 actual fun observeNetworkEpoch(): StateFlow<Long> = AndroidPlatformRuntime.networkEpochFlow.asStateFlow()

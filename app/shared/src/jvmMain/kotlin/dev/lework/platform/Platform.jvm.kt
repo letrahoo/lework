@@ -81,6 +81,7 @@ object JvmPlatformTestHooks {
     var fakeRuntimeLogPath: String? = null
     var appVersionOverride: String? = null
     var platformNameOverride: String? = null
+    var localTimezoneOverride: String? = null
     var clientDiagnosticsOverride: ClientDiagnosticInfo? = null
     var onFetchLatestRelease: (suspend (apiUrl: String, fallbackWebUrl: String) -> Result<GitHubReleaseFetchPayload>)? = null
     var canInstallDesktopUpdate: Boolean = false
@@ -193,6 +194,7 @@ object JvmPlatformTestHooks {
         fakeRuntimeLogPath = null
         appVersionOverride = null
         platformNameOverride = null
+        localTimezoneOverride = null
         clientDiagnosticsOverride = null
         onFetchLatestRelease = null
         canInstallDesktopUpdate = false
@@ -241,7 +243,14 @@ actual fun inspectClientDiagnostics(): ClientDiagnosticInfo {
 actual fun epochMillis(): Long = System.currentTimeMillis()
 
 actual fun localDateTimeParts(epochMs: Long): LocalDateTimeParts {
-    val zdt = java.time.Instant.ofEpochMilli(epochMs).atZone(java.time.ZoneId.systemDefault())
+    val zone = if (!JvmDesktopRuntime.isEnabled) {
+        JvmPlatformTestHooks.localTimezoneOverride?.trim()?.takeIf { it.isNotEmpty() }?.let { tz ->
+            runCatching { java.time.ZoneId.of(tz) }.getOrNull()
+        } ?: java.time.ZoneId.systemDefault()
+    } else {
+        java.time.ZoneId.systemDefault()
+    }
+    val zdt = java.time.Instant.ofEpochMilli(epochMs).atZone(zone)
     return LocalDateTimeParts(
         year = zdt.year,
         month = zdt.monthValue,
@@ -250,6 +259,21 @@ actual fun localDateTimeParts(epochMs: Long): LocalDateTimeParts {
         minute = zdt.minute,
         second = zdt.second,
     )
+}
+
+actual fun localTimezoneId(): String {
+    if (!JvmDesktopRuntime.isEnabled) {
+        JvmPlatformTestHooks.localTimezoneOverride?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    }
+    return runCatching { java.time.ZoneId.systemDefault().id }.getOrNull()?.takeIf { it.isNotBlank() } ?: "UTC"
+}
+
+actual fun timezoneOffsetMinutes(timezoneId: String, epochMs: Long): Int? {
+    val clean = timezoneId.trim()
+    if (clean.isEmpty()) return null
+    return runCatching {
+        java.time.ZoneId.of(clean).rules.getOffset(java.time.Instant.ofEpochMilli(epochMs)).totalSeconds / 60
+    }.getOrNull()
 }
 
 actual fun observeAppForeground(): StateFlow<Boolean> =

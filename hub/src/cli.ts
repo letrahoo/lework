@@ -23,7 +23,7 @@ import { encodePairingDeepLink, type QrPairingPayload } from './auth/pair-manage
 import { IssuedTokenStore } from './auth/token-store.ts'
 import { TsnetManager, type TsnetStatusSnapshot } from './auth/tsnet-manager.ts'
 import { NotificationDispatcher, type NotificationConfig } from './notifications/notifier.ts'
-import { describeScheduleHumanZh } from './automation/cron.ts'
+import { describeScheduleHumanZh, getHostTimezone } from './automation/cron.ts'
 import { AutomationStore } from './automation/store.ts'
 import {
   defaultDataDir,
@@ -1199,10 +1199,13 @@ async function main(): Promise<void> {
         console.log('暂无定时任务。请在 Lework 客户端中创建，或检查 ~/.lework/automations.json。')
         return
       }
-      console.log(`定时任务列表 (${items.length} 项，待查看 ${store.countInbox()} 条):`)
+      const hostTz = getHostTimezone()
+      console.log(`定时任务列表 (${items.length} 项，待查看 ${store.countInbox()} 条，主机时区 ${hostTz}):`)
       for (const item of items) {
         const stateTag = item.enabled ? 'ENABLED ' : 'PAUSED  '
-        const sched = describeScheduleHumanZh(item.schedule)
+        const schedBase = describeScheduleHumanZh(item.schedule)
+        const schedTz = item.schedule.timezone?.trim()
+        const sched = schedTz && schedTz !== hostTz ? `${schedBase} (${schedTz})` : schedBase
         const nextStr = item.nextRunAt ? new Date(item.nextRunAt).toLocaleString() : '—'
         console.log(`  [${stateTag}] ${item.id} · ${item.name}`)
         console.log(`              周期: ${sched} · 下次: ${nextStr} · 目录: ${item.cwd}`)

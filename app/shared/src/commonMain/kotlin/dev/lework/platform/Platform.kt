@@ -230,6 +230,8 @@ expect fun appVersionLabel(): String
 expect fun inspectClientDiagnostics(): ClientDiagnosticInfo
 expect fun epochMillis(): Long
 expect fun localDateTimeParts(epochMs: Long): LocalDateTimeParts
+expect fun localTimezoneId(): String
+expect fun timezoneOffsetMinutes(timezoneId: String, epochMs: Long = epochMillis()): Int?
 expect fun observeAppForeground(): StateFlow<Boolean>
 expect fun observeNetworkEpoch(): StateFlow<Long>
 expect fun candidateHubHttpUrls(): List<String>

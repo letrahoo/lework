@@ -1609,12 +1609,20 @@ internal fun TasksSidebarContent(
                         }
                     }
 
+                    val drawerAutomationBadges = remember(
+                        state.connectedHosts,
+                        state.automations,
+                        state.automationInboxCount,
+                        state.automationRunningCount,
+                    ) {
+                        resolveAggregatedAutomationBadges(state)
+                    }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = Everforest.Bg1,
                         border = BorderStroke(
                             1.dp,
-                            if (state.automationInboxCount > 0) Everforest.BoldGold.copy(alpha = 0.55f) else Everforest.Bg3,
+                            if (drawerAutomationBadges.totalInboxCount > 0) Everforest.BoldGold.copy(alpha = 0.55f) else Everforest.Bg3,
                         ),
                         modifier = Modifier
                             .height(30.dp)
@@ -1634,19 +1642,19 @@ internal fun TasksSidebarContent(
                             Icon(
                                 imageVector = Icons.Rounded.Schedule,
                                 contentDescription = null,
-                                tint = if (state.automationInboxCount > 0) Everforest.BoldGold else Everforest.Green,
+                                tint = if (drawerAutomationBadges.totalInboxCount > 0) Everforest.BoldGold else Everforest.Green,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = if (state.automationInboxCount > 0) "定时 ${state.automationInboxCount}" else "定时",
+                                text = if (drawerAutomationBadges.totalInboxCount > 0) "定时 ${drawerAutomationBadges.totalInboxCount}" else "定时",
                                 fontSize = 11.5.sp,
                                 lineHeight = 14.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (state.automationInboxCount > 0) Everforest.BoldGold else Everforest.Fg,
+                                color = if (drawerAutomationBadges.totalInboxCount > 0) Everforest.BoldGold else Everforest.Fg,
                                 maxLines = 1,
                                 softWrap = false,
                             )
-                            if (state.automationRunningCount > 0 && state.automationInboxCount == 0) {
+                            if (drawerAutomationBadges.totalRunningCount > 0 && drawerAutomationBadges.totalInboxCount == 0) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)

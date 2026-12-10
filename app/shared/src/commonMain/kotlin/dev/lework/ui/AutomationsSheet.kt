@@ -32,8 +32,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.epochMillis
 import dev.lework.protocol.*
+import dev.lework.store.AutomationHostOption
+import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.HostScopedAutomation
+import dev.lework.store.HostScopedAutomationRun
+import dev.lework.store.ResolvedAutomationsView
 import dev.lework.store.canStartTask
+import dev.lework.store.isSameTimezoneId
+import dev.lework.store.resolveAutomationsView
 
 private enum class AutomationsTab {
     TASKS,
@@ -44,29 +51,42 @@ private enum class AutomationsTab {
 @Composable
 internal fun AutomationsSheet(
     state: ConsoleUiState,
-    onRefresh: () -> Unit,
-    onUpsertAutomation: (AutomationInput, () -> Unit) -> Unit,
-    onDeleteAutomation: (String) -> Unit,
-    onToggleAutomation: (String, Boolean) -> Unit,
-    onRunNow: (String) -> Unit,
-    onCancelRun: (String) -> Unit,
-    onMarkRunReviewed: (String?, Boolean) -> Unit,
-    onOpenRunSession: (String) -> Unit,
+    onSelectHostScope: (String?) -> Unit = {},
+    onRefresh: (String?) -> Unit,
+    onUpsertAutomation: (String?, AutomationInput, () -> Unit) -> Unit,
+    onMigrateAutomation: (
+        sourceHostId: String,
+        sourceAutomationId: String,
+        targetHostId: String,
+        input: AutomationInput,
+        deleteSource: Boolean,
+        onDone: () -> Unit,
+    ) -> Unit = { _, _, targetHostId, input, _, onDone ->
+        onUpsertAutomation(targetHostId, input, onDone)
+    },
+    onDeleteAutomation: (String?, String) -> Unit,
+    onToggleAutomation: (String?, String, Boolean) -> Unit,
+    onRunNow: (String?, String) -> Unit,
+    onCancelRun: (String?, String) -> Unit,
+    onMarkRunReviewed: (String?, String?, Boolean) -> Unit,
+    onOpenRunSession: (String?, String) -> Unit,
     onClearError: () -> Unit,
 ) {
+    val view = remember(state) { resolveAutomationsView(state) }
+
     var activeTab by remember {
         mutableStateOf(
-            if (state.automationInboxCount > 0 && state.automations.isNotEmpty()) {
+            if (view.inboxCount > 0 && (view.automations.isNotEmpty() || view.inboxRuns.isNotEmpty())) {
                 AutomationsTab.INBOX
             } else {
                 AutomationsTab.TASKS
             },
         )
     }
-    var editingTarget by remember { mutableStateOf<AutomationDefinition?>(null) }
+    var editingTarget by remember { mutableStateOf<HostScopedAutomation?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
-    var historyFilterAutomationId by remember { mutableStateOf<String?>(null) }
-    var confirmingDeleteTarget by remember { mutableStateOf<AutomationDefinition?>(null) }
+    var historyFilterKey by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmingDeleteTarget by remember { mutableStateOf<HostScopedAutomation?>(null) }
     val showEditor = isCreatingNew || editingTarget != null
 
     ModalEscapeEffect(
@@ -86,14 +106,15 @@ internal fun AutomationsSheet(
             .testTag("automations_sheet"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (!state.automationSupported) {
-            AutomationsUnsupportedBanner(hostName = state.activeHostDisplayName)
+        if (!view.isMultiHostMode && view.selectedHostUnsupported) {
+            AutomationsUnsupportedBanner(hostName = view.selectedHost?.displayName ?: state.activeHostDisplayName)
             return@Column
         }
 
         if (showEditor) {
             AutomationEditorView(
                 state = state,
+                view = view,
                 editing = editingTarget,
                 busy = state.automationActionBusyId != null,
                 errorText = state.automationError,
@@ -102,8 +123,15 @@ internal fun AutomationsSheet(
                     isCreatingNew = false
                     editingTarget = null
                 },
-                onSave = { input ->
-                    onUpsertAutomation(input) {
+                onSave = { targetHostId, input ->
+                    onUpsertAutomation(targetHostId, input) {
+                        isCreatingNew = false
+                        editingTarget = null
+                        activeTab = AutomationsTab.TASKS
+                    }
+                },
+                onMigrate = { sourceHostId, sourceId, targetHostId, input, deleteSource ->
+                    onMigrateAutomation(sourceHostId, sourceId, targetHostId, input, deleteSource) {
                         isCreatingNew = false
                         editingTarget = null
                         activeTab = AutomationsTab.TASKS
@@ -114,6 +142,11 @@ internal fun AutomationsSheet(
         }
 
         // ── Header ──
+        val canCreateAnyTask = if (view.isMultiHostMode) {
+            view.hostOptions.any { it.isOnline && it.supported }
+        } else {
+            !view.selectedHostOffline && !view.selectedHostUnsupported
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -127,7 +160,7 @@ internal fun AutomationsSheet(
                     color = Everforest.Fg,
                 )
                 Text(
-                    text = "由 ${state.activeHostDisplayName} 后台常驻调度 · 时区 ${state.automationHostTimezone}",
+                    text = view.headerSubtitle,
                     fontSize = 11.sp,
                     color = Everforest.CommentGrey,
                     maxLines = 1,
@@ -145,7 +178,9 @@ internal fun AutomationsSheet(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = !state.automationsLoading) { onRefresh() }
+                        .clickable(enabled = !state.automationsLoading) {
+                            onRefresh(if (view.isMultiHostMode) view.effectiveScopeHostId else null)
+                        }
                         .testTag("automations_btn_refresh"),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -168,12 +203,15 @@ internal fun AutomationsSheet(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Everforest.BgGreen,
-                    border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.55f)),
+                    color = if (canCreateAnyTask) Everforest.BgGreen else Everforest.Bg2,
+                    border = BorderStroke(
+                        1.dp,
+                        if (canCreateAnyTask) Everforest.Green.copy(alpha = 0.55f) else Everforest.Bg3,
+                    ),
                     modifier = Modifier
                         .height(32.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable {
+                        .clickable(enabled = canCreateAnyTask) {
                             onClearError()
                             editingTarget = null
                             isCreatingNew = true
@@ -188,16 +226,61 @@ internal fun AutomationsSheet(
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = null,
-                            tint = Everforest.Green,
+                            tint = if (canCreateAnyTask) Everforest.Green else Everforest.Grey1,
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
                             text = "新建任务",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Everforest.Green,
+                            color = if (canCreateAnyTask) Everforest.Green else Everforest.Grey1,
                         )
                     }
+                }
+            }
+        }
+
+        // ── Multi-host scope selector (only shown when > 1 host connected — UX Principle 2) ──
+        if (view.isMultiHostMode) {
+            AutomationHostScopeBar(
+                view = view,
+                onSelectHostScope = { nextScope ->
+                    historyFilterKey = null
+                    onSelectHostScope(nextScope)
+                },
+            )
+        }
+
+        if (view.isMultiHostMode && view.selectedHostUnsupported) {
+            AutomationsUnsupportedBanner(
+                hostName = view.selectedHost?.displayName ?: state.activeHostDisplayName,
+            )
+            return@Column
+        }
+
+        if (view.selectedHostOffline && view.selectedHost != null) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Everforest.BgYellow.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudOff,
+                        contentDescription = null,
+                        tint = Everforest.BoldGold,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "Lework Hub 主机「${view.selectedHost.displayName}」当前离线，仅展示上次同步缓存；恢复连接后可修改或触发任务。",
+                        fontSize = 11.5.sp,
+                        color = Everforest.BoldGold,
+                    )
                 }
             }
         }
@@ -246,7 +329,7 @@ internal fun AutomationsSheet(
         ) {
             AutomationTabPill(
                 label = "任务列表",
-                badgeCount = state.automations.size,
+                badgeCount = view.automations.size,
                 highlightBadge = false,
                 selected = activeTab == AutomationsTab.TASKS,
                 testTag = "automations_tab_tasks",
@@ -254,26 +337,27 @@ internal fun AutomationsSheet(
             )
             AutomationTabPill(
                 label = "待查看",
-                badgeCount = state.automationInboxCount,
-                highlightBadge = state.automationInboxCount > 0,
+                badgeCount = view.inboxCount,
+                highlightBadge = view.inboxCount > 0,
                 selected = activeTab == AutomationsTab.INBOX,
                 testTag = "automations_tab_inbox",
                 onClick = { activeTab = AutomationsTab.INBOX },
             )
             AutomationTabPill(
                 label = "运行记录",
-                badgeCount = state.automationRuns.size,
+                badgeCount = view.runs.size,
                 highlightBadge = false,
                 selected = activeTab == AutomationsTab.HISTORY,
                 testTag = "automations_tab_history",
                 onClick = {
-                    historyFilterAutomationId = null
+                    historyFilterKey = null
                     activeTab = AutomationsTab.HISTORY
                 },
             )
         }
 
         // ── Tab Body ──
+        val showHostBadges = view.isMultiHostMode && view.effectiveScopeHostId == null
         val scrollState = rememberScrollState()
         Column(
             modifier = Modifier
@@ -284,8 +368,10 @@ internal fun AutomationsSheet(
         ) {
             when (activeTab) {
                 AutomationsTab.TASKS -> {
-                    if (state.automations.isEmpty()) {
+                    if (view.automations.isEmpty()) {
                         AutomationsEmptyTasksCard(
+                            scopedHostName = if (view.isMultiHostMode) view.selectedHost?.displayName else null,
+                            canCreate = canCreateAnyTask,
                             onCreateNew = {
                                 onClearError()
                                 editingTarget = null
@@ -293,36 +379,43 @@ internal fun AutomationsSheet(
                             },
                         )
                     } else {
-                        val nowMs = remember(state.automations, state.automationRuns) { epochMillis() }
-                        for (item in state.automations) {
-                            val activeRun = state.automationRuns.firstOrNull {
-                                it.automationId == item.id && isAutomationRunActive(it.status)
+                        val nowMs = remember(view.automations, view.runs) { epochMillis() }
+                        for (scopedItem in view.automations) {
+                            val item = scopedItem.definition
+                            val activeRun = view.runs.firstOrNull {
+                                it.hubId == scopedItem.hubId &&
+                                    it.run.automationId == item.id &&
+                                    isAutomationRunActive(it.run.status)
                             }
+                            val cardBusy = state.automationActionBusyId == scopedItem.compositeId ||
+                                state.automationActionBusyId == item.id ||
+                                (activeRun != null && (state.automationActionBusyId == activeRun.compositeId || state.automationActionBusyId == activeRun.run.id))
                             AutomationDefinitionCard(
-                                item = item,
-                                activeRun = activeRun,
-                                busy = state.automationActionBusyId == item.id ||
-                                    (activeRun != null && state.automationActionBusyId == activeRun.id),
+                                scopedItem = scopedItem,
+                                showHostBadge = showHostBadges,
+                                clientTimezone = view.clientTimezone,
+                                activeRun = activeRun?.run,
+                                busy = cardBusy,
                                 nowMs = nowMs,
-                                onToggle = { nextEnabled -> onToggleAutomation(item.id, nextEnabled) },
-                                onRunNow = { onRunNow(item.id) },
-                                onCancelRun = { runId -> onCancelRun(runId) },
+                                onToggle = { nextEnabled -> onToggleAutomation(scopedItem.hubId, item.id, nextEnabled) },
+                                onRunNow = { onRunNow(scopedItem.hubId, item.id) },
+                                onCancelRun = { runId -> onCancelRun(scopedItem.hubId, runId) },
                                 onEdit = {
                                     onClearError()
-                                    editingTarget = item
+                                    editingTarget = scopedItem
                                     isCreatingNew = false
                                 },
                                 onViewRuns = {
-                                    historyFilterAutomationId = item.id
+                                    historyFilterKey = scopedItem.hubId to item.id
                                     activeTab = AutomationsTab.HISTORY
                                 },
-                                onDelete = { confirmingDeleteTarget = item },
+                                onDelete = { confirmingDeleteTarget = scopedItem },
                             )
                         }
                     }
                 }
                 AutomationsTab.INBOX -> {
-                    val inboxRuns = state.automationRuns.filter { it.needsReview && it.reviewedAt == null }
+                    val inboxRuns = view.inboxRuns
                     if (inboxRuns.isEmpty()) {
                         AutomationsEmptyInboxCard()
                     } else {
@@ -336,13 +429,14 @@ internal fun AutomationsSheet(
                                 fontSize = 11.5.sp,
                                 color = Everforest.BoldGold,
                             )
+                            val markAllScopeHostId = if (view.isMultiHostMode) view.effectiveScopeHostId else null
                             Surface(
                                 shape = RoundedCornerShape(7.dp),
                                 color = Everforest.Bg2,
                                 border = BorderStroke(1.dp, Everforest.Bg3),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(7.dp))
-                                    .clickable { onMarkRunReviewed(null, true) }
+                                    .clickable { onMarkRunReviewed(markAllScopeHostId, null, true) }
                                     .testTag("automations_btn_mark_all_reviewed"),
                             ) {
                                 Text(
@@ -354,26 +448,39 @@ internal fun AutomationsSheet(
                                 )
                             }
                         }
-                        for (run in inboxRuns) {
+                        for (scopedRun in inboxRuns) {
+                            val run = scopedRun.run
+                            val runBusy = state.automationActionBusyId == scopedRun.compositeId ||
+                                state.automationActionBusyId == run.id
                             AutomationRunCard(
-                                run = run,
-                                busy = state.automationActionBusyId == run.id,
-                                onOpenSession = { sid -> onOpenRunSession(sid) },
-                                onMarkReviewed = { onMarkRunReviewed(run.id, false) },
-                                onCancel = { onCancelRun(run.id) },
+                                scopedRun = scopedRun,
+                                showHostBadge = showHostBadges,
+                                busy = runBusy,
+                                onOpenSession = { sid -> onOpenRunSession(scopedRun.hubId, sid) },
+                                onMarkReviewed = if (scopedRun.hostIsOnline) {
+                                    { onMarkRunReviewed(scopedRun.hubId, run.id, false) }
+                                } else {
+                                    null
+                                },
+                                onCancel = { onCancelRun(scopedRun.hubId, run.id) },
                             )
                         }
                     }
                 }
                 AutomationsTab.HISTORY -> {
-                    val filteredRuns = if (historyFilterAutomationId != null) {
-                        state.automationRuns.filter { it.automationId == historyFilterAutomationId }
+                    val activeFilter = historyFilterKey
+                    val filteredRuns = if (activeFilter != null) {
+                        view.runs.filter { it.hubId == activeFilter.first && it.run.automationId == activeFilter.second }
                     } else {
-                        state.automationRuns
+                        view.runs
                     }
-                    if (historyFilterAutomationId != null) {
-                        val filterName = state.automations.firstOrNull { it.id == historyFilterAutomationId }?.name
-                            ?: historyFilterAutomationId
+                    if (activeFilter != null) {
+                        val matchedTask = view.automations.firstOrNull {
+                            it.hubId == activeFilter.first && it.definition.id == activeFilter.second
+                        }
+                        val filterName = matchedTask?.let { t ->
+                            if (showHostBadges) "${t.definition.name}（${t.hostDisplayName}）" else t.definition.name
+                        } ?: activeFilter.second
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -393,7 +500,7 @@ internal fun AutomationsSheet(
                                 color = Everforest.BoldGold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .clickable { historyFilterAutomationId = null }
+                                    .clickable { historyFilterKey = null }
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
@@ -430,17 +537,21 @@ internal fun AutomationsSheet(
                             }
                         }
                     } else {
-                        for (run in filteredRuns) {
+                        for (scopedRun in filteredRuns) {
+                            val run = scopedRun.run
+                            val runBusy = state.automationActionBusyId == scopedRun.compositeId ||
+                                state.automationActionBusyId == run.id
                             AutomationRunCard(
-                                run = run,
-                                busy = state.automationActionBusyId == run.id,
-                                onOpenSession = { sid -> onOpenRunSession(sid) },
-                                onMarkReviewed = if (run.needsReview && run.reviewedAt == null) {
-                                    { onMarkRunReviewed(run.id, false) }
+                                scopedRun = scopedRun,
+                                showHostBadge = showHostBadges,
+                                busy = runBusy,
+                                onOpenSession = { sid -> onOpenRunSession(scopedRun.hubId, sid) },
+                                onMarkReviewed = if (scopedRun.hostIsOnline && run.needsReview && run.reviewedAt == null) {
+                                    { onMarkRunReviewed(scopedRun.hubId, run.id, false) }
                                 } else {
                                     null
                                 },
-                                onCancel = { onCancelRun(run.id) },
+                                onCancel = { onCancelRun(scopedRun.hubId, run.id) },
                             )
                         }
                     }
@@ -451,6 +562,7 @@ internal fun AutomationsSheet(
 
     val deleteTarget = confirmingDeleteTarget
     if (deleteTarget != null) {
+        val hostPrefix = if (view.isMultiHostMode) "「${deleteTarget.hostDisplayName}」上的" else ""
         AlertDialog(
             onDismissRequest = { confirmingDeleteTarget = null },
             containerColor = Everforest.Bg1,
@@ -458,7 +570,7 @@ internal fun AutomationsSheet(
             textContentColor = Everforest.Grey2,
             title = {
                 Text(
-                    text = "删除定时任务「${deleteTarget.name}」？",
+                    text = "删除${hostPrefix}定时任务「${deleteTarget.definition.name}」？",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -474,7 +586,7 @@ internal fun AutomationsSheet(
                 TextButton(
                     onClick = {
                         confirmingDeleteTarget = null
-                        onDeleteAutomation(deleteTarget.id)
+                        onDeleteAutomation(deleteTarget.hubId, deleteTarget.definition.id)
                     },
                 ) {
                     Text("确认删除", color = Everforest.Red, fontWeight = FontWeight.SemiBold)
@@ -486,6 +598,125 @@ internal fun AutomationsSheet(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun AutomationHostScopeBar(
+    view: ResolvedAutomationsView,
+    onSelectHostScope: (String?) -> Unit,
+) {
+    val totalTaskCount = view.hostOptions.sumOf { it.taskCount }
+    val totalInboxCount = view.hostOptions.sumOf { it.inboxCount }
+    val allSelected = view.effectiveScopeHostId == null
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (allSelected) Everforest.BgGreen else Everforest.Bg0,
+            border = BorderStroke(
+                1.dp,
+                if (allSelected) Everforest.Green.copy(alpha = 0.55f) else Everforest.Bg3,
+            ),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onSelectHostScope(null) }
+                .testTag("automations_host_scope_all"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = if (totalTaskCount > 0) "全部主机 ($totalTaskCount)" else "全部主机",
+                    fontSize = 11.5.sp,
+                    fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (allSelected) Everforest.Green else Everforest.Grey2,
+                )
+                if (totalInboxCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Everforest.BoldGold),
+                    )
+                }
+            }
+        }
+
+        for (host in view.hostOptions) {
+            val selected = view.effectiveScopeHostId == host.hubId
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (selected) Everforest.Bg2 else Everforest.Bg0,
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) Everforest.Green.copy(alpha = 0.55f) else Everforest.Bg3,
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onSelectHostScope(host.hubId) }
+                    .testTag("automations_host_scope_${host.hubId}"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    !host.isOnline -> Everforest.Grey0
+                                    host.runningCount > 0 -> Everforest.Green
+                                    else -> Everforest.CodeGreen
+                                },
+                            ),
+                    )
+                    Text(
+                        text = buildString {
+                            append(host.displayName)
+                            if (!host.isOnline) {
+                                append(" · 离线")
+                            } else if (host.taskCount > 0) {
+                                append(" (${host.taskCount})")
+                            }
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = when {
+                            selected -> Everforest.Fg
+                            !host.isOnline -> Everforest.Grey0
+                            else -> Everforest.Grey2
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (host.inboxCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Everforest.BgYellow,
+                        ) {
+                            Text(
+                                text = "${host.inboxCount}",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Everforest.BoldGold,
+                                modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -579,7 +810,11 @@ private fun AutomationsUnsupportedBanner(hostName: String) {
 }
 
 @Composable
-private fun AutomationsEmptyTasksCard(onCreateNew: () -> Unit) {
+private fun AutomationsEmptyTasksCard(
+    scopedHostName: String? = null,
+    canCreate: Boolean = true,
+    onCreateNew: () -> Unit,
+) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Everforest.Bg0,
@@ -600,7 +835,7 @@ private fun AutomationsEmptyTasksCard(onCreateNew: () -> Unit) {
                 modifier = Modifier.size(28.dp),
             )
             Text(
-                text = "还没有定时任务",
+                text = if (!scopedHostName.isNullOrBlank()) "「$scopedHostName」还没有定时任务" else "还没有定时任务",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Everforest.Fg,
@@ -611,23 +846,25 @@ private fun AutomationsEmptyTasksCard(onCreateNew: () -> Unit) {
                 color = Everforest.CommentGrey,
                 lineHeight = 18.sp,
             )
-            Spacer(Modifier.height(2.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Everforest.BgGreen,
-                border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onCreateNew)
-                    .testTag("automations_empty_btn_create"),
-            ) {
-                Text(
-                    text = "创建第一个定时任务",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Everforest.Green,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                )
+            if (canCreate) {
+                Spacer(Modifier.height(2.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Everforest.BgGreen,
+                    border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onCreateNew)
+                        .testTag("automations_empty_btn_create"),
+                ) {
+                    Text(
+                        text = "创建第一个定时任务",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Everforest.Green,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
             }
         }
     }
@@ -672,7 +909,9 @@ private fun AutomationsEmptyInboxCard() {
 
 @Composable
 private fun AutomationDefinitionCard(
-    item: AutomationDefinition,
+    scopedItem: HostScopedAutomation,
+    showHostBadge: Boolean,
+    clientTimezone: String,
     activeRun: AutomationRun?,
     busy: Boolean,
     nowMs: Long,
@@ -683,7 +922,16 @@ private fun AutomationDefinitionCard(
     onViewRuns: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val scheduleText = remember(item.schedule) { describeAutomationScheduleZh(item.schedule) }
+    val item = scopedItem.definition
+    val hostOnline = scopedItem.hostIsOnline
+    val scheduleText = remember(item.schedule, scopedItem.hostTimezone, clientTimezone, nowMs) {
+        describeAutomationScheduleForClientZh(
+            schedule = item.schedule,
+            fallbackHostTimezone = scopedItem.hostTimezone,
+            clientTimezone = clientTimezone,
+            nowMs = nowMs,
+        )
+    }
     val nextHint = remember(item.nextRunAt, nowMs) {
         if (item.enabled) formatNextRunHintZh(item.nextRunAt, nowMs) else null
     }
@@ -726,6 +974,7 @@ private fun AutomationDefinitionCard(
                                 .clip(CircleShape)
                                 .background(
                                     when {
+                                        !hostOnline -> Everforest.Grey0
                                         activeRun != null -> Everforest.Green
                                         item.enabled -> Everforest.CodeGreen
                                         else -> Everforest.Grey0
@@ -736,7 +985,7 @@ private fun AutomationDefinitionCard(
                             text = item.name,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (item.enabled) Everforest.Fg else Everforest.Grey2,
+                            color = if (item.enabled && hostOnline) Everforest.Fg else Everforest.Grey2,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -747,7 +996,7 @@ private fun AutomationDefinitionCard(
                             if (nextHint != null) append(" · 下次 $nextHint")
                         },
                         fontSize = 11.5.sp,
-                        color = if (item.enabled) Everforest.BoldGold else Everforest.CommentGrey,
+                        color = if (item.enabled && hostOnline) Everforest.BoldGold else Everforest.CommentGrey,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -755,7 +1004,7 @@ private fun AutomationDefinitionCard(
 
                 Switch(
                     checked = item.enabled,
-                    enabled = !busy,
+                    enabled = !busy && hostOnline,
                     onCheckedChange = onToggle,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Everforest.Bg0,
@@ -776,6 +1025,13 @@ private fun AutomationDefinitionCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (showHostBadge) {
+                    SmallMetaChip(
+                        text = if (hostOnline) scopedItem.hostDisplayName else "${scopedItem.hostDisplayName} · 离线",
+                        tint = if (hostOnline) Everforest.Blue else Everforest.Grey1,
+                        testTag = "automation_card_host_${item.id}",
+                    )
+                }
                 SmallMetaChip(text = workspaceName, tint = Everforest.Aqua)
                 SmallMetaChip(
                     text = if (item.workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE) "独立分支" else "当前目录",
@@ -842,7 +1098,7 @@ private fun AutomationDefinitionCard(
                             icon = Icons.Rounded.Stop,
                             tint = Everforest.Red,
                             bg = Everforest.BgRed,
-                            enabled = !busy,
+                            enabled = !busy && hostOnline,
                             testTag = "automation_stop_${item.id}",
                             onClick = { onCancelRun(activeRun.id) },
                         )
@@ -850,9 +1106,9 @@ private fun AutomationDefinitionCard(
                         SmallActionButton(
                             label = "立即运行",
                             icon = Icons.Rounded.PlayArrow,
-                            tint = Everforest.Green,
-                            bg = Everforest.BgGreen,
-                            enabled = !busy,
+                            tint = if (hostOnline) Everforest.Green else Everforest.Grey1,
+                            bg = if (hostOnline) Everforest.BgGreen else Everforest.Bg2,
+                            enabled = !busy && hostOnline,
                             testTag = "automation_run_${item.id}",
                             onClick = onRunNow,
                         )
@@ -860,9 +1116,9 @@ private fun AutomationDefinitionCard(
                     SmallActionButton(
                         label = "编辑",
                         icon = Icons.Rounded.Edit,
-                        tint = Everforest.Fg,
+                        tint = if (hostOnline) Everforest.Fg else Everforest.Grey1,
                         bg = Everforest.Bg2,
-                        enabled = !busy,
+                        enabled = !busy && hostOnline,
                         testTag = "automation_edit_${item.id}",
                         onClick = onEdit,
                     )
@@ -879,11 +1135,11 @@ private fun AutomationDefinitionCard(
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = "删除定时任务",
-                    tint = Everforest.Grey1,
+                    tint = if (hostOnline) Everforest.Grey1 else Everforest.Bg3,
                     modifier = Modifier
                         .size(20.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .clickable(enabled = !busy, onClick = onDelete)
+                        .clickable(enabled = !busy && hostOnline, onClick = onDelete)
                         .testTag("automation_delete_${item.id}"),
                 )
             }
@@ -893,12 +1149,14 @@ private fun AutomationDefinitionCard(
 
 @Composable
 private fun AutomationRunCard(
-    run: AutomationRun,
+    scopedRun: HostScopedAutomationRun,
+    showHostBadge: Boolean,
     busy: Boolean,
     onOpenSession: (String) -> Unit,
     onMarkReviewed: (() -> Unit)?,
     onCancel: () -> Unit,
 ) {
+    val run = scopedRun.run
     val active = isAutomationRunActive(run.status)
     val timeLabel = remember(run.startedAt) { formatMessageTimestamp(run.startedAt) }
     val durLabel = remember(run.durationMs) { formatRunDurationZh(run.durationMs) }
@@ -976,8 +1234,17 @@ private fun AutomationRunCard(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
                 ) {
+                    if (showHostBadge) {
+                        SmallMetaChip(
+                            text = scopedRun.hostDisplayName,
+                            tint = if (scopedRun.hostIsOnline) Everforest.Blue else Everforest.Grey1,
+                            testTag = "automation_run_host_${run.id}",
+                        )
+                    }
                     SmallMetaChip(text = automationTriggerLabel(run.trigger), tint = Everforest.CommentGrey)
                     if ((run.changedFilesCount ?: 0) > 0) {
                         SmallMetaChip(text = "变更 ${run.changedFilesCount} 文件", tint = Everforest.BoldGold)
@@ -988,7 +1255,7 @@ private fun AutomationRunCard(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (active) {
+                    if (active && scopedRun.hostIsOnline) {
                         SmallActionButton(
                             label = "停止",
                             icon = Icons.Rounded.Stop,
@@ -1029,67 +1296,109 @@ private fun AutomationRunCard(
 @Composable
 private fun ColumnScope.AutomationEditorView(
     state: ConsoleUiState,
-    editing: AutomationDefinition?,
+    view: ResolvedAutomationsView,
+    editing: HostScopedAutomation?,
     busy: Boolean,
     errorText: String?,
     onBack: () -> Unit,
-    onSave: (AutomationInput) -> Unit,
+    onSave: (String?, AutomationInput) -> Unit,
+    onMigrate: (
+        sourceHostId: String,
+        sourceAutomationId: String,
+        targetHostId: String,
+        input: AutomationInput,
+        deleteSource: Boolean,
+    ) -> Unit,
 ) {
+    val editingDef = editing?.definition
     val nowMs = remember { epochMillis() }
-    val initialDraft = remember(editing) {
-        if (editing != null) {
-            parseScheduleToDraft(editing.schedule, nowMs)
+    val clientTimezone = view.clientTimezone
+
+    val initialTargetHostId = remember(editing, view.defaultTargetHostId, state.effectiveActiveHostId) {
+        editing?.hubId
+            ?: view.defaultTargetHostId
+            ?: state.effectiveActiveHostId
+            ?: view.hostOptions.firstOrNull()?.hubId.orEmpty()
+    }
+    var targetHostId by remember(editing) { mutableStateOf(initialTargetHostId) }
+    var deleteSourceOnMigrate by remember(editing) { mutableStateOf(true) }
+
+    val selectedHostOption: AutomationHostOption? = remember(view.hostOptions, targetHostId) {
+        view.hostOptions.firstOrNull { it.hubId == targetHostId }
+    }
+    val targetHostName = selectedHostOption?.displayName ?: state.activeHostDisplayName
+    val targetHostTimezone = selectedHostOption?.hostTimezone ?: state.automationHostTimezone
+    val targetHostPlatform = selectedHostOption?.platform ?: state.hub?.platform ?: PlatformType.DARWIN
+    val targetHostOnline = selectedHostOption?.isOnline ?: (state.connectionStatus == ConnectionStatus.CONNECTED)
+    val targetHostSupported = selectedHostOption?.supported ?: state.automationSupported
+    val targetWorkspaces = selectedHostOption?.workspaces ?: state.workspaces
+    val targetEngines = selectedHostOption?.engines ?: state.engines
+    val isMigratingHost = editing != null && targetHostId.isNotBlank() && targetHostId != editing.hubId
+
+    val (initialDraft, initialScheduleTz) = remember(editing, clientTimezone) {
+        if (editingDef != null) {
+            parseScheduleToClientDraft(
+                schedule = editingDef.schedule,
+                fallbackHostTimezone = editing.hostTimezone,
+                clientTimezone = clientTimezone,
+                nowMs = nowMs,
+            )
         } else {
             AutomationScheduleDraft(
                 preset = AutomationSchedulePreset.DAILY,
                 hour = 9,
                 minute = 30,
                 onceRunAtMs = computeOnceQuickTimestamp("1h", nowMs),
-            )
+            ) to clientTimezone
         }
     }
 
-    var name by remember(editing) { mutableStateOf(editing?.name ?: "") }
-    var prompt by remember(editing) { mutableStateOf(editing?.prompt ?: "") }
+    var name by remember(editing) { mutableStateOf(editingDef?.name ?: "") }
+    var prompt by remember(editing) { mutableStateOf(editingDef?.prompt ?: "") }
     var scheduleDraft by remember(editing) { mutableStateOf(initialDraft) }
+    var scheduleTimezone by remember(editing) { mutableStateOf(initialScheduleTz) }
     var cwd by remember(editing) {
         mutableStateOf(
-            editing?.cwd
-                ?: state.selectedWorkspacePath.takeIf { it.isNotBlank() }
-                ?: state.workspaces.firstOrNull()?.path.orEmpty(),
+            editingDef?.cwd
+                ?: if (targetHostId == state.effectiveActiveHostId) {
+                    state.selectedWorkspacePath.takeIf { it.isNotBlank() }
+                        ?: targetWorkspaces.firstOrNull()?.path.orEmpty()
+                } else {
+                    targetWorkspaces.firstOrNull()?.path.orEmpty()
+                },
         )
     }
     var workspaceStrategy by remember(editing) {
-        mutableStateOf(editing?.workspaceStrategy ?: AutomationWorkspaceStrategy.WORKTREE)
+        mutableStateOf(editingDef?.workspaceStrategy ?: AutomationWorkspaceStrategy.WORKTREE)
     }
     var autoCleanupCleanWorktree by remember(editing) {
-        mutableStateOf(editing?.autoCleanupCleanWorktree ?: true)
+        mutableStateOf(editingDef?.autoCleanupCleanWorktree ?: true)
     }
     var mode by remember(editing) {
-        mutableStateOf(editing?.mode ?: SessionMode.AUTO)
+        mutableStateOf(editingDef?.mode ?: SessionMode.AUTO)
     }
-    var engineId by remember(editing) { mutableStateOf(editing?.engineId ?: "") }
-    var modelId by remember(editing) { mutableStateOf(editing?.modelId ?: "") }
+    var engineId by remember(editing) { mutableStateOf(editingDef?.engineId ?: "") }
+    var modelId by remember(editing) { mutableStateOf(editingDef?.modelId ?: "") }
     var permissionPolicy by remember(editing) {
-        mutableStateOf(editing?.permissionPolicy ?: AutomationPermissionPolicy.REMOTE_APPROVAL)
+        mutableStateOf(editingDef?.permissionPolicy ?: AutomationPermissionPolicy.REMOTE_APPROVAL)
     }
-    var smartTriage by remember(editing) { mutableStateOf(editing?.smartTriage ?: true) }
+    var smartTriage by remember(editing) { mutableStateOf(editingDef?.smartTriage ?: true) }
     var notifyPolicy by remember(editing) {
-        mutableStateOf(editing?.notifyPolicy ?: AutomationNotifyPolicy.NEEDS_ATTENTION)
+        mutableStateOf(editingDef?.notifyPolicy ?: AutomationNotifyPolicy.NEEDS_ATTENTION)
     }
     var sessionStrategy by remember(editing) {
-        mutableStateOf(editing?.sessionStrategy ?: AutomationSessionStrategy.FRESH)
+        mutableStateOf(editingDef?.sessionStrategy ?: AutomationSessionStrategy.FRESH)
     }
     var timeoutMinutes by remember(editing) {
-        mutableStateOf(((editing?.timeoutSec ?: 900) / 60).coerceIn(5, 120))
+        mutableStateOf(((editingDef?.timeoutSec ?: 900) / 60).coerceIn(5, 120))
     }
     var overlapPolicy by remember(editing) {
-        mutableStateOf(editing?.overlapPolicy ?: AutomationOverlapPolicy.SKIP)
+        mutableStateOf(editingDef?.overlapPolicy ?: AutomationOverlapPolicy.SKIP)
     }
     var missedRunPolicy by remember(editing) {
-        mutableStateOf(editing?.missedRunPolicy ?: AutomationMissedRunPolicy.SKIP)
+        mutableStateOf(editingDef?.missedRunPolicy ?: AutomationMissedRunPolicy.SKIP)
     }
-    var maxFailures by remember(editing) { mutableStateOf(editing?.maxConsecutiveFailures ?: 3) }
+    var maxFailures by remember(editing) { mutableStateOf(editingDef?.maxConsecutiveFailures ?: 3) }
     var showAdvanced by remember(editing) { mutableStateOf(false) }
     var localValidationError by remember { mutableStateOf<String?>(null) }
 
@@ -1100,14 +1409,35 @@ private fun ColumnScope.AutomationEditorView(
         }
     }
 
-    val readyEngines = remember(state.engines) {
-        state.engines.filter { it.canStartTask }
+    val readyEngines = remember(targetEngines) {
+        targetEngines.filter { it.canStartTask }
     }
     val selectedEngineInfo = remember(readyEngines, engineId) {
         readyEngines.firstOrNull { it.id == engineId }
     }
+    val conversionHint = remember(scheduleDraft, scheduleTimezone, targetHostName, targetHostTimezone, nowMs) {
+        formatHostTimezoneConversionHintZh(
+            draft = scheduleDraft,
+            scheduleTimezone = scheduleTimezone,
+            hostDisplayName = targetHostName,
+            hostTimezone = targetHostTimezone,
+            nowMs = nowMs,
+        )
+    }
+    val onlineLinuxHosts = remember(view.hostOptions) {
+        view.hostOptions.filter { it.isOnline && it.supported && it.platform == PlatformType.LINUX }
+    }
+    val hasMixedPlatforms = remember(view.hostOptions) {
+        view.hostOptions.map { it.platform }.distinct().size > 1
+    }
 
     // Header
+    val saveLabel = when {
+        isMigratingHost && deleteSourceOnMigrate -> "迁移并保存"
+        isMigratingHost -> "复制并保存"
+        editing == null -> "创建并启用"
+        else -> "保存修改"
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1136,13 +1466,25 @@ private fun ColumnScope.AutomationEditorView(
             )
         }
 
+        val canSaveTarget = !busy && targetHostOnline && targetHostSupported
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = Everforest.BgGreen,
-            border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.6f)),
+            color = if (canSaveTarget) Everforest.BgGreen else Everforest.Bg2,
+            border = BorderStroke(
+                1.dp,
+                if (canSaveTarget) Everforest.Green.copy(alpha = 0.6f) else Everforest.Bg3,
+            ),
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(enabled = !busy) {
+                    if (!targetHostOnline) {
+                        localValidationError = "目标主机「$targetHostName」当前离线，请选择其他在线主机"
+                        return@clickable
+                    }
+                    if (!targetHostSupported) {
+                        localValidationError = "目标主机「$targetHostName」版本过旧，暂不支持定时任务，请先升级主机 Hub"
+                        return@clickable
+                    }
                     val cleanName = name.trim()
                     val cleanPrompt = prompt.trim()
                     val cleanCwd = cwd.trim()
@@ -1158,37 +1500,46 @@ private fun ColumnScope.AutomationEditorView(
                         localValidationError = "请选择或填写目标工作区目录"
                         return@clickable
                     }
-                    val schedule = buildScheduleFromDraft(scheduleDraft, state.automationHostTimezone)
+                    val schedule = buildScheduleFromDraft(scheduleDraft, scheduleTimezone)
                     if (schedule.kind == AutomationScheduleKind.RECURRING && schedule.cron.isNullOrBlank()) {
                         localValidationError = "请填写有效的定时周期表达式"
                         return@clickable
                     }
                     localValidationError = null
                     val selectedModelSpec = selectedEngineInfo?.models?.firstOrNull { it.id == modelId }
-                    onSave(
-                        AutomationInput(
-                            id = editing?.id,
-                            name = cleanName,
-                            prompt = cleanPrompt,
-                            enabled = editing?.enabled ?: true,
-                            schedule = schedule,
-                            cwd = cleanCwd,
-                            engineId = engineId.takeIf { it.isNotBlank() },
-                            providerId = selectedModelSpec?.providerId,
-                            modelId = modelId.takeIf { it.isNotBlank() && engineId.isNotBlank() },
-                            mode = mode,
-                            workspaceStrategy = workspaceStrategy,
-                            autoCleanupCleanWorktree = autoCleanupCleanWorktree,
-                            sessionStrategy = sessionStrategy,
-                            permissionPolicy = permissionPolicy,
-                            timeoutSec = timeoutMinutes * 60,
-                            overlapPolicy = overlapPolicy,
-                            missedRunPolicy = missedRunPolicy,
-                            smartTriage = smartTriage,
-                            notifyPolicy = notifyPolicy,
-                            maxConsecutiveFailures = maxFailures,
-                        ),
+                    val payload = AutomationInput(
+                        id = if (isMigratingHost) null else editingDef?.id,
+                        name = cleanName,
+                        prompt = cleanPrompt,
+                        enabled = editingDef?.enabled ?: true,
+                        schedule = schedule,
+                        cwd = cleanCwd,
+                        engineId = engineId.takeIf { it.isNotBlank() },
+                        providerId = selectedModelSpec?.providerId,
+                        modelId = modelId.takeIf { it.isNotBlank() && engineId.isNotBlank() },
+                        mode = mode,
+                        workspaceStrategy = workspaceStrategy,
+                        autoCleanupCleanWorktree = autoCleanupCleanWorktree,
+                        sessionStrategy = sessionStrategy,
+                        permissionPolicy = permissionPolicy,
+                        timeoutSec = timeoutMinutes * 60,
+                        overlapPolicy = overlapPolicy,
+                        missedRunPolicy = missedRunPolicy,
+                        smartTriage = smartTriage,
+                        notifyPolicy = notifyPolicy,
+                        maxConsecutiveFailures = maxFailures,
                     )
+                    if (isMigratingHost) {
+                        onMigrate(
+                            editing.hubId,
+                            editing.definition.id,
+                            targetHostId,
+                            payload,
+                            deleteSourceOnMigrate,
+                        )
+                    } else {
+                        onSave(targetHostId.takeIf { it.isNotBlank() }, payload)
+                    }
                 }
                 .testTag("automation_editor_save"),
         ) {
@@ -1205,10 +1556,10 @@ private fun ColumnScope.AutomationEditorView(
                     )
                 }
                 Text(
-                    text = if (editing == null) "创建并启用" else "保存修改",
+                    text = saveLabel,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Everforest.Green,
+                    color = if (canSaveTarget) Everforest.Green else Everforest.Grey1,
                 )
             }
         }
@@ -1238,6 +1589,106 @@ private fun ColumnScope.AutomationEditorView(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 0. Target Execution Host (shown when > 1 host connected — UX Principle 2)
+        if (view.isMultiHostMode) {
+            EditorLabeledField(
+                label = if (editing == null) "执行主机" else "执行主机（切换可迁移或复制任务）",
+                trailing = if (selectedHostOption != null && !isSameTimezoneId(clientTimezone, targetHostTimezone)) {
+                    "主机时区 $targetHostTimezone"
+                } else {
+                    null
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (host in view.hostOptions) {
+                            val selected = targetHostId == host.hubId
+                            val labelSuffix = when {
+                                !host.isOnline -> " · 离线"
+                                !host.supported -> " · 需升级"
+                                hasMixedPlatforms && host.platform == PlatformType.LINUX -> " · 常驻"
+                                else -> ""
+                            }
+                            SelectablePill(
+                                label = "${host.displayName}$labelSuffix",
+                                selected = selected,
+                                accentColor = if (host.isOnline && host.supported) Everforest.Green else Everforest.BoldGold,
+                                testTag = "automation_editor_host_${host.hubId}",
+                                onClick = {
+                                    if (targetHostId != host.hubId) {
+                                        targetHostId = host.hubId
+                                        localValidationError = null
+                                        val nextWs = host.workspaces
+                                        if (nextWs.none { it.path == cwd }) {
+                                            cwd = nextWs.firstOrNull()?.path.orEmpty()
+                                        }
+                                        val nextReadyEngines = host.engines.filter { it.canStartTask }
+                                        val matchedEng = nextReadyEngines.firstOrNull { it.id == engineId }
+                                        if (matchedEng == null) {
+                                            engineId = ""
+                                            modelId = ""
+                                        } else if (modelId.isNotBlank() && matchedEng.models.none { it.id == modelId }) {
+                                            modelId = ""
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    if (isMigratingHost) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Everforest.BgYellow.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("automation_editor_migration_banner"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "将从「${editing.hostDisplayName}」切换到「$targetHostName」执行，请核对下方目标工作区目录；历史运行记录会保留在原主机。",
+                                    fontSize = 11.sp,
+                                    color = Everforest.BoldGold,
+                                    lineHeight = 15.sp,
+                                )
+                                InlineToggleRow(
+                                    title = "保存成功后移除原主机旧任务",
+                                    subtitle = "关闭则作为副本保留在两台主机上",
+                                    checked = deleteSourceOnMigrate,
+                                    onCheckedChange = { deleteSourceOnMigrate = it },
+                                )
+                            }
+                        }
+                    }
+
+                    if (targetHostPlatform == PlatformType.DARWIN && targetHostOnline) {
+                        val linuxHint = if (onlineLinuxHosts.isNotEmpty()) {
+                            val names = onlineLinuxHosts.take(2).joinToString(" / ") { it.displayName }
+                            "提示：macOS 休眠期间不会触发定时任务；全天候任务建议选择常驻 Linux 主机（$names），或在下方开启「唤醒后补跑一次」。"
+                        } else {
+                            "提示：macOS 休眠期间不会触发定时任务；如需休眠唤醒后补跑，可在下方「执行环境与护栏」开启「唤醒后补跑一次」。"
+                        }
+                        Text(
+                            text = linuxHint,
+                            fontSize = 11.sp,
+                            color = Everforest.CommentGrey,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.testTag("automation_editor_macos_sleep_hint"),
+                        )
+                    }
+                }
+            }
+        }
+
         // Starter Templates strip (only when creating a new automation — UX Principle 2)
         if (editing == null) {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1265,6 +1716,7 @@ private fun ColumnScope.AutomationEditorView(
                                     mode = tpl.mode
                                     workspaceStrategy = tpl.workspaceStrategy
                                     smartTriage = tpl.smartTriage
+                                    scheduleTimezone = clientTimezone
                                     scheduleDraft = scheduleDraft.copy(
                                         preset = tpl.preset,
                                         hour = tpl.hour,
@@ -1322,11 +1774,15 @@ private fun ColumnScope.AutomationEditorView(
             )
         }
 
-        // 3. Schedule
+        // 3. Schedule (anchored to user's current local time, converted automatically on remote hosts)
         EditorLabeledField(
-            label = "执行时间（时区 ${state.automationHostTimezone}）",
+            label = if (isSameTimezoneId(scheduleTimezone, clientTimezone)) {
+                "执行时间（当前时间 $clientTimezone）"
+            } else {
+                "执行时间（原设时区 $scheduleTimezone）"
+            },
             trailing = describeAutomationScheduleZh(
-                buildScheduleFromDraft(scheduleDraft, state.automationHostTimezone),
+                buildScheduleFromDraft(scheduleDraft, scheduleTimezone),
             ),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1351,6 +1807,9 @@ private fun ColumnScope.AutomationEditorView(
                                         scheduleDraft.onceRunAtMs
                                     },
                                 )
+                                if (p != AutomationSchedulePreset.CUSTOM && p != AutomationSchedulePreset.HOURLY) {
+                                    scheduleTimezone = clientTimezone
+                                }
                             },
                         )
                     }
@@ -1473,20 +1932,75 @@ private fun ColumnScope.AutomationEditorView(
                         )
                     }
                 }
+
+                if (!isSameTimezoneId(scheduleTimezone, clientTimezone)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "该自定义周期沿用原时区 $scheduleTimezone",
+                            fontSize = 11.sp,
+                            color = Everforest.CommentGrey,
+                        )
+                        Text(
+                            text = "改用当前时区 ($clientTimezone)",
+                            fontSize = 11.sp,
+                            color = Everforest.Green,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .clickable { scheduleTimezone = clientTimezone }
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+
+                if (conversionHint != null) {
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = Everforest.Bg0,
+                        border = BorderStroke(1.dp, Everforest.Aqua.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("automation_editor_tz_conversion_hint"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = Everforest.Aqua,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = conversionHint,
+                                fontSize = 11.sp,
+                                color = Everforest.Aqua,
+                                lineHeight = 15.sp,
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // 4. Target Workspace
-        EditorLabeledField(label = "目标工作区") {
+        // 4. Target Workspace (dynamically linked to targetHostId)
+        EditorLabeledField(
+            label = if (view.isMultiHostMode) "目标工作区（$targetHostName）" else "目标工作区",
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (state.workspaces.isNotEmpty()) {
+                if (targetWorkspaces.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        for (ws in state.workspaces.take(12)) {
+                        for (ws in targetWorkspaces.take(12)) {
                             SelectablePill(
                                 label = ws.name,
                                 selected = cwd == ws.path,
@@ -1498,7 +2012,7 @@ private fun ColumnScope.AutomationEditorView(
                 EditorTextInput(
                     value = cwd,
                     onValueChange = { cwd = it },
-                    placeholder = "主机项目绝对路径",
+                    placeholder = if (view.isMultiHostMode) "主机「$targetHostName」上的项目绝对路径" else "主机项目绝对路径",
                     singleLine = true,
                     monospace = true,
                     modifier = Modifier.testTag("automation_input_cwd"),
@@ -1768,11 +2282,16 @@ private fun StatusBadge(status: AutomationRunStatus) {
 }
 
 @Composable
-private fun SmallMetaChip(text: String, tint: Color) {
+private fun SmallMetaChip(
+    text: String,
+    tint: Color,
+    testTag: String? = null,
+) {
     Surface(
         shape = RoundedCornerShape(6.dp),
         color = Everforest.Bg1,
         border = BorderStroke(0.8.dp, Everforest.Bg3),
+        modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier,
     ) {
         Text(
             text = text,

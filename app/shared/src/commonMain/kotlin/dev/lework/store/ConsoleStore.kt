@@ -1749,6 +1749,42 @@ class ConsoleStore(
             val status = transport.fetchStatus()
             val workspaces = transport.listWorkspaces()
             val sessions = transport.listSessions()
+            val resolvedBrand = status.brand ?: hello.brand
+            val resolvedViewerRole = status.viewerRole ?: hello.viewerRole ?: ViewerRole.OWNER
+            var autoSupported = resolvedViewerRole == ViewerRole.OWNER &&
+                (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities)
+            var fetchedAutomations: List<AutomationDefinition> = emptyList()
+            var fetchedAutomationRuns: List<AutomationRun> = emptyList()
+            var fetchedInboxCount = 0
+            var fetchedRunningCount = 0
+            var fetchedHostTimezone = "UTC"
+            if (autoSupported) {
+                try {
+                    val listRes = transport.listAutomations()
+                    fetchedAutomations = listRes.automations
+                    fetchedInboxCount = listRes.inboxCount
+                    fetchedRunningCount = listRes.runningCount
+                    fetchedHostTimezone = listRes.hostTimezone.ifBlank { "UTC" }
+                    val runsRes = try {
+                        transport.listAutomationRuns(limit = 80)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (runsRes != null) {
+                        fetchedAutomationRuns = runsRes.runs
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: RpcCallException) {
+                    if (e.code == ErrorCode.METHOD_NOT_FOUND) {
+                        autoSupported = false
+                    }
+                } catch (_: Throwable) {
+                    // Best-effort initial automation hydration for background hosts.
+                }
+            }
             val realHubId = status.hub.id
             if (realHubId != hubId) {
                 hostPool.registerExisting(realHubId, transport, isPrimaryInjected = false, nowMs = epochMillis())
@@ -1768,8 +1804,6 @@ class ConsoleStore(
             saveHostAccessToken(realHubId, token)
 
             val uiEngines = status.engines.filterNot { it.id == "mock" }
-            val resolvedBrand = status.brand ?: hello.brand
-            val resolvedViewerRole = status.viewerRole ?: hello.viewerRole ?: ViewerRole.OWNER
             val latestPaired = loadPairedHosts().firstOrNull { it.hubId == realHubId }
             val displayName = latestPaired?.customName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: resolvedBrand?.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -1792,8 +1826,12 @@ class ConsoleStore(
                 providers = status.providers,
                 workspaces = workspaces,
                 sessions = sessions,
-                automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
-                    (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
+                automations = fetchedAutomations,
+                automationRuns = fetchedAutomationRuns,
+                automationInboxCount = fetchedInboxCount,
+                automationRunningCount = fetchedRunningCount,
+                automationHostTimezone = fetchedHostTimezone,
+                automationSupported = autoSupported,
                 protocolVersion = hello.protocolVersion,
                 capabilities = hello.capabilities.toSet(),
                 connectedClients = status.connectedClients,
@@ -4210,6 +4248,7 @@ class ConsoleStore(
                 ?: resolvedBrand?.title?.trim()?.takeIf { it.isNotEmpty() }
                 ?: latestPaired?.displayName
                 ?: status.hub.name
+            val existingHostSnapshot = _state.value.connectedHosts[status.hub.id]
             val hostEntry = HostConnectionState(
                 hubId = status.hub.id,
                 hub = status.hub,
@@ -4225,6 +4264,11 @@ class ConsoleStore(
                 providers = status.providers,
                 workspaces = workspaces,
                 sessions = sessions,
+                automations = existingHostSnapshot?.automations.orEmpty(),
+                automationRuns = existingHostSnapshot?.automationRuns.orEmpty(),
+                automationInboxCount = existingHostSnapshot?.automationInboxCount ?: 0,
+                automationRunningCount = existingHostSnapshot?.automationRunningCount ?: 0,
+                automationHostTimezone = existingHostSnapshot?.automationHostTimezone ?: "UTC",
                 automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
                     (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
                 protocolVersion = hello.protocolVersion,
@@ -4323,10 +4367,11 @@ class ConsoleStore(
                     promptNoticeUndoArchiveSessionId = if (switchedDifferentHost) null else it.promptNoticeUndoArchiveSessionId,
                     promptNoticeRestoreDraftText = if (switchedDifferentHost) null else it.promptNoticeRestoreDraftText,
                     promptNoticeRestoreDraftSessionId = if (switchedDifferentHost) null else it.promptNoticeRestoreDraftSessionId,
-                    automations = if (switchedDifferentHost) emptyList() else it.automations,
-                    automationRuns = if (switchedDifferentHost) emptyList() else it.automationRuns,
-                    automationInboxCount = if (switchedDifferentHost) 0 else it.automationInboxCount,
-                    automationRunningCount = if (switchedDifferentHost) 0 else it.automationRunningCount,
+                    automations = if (switchedDifferentHost) existingHostSnapshot?.automations.orEmpty() else it.automations,
+                    automationRuns = if (switchedDifferentHost) existingHostSnapshot?.automationRuns.orEmpty() else it.automationRuns,
+                    automationInboxCount = if (switchedDifferentHost) existingHostSnapshot?.automationInboxCount ?: 0 else it.automationInboxCount,
+                    automationRunningCount = if (switchedDifferentHost) existingHostSnapshot?.automationRunningCount ?: 0 else it.automationRunningCount,
+                    automationHostTimezone = if (switchedDifferentHost) existingHostSnapshot?.automationHostTimezone ?: "UTC" else it.automationHostTimezone,
                     automationError = null,
                     automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
                         (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
@@ -4355,7 +4400,7 @@ class ConsoleStore(
                 refreshHubUpdateStatus(hubId = status.hub.id, silent = true)
             }
             if (resolvedViewerRole == ViewerRole.OWNER && (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities)) {
-                refreshAutomations(silent = true)
+                refreshAutomations(silent = true, hostId = status.hub.id)
             }
 
             if (resolvedActiveId != null) {
@@ -6082,6 +6127,36 @@ class ConsoleStore(
                 }
             }
             return
+        }
+
+        if (cur.hasEnteredWorkspace && cleanHubId != null) {
+            val bgHost = cur.connectedHosts[cleanHubId]
+            val bgTransport = hostPool.transportFor(cleanHubId)
+            if (bgHost != null && bgHost.phase == HostConnectionPhase.CONNECTED && bgTransport != null) {
+                if (cleanSid != null) {
+                    scope.launch {
+                        if (bgHost.sessions.none { it.id == cleanSid }) {
+                            val fresh = try {
+                                bgTransport.listSessions()
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (fresh != null) {
+                                _state.update { s ->
+                                    val existing = s.connectedHosts[cleanHubId] ?: return@update s
+                                    s.copy(connectedHosts = s.connectedHosts + (cleanHubId to existing.copy(sessions = fresh)))
+                                }
+                            }
+                        }
+                        selectSession(cleanSid, hostId = cleanHubId)
+                    }
+                } else {
+                    activateHostContext(cleanHubId)
+                }
+                return
+            }
         }
 
         pendingDeepLinkSessionId = cleanSid
@@ -10259,49 +10334,185 @@ class ConsoleStore(
     }
 
     // -----------------------------------------------------------------------
-    // Scheduled Automations & Smart Triage Inbox
+    // Scheduled Automations & Smart Triage Inbox (Multi-Host Aware)
     // -----------------------------------------------------------------------
 
     fun clearAutomationError() {
         _state.update { it.copy(automationError = null) }
     }
 
-    fun refreshAutomations(silent: Boolean = false) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+    fun selectAutomationHostScope(hostId: String?) {
+        val clean = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { it.copy(automationHostScopeId = clean, automationError = null) }
+    }
+
+    private fun resolveAutomationTargetHostId(explicitHostId: String?): String? =
+        explicitHostId?.trim()?.takeIf { it.isNotEmpty() } ?: _state.value.effectiveActiveHostId
+
+    private fun isAutomationHostReachable(state: ConsoleUiState, targetHubId: String?): Boolean {
+        if (targetHubId.isNullOrBlank()) {
+            return state.connectionStatus == ConnectionStatus.CONNECTED
+        }
+        val hostEntry = state.connectedHosts[targetHubId]
+        if (hostEntry != null) {
+            return hostEntry.isOnline && (hostPool.transportFor(targetHubId) != null || targetHubId == state.effectiveActiveHostId)
+        }
+        return state.connectionStatus == ConnectionStatus.CONNECTED
+    }
+
+    private fun updateHostAutomationSlice(
+        targetHubId: String?,
+        hostTransform: (HostConnectionState) -> HostConnectionState,
+        topLevelTransform: (ConsoleUiState) -> ConsoleUiState,
+    ) {
+        _state.update { s ->
+            val effectiveTarget = targetHubId?.takeIf { it.isNotBlank() } ?: s.effectiveActiveHostId
+            val isActive = effectiveTarget == null || effectiveTarget == s.effectiveActiveHostId
+            val nextConnected = if (effectiveTarget != null && s.connectedHosts.containsKey(effectiveTarget)) {
+                val existing = s.connectedHosts.getValue(effectiveTarget)
+                s.connectedHosts + (effectiveTarget to hostTransform(existing))
+            } else {
+                s.connectedHosts
+            }
+            val updatedHosts = s.copy(connectedHosts = nextConnected)
+            if (isActive) topLevelTransform(updatedHosts) else updatedHosts
+        }
+    }
+
+    fun refreshAutomations(silent: Boolean = false, hostId: String? = null) {
+        val cur = _state.value
+        val explicitHost = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        val onlineHostIds = cur.connectedHosts.values
+            .filter {
+                it.isOnline &&
+                    it.viewerRole == ViewerRole.OWNER &&
+                    (hostPool.transportFor(it.hubId) != null || it.hubId == cur.effectiveActiveHostId)
+            }
+            .map { it.hubId }
+        val targetHostIds = when {
+            explicitHost != null -> listOf(explicitHost)
+            onlineHostIds.isNotEmpty() -> onlineHostIds
+            cur.connectionStatus == ConnectionStatus.CONNECTED -> listOfNotNull(cur.effectiveActiveHostId ?: "__active__")
+            else -> emptyList()
+        }
+        if (targetHostIds.isEmpty()) return
+
         scope.launch {
             if (!silent) {
                 _state.update { it.copy(automationsLoading = true, automationError = null) }
             }
             try {
-                val listRes = rpc.listAutomations()
-                val runsRes = runCatching { rpc.listAutomationRuns(limit = 80) }.getOrNull()
+                data class HostAutomationRefreshResult(
+                    val hubId: String,
+                    val listRes: AutomationListResult? = null,
+                    val runsRes: AutomationRunsResult? = null,
+                    val unsupported: Boolean = false,
+                    val error: String? = null,
+                )
+
+                val results = coroutineScope {
+                    targetHostIds.map { hid ->
+                        async {
+                            val transport = if (hid == "__active__") rpc else transportForHost(hid)
+                            try {
+                                val listRes = transport.listAutomations()
+                                val runsRes = try {
+                                    transport.listAutomationRuns(limit = 80)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                HostAutomationRefreshResult(
+                                    hubId = hid,
+                                    listRes = listRes,
+                                    runsRes = runsRes,
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: RpcCallException) {
+                                val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
+                                HostAutomationRefreshResult(
+                                    hubId = hid,
+                                    unsupported = unsupported,
+                                    error = if (unsupported) null else e.message.takeIf { it.isNotBlank() } ?: "加载定时任务失败，请重试",
+                                )
+                            } catch (t: Throwable) {
+                                HostAutomationRefreshResult(
+                                    hubId = hid,
+                                    error = t.message?.takeIf { it.isNotBlank() } ?: "加载定时任务失败，请重试",
+                                )
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                val nowMs = epochMillis()
                 _state.update { s ->
-                    s.copy(
-                        automations = listRes.automations,
-                        automationRuns = runsRes?.runs ?: s.automationRuns,
-                        automationInboxCount = listRes.inboxCount,
-                        automationRunningCount = listRes.runningCount,
-                        automationHostTimezone = listRes.hostTimezone.ifBlank { s.automationHostTimezone },
-                        automationsLoading = false,
-                        automationError = null,
-                        automationSupported = true,
+                    var nextHosts = s.connectedHosts
+                    var nextState = s.copy(automationsLoading = false)
+                    var firstError: String? = null
+                    var anySuccess = false
+
+                    for (res in results) {
+                        val realId = if (res.hubId == "__active__") s.effectiveActiveHostId else res.hubId
+                        val isActive = realId == null || realId == s.effectiveActiveHostId
+                        val listRes = res.listRes
+                        if (listRes != null) {
+                            anySuccess = true
+                            val tz = listRes.hostTimezone.ifBlank {
+                                realId?.let { nextHosts[it]?.automationHostTimezone } ?: nextState.automationHostTimezone
+                            }
+                            if (realId != null && nextHosts.containsKey(realId)) {
+                                val existing = nextHosts.getValue(realId)
+                                nextHosts = nextHosts + (
+                                    realId to existing.copy(
+                                        automations = listRes.automations,
+                                        automationRuns = res.runsRes?.runs ?: existing.automationRuns,
+                                        automationInboxCount = listRes.inboxCount,
+                                        automationRunningCount = listRes.runningCount,
+                                        automationHostTimezone = tz,
+                                        automationSupported = true,
+                                        lastActivityAtMs = nowMs,
+                                    )
+                                )
+                            }
+                            if (isActive) {
+                                nextState = nextState.copy(
+                                    automations = listRes.automations,
+                                    automationRuns = res.runsRes?.runs ?: nextState.automationRuns,
+                                    automationInboxCount = listRes.inboxCount,
+                                    automationRunningCount = listRes.runningCount,
+                                    automationHostTimezone = tz,
+                                    automationSupported = true,
+                                )
+                            }
+                        } else if (res.unsupported) {
+                            if (realId != null && nextHosts.containsKey(realId)) {
+                                val existing = nextHosts.getValue(realId)
+                                nextHosts = nextHosts + (realId to existing.copy(automationSupported = false))
+                            }
+                            if (isActive) {
+                                nextState = nextState.copy(automationSupported = false)
+                            }
+                        } else if (res.error != null && firstError == null) {
+                            firstError = res.error
+                        }
+                    }
+
+                    val resolvedError = when {
+                        silent -> nextState.automationError
+                        anySuccess -> null
+                        firstError != null -> firstError
+                        else -> nextState.automationError
+                    }
+                    nextState.copy(
+                        connectedHosts = nextHosts,
+                        automationError = resolvedError,
                     )
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (e: RpcCallException) {
-                val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
-                _state.update { s ->
-                    s.copy(
-                        automationsLoading = false,
-                        automationSupported = if (unsupported) false else s.automationSupported,
-                        automationError = if (silent || unsupported) {
-                            s.automationError
-                        } else {
-                            e.message.takeIf { it.isNotBlank() } ?: "加载定时任务失败，请重试"
-                        },
-                    )
-                }
             } catch (t: Throwable) {
                 _state.update { s ->
                     s.copy(
@@ -10317,27 +10528,48 @@ class ConsoleStore(
         }
     }
 
-    fun refreshAutomationRuns(automationId: String? = null, onlyInbox: Boolean = false) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+    fun refreshAutomationRuns(
+        automationId: String? = null,
+        onlyInbox: Boolean = false,
+        hostId: String? = null,
+    ) {
+        val targetHubId = resolveAutomationTargetHostId(hostId)
+        if (!isAutomationHostReachable(_state.value, targetHubId)) return
         scope.launch {
             try {
-                val res = rpc.listAutomationRuns(
+                val res = transportForHost(targetHubId).listAutomationRuns(
                     automationId = automationId,
                     onlyInbox = onlyInbox.takeIf { it },
                     limit = 100,
                 )
-                _state.update { s ->
-                    s.copy(
-                        automationRuns = res.runs,
-                        automationInboxCount = res.inboxCount,
-                        automationError = null,
-                    )
-                }
+                val nowMs = epochMillis()
+                updateHostAutomationSlice(
+                    targetHubId = targetHubId,
+                    hostTransform = { host ->
+                        host.copy(
+                            automationRuns = res.runs,
+                            automationInboxCount = res.inboxCount,
+                            lastActivityAtMs = nowMs,
+                        )
+                    },
+                    topLevelTransform = { s ->
+                        s.copy(
+                            automationRuns = res.runs,
+                            automationInboxCount = res.inboxCount,
+                            automationError = null,
+                        )
+                    },
+                )
+                _state.update { it.copy(automationError = null) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: RpcCallException) {
                 if (e.code == ErrorCode.METHOD_NOT_FOUND) {
-                    _state.update { it.copy(automationSupported = false) }
+                    updateHostAutomationSlice(
+                        targetHubId = targetHubId,
+                        hostTransform = { it.copy(automationSupported = false) },
+                        topLevelTransform = { it.copy(automationSupported = false) },
+                    )
                 } else {
                     _state.update { it.copy(automationError = e.message.ifBlank { "刷新运行记录失败" }) }
                 }
@@ -10347,35 +10579,59 @@ class ConsoleStore(
         }
     }
 
-    fun upsertAutomation(input: AutomationInput, onSuccess: () -> Unit = {}) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
-            _state.update { it.copy(automationError = "当前未连接到 Lework Hub 主机，无法保存定时任务") }
+    fun upsertAutomation(
+        input: AutomationInput,
+        hostId: String? = null,
+        onSuccess: () -> Unit = {},
+    ) {
+        val stateSnapshot = _state.value
+        val targetHubId = resolveAutomationTargetHostId(hostId)
+        if (!isAutomationHostReachable(stateSnapshot, targetHubId)) {
+            val hostName = stateSnapshot.hostDisplayNameFor(targetHubId) ?: stateSnapshot.activeHostDisplayName
+            _state.update { it.copy(automationError = "Lework Hub 主机「$hostName」当前离线，无法保存定时任务") }
             return
         }
         scope.launch {
-            val busyKey = input.id ?: "__create__"
+            val busyKey = hostScopedKey(targetHubId, input.id ?: "__create__")
             _state.update { it.copy(automationActionBusyId = busyKey, automationError = null) }
             try {
-                val res = rpc.upsertAutomation(input)
-                _state.update { s ->
-                    s.copy(
-                        automations = res.automations,
-                        automationActionBusyId = null,
-                        automationError = null,
-                        automationSupported = true,
-                    )
-                }
+                val res = transportForHost(targetHubId).upsertAutomation(input)
+                val nowMs = epochMillis()
+                updateHostAutomationSlice(
+                    targetHubId = targetHubId,
+                    hostTransform = { host ->
+                        host.copy(
+                            automations = res.automations,
+                            automationSupported = true,
+                            lastActivityAtMs = nowMs,
+                        )
+                    },
+                    topLevelTransform = { s ->
+                        s.copy(
+                            automations = res.automations,
+                            automationSupported = true,
+                        )
+                    },
+                )
+                _state.update { it.copy(automationActionBusyId = null, automationError = null) }
                 onSuccess()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: RpcCallException) {
                 val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
+                val hostName = _state.value.hostDisplayNameFor(targetHubId) ?: _state.value.activeHostDisplayName
+                if (unsupported) {
+                    updateHostAutomationSlice(
+                        targetHubId = targetHubId,
+                        hostTransform = { it.copy(automationSupported = false) },
+                        topLevelTransform = { it.copy(automationSupported = false) },
+                    )
+                }
                 _state.update { s ->
                     s.copy(
                         automationActionBusyId = null,
-                        automationSupported = if (unsupported) false else s.automationSupported,
                         automationError = if (unsupported) {
-                            "当前 Lework Hub 主机版本过旧，暂不支持定时任务，请升级并重启 Hub"
+                            "Lework Hub 主机「$hostName」版本过旧，暂不支持定时任务，请升级并重启 Hub"
                         } else {
                             e.message.takeIf { it.isNotBlank() } ?: "保存定时任务失败"
                         },
@@ -10392,19 +10648,135 @@ class ConsoleStore(
         }
     }
 
-    fun deleteAutomation(automationId: String) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+    /**
+     * Migrates or duplicates an existing automation from [sourceHostId] to [targetHostId].
+     * Uses a safe two-phase commit: creates on [targetHostId] first, and only deletes on
+     * [sourceHostId] after the destination write succeeds.
+     */
+    fun migrateAutomationToHost(
+        sourceHostId: String,
+        sourceAutomationId: String,
+        targetHostId: String,
+        input: AutomationInput,
+        deleteSourceAfterSuccess: Boolean = true,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (sourceHostId == targetHostId) {
+            upsertAutomation(input = input.copy(id = sourceAutomationId), hostId = targetHostId, onSuccess = onSuccess)
+            return
+        }
+        val stateSnapshot = _state.value
+        if (!isAutomationHostReachable(stateSnapshot, targetHostId)) {
+            val targetName = stateSnapshot.hostDisplayNameFor(targetHostId) ?: targetHostId
+            _state.update { it.copy(automationError = "目标主机「$targetName」当前离线，无法迁移定时任务") }
+            return
+        }
         scope.launch {
-            _state.update { it.copy(automationActionBusyId = automationId, automationError = null) }
+            val busyKey = hostScopedKey(sourceHostId, sourceAutomationId)
+            _state.update { it.copy(automationActionBusyId = busyKey, automationError = null) }
             try {
-                val res = rpc.deleteAutomation(automationId)
-                _state.update { s ->
-                    s.copy(
-                        automations = res.automations,
-                        automationActionBusyId = null,
-                        automationError = null,
+                val created = transportForHost(targetHostId).upsertAutomation(input.copy(id = null))
+                val nowMs = epochMillis()
+                updateHostAutomationSlice(
+                    targetHubId = targetHostId,
+                    hostTransform = { host ->
+                        host.copy(
+                            automations = created.automations,
+                            automationSupported = true,
+                            lastActivityAtMs = nowMs,
+                        )
+                    },
+                    topLevelTransform = { s ->
+                        s.copy(
+                            automations = created.automations,
+                            automationSupported = true,
+                        )
+                    },
+                )
+
+                var sourceCleanupWarning: String? = null
+                if (deleteSourceAfterSuccess) {
+                    if (isAutomationHostReachable(_state.value, sourceHostId)) {
+                        try {
+                            val deleted = transportForHost(sourceHostId).deleteAutomation(sourceAutomationId)
+                            updateHostAutomationSlice(
+                                targetHubId = sourceHostId,
+                                hostTransform = { host ->
+                                    host.copy(
+                                        automations = deleted.automations,
+                                        lastActivityAtMs = epochMillis(),
+                                    )
+                                },
+                                topLevelTransform = { s -> s.copy(automations = deleted.automations) },
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            val srcName = _state.value.hostDisplayNameFor(sourceHostId) ?: sourceHostId
+                            sourceCleanupWarning = "已在新主机创建任务，但未能移除原主机「$srcName」上的旧任务，请稍后手动清理"
+                        }
+                    } else {
+                        val srcName = _state.value.hostDisplayNameFor(sourceHostId) ?: sourceHostId
+                        sourceCleanupWarning = "已在新主机创建任务；原主机「$srcName」当前离线，上线后请手动暂停或删除旧任务"
+                    }
+                }
+
+                _state.update { it.copy(automationActionBusyId = null, automationError = sourceCleanupWarning) }
+                onSuccess()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: RpcCallException) {
+                val unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
+                val targetName = _state.value.hostDisplayNameFor(targetHostId) ?: targetHostId
+                if (unsupported) {
+                    updateHostAutomationSlice(
+                        targetHubId = targetHostId,
+                        hostTransform = { it.copy(automationSupported = false) },
+                        topLevelTransform = { it.copy(automationSupported = false) },
                     )
                 }
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = if (unsupported) {
+                            "目标主机「$targetName」版本过旧，暂不支持定时任务，请升级并重启 Hub"
+                        } else {
+                            e.message.takeIf { it.isNotBlank() } ?: "迁移定时任务失败"
+                        },
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        automationActionBusyId = null,
+                        automationError = t.message?.takeIf { it.isNotBlank() } ?: "迁移定时任务失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteAutomation(automationId: String, hostId: String? = null) {
+        val targetHubId = resolveAutomationTargetHostId(hostId)
+        if (!isAutomationHostReachable(_state.value, targetHubId)) {
+            val hostName = _state.value.hostDisplayNameFor(targetHubId) ?: _state.value.activeHostDisplayName
+            _state.update { it.copy(automationError = "Lework Hub 主机「$hostName」当前离线，无法删除定时任务") }
+            return
+        }
+        scope.launch {
+            val busyKey = hostScopedKey(targetHubId, automationId)
+            _state.update { it.copy(automationActionBusyId = busyKey, automationError = null) }
+            try {
+                val res = transportForHost(targetHubId).deleteAutomation(automationId)
+                val nowMs = epochMillis()
+                updateHostAutomationSlice(
+                    targetHubId = targetHubId,
+                    hostTransform = { host ->
+                        host.copy(automations = res.automations, lastActivityAtMs = nowMs)
+                    },
+                    topLevelTransform = { s -> s.copy(automations = res.automations) },
+                )
+                _state.update { it.copy(automationActionBusyId = null, automationError = null) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -10418,20 +10790,34 @@ class ConsoleStore(
         }
     }
 
-    fun toggleAutomation(automationId: String, enabled: Boolean) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+    fun toggleAutomation(automationId: String, enabled: Boolean, hostId: String? = null) {
+        val targetHubId = resolveAutomationTargetHostId(hostId)
+        if (!isAutomationHostReachable(_state.value, targetHubId)) {
+            val hostName = _state.value.hostDisplayNameFor(targetHubId) ?: _state.value.activeHostDisplayName
+            _state.update { it.copy(automationError = "Lework Hub 主机「$hostName」当前离线，无法切换定时任务状态") }
+            return
+        }
         scope.launch {
-            _state.update { it.copy(automationActionBusyId = automationId, automationError = null) }
+            val busyKey = hostScopedKey(targetHubId, automationId)
+            _state.update { it.copy(automationActionBusyId = busyKey, automationError = null) }
             try {
-                val res = rpc.toggleAutomation(automationId, enabled)
-                _state.update { s ->
-                    val nextList = s.automations.map { if (it.id == res.automation.id) res.automation else it }
-                    s.copy(
-                        automations = nextList,
-                        automationActionBusyId = null,
-                        automationError = null,
-                    )
-                }
+                val res = transportForHost(targetHubId).toggleAutomation(automationId, enabled)
+                val nowMs = epochMillis()
+                updateHostAutomationSlice(
+                    targetHubId = targetHubId,
+                    hostTransform = { host ->
+                        host.copy(
+                            automations = host.automations.map { if (it.id == res.automation.id) res.automation else it },
+                            lastActivityAtMs = nowMs,
+                        )
+                    },
+                    topLevelTransform = { s ->
+                        s.copy(
+                            automations = s.automations.map { if (it.id == res.automation.id) res.automation else it },
+                        )
+                    },
+                )
+                _state.update { it.copy(automationActionBusyId = null, automationError = null) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -10445,22 +10831,35 @@ class ConsoleStore(
         }
     }
 
-    fun runAutomationNow(automationId: String) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+    fun runAutomationNow(automationId: String, hostId: String? = null) {
+        val targetHubId = resolveAutomationTargetHostId(hostId)
+        if (!isAutomationHostReachable(_state.value, targetHubId)) {
+            val hostName = _state.value.hostDisplayNameFor(targetHubId) ?: _state.value.activeHostDisplayName
+            _state.update { it.copy(automationError = "Lework Hub 主机「$hostName」当前离线，无法立即运行") }
+            return
+        }
         scope.launch {
-            _state.update { it.copy(automationActionBusyId = automationId, automationError = null) }
+            val busyKey = hostScopedKey(targetHubId, automationId)
+            _state.update { it.copy(automationActionBusyId = busyKey, automationError = null) }
             try {
-                val res = rpc.runAutomationNow(automationId)
-                _state.update { s ->
-                    val mergedRuns = (listOf(res.run) + s.automationRuns.filterNot { it.id == res.run.id })
-                        .sortedByDescending { it.startedAt }
-                        .take(120)
-                    s.copy(
-                        automationRuns = mergedRuns,
-                        automationActionBusyId = null,
-                        automationError = null,
-                    )
-                }
+                val res = transportForHost(targetHubId).runAutomationNow(automationId)
+                val nowMs = epochMillis()
+                updateHostAutomationSlice(
+                    targetHubId = targetHubId,
+                    hostTransform = { host ->
+                        val merged = (listOf(res.run) + host.automationRuns.filterNot { it.id == res.run.id })
+                            .sortedByDescending { it.startedAt }
+                            .take(120)
+                        host.copy(automationRuns = merged, lastActivityAtMs = nowMs)
+                    },
+                    topLevelTransform = { s ->
+                        val merged = (listOf(res.run) + s.automationRuns.filterNot { it.id == res.run.id })
+                            .sortedByDescending { it.startedAt }
+                            .take(120)
+                        s.copy(automationRuns = merged)
+                    },
+                )
+                _state.update { it.copy(automationActionBusyId = null, automationError = null) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -10474,20 +10873,34 @@ class ConsoleStore(
         }
     }
 
-    fun cancelAutomationRun(runId: String) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+    fun cancelAutomationRun(runId: String, hostId: String? = null) {
+        val targetHubId = resolveAutomationTargetHostId(hostId)
+        if (!isAutomationHostReachable(_state.value, targetHubId)) {
+            val hostName = _state.value.hostDisplayNameFor(targetHubId) ?: _state.value.activeHostDisplayName
+            _state.update { it.copy(automationError = "Lework Hub 主机「$hostName」当前离线，无法停止运行") }
+            return
+        }
         scope.launch {
-            _state.update { it.copy(automationActionBusyId = runId, automationError = null) }
+            val busyKey = hostScopedKey(targetHubId, runId)
+            _state.update { it.copy(automationActionBusyId = busyKey, automationError = null) }
             try {
-                val res = rpc.cancelAutomationRun(runId)
-                _state.update { s ->
-                    val nextRuns = s.automationRuns.map { if (it.id == res.run.id) res.run else it }
-                    s.copy(
-                        automationRuns = nextRuns,
-                        automationActionBusyId = null,
-                        automationError = null,
-                    )
-                }
+                val res = transportForHost(targetHubId).cancelAutomationRun(runId)
+                val nowMs = epochMillis()
+                updateHostAutomationSlice(
+                    targetHubId = targetHubId,
+                    hostTransform = { host ->
+                        host.copy(
+                            automationRuns = host.automationRuns.map { if (it.id == res.run.id) res.run else it },
+                            lastActivityAtMs = nowMs,
+                        )
+                    },
+                    topLevelTransform = { s ->
+                        s.copy(
+                            automationRuns = s.automationRuns.map { if (it.id == res.run.id) res.run else it },
+                        )
+                    },
+                )
+                _state.update { it.copy(automationActionBusyId = null, automationError = null) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -10501,27 +10914,118 @@ class ConsoleStore(
         }
     }
 
-    fun markAutomationRunReviewed(runId: String? = null, all: Boolean = false) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+    fun markAutomationRunReviewed(
+        runId: String? = null,
+        all: Boolean = false,
+        hostId: String? = null,
+    ) {
+        val cur = _state.value
+        val explicitHost = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        // In All-Hosts mode, "全部标记已处理" marks every online host that has unread inbox items.
+        if (all && explicitHost == null && cur.connectedHosts.size > 1) {
+            val targetIds = cur.orderedConnectedHosts
+                .filter { h ->
+                    h.isOnline &&
+                        (h.automationInboxCount > 0 || h.automationRuns.any { it.needsReview && it.reviewedAt == null })
+                }
+                .map { it.hubId }
+            if (targetIds.isEmpty()) return
+            scope.launch {
+                try {
+                    val nowMs = epochMillis()
+                    val outcomes = coroutineScope {
+                        targetIds.map { hid ->
+                            async {
+                                val res = try {
+                                    transportForHost(hid).markAutomationRunReviewed(runId = null, all = true)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                hid to res
+                            }
+                        }.awaitAll()
+                    }
+                    for ((hid, res) in outcomes) {
+                        if (res == null) continue
+                        val updatedIds = res.updatedRunIds.toSet()
+                        updateHostAutomationSlice(
+                            targetHubId = hid,
+                            hostTransform = { host ->
+                                host.copy(
+                                    automationRuns = host.automationRuns.map { r ->
+                                        if (r.id in updatedIds || r.needsReview) {
+                                            r.copy(needsReview = false, reviewedAt = r.reviewedAt ?: nowMs)
+                                        } else {
+                                            r
+                                        }
+                                    },
+                                    automationInboxCount = res.inboxCount,
+                                    lastActivityAtMs = nowMs,
+                                )
+                            },
+                            topLevelTransform = { s ->
+                                s.copy(
+                                    automationRuns = s.automationRuns.map { r ->
+                                        if (r.id in updatedIds || r.needsReview) {
+                                            r.copy(needsReview = false, reviewedAt = r.reviewedAt ?: nowMs)
+                                        } else {
+                                            r
+                                        }
+                                    },
+                                    automationInboxCount = res.inboxCount,
+                                )
+                            },
+                        )
+                    }
+                    _state.update { it.copy(automationError = null) }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _state.update { it.copy(automationError = t.message?.takeIf { it.isNotBlank() } ?: "标记已处理失败") }
+                }
+            }
+            return
+        }
+
+        val targetHubId = resolveAutomationTargetHostId(explicitHost)
+        if (!isAutomationHostReachable(cur, targetHubId)) return
         scope.launch {
             try {
-                val res = rpc.markAutomationRunReviewed(runId = runId, all = all.takeIf { it })
+                val res = transportForHost(targetHubId).markAutomationRunReviewed(runId = runId, all = all.takeIf { it })
                 val updatedIds = res.updatedRunIds.toSet()
                 val nowMs = epochMillis()
-                _state.update { s ->
-                    val nextRuns = s.automationRuns.map { r ->
-                        if (r.id in updatedIds || (all && r.needsReview)) {
-                            r.copy(needsReview = false, reviewedAt = r.reviewedAt ?: nowMs)
-                        } else {
-                            r
-                        }
-                    }
-                    s.copy(
-                        automationRuns = nextRuns,
-                        automationInboxCount = res.inboxCount,
-                        automationError = null,
-                    )
-                }
+                updateHostAutomationSlice(
+                    targetHubId = targetHubId,
+                    hostTransform = { host ->
+                        host.copy(
+                            automationRuns = host.automationRuns.map { r ->
+                                if (r.id in updatedIds || (all && r.needsReview)) {
+                                    r.copy(needsReview = false, reviewedAt = r.reviewedAt ?: nowMs)
+                                } else {
+                                    r
+                                }
+                            },
+                            automationInboxCount = res.inboxCount,
+                            lastActivityAtMs = nowMs,
+                        )
+                    },
+                    topLevelTransform = { s ->
+                        s.copy(
+                            automationRuns = s.automationRuns.map { r ->
+                                if (r.id in updatedIds || (all && r.needsReview)) {
+                                    r.copy(needsReview = false, reviewedAt = r.reviewedAt ?: nowMs)
+                                } else {
+                                    r
+                                }
+                            },
+                            automationInboxCount = res.inboxCount,
+                            automationError = null,
+                        )
+                    },
+                )
+                _state.update { it.copy(automationError = null) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
