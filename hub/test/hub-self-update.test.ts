@@ -5,6 +5,7 @@ import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import zlib from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { ErrorCode, HUB_SELF_UPDATE_CAPABILITY, PROTOCOL_VERSION, type HubUpdateStatus } from '@lework/protocol'
@@ -157,13 +158,34 @@ describe('Hub self-update helpers & security boundaries', () => {
 
   it('rejects tar archives containing path traversal entries', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lework-tar-sec-'))
+    const buildRawTarGz = (entryName: string): Buffer => {
+      const header = Buffer.alloc(512, 0)
+      header.write(entryName, 0, Math.min(entryName.length, 100), 'utf8')
+      header.write('0000644\0', 100, 8, 'ascii')
+      header.write('0000000\0', 108, 8, 'ascii')
+      header.write('0000000\0', 116, 8, 'ascii')
+      header.write('00000000004\0', 124, 12, 'ascii') // 4 bytes payload ("boom")
+      header.write('00000000000\0', 136, 12, 'ascii')
+      header.fill(0x20, 148, 156) // checksum field spaces before computing
+      header.write('0', 156, 1, 'ascii') // regular file
+      header.write('ustar\0', 257, 6, 'ascii')
+      header.write('00', 263, 2, 'ascii')
+      let sum = 0
+      for (let i = 0; i < 512; i++) sum += header[i]!
+      header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+      const dataBlock = Buffer.alloc(512, 0)
+      dataBlock.write('boom', 0, 4, 'utf8')
+      const trailer = Buffer.alloc(1024, 0)
+      return zlib.gzipSync(Buffer.concat([header, dataBlock, trailer]))
+    }
     try {
-      const inner = path.join(tmp, 'sub')
-      fs.mkdirSync(inner, { recursive: true })
-      fs.writeFileSync(path.join(tmp, 'outside.txt'), 'boom')
-      const badTar = path.join(tmp, 'bad.tar.gz')
-      execFileSync('tar', ['-czf', badTar, '-C', inner, '../outside.txt'])
-      await expect(validateTarEntries(badTar)).rejects.toThrow(/非法路径/)
+      const traversalTar = path.join(tmp, 'traversal.tar.gz')
+      fs.writeFileSync(traversalTar, buildRawTarGz('../outside.txt'))
+      await expect(validateTarEntries(traversalTar)).rejects.toThrow(/非法路径/)
+
+      const absTar = path.join(tmp, 'abs.tar.gz')
+      fs.writeFileSync(absTar, buildRawTarGz('/etc/passwd'))
+      await expect(validateTarEntries(absTar)).rejects.toThrow(/非法路径/)
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
