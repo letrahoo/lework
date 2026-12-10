@@ -9,6 +9,7 @@ import dev.lework.platform.loadActiveHostId
 import dev.lework.platform.loadPairedHosts
 import dev.lework.platform.loadSavedAuthUserName
 import dev.lework.protocol.*
+import dev.lework.ui.ConsoleThemeMode
 
 internal fun isExternalProviderId(providerId: String?): Boolean {
     val clean = providerId?.trim()
@@ -488,6 +489,7 @@ data class ConsoleUiState(
     val pinnedSessionIds: List<String> = emptyList(),
     val unreadSessionKeys: Set<String> = emptySet(),
     val sidebarGroupingMode: SidebarGroupingMode = SidebarGroupingMode.PROJECT,
+    val themeMode: ConsoleThemeMode = ConsoleThemeMode.EVERFOREST,
     val collapsedProjectGroupKeys: Set<String> = emptySet(),
     val pinnedSectionCollapsed: Boolean = false,
     val drawerOnlyRunning: Boolean = false,

@@ -542,7 +542,8 @@ private fun CodeFilePreviewBody(
     endLine: Int?,
     truncated: Boolean,
 ) {
-    val highlightedLines = remember(content, filePath) {
+    val palette = Everforest.activePalette
+    val highlightedLines = remember(content, filePath, palette) {
         highlightFileLines(content = content, filePathOrLang = filePath)
     }
     val gutterWidthDp = remember(highlightedLines.size) {

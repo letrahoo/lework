@@ -114,6 +114,7 @@ internal fun TasksSidebarContent(
     onApplyHubUpdate: (mode: HubUpdateApplyMode, forceWhenBusy: Boolean) -> Unit = { _, _ -> },
     onCancelHubUpdate: () -> Unit = {},
     onToggleHubAutoUpdate: (enabled: Boolean) -> Unit = {},
+    onSelectThemeMode: (ConsoleThemeMode) -> Unit = {},
     isDrawerVisible: Boolean = true,
 ) {
     var showHostSwitcher by remember { mutableStateOf(false) }
@@ -1536,8 +1537,43 @@ internal fun TasksSidebarContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "外观主题",
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.CommentGrey,
+                    )
+                    Text(
+                        text = state.themeMode.subtitle,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        color = Everforest.Grey0,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ThemeModeSelector(
+                    selectedMode = state.themeMode,
+                    onSelectMode = { nextMode ->
+                        dismissKeyboard()
+                        onSelectThemeMode(nextMode)
+                    },
+                    compact = true,
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

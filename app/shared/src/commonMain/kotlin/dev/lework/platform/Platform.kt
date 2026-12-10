@@ -20,6 +20,7 @@ data class SavedSessionPrefs(
     val collapsedProjectGroupKeys: List<String> = emptyList(),
     val unreadSessionKeys: List<String> = emptyList(),
     val trackedActiveSessionKeys: List<String> = emptyList(),
+    val themeMode: String = "everforest",
 )
 
 @Serializable

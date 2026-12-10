@@ -334,7 +334,8 @@ internal fun ArtifactsInspectorSheet(
                     }
                 } else {
                     val lang = art.fileName?.substringAfterLast('.', "") ?: ""
-                    val styled = remember(opened.content, lang) {
+                    val palette = Everforest.activePalette
+                    val styled = remember(opened.content, lang, palette) {
                         highlightEverforestCode(opened.content, lang)
                     }
                     SelectionContainer {

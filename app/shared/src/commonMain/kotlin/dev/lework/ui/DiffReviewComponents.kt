@@ -491,12 +491,18 @@ private fun externalAppIcon(app: ExternalAppOption) = when (app.id) {
 // High-Contrast Everforest Dark Diff Viewer & Inline Review Comments
 // ---------------------------------------------------------------------------
 
-private val DiffAddedRowBg = Color(0xFF2B3E33)
-private val DiffAddedGutterBg = Color(0xFF344D3E)
-private val DiffDeletedRowBg = Color(0xFF442E33)
-private val DiffDeletedGutterBg = Color(0xFF54373E)
-private val DiffHunkHeaderBg = Color(0xFF2D3E48)
-private val DiffCommentCardBg = Color(0xFF2B343A)
+private val DiffAddedRowBg: Color
+    get() = if (Everforest.isLight) Color(0xFFECFDF5) else Color(0xFF2B3E33)
+private val DiffAddedGutterBg: Color
+    get() = if (Everforest.isLight) Color(0xFFD1FAE5) else Color(0xFF344D3E)
+private val DiffDeletedRowBg: Color
+    get() = if (Everforest.isLight) Color(0xFFFEF2F2) else Color(0xFF442E33)
+private val DiffDeletedGutterBg: Color
+    get() = if (Everforest.isLight) Color(0xFFFEE2E2) else Color(0xFF54373E)
+private val DiffHunkHeaderBg: Color
+    get() = if (Everforest.isLight) Everforest.BgBlue else Color(0xFF2D3E48)
+private val DiffCommentCardBg: Color
+    get() = if (Everforest.isLight) Everforest.Bg1 else Color(0xFF2B343A)
 private val DiffSideBySideMinWidth = 560.dp
 
 private data class DiffCommentAnchor(
@@ -591,7 +597,8 @@ internal fun StructuredDiffViewer(
                         }
                     }
                     sections.isEmpty() -> {
-                        val styledFallback = remember(rawDiff) {
+                        val palette = Everforest.activePalette
+                        val styledFallback = remember(rawDiff, palette) {
                             highlightEverforestCode(rawDiff, "diff")
                         }
                         Box(

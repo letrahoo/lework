@@ -825,7 +825,8 @@ internal fun WorkspaceFileTreeSheet(
                         }
                     }
                 } else {
-                    val highlightedFile = remember(content, filePath) {
+                    val palette = Everforest.activePalette
+                    val highlightedFile = remember(content, filePath, palette) {
                         highlightFileContent(content = content, filePathOrLang = filePath)
                     }
                     SelectionContainer {

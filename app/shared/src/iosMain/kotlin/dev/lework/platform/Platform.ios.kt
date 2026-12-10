@@ -711,6 +711,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         collapsedProjectGroupKeys = collapsedGroups,
         unreadSessionKeys = unreadKeys,
         trackedActiveSessionKeys = trackedActiveKeys,
+        themeMode = d.stringForKey("lework_pref_theme_mode")?.ifBlank { null } ?: "everforest",
     )
 }
 
@@ -764,6 +765,7 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
     } else {
         d.removeObjectForKey("lework_pref_tracked_active_sessions")
     }
+    d.setObject(prefs.themeMode, forKey = "lework_pref_theme_mode")
     d.synchronize()
 }
 

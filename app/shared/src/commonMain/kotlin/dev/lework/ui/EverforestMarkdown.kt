@@ -267,7 +267,8 @@ private fun ParagraphBlockView(
     val highlightQuery = LocalSearchHighlightQuery.current
     val highlightPrimary = LocalSearchHighlightPrimary.current
     val onFileLinkClick = LocalFileLinkClickHandler.current
-    val annotated = remember(text, highlightQuery, highlightPrimary, onFileLinkClick) {
+    val palette = Everforest.activePalette
+    val annotated = remember(text, highlightQuery, highlightPrimary, onFileLinkClick, palette) {
         applySearchTermHighlights(
             source = parseEverforestInline(text = text, onFileLinkClick = onFileLinkClick),
             query = highlightQuery,
@@ -345,7 +346,8 @@ private fun ListGroupBlockView(
                 val highlightQuery = LocalSearchHighlightQuery.current
                 val highlightPrimary = LocalSearchHighlightPrimary.current
                 val onFileLinkClick = LocalFileLinkClickHandler.current
-                val annotated = remember(item.text, highlightQuery, highlightPrimary, onFileLinkClick) {
+                val palette = Everforest.activePalette
+                val annotated = remember(item.text, highlightQuery, highlightPrimary, onFileLinkClick, palette) {
                     applySearchTermHighlights(
                         source = parseEverforestInline(text = item.text, onFileLinkClick = onFileLinkClick),
                         query = highlightQuery,
@@ -423,7 +425,8 @@ private fun QuoteBlockView(
             val highlightQuery = LocalSearchHighlightQuery.current
             val highlightPrimary = LocalSearchHighlightPrimary.current
             val onFileLinkClick = LocalFileLinkClickHandler.current
-            val annotated = remember(joined, highlightQuery, highlightPrimary, onFileLinkClick) {
+            val palette = Everforest.activePalette
+            val annotated = remember(joined, highlightQuery, highlightPrimary, onFileLinkClick, palette) {
                 applySearchTermHighlights(
                     source = parseEverforestInline(
                         text = joined,
@@ -746,7 +749,8 @@ private fun TableBlockView(
                                 if (c > 0) MarkdownSelectionSeparator("\t")
                                 val align = table.alignments.getOrElse(c) { MdTableAlign.START }
                                 val cellText = table.headers.getOrElse(c) { "" }
-                                val annotated = remember(cellText, highlightQuery, highlightPrimary, onFileLinkClick) {
+                                val palette = Everforest.activePalette
+                                val annotated = remember(cellText, highlightQuery, highlightPrimary, onFileLinkClick, palette) {
                                     applySearchTermHighlights(
                                         source = parseEverforestInline(
                                             text = cellText,
@@ -793,7 +797,8 @@ private fun TableBlockView(
                                     MarkdownSelectionSeparator(if (c == 0) "\n" else "\t")
                                     val align = table.alignments.getOrElse(c) { MdTableAlign.START }
                                     val cellText = row.getOrElse(c) { "" }
-                                    val annotated = remember(cellText, highlightQuery, highlightPrimary, onFileLinkClick) {
+                                    val palette = Everforest.activePalette
+                                    val annotated = remember(cellText, highlightQuery, highlightPrimary, onFileLinkClick, palette) {
                                         applySearchTermHighlights(
                                             source = parseEverforestInline(
                                                 text = cellText,
@@ -980,7 +985,8 @@ internal fun CodeFenceBlockView(
     val visibleCode = if (canFold && !codeExpanded) previewCode else code
     val highlightQuery = LocalSearchHighlightQuery.current
     val highlightPrimary = LocalSearchHighlightPrimary.current
-    val highlighted = remember(visibleCode, lang, highlightQuery, highlightPrimary) {
+    val palette = Everforest.activePalette
+    val highlighted = remember(visibleCode, lang, highlightQuery, highlightPrimary, palette) {
         applySearchTermHighlights(
             source = highlightEverforestCode(visibleCode, lang),
             query = highlightQuery,

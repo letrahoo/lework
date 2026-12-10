@@ -1357,6 +1357,7 @@ internal fun DesktopConsoleApp(
                 onToggleHubAutoUpdate = { enabled ->
                     store.configureHubAutoUpdate(enabled = enabled)
                 },
+                onSelectThemeMode = store::setThemeMode,
                 autoInstallGlobalCliNonce = autoInstallGlobalCliNonce,
                 onLogout = store::logout,
             )

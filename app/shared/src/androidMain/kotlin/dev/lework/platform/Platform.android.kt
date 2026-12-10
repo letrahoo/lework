@@ -849,6 +849,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         collapsedProjectGroupKeys = collapsedGroups,
         unreadSessionKeys = unreadKeys,
         trackedActiveSessionKeys = trackedActiveKeys,
+        themeMode = p.getString("pref_theme_mode", null)?.ifBlank { null } ?: memPrefs.themeMode,
     )
 }
 
@@ -868,6 +869,7 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         ?.putString("pref_collapsed_project_groups", prefs.collapsedProjectGroupKeys.joinToString("|"))
         ?.putString("pref_unread_sessions", prefs.unreadSessionKeys.distinct().joinToString("|"))
         ?.putString("pref_tracked_active_sessions", prefs.trackedActiveSessionKeys.distinct().joinToString("|"))
+        ?.putString("pref_theme_mode", prefs.themeMode)
         ?.apply()
 }
 
