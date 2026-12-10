@@ -14,6 +14,8 @@ it.each([false, true])('continues after quota exhaustion and restores the timeli
   vi.stubEnv('LEWORK_HOME', path.join(root, 'data'))
   vi.stubEnv('HOME', path.join(root, 'home'))
   const calls: [string, string][] = []
+  let opening: (() => Promise<void>) | undefined
+  let closedUncommitted = false
   let exhaustQuota: () => void = () => {}
   const quotaGate = new Promise<void>(resolve => { exhaustQuota = resolve })
   function adapter(id: string): EngineAdapter {
@@ -22,6 +24,8 @@ it.each([false, true])('continues after quota exhaustion and restores the timeli
       probe: async () => ({ installed: true, ready: true }),
       capabilities: () => ({ permissions: false, images: false, modes: false, cancel: false, history: false, modelSwitch: false }),
       async openSession(init) {
+        init.onModelsChanged?.('default-' + id, [{ id: 'default-' + id, name: id }])
+        if (id === 'slow') await opening?.()
         if (id === 'broken') throw Error('engine unavailable')
         return {
           sessionId: init.sessionId, cwd: init.cwd,
@@ -34,28 +38,39 @@ it.each([false, true])('continues after quota exhaustion and restores the timeli
             init.emit({ type: 'message.assistant.delta', messageId: turnId, text: 'verified' })
             init.emit({ type: 'turn.done', turnId, stopReason: 'end_turn' })
           },
-          async respondPermission() {}, async close() {}, async cancel() {},
+          async respondPermission() {}, async close() { if (id === 'slow') closedUncommitted = true }, async cancel() {},
         }
       },
     }
   }
   function manager() {
-    return new SessionManager([root], ['a', 'b', 'broken'].map(adapter), { onEvent() {}, onSessionUpdated() {} })
+    return new SessionManager([root], ['a', 'b', 'broken', 'slow'].map(adapter), { onEvent() {}, onSessionUpdated() {} })
   }
   let hub = manager()
   try {
     const { id } = await hub.createSession({ engineId: 'a', cwd: root })
     await hub.prompt(id, 'repair the parser')
     if (queued) {
-      await hub.prompt(id, 'continue', { engineId: 'b' })
+      await hub.prompt(id, 'continue', { engineId: 'b', mode: 'plan', reasoningEffort: 'high' })
       expect(calls.length).toBe(1)
       exhaustQuota()
     } else {
       exhaustQuota()
       await vi.waitFor(() => expect(hub.getSessionMeta(id)?.state).toBe('idle'))
+      let release!: () => void
+      let started!: () => void
+      const starting = new Promise<void>(resolve => { started = resolve })
+      opening = () => { started(); return new Promise<void>(resolve => { release = resolve }) }
+      const switchAttempt = hub.prompt(id, 'cancel me', { engineId: 'slow' })
+      await starting
+      await hub.cancel(id)
+      release()
+      await expect(switchAttempt).rejects.toThrow()
+      expect(closedUncommitted).toBe(true)
+      expect(hub.getSessionMeta(id)?.engineId).toBe('a')
       await expect(hub.prompt(id, 'continue', { engineId: 'broken' })).rejects.toThrow()
       expect(hub.getSessionMeta(id)?.engineId).toBe('a')
-      await hub.prompt(id, 'continue', { engineId: 'b' })
+      await hub.prompt(id, 'continue', { engineId: 'b', mode: 'plan', reasoningEffort: 'high' })
     }
     await vi.waitFor(() => {
       expect(hub.getSessionMeta(id)?.engineId).toBe('b')
@@ -63,11 +78,15 @@ it.each([false, true])('continues after quota exhaustion and restores the timeli
     })
     expect(calls.map(([engine]) => engine)).toEqual(['a', 'b'])
     expect(calls[1]?.[1]).toContain('repair the parser')
+    expect(hub.getSessionMeta(id)?.models?.[0]?.id).toBe('default-b')
     const before = hub.subscribeSnapshot(id, -1).events
     expect(before.filter(ev => ev.type === 'message.user').map(ev => ev.text)).toEqual(['repair the parser', 'continue'])
     await hub.closeAll()
     hub = manager()
     expect(hub.subscribeSnapshot(id, -1).events).toEqual(before)
+    await hub.prompt(id, 'resume')
+    await vi.waitFor(() => expect(hub.getSessionMeta(id)?.state).toBe('idle'))
+    expect(hub.getSessionMeta(id)).toMatchObject({ mode: 'plan', reasoningEffort: 'high' })
     await hub.prompt(id, 'finalize', { engineId: 'a' })
     expect(calls.at(-1)?.[1]).toContain('verified')
     expect(hub.getSessionMeta(id)?.engineId).toBe('a')

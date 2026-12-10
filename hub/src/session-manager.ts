@@ -118,6 +118,7 @@ export class SessionManager {
   private readonly sessions = new Map<string, ManagedSession>()
   private readonly history = new HandoffHistory()
   private readonly tasks = new Map<string, TaskRecord>()
+  private readonly openingEngine = new Map<string, AbortController>()
   private readonly dispatching = new Set<string>()
   private readonly pendingCloses = new Map<string, Promise<void>>()
   private readonly sleepInhibitor = new SleepInhibitor()
@@ -919,6 +920,19 @@ export class SessionManager {
   }
 
   private async handoff(source: SessionMeta, opts: Partial<QueuedTurnItem>, previous?: ManagedSession): Promise<ManagedSession> {
+    if (this.openingEngine.has(source.id)) throw new HubRpcError(ErrorCode.Conflict, '正在切换引擎')
+    const controller = new AbortController()
+    this.openingEngine.set(source.id, controller)
+    try {
+      return await this.openHandoff(source, opts, controller.signal, previous)
+    } finally {
+      this.openingEngine.delete(source.id)
+    }
+  }
+
+  private async openHandoff(source: SessionMeta, opts: Partial<QueuedTurnItem>, signal: AbortSignal, previous?: ManagedSession): Promise<ManagedSession> {
+    const generation = previous?.turnGeneration
+    const lastSeq = source.lastSeq
     const id = source.id
     const engineId = opts.engineId ?? source.engineId
     const record = this.tasks.get(id)
@@ -932,7 +946,9 @@ export class SessionManager {
       [...this.getWorkspaceRoots(), getManagedWorktreesRoot()])
     const { adapter, extraEnv: env } = await this.resolveEngine({ engineId, providerId, modelId: model })
     const meta: SessionMeta = {
-      ...source, id, engineId, cwd, providerId, model, reasoningEffort: opts.reasoningEffort, mode: opts.mode,
+      ...source, id, engineId, cwd, providerId, model, models: undefined,
+      reasoningEffort: opts.reasoningEffort ?? (restoring ? source.reasoningEffort : undefined),
+      mode: opts.mode ?? (restoring ? source.mode : undefined),
       state: 'idle', updatedAt: Date.now(), lastSeq: events.at(-1)?.seq ?? -1,
       slashCommands: undefined, subagents: undefined, liveStatusText: undefined, turnStartedAt: undefined,
     }
@@ -947,6 +963,14 @@ export class SessionManager {
     }
     let committed = false
     const pending: AgentEventBody[] = []
+    const publishMeta = () => {
+      if (!committed || next.closed) return
+      next.meta.updatedAt = Date.now()
+      const current = { meta: next.meta, aliases: [...aliases] }
+      this.history.save(current, [])
+      this.tasks.set(id, current)
+      this.callbacks.onSessionUpdated(next.meta)
+    }
     const handle = await adapter.openSession({
       sessionId: id, cwd, providerId, modelId: model, mode: meta.mode, reasoningEffort: meta.reasoningEffort, env,
       emit: body => {
@@ -958,21 +982,31 @@ export class SessionManager {
         if (next.closed) return
         next.nativeId = nativeId
         aliases.add('host:' + engineId + ':' + nativeId)
-        if (committed) {
-          const updated = { meta: next.meta, aliases: [...aliases] }
-          this.history.save(updated, [])
-          this.tasks.set(id, updated)
-        }
+        publishMeta()
       },
       onModelsChanged: (current, models) => {
-        if (committed && !next.closed) this.updateModels(next, current, models)
+        if (next.closed) return
+        next.meta.model ??= current
+        next.meta.models = models
+        publishMeta()
       },
-      onSlashCommandsChanged: commands => { next.meta.slashCommands = commands },
-      onModeChanged: mode => { next.meta.mode = mode },
+      onSlashCommandsChanged: commands => {
+        if (next.closed) return
+        next.meta.slashCommands = commands
+        publishMeta()
+      },
+      onModeChanged: mode => {
+        if (next.closed) return
+        next.meta.mode = mode
+        publishMeta()
+      },
     })
     next.handle = handle
     try {
-      if (previous?.closed || this.closedAll || (previous && this.sessions.get(id) !== previous)) throw new HubRpcError(ErrorCode.Conflict, '任务已关闭')
+      if (signal.aborted || this.closedAll || previous?.closed || this.sessions.get(id) !== previous ||
+          previous?.turnGeneration !== generation || source.lastSeq !== lastSeq || this.tasks.get(id) !== record) {
+        throw new HubRpcError(ErrorCode.Conflict, '任务已更新或取消，请重新发送。')
+      }
       const updated = { meta: next.meta, aliases: [...aliases] }
       this.history.save(updated, tail)
       this.tasks.set(id, updated)
@@ -1256,11 +1290,12 @@ export class SessionManager {
         if (nextQueued) {
           this.dispatching.add(sessionId)
           void this.dispatchQueued(managed, nextQueued).catch(err => {
-            if (managed.closed) return
-            managed.queuedTurns.unshift(nextQueued)
-            this.syncManagedQueuedMeta(managed)
-            this.appendEvent(managed, { type: 'error', message: formatEngineTurnError(err) })
-            this.appendEvent(managed, { type: 'session.state', state: 'idle' })
+            const active = this.sessions.get(sessionId)
+            if (!active || active.closed || active.cancelled || (active === managed && active.turnGeneration !== myGen)) return
+            active.queuedTurns.unshift(nextQueued)
+            this.syncManagedQueuedMeta(active)
+            this.appendEvent(active, { type: 'error', message: formatEngineTurnError(err) })
+            this.appendEvent(active, { type: 'session.state', state: 'idle' })
           }).finally(() => this.dispatching.delete(sessionId))
         } else if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
           this.appendEvent(managed, { type: 'session.state', state: 'idle' })
@@ -1310,6 +1345,9 @@ export class SessionManager {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    const opening = this.openingEngine.get(sessionId)
+    opening?.abort()
+    if (opening && !this.sessions.has(sessionId)) return
     const managed = this.sessions.get(sessionId)
     if (!managed && sessionId.startsWith('host:')) {
       const ok = await this.hostInspector.cancelLiveHostSession(sessionId)
@@ -2200,6 +2238,7 @@ export class SessionManager {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    this.openingEngine.get(sessionId)?.abort()
     if (!this.sessions.has(sessionId) && this.tasks.has(sessionId)) {
       const saved = this.tasks.get(sessionId)!
       this.history.forget(sessionId)
