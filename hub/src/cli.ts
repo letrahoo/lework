@@ -1,15 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
-import type { TLSSocket } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import qrcode from 'qrcode-terminal'
 import { WebSocket } from 'ws'
-import type { ConnectedClientInfo, HubRole, MethodResult } from '@lework/protocol'
+import type { ConnectedClientInfo, HubRole } from '@lework/protocol'
 import { collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjour.ts'
+import { callLocalHubAdmin, probeLocalHubStatus } from './cli-status.ts'
 import { loadOrCreateConfig } from './config.ts'
 import { HUB_BUILD_CHANNEL, HUB_VERSION } from './version.ts'
 import {
@@ -34,6 +33,7 @@ import {
   listLanAddresses,
   resolveSshServerAddress,
 } from './platform/index.ts'
+import { installDarwinLaunchAgent, restartDarwinLaunchAgent } from './platform/launchd.ts'
 import { loadOrCreateHubTls, shortFingerprint } from './security/tls.ts'
 
 async function loadHubServer() {
@@ -68,60 +68,6 @@ function parseStringFlag(args: string[], flag: string): string | undefined {
     return args[idx + 1]!.trim() || undefined
   }
   return undefined
-}
-
-function callLocalHubAdmin<T>(opts: {
-  port: number
-  expectedFp: string
-  token: string
-  method: 'GET' | 'POST'
-  pathname: string
-  body?: unknown
-  timeoutMs?: number
-}): Promise<T | null> {
-  return new Promise(resolve => {
-    const req = https.request(
-      {
-        host: '127.0.0.1',
-        port: opts.port,
-        method: opts.method,
-        path: opts.pathname,
-        rejectUnauthorized: false,
-        timeout: opts.timeoutMs ?? 4_000,
-        headers: {
-          authorization: `Bearer ${opts.token}`,
-          ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
-        },
-      },
-      res => {
-        const sock = res.socket as TLSSocket
-        const raw = sock.getPeerCertificate?.()?.raw
-        const fp = raw ? crypto.createHash('sha256').update(raw).digest('hex') : ''
-        if (fp !== opts.expectedFp || (res.statusCode ?? 500) >= 400) {
-          res.resume()
-          resolve(null)
-          return
-        }
-        let buf = ''
-        res.setEncoding('utf8')
-        res.on('data', c => (buf += c))
-        res.on('end', () => {
-          try {
-            resolve(JSON.parse(buf) as T)
-          } catch {
-            resolve(null)
-          }
-        })
-      },
-    )
-    req.on('error', () => resolve(null))
-    req.on('timeout', () => {
-      req.destroy()
-      resolve(null)
-    })
-    if (opts.body !== undefined) req.write(JSON.stringify(opts.body))
-    req.end()
-  })
 }
 
 function updateStoredConfig(patch: Record<string, unknown>): void {
@@ -171,7 +117,11 @@ async function main(): Promise<void> {
 
   if (sub === 'serve') {
     if (!process.env.VITEST && !process.env.LEWORK_HOME) {
-      ensureUserCliLinks(repoRoot)
+      const layout = resolveRuntimeLayout()
+      const targetRoot = fs.existsSync(path.join(layout.currentLink, 'hub', 'bin', 'hub.js'))
+        ? layout.runtimeDir
+        : repoRoot
+      ensureUserCliLinks(targetRoot)
     }
     process.on('unhandledRejection', err => {
       console.error('[hubd] unhandled rejection:', err instanceof Error ? err.message : err)
@@ -199,34 +149,57 @@ async function main(): Promise<void> {
 
   if (sub === 'status') {
     const tls = loadOrCreateHubTls({ commonName: `lework-${cfg.hubId}` })
-    const liveStatus = await callLocalHubAdmin<MethodResult<'hub.status'>>({
+    const probe = await probeLocalHubStatus({
       port: cfg.port,
       expectedFp: tls.fingerprint,
       token: cfg.token,
-      method: 'GET',
-      pathname: '/v1/status',
-      timeoutMs: 2_500,
     })
-    const status = liveStatus ?? (await new (await loadHubServer())({ config: cfg }).buildStatus())
-    const isLive = liveStatus !== null
+    const isLive = probe.state === 'online' || probe.state === 'online_degraded'
+    const status =
+      probe.state === 'online'
+        ? probe.status
+        : await new (await loadHubServer())({ config: cfg }).buildStatus()
+    const hubInfo =
+      probe.state === 'online'
+        ? probe.status.hub
+        : probe.state === 'online_degraded' && probe.health?.hub
+          ? {
+              ...status.hub,
+              id: probe.health.hub.id ?? status.hub.id,
+              name: probe.health.hub.name ?? status.hub.name,
+              role: probe.health.hub.role ?? status.hub.role,
+              platform: probe.health.hub.platform ?? status.hub.platform,
+              version: probe.health.hub.version ?? probe.health.version ?? status.hub.version,
+            }
+          : status.hub
     const lanIps = listLanAddresses()
     const statusChannel = isLive
-      ? status.hub.version.includes('-dev')
+      ? hubInfo.version.includes('-dev')
         ? 'local'
         : 'release'
       : HUB_BUILD_CHANNEL
-    console.log(`Hub: ${status.hub.name} [${status.hub.id}]`)
-    console.log(`  State    : ${isLive ? 'ONLINE (live daemon)' : `OFFLINE (not listening on 127.0.0.1:${cfg.port})`}`)
-    console.log(`  Role     : ${status.hub.role}`)
-    console.log(`  Platform : ${status.hub.platform}`)
-    console.log(`  Version  : ${status.hub.version} (${statusChannel})`)
+    const stateLabel =
+      probe.state === 'online'
+        ? 'ONLINE (live daemon)'
+        : probe.state === 'online_degraded'
+          ? `ONLINE (live daemon — /v1/status unavailable: ${probe.statusError ?? probe.statusFailureReason})`
+          : probe.state === 'tls_mismatch'
+            ? `PORT IN USE (TLS fingerprint mismatch on 127.0.0.1:${cfg.port})`
+            : `OFFLINE (not listening on 127.0.0.1:${cfg.port})`
+    console.log(`Hub: ${hubInfo.name} [${hubInfo.id}]`)
+    console.log(`  State    : ${stateLabel}`)
+    console.log(`  Role     : ${hubInfo.role}`)
+    console.log(`  Platform : ${hubInfo.platform}`)
+    console.log(`  Version  : ${hubInfo.version} (${statusChannel})`)
     console.log(`  Listen   : ${cfg.host}:${cfg.port}`)
     console.log(`  LAN IPs  : ${lanIps.join(', ') || 'none'}`)
     console.log(`  Token    : ${cfg.token.slice(0, 4)}…  (run \`lework pair\` to display)`)
     console.log(`  TLS FP   : ${shortFingerprint(tls.fingerprint)}`)
-    const clients = status.connectedClients ?? []
+    const clients = probe.state === 'online' ? (probe.status.connectedClients ?? []) : []
     console.log(`\nConnected Clients (${clients.length}):`)
-    if (!isLive) {
+    if (probe.state === 'online_degraded') {
+      console.log('  (hubd is online, but `/v1/status` timed out while probing engines; retry shortly)')
+    } else if (!isLive) {
       console.log('  (hubd offline — start `lework serve` to inspect active clients)')
     } else if (clients.length === 0) {
       console.log('  (none)')
@@ -253,22 +226,33 @@ async function main(): Promise<void> {
   if (sub === 'clients') {
     const asJson = args.includes('--json')
     const tls = loadOrCreateHubTls({ commonName: `lework-${cfg.hubId}` })
-    const liveStatus = await callLocalHubAdmin<MethodResult<'hub.status'>>({
+    const probe = await probeLocalHubStatus({
       port: cfg.port,
       expectedFp: tls.fingerprint,
       token: cfg.token,
-      method: 'GET',
-      pathname: '/v1/status',
-      timeoutMs: 2_500,
+      statusTimeoutMs: 10_000,
     })
-    if (!liveStatus) {
+    if (probe.state !== 'online') {
+      if (probe.state === 'online_degraded') {
+        if (asJson) {
+          console.log(JSON.stringify({ online: true, degraded: true, clients: [], error: probe.statusError }, null, 2))
+        } else {
+          console.log(
+            `Hub is online on 127.0.0.1:${cfg.port}, but /v1/status did not respond in time (${probe.statusError ?? probe.statusFailureReason}).`,
+          )
+        }
+        return
+      }
       if (asJson) {
         console.log(JSON.stringify({ online: false, clients: [] }, null, 2))
+      } else if (probe.state === 'tls_mismatch') {
+        console.log(probe.error)
       } else {
         console.log(`Hub is offline (not listening on 127.0.0.1:${cfg.port}).`)
       }
       return
     }
+    const liveStatus = probe.status
     const clients: ConnectedClientInfo[] = liveStatus.connectedClients ?? []
     if (asJson) {
       console.log(JSON.stringify({ online: true, hub: liveStatus.hub, clients }, null, 2))
@@ -927,7 +911,10 @@ async function main(): Promise<void> {
             { stdio: 'inherit', env: { ...process.env, LEWORK_RUNTIME_DIR: layout.runtimeDir } },
           )
           if (svcRes.status !== 0) {
-            console.warn('Warning: Service install/restart returned non-zero status. Run `lework service install --managed` manually.')
+            console.error(
+              'Error: Service install/restart failed. Run `lework service install --managed` manually after checking launchd/systemd status.',
+            )
+            process.exit(svcRes.status ?? 1)
           }
         }
       } finally {
@@ -1043,16 +1030,25 @@ async function main(): Promise<void> {
       const domain = `gui/${uid}`
 
       if (action === 'install') {
-        fs.mkdirSync(path.dirname(desc.pathHint), { recursive: true, mode: 0o755 })
-        fs.mkdirSync(path.join(os.homedir(), 'Library', 'Logs'), { recursive: true, mode: 0o755 })
-        fs.writeFileSync(desc.pathHint, desc.content, { mode: 0o644 })
-        spawnSync('launchctl', ['bootout', `${domain}/${label}`], { stdio: 'ignore' })
-        const boot = spawnSync('launchctl', ['bootstrap', domain, desc.pathHint], { stdio: 'inherit' })
-        if (boot.status !== 0) {
-          spawnSync('launchctl', ['load', '-w', desc.pathHint], { stdio: 'inherit' })
+        const res = await installDarwinLaunchAgent({
+          domain,
+          label,
+          plistPath: desc.pathHint,
+          plistContent: desc.content,
+        })
+        if (!res.ok) {
+          console.error(res.error ?? `Failed to install macOS LaunchAgent: ${label}`)
+          process.exit(1)
         }
-        spawnSync('launchctl', ['kickstart', '-k', `${domain}/${label}`], { stdio: 'inherit' })
-        console.log(`Installed and started macOS LaunchAgent: ${label}`)
+        if (res.mode === 'cutover') {
+          console.log(
+            `Updated macOS LaunchAgent plist (${desc.pathHint}) and scheduled detached cutover (${res.cutoverLabel}) so the active Hub session can finish cleanly.`,
+          )
+          console.log(`  Cutover log: ${res.cutoverLogPath}`)
+          return
+        }
+        const pidSuffix = res.pid ? ` (pid ${res.pid})` : ''
+        console.log(`Installed and started macOS LaunchAgent: ${label}${pidSuffix}`)
         return
       }
       if (action === 'uninstall') {
@@ -1062,8 +1058,25 @@ async function main(): Promise<void> {
         return
       }
       if (action === 'start' || action === 'restart') {
-        const res = spawnSync('launchctl', ['kickstart', '-k', `${domain}/${label}`], { stdio: 'inherit' })
-        process.exit(res.status ?? 0)
+        const res = await restartDarwinLaunchAgent({
+          domain,
+          label,
+          plistPath: desc.pathHint,
+        })
+        if (!res.ok) {
+          console.error(res.error ?? `Failed to ${action} macOS LaunchAgent: ${label}`)
+          process.exit(1)
+        }
+        if (res.mode === 'cutover') {
+          console.log(
+            `Scheduled detached ${action} (${res.cutoverLabel}) for ${label} so the active Hub session can finish cleanly.`,
+          )
+          console.log(`  Cutover log: ${res.cutoverLogPath}`)
+          return
+        }
+        const pidSuffix = res.pid ? ` (pid ${res.pid})` : ''
+        console.log(`Started macOS LaunchAgent: ${label}${pidSuffix}`)
+        return
       }
       if (action === 'stop') {
         const res = spawnSync('launchctl', ['kill', 'SIGTERM', `${domain}/${label}`], { stdio: 'inherit' })

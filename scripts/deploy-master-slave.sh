@@ -21,6 +21,48 @@ LAUNCH_DIR="$HOME/Library/LaunchAgents"
 LOG_DIR="$HOME/Library/Logs"
 mkdir -p "$LAUNCH_DIR" "$LOG_DIR" "$HOME/.lework"
 
+reload_launch_agent() {
+  local label="$1"
+  local plist="$2"
+  local service_id="gui/$UID_NUM/$label"
+
+  if launchctl print "$service_id" >/dev/null 2>&1; then
+    launchctl bootout "$service_id" >/dev/null 2>&1 || true
+    for _ in $(seq 1 40); do
+      if ! launchctl print "$service_id" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.2
+    done
+  fi
+
+  launchctl enable "$service_id" >/dev/null 2>&1 || true
+
+  local booted=0
+  for delay in 0 0.3 0.6 1 1.5 2; do
+    if [[ "$delay" != "0" ]]; then
+      sleep "$delay"
+    fi
+    if launchctl bootstrap "gui/$UID_NUM" "$plist" 2>/dev/null || launchctl print "$service_id" >/dev/null 2>&1; then
+      booted=1
+      break
+    fi
+  done
+
+  if [[ "$booted" -ne 1 ]]; then
+    if launchctl load -w "$plist" 2>/dev/null || launchctl print "$service_id" >/dev/null 2>&1; then
+      booted=1
+    fi
+  fi
+
+  if [[ "$booted" -ne 1 ]]; then
+    echo "Error: Failed to bootstrap macOS LaunchAgent $service_id from $plist" >&2
+    return 1
+  fi
+
+  launchctl kickstart -k "$service_id"
+}
+
 # 1. Mac hubd LaunchAgent
 HUB_PLIST="$LAUNCH_DIR/dev.lework.hub-slave.plist"
 cat > "$HUB_PLIST" <<EOF
@@ -53,8 +95,7 @@ cat > "$HUB_PLIST" <<EOF
 </plist>
 EOF
 
-launchctl bootout "gui/$UID_NUM/dev.lework.hub-slave" 2>/dev/null || true
-launchctl bootstrap "gui/$UID_NUM" "$HUB_PLIST"
+reload_launch_agent "dev.lework.hub-slave" "$HUB_PLIST"
 
 # 2. Optional SSH Reverse Tunnel + Remote Relay systemd service
 if [[ -n "$RELAY_SSH_HOST" ]]; then
@@ -84,8 +125,7 @@ if [[ -n "$RELAY_SSH_HOST" ]]; then
 </plist>
 EOF
 
-  launchctl bootout "gui/$UID_NUM/dev.lework.ssh-tunnel" 2>/dev/null || true
-  launchctl bootstrap "gui/$UID_NUM" "$TUN_PLIST"
+  reload_launch_agent "dev.lework.ssh-tunnel" "$TUN_PLIST"
 
   ssh -o ControlMaster=no "$RELAY_SSH_HOST" 'mkdir -p ~/.lework ~/.config/systemd/user'
   scp -q -o ControlMaster=no "$REPO_ROOT/scripts/tcp-relay.mjs" "$RELAY_SSH_HOST:~/.lework/tcp-relay.mjs"
