@@ -627,6 +627,17 @@ data class ConsoleUiState(
     val appUpdate: AppUpdateState = AppUpdateState(),
     // GitHub Pull Requests, Reviews, Diff & CI Checks state
     val githubPr: GitHubPrUiState = GitHubPrUiState(),
+    // Hub Plugin Architecture (`hub.plugins.v1`): Brand, ViewerRole, Portals, QuickActions & TurnGrants
+    val hubBrand: HubBrand? = null,
+    val viewerRole: ViewerRole = ViewerRole.OWNER,
+    val portals: List<PortalItem> = emptyList(),
+    val portalsRefreshing: Boolean = false,
+    val quickActions: List<QuickActionSpec> = emptyList(),
+    val activeQuickAction: QuickActionSpec? = null,
+    val quickActionBusy: Boolean = false,
+    val quickActionError: String? = null,
+    val enabledTurnGrantsByDraft: Map<String, Set<String>> = emptyMap(),
+    val turnGrantSelectionsByDraft: Map<String, Map<String, List<String>>> = emptyMap(),
 ) {
     /**
      * Strips high-frequency [transcripts] updates so root UI chrome (`DesktopSidebar`, header,
@@ -680,6 +691,10 @@ data class ConsoleUiState(
                 connectedClients
             },
             hubUpdateStatus = this@ConsoleUiState.hubUpdateStates[hubId]?.status ?: hubUpdateStatus,
+            brand = this@ConsoleUiState.hubBrand ?: brand,
+            viewerRole = this@ConsoleUiState.viewerRole,
+            portals = if (this@ConsoleUiState.portals.isNotEmpty() || portals.isEmpty()) this@ConsoleUiState.portals else portals,
+            quickActions = if (this@ConsoleUiState.quickActions.isNotEmpty() || quickActions.isEmpty()) this@ConsoleUiState.quickActions else quickActions,
             baseUrl = this@ConsoleUiState.discoveredBaseUrl.ifBlank { baseUrl },
             wsUrl = this@ConsoleUiState.discoveredWsUrl.ifBlank { wsUrl },
             phase = when (this@ConsoleUiState.connectionStatus) {
@@ -735,7 +750,13 @@ data class ConsoleUiState(
 
     fun hostDisplayNameFor(hostId: String?): String? {
         if (hostId.isNullOrBlank()) return null
-        return pairedHosts.firstOrNull { it.hubId == hostId }?.displayName
+        val paired = pairedHosts.firstOrNull { it.hubId == hostId }
+        val custom = paired?.customName?.trim()?.takeIf { it.isNotEmpty() }
+        if (custom != null) return custom
+        val brandTitle = connectedHosts[hostId]?.brand?.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: hubBrand?.title?.trim()?.takeIf { it.isNotEmpty() && hub?.id == hostId }
+        if (brandTitle != null) return brandTitle
+        return paired?.displayName
             ?: connectedHosts[hostId]?.displayName
             ?: hub?.takeIf { it.id == hostId }?.name
     }
@@ -861,10 +882,50 @@ data class ConsoleUiState(
         }
     }
     val activeHostDisplayName: String
-        get() = pairedHosts.firstOrNull { it.hubId == effectiveActiveHostId }?.displayName
-            ?: connectedHosts[effectiveActiveHostId]?.displayName
-            ?: hub?.name
-            ?: "本机工作站"
+        get() {
+            val paired = pairedHosts.firstOrNull { it.hubId == effectiveActiveHostId }
+            val custom = paired?.customName?.trim()?.takeIf { it.isNotEmpty() }
+            if (custom != null) return custom
+            val brandTitle = hubBrand?.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: connectedHosts[effectiveActiveHostId]?.brand?.title?.trim()?.takeIf { it.isNotEmpty() }
+            if (brandTitle != null) return brandTitle
+            return paired?.displayName
+                ?: connectedHosts[effectiveActiveHostId]?.displayName
+                ?: hub?.name
+                ?: "本机工作站"
+        }
+
+    val isFamilyMemberRole: Boolean
+        get() = viewerRole != ViewerRole.OWNER
+
+    val selectedEngineRequiresWorkspace: Boolean
+        get() {
+            val targetEngineId = activeSession?.engineId ?: selectedEngineId
+            return engines.firstOrNull { it.id == targetEngineId }?.capabilities?.requiresWorkspace != false
+        }
+
+    val activeGrantSpecs: List<GrantSpec>
+        get() {
+            val targetEngineId = activeSession?.engineId ?: selectedEngineId
+            val specs = engines.firstOrNull { it.id == targetEngineId }?.grantSpecs.orEmpty()
+            return if (isFamilyMemberRole) specs.filterNot { it.ownerOnly } else specs
+        }
+
+    val effectiveEnabledTurnGrants: Set<String>
+        get() {
+            val specs = activeGrantSpecs
+            if (specs.isEmpty()) return emptySet()
+            val validIds = specs.map { it.id }.toSet()
+            val saved = enabledTurnGrantsByDraft[activeDraftKey]
+            return if (saved != null) {
+                saved.intersect(validIds)
+            } else {
+                specs.filter { it.defaultEnabled }.map { it.id }.toSet()
+            }
+        }
+
+    val activeTurnGrantSelections: Map<String, List<String>>
+        get() = turnGrantSelectionsByDraft[activeDraftKey].orEmpty()
 
     val activeSession: SessionMeta?
         get() = sessions.firstOrNull { it.id == activeSessionId }

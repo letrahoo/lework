@@ -305,10 +305,22 @@ async function main(): Promise<void> {
   if (sub === 'pair') {
     const explicitEndpoint = parseStringFlag(args, '--endpoint')
     const explicitHost = parseStringFlag(args, '--host')
+    const pairRoleFlag = parseStringFlag(args, '--role')
+    const pairLabelFlag = parseStringFlag(args, '--label')
+    const allowedViewerRoles = new Set(['owner', 'family_member', 'member', 'viewer'])
+    if (pairRoleFlag && !allowedViewerRoles.has(pairRoleFlag)) {
+      console.error(
+        `Invalid --role "${pairRoleFlag}". Expected one of: owner, family_member, member, viewer`,
+      )
+      process.exit(1)
+    }
+    const requestedPairRole = (pairRoleFlag ?? 'owner') as 'owner' | 'family_member' | 'member' | 'viewer'
     const tls = loadOrCreateHubTls({ commonName: `lework-${cfg.hubId}` })
     const liveTicket = await callLocalHubAdmin<{
       pairCode: string
       expiresInSec: number
+      role?: string
+      label?: string
       endpoints: string[]
       fingerprint: string
       hub: { id: string; name: string; role: string }
@@ -318,7 +330,17 @@ async function main(): Promise<void> {
       token: cfg.token,
       method: 'POST',
       pathname: '/v1/auth/pair/create',
+      body: {
+        role: requestedPairRole,
+        ...(pairLabelFlag ? { label: pairLabelFlag } : {}),
+      },
     })
+    if (!liveTicket && requestedPairRole !== 'owner') {
+      console.error(
+        `Cannot issue restricted "${requestedPairRole}" pairing ticket while hubd is offline. Start hubd first so a role-bound token is minted.`,
+      )
+      process.exit(1)
+    }
 
     const prioritizedUrls: string[] = []
     if (explicitEndpoint) {
@@ -369,6 +391,9 @@ async function main(): Promise<void> {
     }
     if (liveTicket) {
       console.log(`  Pair Code   : ${liveTicket.pairCode}  (single-use, expires in ${liveTicket.expiresInSec}s)`)
+      console.log(
+        `  Access Role : ${liveTicket.role ?? requestedPairRole}${liveTicket.label || pairLabelFlag ? ` (${liveTicket.label ?? pairLabelFlag})` : ''}`,
+      )
     } else {
       console.log(`  Token       : ${cfg.token}  (hubd offline — static fallback token)`)
     }
@@ -641,7 +666,7 @@ async function main(): Promise<void> {
       if (rows.length === 0) console.log('No issued device tokens.')
       for (const r of rows) {
         console.log(
-          `  ${r.kid}  ${r.name} (${r.sub})  issued ${new Date(r.issuedAt).toISOString()}  expires ${new Date(r.expiresAt).toISOString()}`,
+          `  ${r.kid}  [${r.role ?? 'owner'}]  ${r.name} (${r.sub})  issued ${new Date(r.issuedAt).toISOString()}  expires ${new Date(r.expiresAt).toISOString()}`,
         )
       }
       return

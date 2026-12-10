@@ -10,8 +10,10 @@ import {
   type AutomationSessionRef,
   type CheckpointInfo,
   type EngineInfo,
+  type EngineModelSpec,
   type GitApplyWorktreeMode,
   type GitApplyWorktreeResult,
+  type GrantSpec,
   type ModelOption,
   type PlanEntry,
   type PromptFileAttachment,
@@ -25,11 +27,18 @@ import {
   type SessionSearchResult,
   type SessionSendQueuedNowResult,
   type SessionWorktreeInfo,
+  type ViewerRole,
 } from '@lework/protocol'
-import type { EngineAdapter, EngineSession, StagedPromptFile, StagedPromptImage } from './engines/types.ts'
+import type {
+  EngineAdapter,
+  EngineSession,
+  StagedPromptFile,
+  StagedPromptImage,
+  TurnExecutionContext,
+} from './engines/types.ts'
 import { formatEngineTurnError } from './engines/network-error.ts'
 import { discoverEngineSlashCommands } from './engines/slash-commands.ts'
-import { SleepInhibitor } from './platform/index.ts'
+import { defaultDataDir, SleepInhibitor } from './platform/index.ts'
 import type { ModelRegistry } from './registry/model-registry.ts'
 import { isExternalProviderId } from './registry/provider-adapters.ts'
 import { HubRpcError, isSensitivePath, resolveAllowedWorkspacePath } from './security/path-guard.ts'
@@ -86,6 +95,7 @@ interface QueuedTurnItem {
   modelId?: string
   reasoningEffort?: ReasoningEffort
   mode?: SessionMode
+  turnContext?: TurnExecutionContext
 }
 
 interface ManagedSession {
@@ -106,6 +116,8 @@ interface ManagedSession {
   providerId?: string
   extraEnv?: NodeJS.ProcessEnv
   pendingProviderReopen?: boolean
+  ownerRole?: ViewerRole
+  ownerTokenKid?: string
 }
 
 export interface SessionManagerCallbacks {
@@ -195,7 +207,29 @@ export class SessionManager {
     this.terminalOccupancyChecker = checker
   }
 
-  async listEngines(): Promise<EngineInfo[]> {
+  registerAdapter(adapter: EngineAdapter): void {
+    this.adapters.set(adapter.id, adapter)
+  }
+
+  canViewerAccessSession(sessionId: string, viewerRole: ViewerRole = 'owner'): boolean {
+    if (viewerRole === 'owner') return true
+    if (sessionId.startsWith('host:')) return false
+    const role =
+      this.sessions.get(sessionId)?.ownerRole ??
+      this.metaStore.get(sessionId)?.ownerRole ??
+      'owner'
+    return role === viewerRole
+  }
+
+  assertViewerCanAccessSession(sessionId: string, viewerRole: ViewerRole = 'owner'): void {
+    if (!this.canViewerAccessSession(sessionId, viewerRole)) {
+      throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权访问该会话')
+    }
+  }
+
+  async listEngines(opts?: {
+    grantSpecsResolver?: (engineId: string) => GrantSpec[]
+  }): Promise<EngineInfo[]> {
     return Promise.all(
       [...this.adapters.values()].map(async adapter => {
         const status = await adapter.probe()
@@ -204,28 +238,42 @@ export class SessionManager {
         const catalog = status.installed
           ? await this.hostInspector.getModelsForEngine(adapter.id, externalModels, status.authStatus)
           : []
-        const models = catalog.filter(m =>
+        const filteredCatalog = catalog.filter(m =>
           isExternalProviderId(m.providerId)
             ? externalKeys.has(`${m.providerId}:${m.id}`)
             : status.authStatus !== 'required',
         )
-        const hasExternalRoute = models.some(m => isExternalProviderId(m.providerId))
+        const adapterModelsRaw = adapter.listModels ? await adapter.listModels() : []
+        const seenModelIds = new Set(filteredCatalog.map(m => `${m.providerId ?? ''}:${m.id}`))
+        const mergedModels: EngineModelSpec[] = [...filteredCatalog]
+        for (const m of adapterModelsRaw) {
+          const key = `:${m.id}`
+          if (!seenModelIds.has(key) && !filteredCatalog.some(existing => existing.id === m.id)) {
+            seenModelIds.add(key)
+            mergedModels.push({ id: m.id, name: m.name })
+          }
+        }
+        const hasExternalRoute = mergedModels.some(m => isExternalProviderId(m.providerId))
         const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id)
         const slashCommands = status.installed
           ? discoverEngineSlashCommands(adapter.id, { cwd: this.getWorkspaceRoots()[0] })
           : []
+        const grantSpecs = opts?.grantSpecsResolver?.(adapter.id) ?? []
+        const resolvedDefaultModel =
+          adapter.defaultModel?.() ?? hostDefaults.defaultModel ?? mergedModels[0]?.id
         return {
           id: adapter.id,
           displayName: adapter.displayName,
           kind: adapter.kind,
           status: hasExternalRoute ? { ...status, ready: true } : status,
           capabilities: adapter.capabilities(),
-          models,
-          defaultModel: hostDefaults.defaultModel,
+          models: mergedModels,
+          ...(resolvedDefaultModel ? { defaultModel: resolvedDefaultModel } : {}),
           defaultMode: hostDefaults.defaultMode,
           defaultEffort: hostDefaults.defaultEffort,
           supportedModes: hostDefaults.supportedModes,
           ...(slashCommands.length > 0 ? { slashCommands } : {}),
+          ...(grantSpecs.length > 0 ? { grantSpecs } : {}),
         }
       }),
     )
@@ -339,14 +387,20 @@ export class SessionManager {
     return count
   }
 
-  listSessions(engineId?: string): SessionMeta[] {
-    const hubSessions = [...this.sessions.values()].map(s => this.decorateManagedMeta(s))
-    const hostSessions = this.hostInspector
-      .discoverHostSessions()
-      .filter(s => !this.isSupersededByHubSession(s.id))
-      .map(s => this.metaStore.applyToMeta(s))
+  listSessions(engineId?: string, viewerRole: ViewerRole = 'owner'): SessionMeta[] {
+    const hubSessions = [...this.sessions.values()]
+      .filter(s => this.canViewerAccessSession(s.meta.id, viewerRole))
+      .map(s => this.decorateManagedMeta(s))
+    const hostSessions =
+      viewerRole === 'owner'
+        ? this.hostInspector
+            .discoverHostSessions()
+            .filter(s => !this.isSupersededByHubSession(s.id))
+            .map(s => this.metaStore.applyToMeta(s))
+        : []
 
-    const restored = [...this.tasks.values()].filter(r => !this.sessions.has(r.meta.id))
+    const restored = [...this.tasks.values()]
+      .filter(r => !this.sessions.has(r.meta.id) && this.canViewerAccessSession(r.meta.id, viewerRole))
       .map(r => this.metaStore.applyToMeta(r.meta))
     const merged = [...hubSessions, ...restored, ...hostSessions]
     const filtered = engineId ? merged.filter(s => s.engineId === engineId) : merged
@@ -418,12 +472,35 @@ export class SessionManager {
     fixedSessionId?: string
     resumeNativeId?: string
     seedEvents?: AgentEvent[]
+    viewerRole?: ViewerRole
+    tokenKid?: string
   }): Promise<SessionMeta> {
     const { adapter, extraEnv } = await this.resolveEngine(params)
+    const caps = adapter.capabilities()
+    const requiresWorkspace = caps.requiresWorkspace !== false
     const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
-    const requestedCwd = resolveAllowedWorkspacePath(params.cwd, allowedRoots)
     const sessionId = params.fixedSessionId ?? `sess_${crypto.randomBytes(8).toString('hex')}`
     const shortId = sessionId.replace(/^sess_/, '').slice(0, 6) || crypto.randomBytes(3).toString('hex')
+
+    const trimmedCwd = (params.cwd ?? '').trim()
+    const useVirtualAssistantWorkspace =
+      !requiresWorkspace && (!trimmedCwd || trimmedCwd.startsWith('assistant://'))
+
+    if (!requiresWorkspace && params.useWorktree) {
+      throw new HubRpcError(ErrorCode.InvalidParams, '当前引擎无需代码目录，不支持开启独立分支工作区')
+    }
+
+    let requestedCwd: string
+    if (useVirtualAssistantWorkspace) {
+      const assistantRoot = path.join(defaultDataDir(), 'assistant-workspaces', adapter.id)
+      fs.mkdirSync(assistantRoot, { recursive: true, mode: 0o700 })
+      requestedCwd = assistantRoot
+    } else {
+      if (!trimmedCwd) {
+        throw new HubRpcError(ErrorCode.InvalidParams, '请选择有效的工作区目录')
+      }
+      requestedCwd = resolveAllowedWorkspacePath(trimmedCwd, allowedRoots)
+    }
 
     let realCwd = requestedCwd
     let worktreeInfo: SessionWorktreeInfo | undefined
@@ -438,13 +515,15 @@ export class SessionManager {
       worktreeInfo = createdWt.worktree
     }
 
-    const resolvedWorkspaces = [realCwd]
-    for (const extra of params.workspaces ?? []) {
-      try {
-        const w = resolveAllowedWorkspacePath(extra, allowedRoots)
-        if (!resolvedWorkspaces.includes(w) && w !== requestedCwd) resolvedWorkspaces.push(w)
-      } catch {
-        // ignore invalid extra workspace
+    const resolvedWorkspaces = useVirtualAssistantWorkspace ? [] : [realCwd]
+    if (!useVirtualAssistantWorkspace) {
+      for (const extra of params.workspaces ?? []) {
+        try {
+          const w = resolveAllowedWorkspacePath(extra, allowedRoots)
+          if (!resolvedWorkspaces.includes(w) && w !== requestedCwd) resolvedWorkspaces.push(w)
+        } catch {
+          // ignore invalid extra workspace
+        }
       }
     }
     const now = Date.now()
@@ -452,12 +531,14 @@ export class SessionManager {
     const lastSeedSeq = seed.length > 0 ? seed[seed.length - 1]!.seq : -1
 
     const displayFolder = worktreeInfo ? path.basename(worktreeInfo.baseRepoPath) : path.basename(realCwd)
-    const initialAutoTitle = params.title?.trim() || `${adapter.displayName} · ${displayFolder}`
+    const initialAutoTitle =
+      params.title?.trim() ||
+      (useVirtualAssistantWorkspace ? adapter.displayName : `${adapter.displayName} · ${displayFolder}`)
     const meta: SessionMeta = {
       id: sessionId,
       engineId: adapter.id,
-      cwd: realCwd,
-      workspaces: resolvedWorkspaces,
+      cwd: useVirtualAssistantWorkspace ? '' : realCwd,
+      ...(resolvedWorkspaces.length > 0 ? { workspaces: resolvedWorkspaces } : {}),
       ...(worktreeInfo ? { worktree: worktreeInfo } : {}),
       ...(params.automation ? { automation: params.automation } : {}),
       title: initialAutoTitle,
@@ -478,6 +559,10 @@ export class SessionManager {
     if (params.automation) {
       this.metaStore.setAutomation(sessionId, params.automation, { baseMeta: meta })
     }
+    const ownerRole: ViewerRole = params.viewerRole ?? 'owner'
+    if (ownerRole !== 'owner' || params.tokenKid) {
+      this.metaStore.setOwner(sessionId, ownerRole, params.tokenKid)
+    }
 
     const managed: ManagedSession = {
       meta,
@@ -490,6 +575,8 @@ export class SessionManager {
       ...(params.resumeNativeId ? { nativeId: params.resumeNativeId } : {}),
       ...(params.providerId ? { providerId: params.providerId } : {}),
       extraEnv,
+      ownerRole,
+      ...(params.tokenKid ? { ownerTokenKid: params.tokenKid } : {}),
     }
     this.sessions.set(sessionId, managed)
 
@@ -592,6 +679,7 @@ export class SessionManager {
       modelId?: string
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
+      turnContext?: TurnExecutionContext
     },
   ): Promise<{ turnId: string }> {
     if (this.dispatching.has(sessionId)) {
@@ -616,6 +704,7 @@ export class SessionManager {
       modelId?: string
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
+      turnContext?: TurnExecutionContext
     },
   ): Promise<{ turnId: string }> {
     const rawImages = overrides?.images ?? []
@@ -889,6 +978,7 @@ export class SessionManager {
         modelId: overrides?.modelId,
         reasoningEffort: overrides?.reasoningEffort,
         mode: overrides?.mode,
+        turnContext: overrides?.turnContext,
       })
       this.syncManagedQueuedMeta(managed)
       managed.meta.updatedAt = Date.now()
@@ -914,6 +1004,7 @@ export class SessionManager {
       displayUserText,
       stagedImages,
       stagedFiles,
+      turnContext: overrides?.turnContext,
     })
 
     return { turnId }
@@ -1257,6 +1348,7 @@ export class SessionManager {
         managed.handoffPrefix ? managed.handoffPrefix + "\n" + rawText : rawText,
         stagedImages.length > 0 ? stagedImages : undefined,
         stagedFiles.length > 0 ? stagedFiles : undefined,
+        item.turnContext,
       )
       .catch(err => {
         if (managed.closed || managed.cancelled || managed.turnGeneration !== myGen) {
@@ -2615,8 +2707,12 @@ export class SessionManager {
     return out
   }
 
-  searchSessions(params: SessionSearchParams): SessionSearchResult {
-    const sources = this.collectSearchableSources()
+  searchSessions(params: SessionSearchParams, viewerRole: ViewerRole = 'owner'): SessionSearchResult {
+    const allSources = this.collectSearchableSources()
+    const sources =
+      viewerRole === 'owner'
+        ? allSources
+        : allSources.filter(s => this.canViewerAccessSession(s.meta.id, viewerRole))
     return this.searchIndex.search(params, sources)
   }
 

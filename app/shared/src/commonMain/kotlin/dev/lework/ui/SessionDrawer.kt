@@ -73,6 +73,9 @@ internal fun TasksSidebarContent(
     onNewSessionInHostWorkspace: (path: String, hostId: String?) -> Unit = { path, _ -> onNewSessionInWorkspace(path) },
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
+    onOpenPortalItem: (PortalItem) -> Unit = {},
+    onRefreshPortals: () -> Unit = {},
+    onOpenQuickAction: (QuickActionSpec) -> Unit = {},
     onSelectFilter: (String?) -> Unit,
     onSelectSession: (String) -> Unit,
     onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
@@ -1370,7 +1373,7 @@ internal fun TasksSidebarContent(
                             runningCount = state.totalActiveRunningCount,
                             onlyRunning = state.drawerOnlyRunning,
                             showRunningFilter = state.totalActiveRunningCount > 0 || state.drawerOnlyRunning,
-                            showAddDirectory = true,
+                            showAddDirectory = !state.isFamilyMemberRole && state.selectedEngineRequiresWorkspace,
                             onToggleOnlyRunning = onToggleOnlyRunning,
                             onToggleGroupingMode = onToggleGroupingMode,
                             onAddDirectory = {
@@ -1529,6 +1532,27 @@ internal fun TasksSidebarContent(
                     }
                 }
             }
+            if (state.portals.isNotEmpty() || state.quickActions.isNotEmpty()) {
+                item(key = "plugin_portals_section") {
+                    SidebarPluginPortalSection(
+                        portals = state.portals,
+                        quickActions = state.quickActions,
+                        portalsRefreshing = state.portalsRefreshing,
+                        searchQuery = state.drawerSearchQuery,
+                        onOpenPortal = { item ->
+                            showHostSwitcher = false
+                            dismissKeyboard()
+                            onOpenPortalItem(item)
+                        },
+                        onRefreshPortals = onRefreshPortals,
+                        onOpenQuickAction = { spec ->
+                            showHostSwitcher = false
+                            dismissKeyboard()
+                            onOpenQuickAction(spec)
+                        },
+                    )
+                }
+            }
         }
 
         HorizontalDivider(color = Everforest.Bg2)
@@ -1547,6 +1571,7 @@ internal fun TasksSidebarContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (!state.isFamilyMemberRole) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = Everforest.Bg1,
@@ -1630,6 +1655,7 @@ internal fun TasksSidebarContent(
                                 )
                             }
                         }
+                    }
                     }
 
                     Surface(

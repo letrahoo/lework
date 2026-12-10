@@ -75,6 +75,8 @@ internal fun ClaudeStyleComposer(
     onInsertAtMention: () -> Unit = {},
     onDismissMention: () -> Unit = {},
     onSelectSlashCommand: (ResolvedSlashCommand) -> Unit = {},
+    onToggleTurnGrant: (String) -> Unit = {},
+    onUpdateTurnGrantSelections: (String, List<String>) -> Unit = { _, _ -> },
     focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -350,6 +352,16 @@ internal fun ClaudeStyleComposer(
                     }
                 }
 
+                if (state.activeGrantSpecs.isNotEmpty()) {
+                    ComposerTurnGrantBar(
+                        grantSpecs = state.activeGrantSpecs,
+                        enabledGrants = state.effectiveEnabledTurnGrants,
+                        grantSelections = state.activeTurnGrantSelections,
+                        onToggleGrant = onToggleTurnGrant,
+                        onUpdateGrantSelections = onUpdateTurnGrantSelections,
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -590,25 +602,27 @@ internal fun ClaudeStyleComposer(
                                 }
                             },
                         )
-                        ComposerIconButton(
-                            icon = Icons.Rounded.AlternateEmail,
-                            contentDescription = if (mentionPopupVisible) "收起文件引用" else "引用文件",
-                            tint = Everforest.CommentGrey,
-                            active = mentionPopupVisible,
-                            activeTint = Everforest.Green,
-                            iconSize = 15.5.dp,
-                            testTag = "composer_mention_btn",
-                            onClick = {
-                                if (mentionPopupVisible) {
-                                    onDismissMention()
-                                } else {
-                                    browseSlashManually = false
-                                    onInsertAtMention()
-                                    runCatching { focusRequester.requestFocus() }
-                                    keyboardController?.show()
-                                }
-                            },
-                        )
+                        if (state.selectedEngineRequiresWorkspace) {
+                            ComposerIconButton(
+                                icon = Icons.Rounded.AlternateEmail,
+                                contentDescription = if (mentionPopupVisible) "收起文件引用" else "引用文件",
+                                tint = Everforest.CommentGrey,
+                                active = mentionPopupVisible,
+                                activeTint = Everforest.Green,
+                                iconSize = 15.5.dp,
+                                testTag = "composer_mention_btn",
+                                onClick = {
+                                    if (mentionPopupVisible) {
+                                        onDismissMention()
+                                    } else {
+                                        browseSlashManually = false
+                                        onInsertAtMention()
+                                        runCatching { focusRequester.requestFocus() }
+                                        keyboardController?.show()
+                                    }
+                                },
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 2.dp)
@@ -687,16 +701,18 @@ internal fun ClaudeStyleComposer(
                                 }
                             }
                         }
-                        val isWorktreeActive =
-                            activeSess?.worktree != null || (activeSess == null && state.draftUseWorktree)
-                        ComposerMetaChip(
-                            icon = if (isWorktreeActive) Icons.Rounded.AccountTree else Icons.Rounded.Folder,
-                            label = state.workspaceDisplayName,
-                            tint = if (isWorktreeActive) Everforest.Aqua else Everforest.CommentGrey,
-                            labelColor = if (isWorktreeActive) Everforest.Aqua else Everforest.Fg,
-                            testTag = "composer_workspace_chip",
-                            onClick = onOpenWorkspaceSheet,
-                        )
+                        if (state.selectedEngineRequiresWorkspace) {
+                            val isWorktreeActive =
+                                activeSess?.worktree != null || (activeSess == null && state.draftUseWorktree)
+                            ComposerMetaChip(
+                                icon = if (isWorktreeActive) Icons.Rounded.AccountTree else Icons.Rounded.Folder,
+                                label = state.workspaceDisplayName,
+                                tint = if (isWorktreeActive) Everforest.Aqua else Everforest.CommentGrey,
+                                labelColor = if (isWorktreeActive) Everforest.Aqua else Everforest.Fg,
+                                testTag = "composer_workspace_chip",
+                                onClick = onOpenWorkspaceSheet,
+                            )
+                        }
                         val modeColor = modeAccentColor(state.selectedMode)
                         val hasMultipleModes = state.availableModes.size > 1
                         Box {

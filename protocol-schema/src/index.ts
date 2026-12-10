@@ -202,8 +202,115 @@ export const EngineCapabilities = z.object({
   modes: z.boolean(),
   history: z.boolean(),
   cancel: z.boolean(),
+  requiresWorkspace: z.boolean().optional(),
 })
 export type EngineCapabilities = z.infer<typeof EngineCapabilities>
+
+// ---------------------------------------------------------------------------
+// Hub Plugin & Role-Based Capability models (`hub.plugins.v1`)
+// ---------------------------------------------------------------------------
+
+export const HUB_PLUGINS_CAPABILITY = 'hub.plugins.v1'
+
+export const ViewerRole = z.enum(['owner', 'family_member', 'member', 'viewer'])
+export type ViewerRole = z.infer<typeof ViewerRole>
+
+export const HubBrand = z.object({
+  title: z.string().min(1).max(48),
+  badge: z.string().max(24).optional(),
+})
+export type HubBrand = z.infer<typeof HubBrand>
+
+export const GrantOption = z.object({
+  id: z.string().min(1).max(128),
+  label: z.string().min(1).max(120),
+  description: z.string().max(240).optional(),
+})
+export type GrantOption = z.infer<typeof GrantOption>
+
+export const GrantSpec = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(48),
+  description: z.string().max(240).optional(),
+  defaultEnabled: z.boolean().optional(),
+  ownerOnly: z.boolean().optional(),
+  options: z.array(GrantOption).max(50).optional(),
+  maxSelections: z.number().int().min(1).max(20).optional(),
+})
+export type GrantSpec = z.infer<typeof GrantSpec>
+
+export const PortalChannel = z.enum(['direct', 'tailnet', 'customtab'])
+export type PortalChannel = z.infer<typeof PortalChannel>
+
+export const PortalHealthState = z.enum(['online', 'offline', 'unknown'])
+export type PortalHealthState = z.infer<typeof PortalHealthState>
+
+export const PortalItem = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1).max(80),
+  subtitle: z.string().max(160).optional(),
+  url: z.string().min(1).max(1024),
+  category: z.string().max(48).optional(),
+  channel: PortalChannel.optional(),
+  requireBiometric: z.boolean().optional(),
+  health: PortalHealthState.optional(),
+  statusDetail: z.string().max(160).optional(),
+  roles: z.array(ViewerRole).max(8).optional(),
+})
+export type PortalItem = z.infer<typeof PortalItem>
+
+export const QuickActionFieldKind = z.enum(['text', 'textarea', 'select'])
+export type QuickActionFieldKind = z.infer<typeof QuickActionFieldKind>
+
+export const QuickActionFieldOption = z.object({
+  value: z.string().min(1).max(64),
+  label: z.string().min(1).max(64),
+})
+export type QuickActionFieldOption = z.infer<typeof QuickActionFieldOption>
+
+export const QuickActionField = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(64),
+  kind: QuickActionFieldKind,
+  placeholder: z.string().max(160).optional(),
+  required: z.boolean().optional(),
+  defaultValue: z.string().max(4000).optional(),
+  options: z.array(QuickActionFieldOption).max(20).optional(),
+})
+export type QuickActionField = z.infer<typeof QuickActionField>
+
+export const QuickActionSpec = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1).max(64),
+  description: z.string().max(240).optional(),
+  submitLabel: z.string().max(32).optional(),
+  fields: z.array(QuickActionField).min(1).max(12),
+  roles: z.array(ViewerRole).max(8).optional(),
+})
+export type QuickActionSpec = z.infer<typeof QuickActionSpec>
+
+export const PortalListParams = z.object({
+  refreshHealth: z.boolean().optional(),
+})
+export type PortalListParams = z.infer<typeof PortalListParams>
+
+export const PortalListResult = z.object({
+  portals: z.array(PortalItem),
+})
+export type PortalListResult = z.infer<typeof PortalListResult>
+
+export const QuickActionInvokeParams = z.object({
+  actionId: z.string().min(1).max(64),
+  values: z.record(z.string().min(1).max(64), z.string().max(20_000)),
+})
+export type QuickActionInvokeParams = z.infer<typeof QuickActionInvokeParams>
+
+export const QuickActionInvokeResult = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  url: z.string().max(1024).optional(),
+})
+export type QuickActionInvokeResult = z.infer<typeof QuickActionInvokeResult>
 
 export const SlashCommandSource = z.enum(['builtin', 'skill', 'workflow', 'local'])
 export type SlashCommandSource = z.infer<typeof SlashCommandSource>
@@ -228,6 +335,7 @@ export const EngineInfo = z.object({
   defaultEffort: ReasoningEffort.optional(),
   supportedModes: z.array(SessionMode).optional(),
   slashCommands: z.array(SlashCommandInfo).optional(),
+  grantSpecs: z.array(GrantSpec).max(24).optional(),
 })
 export type EngineInfo = z.infer<typeof EngineInfo>
 
@@ -1137,6 +1245,8 @@ const sessionPromptParams = z.object({
   modelId: z.string().optional(),
   reasoningEffort: ReasoningEffort.optional(),
   mode: SessionMode.optional(),
+  grants: z.array(z.string().min(1).max(64)).max(24).optional(),
+  grantSelections: z.record(z.string().min(1).max(64), z.array(z.string().min(1).max(128)).max(20)).optional(),
 })
 
 export const AutomationRun = z.object({
@@ -1343,6 +1453,10 @@ export const Methods = {
       relayUrls: z.array(z.string()).optional(),
       /** All connectable HTTPS endpoints (LAN, mDNS, Tailscale IP, Relays) for multi-path roaming. */
       endpoints: z.array(z.string()).optional(),
+      /** Optional dynamic Hub brand configured via trusted local plugin (e.g. `{ title: "Levi" }`). */
+      brand: HubBrand.optional(),
+      /** Effective role bound to the authenticated bearer token (`owner` by default). */
+      viewerRole: ViewerRole.optional(),
     }),
   },
   'hub.status': {
@@ -1354,7 +1468,19 @@ export const Methods = {
       providers: z.array(ProviderInfo),
       profiles: z.array(ProfileInfo),
       connectedClients: z.array(ConnectedClientInfo).optional(),
+      brand: HubBrand.optional(),
+      viewerRole: ViewerRole.optional(),
+      portals: z.array(PortalItem).optional(),
+      quickActions: z.array(QuickActionSpec).optional(),
     }),
+  },
+  'portal.list': {
+    params: PortalListParams.optional(),
+    result: PortalListResult,
+  },
+  'plugin.invokeAction': {
+    params: QuickActionInvokeParams,
+    result: QuickActionInvokeResult,
   },
   'hub.update.status': {
     params: z.object({}).strict().optional(),
@@ -1468,7 +1594,7 @@ export const Methods = {
   'session.create': {
     params: z.object({
       engineId: z.string(),
-      cwd: z.string().min(1).max(4096),
+      cwd: z.string().max(4096),
       workspaces: z.array(z.string().min(1).max(4096)).max(12).optional(),
       useWorktree: z.boolean().optional(),
       worktreeBranch: z.string().max(80).optional(),

@@ -243,6 +243,7 @@ data class EngineCapabilities(
     val modes: Boolean,
     val history: Boolean,
     val cancel: Boolean,
+    val requiresWorkspace: Boolean? = null,
 )
 
 @Serializable
@@ -274,6 +275,7 @@ data class EngineInfo(
     val defaultEffort: ReasoningEffort? = null,
     val supportedModes: List<SessionMode> = emptyList(),
     val slashCommands: List<SlashCommandInfo> = emptyList(),
+    val grantSpecs: List<GrantSpec> = emptyList(),
 )
 
 @Serializable
@@ -667,6 +669,8 @@ data class HubHelloResult(
     val capabilities: List<String>,
     val relayUrls: List<String> = emptyList(),
     val endpoints: List<String> = emptyList(),
+    val brand: HubBrand? = null,
+    val viewerRole: ViewerRole? = null,
 )
 
 @Serializable
@@ -677,6 +681,10 @@ data class HubStatusResult(
     val providers: List<ProviderInfo>,
     val profiles: List<ProfileInfo>,
     val connectedClients: List<ConnectedClientInfo> = emptyList(),
+    val brand: HubBrand? = null,
+    val viewerRole: ViewerRole? = null,
+    val portals: List<PortalItem> = emptyList(),
+    val quickActions: List<QuickActionSpec> = emptyList(),
 )
 
 @Serializable
@@ -807,6 +815,8 @@ data class SessionPromptParams(
     val modelId: String? = null,
     val reasoningEffort: ReasoningEffort? = null,
     val mode: SessionMode? = null,
+    val grants: List<String>? = null,
+    val grantSelections: Map<String, List<String>>? = null,
 )
 
 @Serializable
@@ -2046,4 +2056,123 @@ data class TerminalExitedNotification(
     val terminalId: String,
     val exitCode: Int? = null,
     val signal: String? = null,
+)
+
+const val HUB_PLUGINS_CAPABILITY: String = "hub.plugins.v1"
+
+@Serializable
+enum class ViewerRole {
+    @SerialName("owner") OWNER,
+    @SerialName("family_member") FAMILY_MEMBER,
+    @SerialName("member") MEMBER,
+    @SerialName("viewer") VIEWER,
+}
+
+@Serializable
+data class HubBrand(
+    val title: String,
+    val badge: String? = null,
+)
+
+@Serializable
+data class GrantOption(
+    val id: String,
+    val label: String,
+    val description: String? = null,
+)
+
+@Serializable
+data class GrantSpec(
+    val id: String,
+    val label: String,
+    val description: String? = null,
+    val defaultEnabled: Boolean = false,
+    val ownerOnly: Boolean = false,
+    val options: List<GrantOption> = emptyList(),
+    val maxSelections: Int? = null,
+)
+
+@Serializable
+enum class PortalChannel {
+    @SerialName("direct") DIRECT,
+    @SerialName("tailnet") TAILNET,
+    @SerialName("customtab") CUSTOMTAB,
+}
+
+@Serializable
+enum class PortalHealthState {
+    @SerialName("online") ONLINE,
+    @SerialName("offline") OFFLINE,
+    @SerialName("unknown") UNKNOWN,
+}
+
+@Serializable
+data class PortalItem(
+    val id: String,
+    val title: String,
+    val subtitle: String? = null,
+    val url: String,
+    val category: String? = null,
+    val channel: PortalChannel? = null,
+    val requireBiometric: Boolean = false,
+    val health: PortalHealthState? = null,
+    val statusDetail: String? = null,
+    val roles: List<ViewerRole> = emptyList(),
+)
+
+@Serializable
+enum class QuickActionFieldKind {
+    @SerialName("text") TEXT,
+    @SerialName("textarea") TEXTAREA,
+    @SerialName("select") SELECT,
+}
+
+@Serializable
+data class QuickActionFieldOption(
+    val value: String,
+    val label: String,
+)
+
+@Serializable
+data class QuickActionField(
+    val id: String,
+    val label: String,
+    val kind: QuickActionFieldKind,
+    val placeholder: String? = null,
+    val required: Boolean = false,
+    val defaultValue: String? = null,
+    val options: List<QuickActionFieldOption> = emptyList(),
+)
+
+@Serializable
+data class QuickActionSpec(
+    val id: String,
+    val title: String,
+    val description: String? = null,
+    val submitLabel: String? = null,
+    val fields: List<QuickActionField>,
+    val roles: List<ViewerRole> = emptyList(),
+)
+
+@Serializable
+data class PortalListParams(
+    val refreshHealth: Boolean? = null,
+)
+
+@Serializable
+data class PortalListResult(
+    val portals: List<PortalItem> = emptyList(),
+)
+
+@Serializable
+data class QuickActionInvokeParams(
+    val actionId: String,
+    val values: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class QuickActionInvokeResult(
+    val ok: Boolean,
+    val message: String,
+    val url: String? = null,
 )

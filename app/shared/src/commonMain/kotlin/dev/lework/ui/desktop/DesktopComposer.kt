@@ -95,6 +95,8 @@ internal fun DesktopComposer(
     onSelectMentionFile: (String) -> Unit,
     onDismissMention: () -> Unit,
     onSelectSlashCommand: (ResolvedSlashCommand) -> Unit = {},
+    onToggleTurnGrant: (String) -> Unit = {},
+    onUpdateTurnGrantSelections: (String, List<String>) -> Unit = { _, _ -> },
 ) {
     val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
     val isSessionRunning = activeSess != null &&
@@ -416,6 +418,16 @@ internal fun DesktopComposer(
                     }
                 }
 
+                if (state.activeGrantSpecs.isNotEmpty()) {
+                    ComposerTurnGrantBar(
+                        grantSpecs = state.activeGrantSpecs,
+                        enabledGrants = state.effectiveEnabledTurnGrants,
+                        grantSelections = state.activeTurnGrantSelections,
+                        onToggleGrant = onToggleTurnGrant,
+                        onUpdateGrantSelections = onUpdateTurnGrantSelections,
+                    )
+                }
+
                 val hasDraft = text.isNotBlank() || state.composerHasAttachments
                 val canSubmitNow =
                     hasDraft && (!isSessionRunning || activeSess?.state == SessionState.RUNNING)
@@ -428,12 +440,13 @@ internal fun DesktopComposer(
                 ) {
                     if (text.isEmpty()) {
                         val imageHint = if (imageSupported) " · ⌘V 贴图" else ""
+                        val mentionHint = if (state.selectedEngineRequiresWorkspace) " · @ 文件" else ""
                         val showCancelledHint = !isSessionRunning && lastTurnCancelled && !state.composerHasAttachments
                         Text(
                             text = if (showCancelledHint) {
-                                "上一轮任务已手动取消，输入新指令（/ 命令 · @ 文件$imageHint · Enter 发送）…"
+                                "上一轮任务已手动取消，输入新指令（/ 命令$mentionHint$imageHint · Enter 发送）…"
                             } else {
-                                "发消息给 ${shortEngineLabel(state.selectedEngineId)}（/ 命令 · @ 文件$imageHint · Enter 发送）…"
+                                "发消息给 ${shortEngineLabel(state.selectedEngineId)}（/ 命令$mentionHint$imageHint · Enter 发送）…"
                             },
                             color = if (showCancelledHint) Everforest.SoftSand.copy(alpha = 0.82f) else Everforest.CommentGrey,
                             fontSize = 14.5.sp,
@@ -677,29 +690,31 @@ internal fun DesktopComposer(
                             },
                         )
 
-                        LeworkIconActionButton(
-                            icon = Icons.Rounded.AlternateEmail,
-                            tooltip = if (mentionPopupVisible) "收起文件引用" else "引用工作区文件",
-                            shortcut = "@",
-                            subtitle = "插入 @ 搜索并引用项目内文件",
-                            active = mentionPopupVisible,
-                            activeTint = Everforest.Green,
-                            size = 28.dp,
-                            iconSize = 16.dp,
-                            testTag = "composer_mention_btn",
-                            onClick = {
-                                if (mentionPopupVisible) {
-                                    dismissMentionPopup()
-                                } else {
-                                    browseSlashManually = false
-                                    slashInsertedByButton = false
-                                    mentionInsertedByButton = text.isEmpty()
-                                    val next = if (text.isEmpty() || text.last().isWhitespace()) "$text@" else "$text @"
-                                    onTextChange(next)
-                                    runCatching { composerFocusRequester.requestFocus() }
-                                }
-                            },
-                        )
+                        if (state.selectedEngineRequiresWorkspace) {
+                            LeworkIconActionButton(
+                                icon = Icons.Rounded.AlternateEmail,
+                                tooltip = if (mentionPopupVisible) "收起文件引用" else "引用工作区文件",
+                                shortcut = "@",
+                                subtitle = "插入 @ 搜索并引用项目内文件",
+                                active = mentionPopupVisible,
+                                activeTint = Everforest.Green,
+                                size = 28.dp,
+                                iconSize = 16.dp,
+                                testTag = "composer_mention_btn",
+                                onClick = {
+                                    if (mentionPopupVisible) {
+                                        dismissMentionPopup()
+                                    } else {
+                                        browseSlashManually = false
+                                        slashInsertedByButton = false
+                                        mentionInsertedByButton = text.isEmpty()
+                                        val next = if (text.isEmpty() || text.last().isWhitespace()) "$text@" else "$text @"
+                                        onTextChange(next)
+                                        runCatching { composerFocusRequester.requestFocus() }
+                                    }
+                                },
+                            )
+                        }
 
                         Box(
                             modifier = Modifier
@@ -776,20 +791,22 @@ internal fun DesktopComposer(
                             }
                         }
 
-                        val isWorktreeActive =
-                            activeSess?.worktree != null || (activeSess == null && state.draftUseWorktree)
-                        LeworkTooltip(
-                            label = if (isWorktreeActive) "独立分支工作区" else "当前工作区目录",
-                            subtitle = "${state.selectedWorkspacePath.ifBlank { "默认工作区" }}（点击切换目录或开启独立分支）",
-                        ) {
-                            DesktopComposerPill(
-                                icon = if (isWorktreeActive) Icons.Rounded.AccountTree else Icons.Rounded.Folder,
-                                label = state.workspaceDisplayName,
-                                tint = if (isWorktreeActive) Everforest.Aqua else Everforest.CommentGrey,
-                                labelColor = if (isWorktreeActive) Everforest.Aqua else Everforest.Fg,
-                                testTag = "composer_workspace_chip",
-                                onClick = onOpenWorkspaceDialog,
-                            )
+                        if (state.selectedEngineRequiresWorkspace) {
+                            val isWorktreeActive =
+                                activeSess?.worktree != null || (activeSess == null && state.draftUseWorktree)
+                            LeworkTooltip(
+                                label = if (isWorktreeActive) "独立分支工作区" else "当前工作区目录",
+                                subtitle = "${state.selectedWorkspacePath.ifBlank { "默认工作区" }}（点击切换目录或开启独立分支）",
+                            ) {
+                                DesktopComposerPill(
+                                    icon = if (isWorktreeActive) Icons.Rounded.AccountTree else Icons.Rounded.Folder,
+                                    label = state.workspaceDisplayName,
+                                    tint = if (isWorktreeActive) Everforest.Aqua else Everforest.CommentGrey,
+                                    labelColor = if (isWorktreeActive) Everforest.Aqua else Everforest.Fg,
+                                    testTag = "composer_workspace_chip",
+                                    onClick = onOpenWorkspaceDialog,
+                                )
+                            }
                         }
 
                         // Unified Engine + Model + Reasoning Level Trigger (⌘K)

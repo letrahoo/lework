@@ -393,7 +393,7 @@ internal fun DesktopConsoleApp(
                             showModelPicker = true
                             true
                         }
-                        ev.key == Key.D && ev.isShiftPressed -> {
+                        ev.key == Key.D && ev.isShiftPressed && !state.isFamilyMemberRole && state.selectedEngineRequiresWorkspace -> {
                             if (activeInspectorTab == DesktopInspectorTab.DIFF) {
                                 activeInspectorTab = null
                             } else {
@@ -402,7 +402,7 @@ internal fun DesktopConsoleApp(
                             }
                             true
                         }
-                        ev.key == Key.G && ev.isShiftPressed -> {
+                        ev.key == Key.G && ev.isShiftPressed && !state.isFamilyMemberRole && state.selectedEngineRequiresWorkspace -> {
                             if (activeInspectorTab == DesktopInspectorTab.PULL_REQUESTS) {
                                 activeInspectorTab = null
                             } else {
@@ -420,7 +420,7 @@ internal fun DesktopConsoleApp(
                             }
                             true
                         }
-                        ev.key == Key.T && ev.isShiftPressed -> {
+                        ev.key == Key.T && ev.isShiftPressed && !state.isFamilyMemberRole -> {
                             if (showAutomationsDialog) {
                                 showAutomationsDialog = false
                             } else {
@@ -513,6 +513,9 @@ internal fun DesktopConsoleApp(
                                         store.refreshAutomations()
                                         showAutomationsDialog = true
                                     },
+                                    onOpenPortalItem = store::openPortalItem,
+                                    onRefreshPortals = { store.refreshPortals(true) },
+                                    onOpenQuickAction = store::openQuickAction,
                                     onOpenSettings = { showSettingsDialog = true },
                                     onCollapseSidebar = {
                                         sidebarDragState = null
@@ -965,6 +968,8 @@ internal fun DesktopConsoleApp(
                                     focusComposerNonce++
                                 }
                             },
+                            onToggleTurnGrant = store::toggleTurnGrant,
+                            onUpdateTurnGrantSelections = store::setTurnGrantSelections,
                         )
                         }
                         if (state.appUpdate.showMinimizedProgress) {
@@ -1411,6 +1416,17 @@ internal fun DesktopConsoleApp(
             pendingPair = pendingPair,
             onConfirm = store::confirmPendingDeepLinkPairing,
             onDismiss = store::dismissPendingDeepLinkPairing,
+        )
+    }
+
+    val activeQuickAction = state.activeQuickAction
+    if (activeQuickAction != null) {
+        dev.lework.ui.QuickActionModalDialog(
+            spec = activeQuickAction,
+            busy = state.quickActionBusy,
+            errorText = state.quickActionError,
+            onSubmit = { values -> store.submitQuickAction(activeQuickAction.id, values) },
+            onDismiss = store::dismissQuickAction,
         )
     }
 

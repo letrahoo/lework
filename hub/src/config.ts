@@ -156,6 +156,8 @@ export interface HubConfig {
   notifications?: NotificationConfig
   cpaEndpoint: string
   cpaManagementKey?: string
+  /** Trusted local filesystem plugin entry paths (loaded only from local disk config, never remote RPC). */
+  plugins?: string[]
 }
 
 export function loadOrCreateConfig(
@@ -227,6 +229,9 @@ export function loadOrCreateConfig(
       overrides.cpaManagementKey ??
       stored.cpaManagementKey ??
       (process.env.LEWORK_CPA_MANAGEMENT_KEY?.trim() || undefined),
+    ...(normalizeStringArray(overrides.plugins ?? stored.plugins)
+      ? { plugins: normalizeStringArray(overrides.plugins ?? stored.plugins) }
+      : {}),
   }
 
   try {

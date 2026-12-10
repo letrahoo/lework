@@ -103,6 +103,8 @@ object JvmPlatformTestHooks {
             onProgress: (Float?, String) -> Unit,
         ) -> Result<String>
     )? = null
+    var nextBiometricResult: Boolean = true
+    val biometricAuthRequests = mutableListOf<String>()
 
     fun recordRuntimeLog(line: String) {
         synchronized(runtimeLogs) {
@@ -197,6 +199,8 @@ object JvmPlatformTestHooks {
         onInstallDesktopUpdate = null
         canInstallAndroidUpdate = false
         onInstallAndroidUpdate = null
+        nextBiometricResult = true
+        biometricAuthRequests.clear()
     }
 }
 
@@ -736,3 +740,12 @@ actual suspend fun installAndroidApkUpdate(
             onProgress,
         ) ?: Result.failure(UnsupportedOperationException("Android updater hook not configured in test mode"))
     }
+
+actual fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit) {
+    if (JvmDesktopRuntime.isEnabled) {
+        onResult(true)
+    } else {
+        JvmPlatformTestHooks.biometricAuthRequests.add(reason)
+        onResult(JvmPlatformTestHooks.nextBiometricResult)
+    }
+}

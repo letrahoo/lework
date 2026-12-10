@@ -1555,3 +1555,20 @@ actual fun canPickLocalDirectory(): Boolean = false
 actual fun requestLocalDirectoryPick(initialPath: String?, onResult: (String?) -> Unit) {
     onResult(null)
 }
+
+actual fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit) {
+    val context = platform.LocalAuthentication.LAContext()
+    val policy = platform.LocalAuthentication.LAPolicyDeviceOwnerAuthentication
+    if (!context.canEvaluatePolicy(policy, error = null)) {
+        onResult(true)
+        return
+    }
+    context.evaluatePolicy(
+        policy = policy,
+        localizedReason = reason,
+    ) { success, _ ->
+        dispatch_async(dispatch_get_main_queue()) {
+            onResult(success)
+        }
+    }
+}

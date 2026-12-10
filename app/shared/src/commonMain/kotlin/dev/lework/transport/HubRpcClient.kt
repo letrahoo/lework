@@ -202,6 +202,30 @@ interface HubTransport {
         engineId: String? = null,
     ): String
 
+    suspend fun sendPromptWithGrants(
+        sessionId: String,
+        text: String,
+        images: List<PromptImageAttachment>? = null,
+        files: List<PromptFileAttachment>? = null,
+        providerId: String? = null,
+        modelId: String? = null,
+        reasoningEffort: ReasoningEffort? = null,
+        mode: SessionMode? = null,
+        engineId: String? = null,
+        grants: List<String>? = null,
+        grantSelections: Map<String, List<String>>? = null,
+    ): String = sendPrompt(
+        sessionId = sessionId,
+        text = text,
+        images = images,
+        files = files,
+        providerId = providerId,
+        modelId = modelId,
+        reasoningEffort = reasoningEffort,
+        mode = mode,
+        engineId = engineId,
+    )
+
     suspend fun cancelSession(sessionId: String)
     suspend fun cancelQueuedPrompt(
         sessionId: String,
@@ -393,6 +417,11 @@ interface HubTransport {
     suspend fun closeTerminal(terminalId: String) {
         throw UnsupportedOperationException("terminal.close not implemented in this transport")
     }
+    suspend fun listPortals(refreshHealth: Boolean = false): List<PortalItem> = emptyList()
+    suspend fun invokeQuickAction(
+        actionId: String,
+        values: Map<String, String> = emptyMap(),
+    ): QuickActionInvokeResult = QuickActionInvokeResult(ok = false, message = "当前主机不支持该快捷动作")
     suspend fun disconnect()
 }
 
@@ -951,6 +980,30 @@ class HubRpcClient(
         reasoningEffort: ReasoningEffort?,
         mode: SessionMode?,
         engineId: String?,
+    ): String = sendPromptWithGrants(
+        sessionId = sessionId,
+        text = text,
+        images = images,
+        files = files,
+        providerId = providerId,
+        modelId = modelId,
+        reasoningEffort = reasoningEffort,
+        mode = mode,
+        engineId = engineId,
+    )
+
+    override suspend fun sendPromptWithGrants(
+        sessionId: String,
+        text: String,
+        images: List<PromptImageAttachment>?,
+        files: List<PromptFileAttachment>?,
+        providerId: String?,
+        modelId: String?,
+        reasoningEffort: ReasoningEffort?,
+        mode: SessionMode?,
+        engineId: String?,
+        grants: List<String>?,
+        grantSelections: Map<String, List<String>>?,
     ): String =
         call<SessionPromptResult>(
             if (engineId == null) "session.prompt" else "session.handoffPrompt",
@@ -965,6 +1018,8 @@ class HubRpcClient(
                     modelId = modelId,
                     reasoningEffort = reasoningEffort,
                     mode = mode,
+                    grants = grants,
+                    grantSelections = grantSelections,
                 ),
             ),
         ).turnId
@@ -1536,6 +1591,21 @@ class HubRpcClient(
             encodeParams(TerminalResizeParams(terminalId = terminalId, cols = cols, rows = rows)),
         )
     }
+
+    override suspend fun listPortals(refreshHealth: Boolean): List<PortalItem> =
+        call<PortalListResult>(
+            "portal.list",
+            encodeParams(PortalListParams(refreshHealth = if (refreshHealth) true else null)),
+        ).portals
+
+    override suspend fun invokeQuickAction(
+        actionId: String,
+        values: Map<String, String>,
+    ): QuickActionInvokeResult =
+        call(
+            "plugin.invokeAction",
+            encodeParams(QuickActionInvokeParams(actionId = actionId, values = values)),
+        )
 
     override suspend fun closeTerminal(terminalId: String) {
         call<OkResult>(
