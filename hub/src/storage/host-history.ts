@@ -40,6 +40,7 @@ import {
 } from './host-history/common.ts'
 import { parseDshTranscript, scanDshSessions } from './host-history/dsh-history.ts'
 import {
+  getCachedAgyCatalog,
   loadAgyModelsFromCli,
   readAgyLocalSettings,
   readClaudeLocalSettings,
@@ -309,7 +310,19 @@ export class HostTaskInspector {
 
     if (engineId === 'agy') {
       // Compliance guardrail: AGY strictly uses official CLI models and never merges external providers.
+      if (authStatus === 'required') {
+        this.agyModelsCache = null
+        return []
+      }
+      const sharedCatalog = getCachedAgyCatalog()
+      if (sharedCatalog && sharedCatalog.length > 0) {
+        const labeled = sharedCatalog.map(s => ({ ...s, providerName: s.providerName ?? '官方' }))
+        this.agyModelsCache = labeled
+        return labeled
+      }
       if (this.agyModelsCache) return this.agyModelsCache
+      // When auth probing just ran and returned `unknown` (e.g., offline/timeout), avoid a duplicate CLI spawn.
+      if (authStatus === 'unknown') return []
       if (this.agyLoading) return this.agyLoading
       this.agyLoading = loadAgyModelsFromCli().then(specs => {
         const labeled = specs.map(s => ({ ...s, providerName: s.providerName ?? '官方' }))
