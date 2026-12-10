@@ -55,14 +55,16 @@ import dev.lework.transport.HubTransport
 import dev.lework.ui.desktop.DesktopSettingsDialog
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -145,8 +147,6 @@ class HubSelfUpdateUiTest {
 
     @Test
     fun `ConsoleStore tracks remote Hub update lifecycle and reconciles upgraded version on reconnect`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val storeScope = TestScope(dispatcher)
         val transport = FakeSelfUpdateTransport(
             hubVersion = "0.9.23",
             initialStatus = HubUpdateStatus(
@@ -172,54 +172,59 @@ class HubSelfUpdateUiTest {
             ),
         )
 
-        val store = ConsoleStore(scope = storeScope, rpc = transport)
-        store.bootstrapOrConnect()
-        advanceUntilIdle()
+        val storeScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(scope = storeScope, rpc = transport)
+            store.bootstrapOrConnect()
+            runCurrent()
 
-        assertTrue(store.state.value.activeHubSupportsSelfUpdate)
-        assertEquals(HubUpdatePhase.IDLE, store.state.value.activeHubUpdateState.status?.phase)
+            assertTrue(store.state.value.activeHubSupportsSelfUpdate)
+            assertEquals(HubUpdatePhase.IDLE, store.state.value.activeHubUpdateState.status?.phase)
 
-        // 1. Check for updates
-        store.checkForHubUpdate(force = true)
-        advanceUntilIdle()
-        assertEquals(HubUpdatePhase.AVAILABLE, store.state.value.activeHubUpdateState.status?.phase)
-        assertEquals("0.9.24", store.state.value.activeHubUpdateState.status?.latestVersion)
+            // 1. Check for updates
+            store.checkForHubUpdate(force = true)
+            runCurrent()
+            assertEquals(HubUpdatePhase.AVAILABLE, store.state.value.activeHubUpdateState.status?.phase)
+            assertEquals("0.9.24", store.state.value.activeHubUpdateState.status?.latestVersion)
 
-        // 2. Toggle auto-update on idle
-        store.configureHubAutoUpdate(enabled = true)
-        advanceUntilIdle()
-        assertEquals(true, store.state.value.activeHubUpdateState.status?.autoUpdateOnIdle)
+            // 2. Toggle auto-update on idle
+            store.configureHubAutoUpdate(enabled = true)
+            runCurrent()
+            assertEquals(true, store.state.value.activeHubUpdateState.status?.autoUpdateOnIdle)
 
-        // 3. Apply update & observe live push transition to RESTARTING
-        store.applyHubUpdate(mode = HubUpdateApplyMode.NOW, forceWhenBusy = false)
-        advanceUntilIdle()
-        transport.emitUpdate(
-            transport.currentStatus.copy(
-                phase = HubUpdatePhase.RESTARTING,
-                progressFraction = 1.0,
-                message = "正在重启主机并切换至 v0.9.24，连接将自动恢复…",
-            ),
-        )
-        advanceUntilIdle()
-        assertTrue(store.state.value.activeHubUpdateState.isRestartingForUpgrade)
-        assertEquals("0.9.24", store.state.value.activeHubUpdateState.restartingToVersion)
+            // 3. Apply update & observe live push transition to RESTARTING
+            store.applyHubUpdate(mode = HubUpdateApplyMode.NOW, forceWhenBusy = false)
+            runCurrent()
+            transport.emitUpdate(
+                transport.currentStatus.copy(
+                    phase = HubUpdatePhase.RESTARTING,
+                    progressFraction = 1.0,
+                    message = "正在重启主机并切换至 v0.9.24，连接将自动恢复…",
+                ),
+            )
+            runCurrent()
+            assertTrue(store.state.value.activeHubUpdateState.isRestartingForUpgrade)
+            assertEquals("0.9.24", store.state.value.activeHubUpdateState.restartingToVersion)
 
-        // 4. Simulate Hub coming back online on v0.9.24
-        transport.hubVersion = "0.9.24"
-        transport.currentStatus = transport.currentStatus.copy(
-            currentVersion = "0.9.24",
-            phase = HubUpdatePhase.UP_TO_DATE,
-            hasUpdate = false,
-            previousVersion = "0.9.23",
-            message = "已成功升级至 v0.9.24",
-        )
-        store.bootstrapOrConnect()
-        advanceUntilIdle()
+            // 4. Simulate Hub coming back online on v0.9.24
+            transport.hubVersion = "0.9.24"
+            transport.currentStatus = transport.currentStatus.copy(
+                currentVersion = "0.9.24",
+                phase = HubUpdatePhase.UP_TO_DATE,
+                hasUpdate = false,
+                previousVersion = "0.9.23",
+                message = "已成功升级至 v0.9.24",
+            )
+            store.bootstrapOrConnect()
+            runCurrent()
 
-        assertEquals("0.9.24", store.state.value.hub?.version)
-        assertFalse(store.state.value.activeHubUpdateState.isRestartingForUpgrade)
-        assertNull(store.state.value.activeHubUpdateState.restartingToVersion)
-        assertTrue(store.state.value.activeHubUpdateState.actionNotice.orEmpty().contains("0.9.24"))
+            assertEquals("0.9.24", store.state.value.hub?.version)
+            assertFalse(store.state.value.activeHubUpdateState.isRestartingForUpgrade)
+            assertNull(store.state.value.activeHubUpdateState.restartingToVersion)
+            assertTrue(store.state.value.activeHubUpdateState.actionNotice.orEmpty().contains("0.9.24"))
+        } finally {
+            storeScope.cancel()
+        }
     }
 
     @Test
