@@ -14,6 +14,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -226,9 +227,10 @@ class MobileMultiHostDrawerTest {
         }
 
         waitForIdle()
-        // Header shows unified All Hosts + 2 online badge
+        // Header shows unified All Hosts + compact 2/2 online badge without redundant second-line active host subtitle
         onNodeWithTag("drawer_host_switcher_btn").assertTextContains("全部主机", substring = true)
-        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("2 在线", substring = true)
+        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("2/2", substring = true)
+        onAllNodesWithText("台在线 · 当前", substring = true).assertCountEquals(0)
 
         // Pinned and waiting rows outside project groups display host name in subtitle
         onNodeWithTag("session_row_s_dev_pin")
@@ -274,7 +276,7 @@ class MobileMultiHostDrawerTest {
         waitForIdle()
         assertEquals(Triple("s_dev", true, devHub.id), archiveToggleTriple)
 
-        // Filter to a single host -> hides redundant project host badges and surfaces removable filter chip
+        // Filter to a single host -> hides redundant project host badges & redundant host filter chip, keeps compact 2/2 badge
         onNodeWithTag("drawer_host_switcher_btn").performClick()
         waitForIdle()
         onNodeWithTag("host_switcher_filter_all").assertExists()
@@ -282,15 +284,17 @@ class MobileMultiHostDrawerTest {
         waitForIdle()
 
         onNodeWithTag("drawer_host_switcher_btn").assertTextContains("Remote Devbox", substring = true)
-        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("筛选", substring = true)
-        onNodeWithTag("drawer_active_host_filter_chip")
-            .assertTextContains("Remote Devbox", substring = true)
+        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("2/2", substring = true)
+        onAllNodesWithTag("drawer_active_host_filter_chip").assertCountEquals(0)
+        onAllNodesWithText("台在线 · 当前", substring = true).assertCountEquals(0)
         onAllNodesWithTag("project_group_host_badge_${devGroup.key}", useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithTag("session_row_s_mac").assertCountEquals(0)
         onNodeWithTag("session_row_s_dev").assertExists()
 
-        // Tap active host filter chip to restore unified All Hosts view with badges
-        onNodeWithTag("drawer_active_host_filter_chip").performClick()
+        // Re-open host switcher and select All Hosts to restore unified view with badges
+        onNodeWithTag("drawer_host_switcher_btn").performClick()
+        waitForIdle()
+        onNodeWithTag("host_switcher_filter_all").performClick()
         waitForIdle()
         onNodeWithTag("drawer_host_switcher_btn").assertTextContains("全部主机", substring = true)
         onNodeWithTag("project_group_host_badge_${macGroup.key}", useUnmergedTree = true).assertExists()
@@ -534,5 +538,43 @@ class MobileMultiHostDrawerTest {
         } finally {
             storeScope.cancel()
         }
+    }
+
+    @Test
+    fun multiHostHeaderBadgeShowsPartialOnlineRatioWithoutRedundantSubtitleOrChip() = runComposeUiTest {
+        val base = multiHostState(
+            macSessions = listOf(sessionMeta("s_mac_1", "Mac 任务", "/work/lework", updatedAt = 3_000L)),
+            devSessions = listOf(sessionMeta("s_dev_1", "Dev 任务", "/work/lework", updatedAt = 4_000L)),
+            sidebarHostFilterId = macHub.id,
+        )
+        val partialOnlineState = base.copy(
+            connectedHosts = base.connectedHosts.mapValues { (id, conn) ->
+                if (id == devHub.id) conn.copy(phase = HostConnectionPhase.RECONNECTING) else conn
+            },
+        )
+
+        setContent {
+            MaterialTheme {
+                Surface(color = Everforest.BgDim) {
+                    Box(modifier = Modifier.size(width = 320.dp, height = 740.dp)) {
+                        TasksSidebarContent(
+                            state = partialOnlineState,
+                            onNewSession = {},
+                            onOpenUsage = {},
+                            onSelectFilter = {},
+                            onSelectSession = {},
+                            onRefresh = {},
+                            onLogout = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithTag("drawer_host_switcher_btn").assertTextContains("MacBook Pro", substring = true)
+        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("1/2", substring = true)
+        onAllNodesWithTag("drawer_active_host_filter_chip").assertCountEquals(0)
+        onAllNodesWithText("台在线 · 当前", substring = true).assertCountEquals(0)
     }
 }

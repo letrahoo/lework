@@ -369,6 +369,7 @@ internal fun DesktopSidebar(
                             .background(
                                 when {
                                     isMultiHost && state.onlineHostCount > 0 -> Everforest.Green
+                                    isMultiHost -> Everforest.BoldGold
                                     state.connectionStatus == ConnectionStatus.RECONNECTING -> Everforest.BoldGold
                                     else -> Everforest.Green
                                 },
@@ -385,16 +386,21 @@ internal fun DesktopSidebar(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (isMultiHost) {
+                        val hasOnlineHost = state.onlineHostCount > 0
+                        val badgeFg = if (hasOnlineHost) Everforest.Green else Everforest.BoldGold
+                        val badgeBg = if (hasOnlineHost) Everforest.BgGreen else Everforest.BgYellow
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Everforest.BgGreen,
-                            border = BorderStroke(0.8.dp, Everforest.Green.copy(alpha = 0.35f)),
+                            color = badgeBg,
+                            border = BorderStroke(0.8.dp, badgeFg.copy(alpha = 0.35f)),
                         ) {
                             Text(
-                                text = if (isUnifiedAllHosts) "${state.onlineHostCount} 在线" else "筛选",
+                                text = "${state.onlineHostCount}/${state.connectedHosts.size}",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Everforest.Green,
+                                color = badgeFg,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier
                                     .testTag("drawer_multihost_online_badge")
                                     .padding(horizontal = 5.5.dp, vertical = 1.dp),

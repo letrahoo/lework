@@ -279,10 +279,12 @@ internal fun TasksSidebarContent(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 34.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { showHostSwitcher = !showHostSwitcher }
                     .padding(vertical = 2.dp)
                     .testTag("drawer_host_switcher_btn"),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -295,6 +297,7 @@ internal fun TasksSidebarContent(
                             .background(
                                 when {
                                     isMultiHost && state.onlineHostCount > 0 -> Everforest.Green
+                                    isMultiHost -> Everforest.BoldGold
                                     state.connectionStatus == ConnectionStatus.RECONNECTING -> Everforest.BoldGold
                                     else -> Everforest.Green
                                 },
@@ -311,16 +314,19 @@ internal fun TasksSidebarContent(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (isMultiHost) {
+                        val hasOnlineHost = state.onlineHostCount > 0
+                        val badgeFg = if (hasOnlineHost) Everforest.Green else Everforest.BoldGold
+                        val badgeBg = if (hasOnlineHost) Everforest.BgGreen else Everforest.BgYellow
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Everforest.BgGreen,
-                            border = BorderStroke(0.8.dp, Everforest.Green.copy(alpha = 0.35f)),
+                            color = badgeBg,
+                            border = BorderStroke(0.8.dp, badgeFg.copy(alpha = 0.35f)),
                         ) {
                             Text(
-                                text = if (isUnifiedAllHosts) "${state.onlineHostCount} 在线" else "筛选",
+                                text = "${state.onlineHostCount}/${state.connectedHosts.size}",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Everforest.Green,
+                                color = badgeFg,
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier
@@ -336,18 +342,16 @@ internal fun TasksSidebarContent(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                Text(
-                    text = if (isMultiHost) {
-                        "${state.onlineHostCount}/${state.connectedHosts.size} 台在线 · 当前 ${state.activeHostDisplayName}"
-                    } else {
-                        "${connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus)} · ${state.authUserName ?: "本人"}"
-                    },
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = Everforest.Grey1,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (!isMultiHost) {
+                    Text(
+                        text = "${connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus)} · ${state.authUserName ?: "本人"}",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = Everforest.Grey1,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             val hasNewSessionDraft = state.draftPreviewFor(null) != null && state.activeSessionId != null
@@ -891,44 +895,13 @@ internal fun TasksSidebarContent(
             }
         }
 
-        if (filteredHostDisplayName != null || state.drawerEngineFilter != null || state.drawerShowArchived) {
+        if (state.drawerEngineFilter != null || state.drawerShowArchived) {
             Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (filteredHostDisplayName != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Everforest.Bg2,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onSelectHostFilter(null) }
-                            .testTag("drawer_active_host_filter_chip"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "主机：$filteredHostDisplayName",
-                                fontSize = 10.5.sp,
-                                lineHeight = 13.sp,
-                                color = Everforest.Aqua,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "显示全部主机",
-                                tint = Everforest.CommentGrey,
-                                modifier = Modifier.size(11.dp),
-                            )
-                        }
-                    }
-                }
                 if (state.drawerEngineFilter != null) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
