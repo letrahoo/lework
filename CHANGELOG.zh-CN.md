@@ -12,6 +12,20 @@
 
 ---
 
+## [v0.10.9] - 2026-12-10
+
+### 新增
+- **support aggregated all-hosts and per-host usage dashboard**（[#111](https://github.com/letrahoo/lework/pull/111)）
+
+---
+
+## [v0.10.8] - 2026-12-10
+
+### 修复
+- **auto-restart AGY session worker and resume conversation on account switch**（[#110](https://github.com/letrahoo/lework/pull/110)）
+
+---
+
 ## [v0.10.7] - 2026-12-10
 
 ### 修复
@@ -677,7 +691,9 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.7...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.9...HEAD
+[v0.10.9]: https://github.com/letrahoo/lework/compare/v0.10.8...v0.10.9
+[v0.10.8]: https://github.com/letrahoo/lework/compare/v0.10.7...v0.10.8
 [v0.10.7]: https://github.com/letrahoo/lework/compare/v0.10.6...v0.10.7
 [v0.10.6]: https://github.com/letrahoo/lework/compare/v0.10.5...v0.10.6
 [v0.10.5]: https://github.com/letrahoo/lework/compare/v0.10.4...v0.10.5
