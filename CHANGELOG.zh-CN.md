@@ -12,6 +12,20 @@
 
 ---
 
+## [v0.10.4] - 2026-12-10
+
+### 修复
+- **prevent sidebar scroll jump on reopen and group expand**（[#100](https://github.com/letrahoo/lework/pull/100)）
+
+---
+
+## [v0.10.3] - 2026-12-10
+
+### 修复
+- **probe AGY CLI auth readiness via agy models with shared catalog cache**（[#99](https://github.com/letrahoo/lework/pull/99)）
+
+---
+
 ## [v0.10.2] - 2026-12-10
 
 ### 修复
@@ -642,7 +656,9 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.2...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.4...HEAD
+[v0.10.4]: https://github.com/letrahoo/lework/compare/v0.10.3...v0.10.4
+[v0.10.3]: https://github.com/letrahoo/lework/compare/v0.10.2...v0.10.3
 [v0.10.2]: https://github.com/letrahoo/lework/compare/v0.10.1...v0.10.2
 [v0.10.1]: https://github.com/letrahoo/lework/compare/v0.10.0...v0.10.1
 [v0.10.0]: https://github.com/letrahoo/lework/compare/v0.9.23...v0.10.0
