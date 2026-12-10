@@ -10571,6 +10571,141 @@
           "additionalProperties": false
         }
       },
+      "session.handoffPrompt": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 200000
+            },
+            "images": {
+              "maxItems": 4,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "mimeType": {
+                    "type": "string",
+                    "enum": [
+                      "image/png",
+                      "image/jpeg",
+                      "image/webp",
+                      "image/gif"
+                    ]
+                  },
+                  "dataBase64": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 1000000
+                  },
+                  "thumbnailBase64": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 260000
+                  },
+                  "fileName": {
+                    "type": "string",
+                    "maxLength": 120
+                  }
+                },
+                "required": [
+                  "mimeType",
+                  "dataBase64"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "files": {
+              "maxItems": 4,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "fileName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180
+                  },
+                  "mimeType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "dataBase64": {
+                    "type": "string",
+                    "maxLength": 6800000
+                  },
+                  "sizeBytes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5242880
+                  }
+                },
+                "required": [
+                  "fileName",
+                  "mimeType",
+                  "dataBase64"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "providerId": {
+              "type": "string"
+            },
+            "modelId": {
+              "type": "string"
+            },
+            "reasoningEffort": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "bypassPermissions"
+              ]
+            },
+            "engineId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "sessionId",
+            "text",
+            "engineId"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "turnId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "turnId"
+          ],
+          "additionalProperties": false
+        }
+      },
       "session.cancel": {
         "params": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",

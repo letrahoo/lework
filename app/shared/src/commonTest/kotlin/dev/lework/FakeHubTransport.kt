@@ -443,6 +443,7 @@ class FakeHubTransport : HubTransport {
         modelId: String?,
         reasoningEffort: ReasoningEffort?,
         mode: SessionMode?,
+        engineId: String?,
     ): String {
         if (sendPromptDelayMs > 0L) delay(sendPromptDelayMs)
         if (sendPromptFailuresRemaining > 0) {
@@ -454,6 +455,7 @@ class FakeHubTransport : HubTransport {
         sentPromptParams.add(
             SessionPromptParams(
                 sessionId = sessionId,
+                engineId = engineId,
                 text = text,
                 images = images,
                 files = files,

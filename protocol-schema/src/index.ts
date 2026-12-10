@@ -1128,6 +1128,17 @@ export const AutomationDefinition = z.object({
 })
 export type AutomationDefinition = z.infer<typeof AutomationDefinition>
 
+const sessionPromptParams = z.object({
+  sessionId: z.string(),
+  text: z.string().max(200_000),
+  images: z.array(PromptImageAttachment).max(4).optional(),
+  files: z.array(PromptFileAttachment).max(4).optional(),
+  providerId: z.string().optional(),
+  modelId: z.string().optional(),
+  reasoningEffort: ReasoningEffort.optional(),
+  mode: SessionMode.optional(),
+})
+
 export const AutomationRun = z.object({
   id: z.string(),
   automationId: z.string(),
@@ -1283,16 +1294,11 @@ export const Methods = {
     result: z.object({ session: SessionMeta }),
   },
   'session.prompt': {
-    params: z.object({
-      sessionId: z.string(),
-      text: z.string().max(200_000),
-      images: z.array(PromptImageAttachment).max(4).optional(),
-      files: z.array(PromptFileAttachment).max(4).optional(),
-      providerId: z.string().optional(),
-      modelId: z.string().optional(),
-      reasoningEffort: ReasoningEffort.optional(),
-      mode: SessionMode.optional(),
-    }),
+    params: sessionPromptParams,
+    result: z.object({ turnId: z.string() }),
+  },
+  'session.handoffPrompt': {
+    params: sessionPromptParams.extend({ engineId: z.string().min(1) }),
     result: z.object({ turnId: z.string() }),
   },
   'session.cancel': {

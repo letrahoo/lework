@@ -1026,7 +1026,7 @@ class ConsoleStoreStateTest {
     }
 
     @Test
-    fun `T12_3 selectEngineAndModel updates active session model without snap-back and detaches when switching engine`() = runTest {
+    fun `T12_3 selectEngineAndModel updates active session model without snap-back and keeps the task when switching engine`() = runTest {
         val transport = FakeHubTransport()
         val sonnetSpec = EngineModelSpec(
             id = "claude-sonnet-4-6",
@@ -1144,21 +1144,15 @@ class ConsoleStoreStateTest {
             assertEquals("claude-sonnet-4-6", store.state.value.selectedModelId)
             assertEquals(SessionMode.PLAN, store.state.value.selectedMode)
 
-            // 3. Switching to a DIFFERENT engine (`claude`) detaches from `host:agy:*` into a clean draft
-            //    so the next prompt creates a `claude` session instead of sending to the old `agy` session!
             store.selectEngineAndModel("claude", opusSpec, ReasoningEffort.MEDIUM)
             runCurrent()
-            assertNull(store.state.value.activeSessionId)
+            assertEquals(agySid, store.state.value.activeSessionId)
             assertEquals("claude", store.state.value.selectedEngineId)
             assertEquals("claude-opus-4-6", store.state.value.selectedModelId)
-            assertEquals("/workspace/lework", store.state.value.selectedWorkspacePath)
-            assertTrue(agySid in transport.unsubscribedIds)
-
-            store.sendPrompt("在 Claude 新会话里继续")
+            store.sendPrompt("继续")
             runCurrent()
-            val createdClaudeSession = store.state.value.activeSession
-            assertEquals("claude", createdClaudeSession?.engineId)
-            assertEquals("claude-opus-4-6", createdClaudeSession?.model)
+            assertEquals(agySid, transport.sentPromptParams.last().sessionId)
+            assertEquals("claude", transport.sentPromptParams.last().engineId)
         } finally {
             storeScope.cancel()
             JvmPlatformTestHooks.reset()

@@ -175,6 +175,7 @@ interface HubTransport {
         modelId: String? = null,
         reasoningEffort: ReasoningEffort? = null,
         mode: SessionMode? = null,
+        engineId: String? = null,
     ): String
 
     suspend fun cancelSession(sessionId: String)
@@ -892,12 +893,14 @@ class HubRpcClient(
         modelId: String?,
         reasoningEffort: ReasoningEffort?,
         mode: SessionMode?,
+        engineId: String?,
     ): String =
         call<SessionPromptResult>(
-            "session.prompt",
+            if (engineId == null) "session.prompt" else "session.handoffPrompt",
             encodeParams(
                 SessionPromptParams(
                     sessionId = sessionId,
+                    engineId = engineId,
                     text = text,
                     images = images,
                     files = files,

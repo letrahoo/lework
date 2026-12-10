@@ -785,6 +785,7 @@ class ExecutionStepsLifecycleTest {
                     modelId: String?,
                     reasoningEffort: ReasoningEffort?,
                     mode: SessionMode?,
+                    engineId: String?,
                 ): String {
                     val turnId = baseTransport.sendPrompt(
                         sessionId = sessionId,

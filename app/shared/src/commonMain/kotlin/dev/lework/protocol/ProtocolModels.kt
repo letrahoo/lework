@@ -800,6 +800,7 @@ data class SessionCreateResult(
 data class SessionPromptParams(
     val sessionId: String,
     val text: String,
+    val engineId: String? = null,
     val images: List<PromptImageAttachment>? = null,
     val files: List<PromptFileAttachment>? = null,
     val providerId: String? = null,
