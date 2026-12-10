@@ -2002,11 +2002,16 @@ class ConsoleStore(
         if (cur != null) {
             _state.update { it.copy(tsnetStatus = cur) }
         }
-        if (cur?.backendState != "Running") {
+        val terminalStates = setOf("NeedsLogin", "NeedsMachineAuth", "Unavailable", "Error")
+        if (cur?.backendState in terminalStates) {
             return cur?.peers ?: _state.value.tsnetStatus.peers
         }
         var attempt = 0
-        while (attempt < 4 && cur?.peers?.none { !it.localProxyUrl.isNullOrBlank() } == true) {
+        while (
+            attempt < 8 &&
+            cur?.backendState !in terminalStates &&
+            (cur?.backendState != "Running" || cur?.peers?.none { !it.localProxyUrl.isNullOrBlank() } == true)
+        ) {
             delay(800L)
             val next = withTimeoutOrNull(5_000L) {
                 try {
