@@ -7,17 +7,28 @@ import { fileURLToPath } from 'node:url'
 const realSelf = fs.realpathSync(fileURLToPath(import.meta.url))
 const hubDir = path.resolve(path.dirname(realSelf), '..')
 const repoRoot = path.resolve(hubDir, '..')
-const cliEntry = path.join(hubDir, 'src', 'cli.ts')
+const distEntry = path.join(hubDir, 'dist', 'cli.js')
+const srcEntry = path.join(hubDir, 'src', 'cli.ts')
 
-const tsxBin = [
-  path.join(hubDir, 'node_modules', '.bin', 'tsx'),
-  path.join(repoRoot, 'node_modules', '.bin', 'tsx'),
-].find(p => fs.existsSync(p))
+const isCompiledBundle = fs.existsSync(distEntry) && !fs.existsSync(srcEntry)
 
-const cmd = tsxBin ?? process.execPath
-const cmdArgs = tsxBin
-  ? [cliEntry, ...process.argv.slice(2)]
-  : ['--experimental-transform-types', cliEntry, ...process.argv.slice(2)]
+let cmd = process.execPath
+let cmdArgs = []
+
+if (isCompiledBundle) {
+  // Zero-source-code production bundle: execute precompiled JS directly with plain Node.js.
+  cmd = process.execPath
+  cmdArgs = [distEntry, ...process.argv.slice(2)]
+} else {
+  const tsxBin = [
+    path.join(hubDir, 'node_modules', '.bin', 'tsx'),
+    path.join(repoRoot, 'node_modules', '.bin', 'tsx'),
+  ].find(p => fs.existsSync(p))
+  cmd = tsxBin ?? process.execPath
+  cmdArgs = tsxBin
+    ? [srcEntry, ...process.argv.slice(2)]
+    : ['--experimental-transform-types', srcEntry, ...process.argv.slice(2)]
+}
 
 const child = spawn(cmd, cmdArgs, {
   cwd: repoRoot,

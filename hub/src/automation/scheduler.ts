@@ -216,6 +216,10 @@ export class AutomationManager {
     return Boolean(ctx && ctx.automation.permissionPolicy === 'reject')
   }
 
+  countRunning(): number {
+    return this.activeByRunId.size
+  }
+
   listState(): {
     automations: AutomationDefinition[]
     inboxCount: number

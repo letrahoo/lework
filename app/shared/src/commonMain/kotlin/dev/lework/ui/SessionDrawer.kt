@@ -110,6 +110,10 @@ internal fun TasksSidebarContent(
     },
     onOpenAppUpdate: () -> Unit = {},
     onCheckAppUpdate: () -> Unit = {},
+    onCheckHubUpdate: () -> Unit = {},
+    onApplyHubUpdate: (mode: HubUpdateApplyMode, forceWhenBusy: Boolean) -> Unit = { _, _ -> },
+    onCancelHubUpdate: () -> Unit = {},
+    onToggleHubAutoUpdate: (enabled: Boolean) -> Unit = {},
     isDrawerVisible: Boolean = true,
 ) {
     var showHostSwitcher by remember { mutableStateOf(false) }
@@ -118,6 +122,7 @@ internal fun TasksSidebarContent(
     var removingProjectGroup by remember { mutableStateOf<SessionProjectGroup?>(null) }
     var confirmingLogout by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var showMobileHubUpdateDialog by remember { mutableStateOf(false) }
     var mobileDiagCopyCount by remember { mutableIntStateOf(0) }
     var copiedMobileDiag by remember { mutableStateOf(false) }
     var copiedResignCount by remember { mutableIntStateOf(0) }
@@ -593,6 +598,9 @@ internal fun TasksSidebarContent(
                                     }
                                 }
                                 val hostUnread = state.unreadCountForHost(host.hubId)
+                                HubUpdateInlineBadge(
+                                    uiState = state.hubUpdateStateFor(host.hubId),
+                                )
                                 if (hostUnread > 0) {
                                     SidebarHeaderActivityBadges(
                                         runningCount = 0,
@@ -1842,6 +1850,42 @@ internal fun TasksSidebarContent(
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
+                    if (state.activeHubSupportsSelfUpdate && state.hub != null) {
+                        val hubUpd = state.activeHubUpdateState
+                        val hubUpdHighlight = hubUpd.status?.hasUpdate == true && hubUpd.status.supported
+                        val hubUpdActive = hubUpd.isRestartingForUpgrade ||
+                            hubUpd.status?.phase == HubUpdatePhase.DOWNLOADING ||
+                            hubUpd.status?.phase == HubUpdatePhase.VERIFYING ||
+                            hubUpd.status?.phase == HubUpdatePhase.STAGING ||
+                            hubUpd.status?.phase == HubUpdatePhase.WAITING_IDLE
+                        val hubUpdLabel = when {
+                            hubUpd.isRestartingForUpgrade -> "主机重启中…"
+                            hubUpd.status?.phase == HubUpdatePhase.DOWNLOADING ||
+                                hubUpd.status?.phase == HubUpdatePhase.VERIFYING ||
+                                hubUpd.status?.phase == HubUpdatePhase.STAGING -> "主机升级中…"
+                            hubUpd.status?.phase == HubUpdatePhase.WAITING_IDLE -> "待空闲升级"
+                            hubUpdHighlight -> "升级主机"
+                            else -> "主机版本"
+                        }
+                        Text(
+                            text = hubUpdLabel,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = if (hubUpdHighlight || hubUpdActive) FontWeight.SemiBold else FontWeight.Normal,
+                            color = when {
+                                hubUpdHighlight -> Everforest.Green
+                                hubUpdActive -> Everforest.BoldGold
+                                else -> Everforest.CommentGrey
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { showMobileHubUpdateDialog = true }
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .testTag("drawer_hub_update_btn"),
+                        )
+                    }
                     Text(
                         text = "诊断",
                         fontSize = 10.sp,
@@ -1858,6 +1902,21 @@ internal fun TasksSidebarContent(
                 }
             }
         }
+        }
+    }
+
+    if (showMobileHubUpdateDialog) {
+        state.hub?.let { activeHub ->
+            MobileHubUpdateDialog(
+                hostDisplayName = state.activeHostDisplayName,
+                hubVersion = activeHub.version,
+                uiState = state.activeHubUpdateState,
+                onDismiss = { showMobileHubUpdateDialog = false },
+                onCheckUpdate = onCheckHubUpdate,
+                onApplyUpdate = onApplyHubUpdate,
+                onCancelUpdate = onCancelHubUpdate,
+                onToggleAutoUpdate = onToggleHubAutoUpdate,
+            )
         }
     }
 

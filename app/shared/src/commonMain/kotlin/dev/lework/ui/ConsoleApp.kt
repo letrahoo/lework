@@ -311,6 +311,18 @@ private fun MobileConsoleApp(
                             onCheckAppUpdate = {
                                 store.checkForAppUpdates(manual = true, openDialog = false)
                             },
+                            onCheckHubUpdate = {
+                                store.checkForHubUpdate(force = true)
+                            },
+                            onApplyHubUpdate = { mode, forceWhenBusy ->
+                                store.applyHubUpdate(mode = mode, forceWhenBusy = forceWhenBusy)
+                            },
+                            onCancelHubUpdate = {
+                                store.cancelHubUpdate()
+                            },
+                            onToggleHubAutoUpdate = { enabled ->
+                                store.configureHubAutoUpdate(enabled = enabled)
+                            },
                             isDrawerVisible = drawerState.targetValue == DrawerValue.Open,
                         )
                     } else {

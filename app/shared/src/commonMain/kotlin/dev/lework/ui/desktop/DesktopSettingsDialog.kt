@@ -35,6 +35,7 @@ import dev.lework.platform.inspectGlobalCliStatus
 import dev.lework.platform.installGlobalCliCommand
 import dev.lework.platform.runtimeLogFilePath
 import dev.lework.platform.uninstallGlobalCliCommand
+import dev.lework.protocol.HubUpdateApplyMode
 import dev.lework.protocol.ProviderConfigInput
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
@@ -45,6 +46,8 @@ import dev.lework.store.formatHubVersionBadge
 import dev.lework.ui.DesktopAppUpdateSection
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
+import dev.lework.ui.HubSelfUpdateCard
+import dev.lework.ui.HubUpdateInlineBadge
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.connectionChannelLabel
@@ -68,6 +71,10 @@ internal fun DesktopSettingsDialog(
     onClearProviderFeedback: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onOpenAppUpdateDialog: () -> Unit = {},
+    onCheckHubUpdate: () -> Unit = {},
+    onApplyHubUpdate: (mode: HubUpdateApplyMode, forceWhenBusy: Boolean) -> Unit = { _, _ -> },
+    onCancelHubUpdate: () -> Unit = {},
+    onToggleHubAutoUpdate: (enabled: Boolean) -> Unit = {},
     autoInstallGlobalCliNonce: Int = 0,
     onLogout: () -> Unit,
 ) {
@@ -418,6 +425,18 @@ internal fun DesktopSettingsDialog(
                         }
                     }
 
+                    state.hub?.takeIf { state.activeHubSupportsSelfUpdate }?.let { activeHub ->
+                        HubSelfUpdateCard(
+                            hostDisplayName = state.activeHostDisplayName,
+                            hubVersion = activeHub.version,
+                            uiState = state.activeHubUpdateState,
+                            onCheckUpdate = onCheckHubUpdate,
+                            onApplyUpdate = onApplyHubUpdate,
+                            onCancelUpdate = onCancelHubUpdate,
+                            onToggleAutoUpdate = onToggleHubAutoUpdate,
+                        )
+                    }
+
                     // Section 2: Host-Scoped External Model Providers (CPA / OpenRouter / LiteLLM / Custom)
                     DesktopProvidersSection(
                         state = state,
@@ -549,6 +568,9 @@ internal fun DesktopSettingsDialog(
                                                                     modifier = Modifier.testTag("settings_host_version_${host.hubId}"),
                                                                 )
                                                             }
+                                                            HubUpdateInlineBadge(
+                                                                uiState = state.hubUpdateStateFor(host.hubId),
+                                                            )
                                                         }
                                                         if (hasCustomAlias) {
                                                             Text(

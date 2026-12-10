@@ -12,6 +12,14 @@ import type { ConnectedClientInfo, HubRole, MethodResult } from '@lework/protoco
 import { collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjour.ts'
 import { loadOrCreateConfig } from './config.ts'
 import { HUB_BUILD_CHANNEL, HUB_VERSION } from './version.ts'
+import {
+  atomicSymlink,
+  detectRuntimeContext,
+  readPersistedUpdateStatus,
+  readReleaseManifest,
+  readUpdatePolicy,
+  resolveRuntimeLayout,
+} from './updates/runtime-paths.ts'
 import { encodePairingDeepLink, type QrPairingPayload } from './auth/pair-manager.ts'
 import { IssuedTokenStore } from './auth/token-store.ts'
 import { TsnetManager, type TsnetStatusSnapshot } from './auth/tsnet-manager.ts'
@@ -27,7 +35,11 @@ import {
   resolveSshServerAddress,
 } from './platform/index.ts'
 import { loadOrCreateHubTls, shortFingerprint } from './security/tls.ts'
-import { HubServer } from './server.ts'
+
+async function loadHubServer() {
+  const { HubServer } = await import('./server.ts')
+  return HubServer
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../..')
@@ -130,8 +142,17 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2)
   const sub = args[0] ?? 'status'
 
+  if (sub === '--version' || sub === '-v' || sub === 'version') {
+    console.log(`v${HUB_VERSION}`)
+    return
+  }
+
   if (sub === 'install-cli') {
-    const linked = ensureUserCliLinks(repoRoot)
+    const layout = resolveRuntimeLayout()
+    const targetRoot = fs.existsSync(path.join(layout.currentLink, 'hub', 'bin', 'hub.js'))
+      ? layout.runtimeDir
+      : repoRoot
+    const linked = ensureUserCliLinks(targetRoot)
     if (linked.length > 0) {
       console.log('Installed global CLI commands:')
       for (const p of linked) console.log(`  - ${p}`)
@@ -155,6 +176,7 @@ async function main(): Promise<void> {
     process.on('unhandledRejection', err => {
       console.error('[hubd] unhandled rejection:', err instanceof Error ? err.message : err)
     })
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const { port, host } = await server.start()
     const lanIps = listLanAddresses()
@@ -185,7 +207,7 @@ async function main(): Promise<void> {
       pathname: '/v1/status',
       timeoutMs: 2_500,
     })
-    const status = liveStatus ?? (await new HubServer({ config: cfg }).buildStatus())
+    const status = liveStatus ?? (await new (await loadHubServer())({ config: cfg }).buildStatus())
     const isLive = liveStatus !== null
     const lanIps = listLanAddresses()
     const statusChannel = isLive
@@ -270,6 +292,7 @@ async function main(): Promise<void> {
   }
 
   if (sub === 'engines') {
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const status = await server.buildStatus()
     console.log('Engines on this host:')
@@ -285,6 +308,7 @@ async function main(): Promise<void> {
   }
 
   if (sub === 'slaves') {
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const status = await server.buildStatus()
     console.log('Registered Slaves:')
@@ -775,10 +799,189 @@ async function main(): Promise<void> {
     process.exit(1)
   }
 
+  if (sub === 'runtime') {
+    const action = args[1] ?? 'status'
+    const layout = resolveRuntimeLayout()
+    const ctx = detectRuntimeContext()
+
+    if (action === 'status') {
+      const currentTarget = (() => {
+        try {
+          return fs.realpathSync(layout.currentLink)
+        } catch {
+          return null
+        }
+      })()
+      const previousTarget = (() => {
+        try {
+          return fs.realpathSync(layout.previousLink)
+        } catch {
+          return null
+        }
+      })()
+      const currentManifest = currentTarget ? readReleaseManifest(currentTarget) : null
+      const policy = readUpdatePolicy(layout.policyFile)
+      const persisted = readPersistedUpdateStatus(layout.statusFile)
+      console.log(`Lework Hub Runtime (${ctx.runtimeMode})`)
+      console.log(`  Runtime Dir : ${layout.runtimeDir}`)
+      console.log(`  Current     : ${currentTarget ? `${currentTarget}${currentManifest ? ` (v${currentManifest.version})` : ''}` : '(not installed)'}`)
+      console.log(`  Previous    : ${previousTarget ?? '(none)'}`)
+      console.log(`  Supervised  : ${ctx.supervised ? 'yes' : 'no'}`)
+      console.log(`  RemoteUpd   : ${ctx.supported ? 'enabled' : `disabled (${ctx.unsupportedReason ?? 'unmanaged'})`}`)
+      console.log(`  AutoOnIdle  : ${policy.autoUpdateOnIdle ? 'enabled' : 'disabled'}`)
+      if (persisted?.phase) {
+        console.log(`  Last Phase  : ${persisted.phase}${persisted.message ? ` — ${persisted.message}` : ''}`)
+      }
+      return
+    }
+
+    if (action === 'install' || action === 'upgrade') {
+      const {
+        defaultFetchChecksums,
+        defaultFetchLatestRelease,
+        installHubBundleIntoRuntime,
+        parseSha256Sums,
+      } = await import('./updates/manager.ts')
+      const bundleArg = parseStringFlag(args, '--bundle')
+      const localPack = args.includes('--local')
+      const skipService = args.includes('--no-service')
+      let archivePath = bundleArg ? path.resolve(bundleArg) : ''
+      let expectedVersion: string | undefined
+      let expectedSha256: string | undefined
+      let cleanupArchive = false
+
+      if (localPack) {
+        const packScript = path.join(repoRoot, 'scripts', 'package-hub-bundle.mjs')
+        if (!fs.existsSync(packScript)) {
+          console.error(`Error: --local requires source checkout with ${packScript}`)
+          process.exit(1)
+        }
+        const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'lework-local-pack-'))
+        const packRes = spawnSync(process.execPath, [packScript, '--current', '--out-dir', tmpOut, '--json'], {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'inherit'],
+        })
+        if (packRes.status !== 0) {
+          fs.rmSync(tmpOut, { recursive: true, force: true })
+          process.exit(packRes.status ?? 1)
+        }
+        const parsed = JSON.parse(packRes.stdout) as { artifacts?: Array<{ archivePath: string; sha256: string; version: string }> }
+        const art = parsed.artifacts?.[0]
+        if (!art) {
+          fs.rmSync(tmpOut, { recursive: true, force: true })
+          console.error('Error: Failed to locate packed local bundle.')
+          process.exit(1)
+        }
+        archivePath = art.archivePath
+        expectedSha256 = art.sha256
+        expectedVersion = art.version
+        cleanupArchive = true
+      } else if (!archivePath) {
+        console.log(`==> Checking latest Lework Hub release for ${process.platform}/${process.arch}...`)
+        const release = await defaultFetchLatestRelease(process.platform, process.arch)
+        if (!release || !release.asset) {
+          console.error(
+            `Error: No prebuilt Hub release bundle found for ${process.platform}/${process.arch}. ` +
+              `Pass --bundle <tar.gz> or run from source checkout with --local.`,
+          )
+          process.exit(1)
+        }
+        expectedVersion = release.version
+        expectedSha256 = release.asset.sha256
+        if (!expectedSha256 && release.checksumsUrl) {
+          const sums = await defaultFetchChecksums(release.checksumsUrl)
+          expectedSha256 = parseSha256Sums(sums, release.asset.name)
+        }
+        if (!expectedSha256) {
+          console.error(`Error: Missing SHA-256 checksum for ${release.asset.name}; refusing unverified install.`)
+          process.exit(1)
+        }
+        const dlPath = path.join(os.tmpdir(), `lework-runtime-${release.version}-${Date.now()}.tar.gz`)
+        console.log(`==> Downloading ${release.asset.name}...`)
+        const dlRes = spawnSync('curl', ['-fsSL', '-o', dlPath, release.asset.downloadUrl], { stdio: 'inherit' })
+        if (dlRes.status !== 0) {
+          fs.rmSync(dlPath, { force: true })
+          console.error('Error: Failed to download Hub release bundle.')
+          process.exit(dlRes.status ?? 1)
+        }
+        archivePath = dlPath
+        cleanupArchive = true
+      }
+
+      try {
+        const installed = await installHubBundleIntoRuntime({
+          archivePath,
+          runtimeDir: layout.runtimeDir,
+          expectedVersion,
+          expectedSha256,
+        })
+        ensureUserCliLinks(layout.runtimeDir)
+        console.log(`==> Installed managed Hub runtime v${installed.version}`)
+        console.log(`    Release : ${installed.releaseDir}`)
+        console.log(`    Launcher: ${installed.launcherScript}`)
+        if (!skipService) {
+          const svcRes = spawnSync(
+            process.execPath,
+            [path.join(installed.releaseDir, 'hub', 'bin', 'hub.js'), 'service', 'install', '--managed', '--role', roleOverride ?? cfg.role],
+            { stdio: 'inherit', env: { ...process.env, LEWORK_RUNTIME_DIR: layout.runtimeDir } },
+          )
+          if (svcRes.status !== 0) {
+            console.warn('Warning: Service install/restart returned non-zero status. Run `lework service install --managed` manually.')
+          }
+        }
+      } finally {
+        if (cleanupArchive && archivePath) {
+          fs.rmSync(archivePath, { force: true })
+        }
+      }
+      return
+    }
+
+    if (action === 'rollback') {
+      let prevTarget: string
+      try {
+        prevTarget = fs.realpathSync(layout.previousLink)
+      } catch {
+        console.error('No previous Hub runtime release found to roll back to.')
+        process.exit(1)
+      }
+      if (!fs.existsSync(prevTarget)) {
+        console.error(`Previous release directory does not exist: ${prevTarget}`)
+        process.exit(1)
+      }
+      atomicSymlink(prevTarget, layout.currentLink)
+      ensureUserCliLinks(layout.runtimeDir)
+      const manifest = readReleaseManifest(prevTarget)
+      console.log(`Rolled back current Hub runtime -> ${prevTarget}${manifest ? ` (v${manifest.version})` : ''}`)
+      console.log('Run `lework service restart` to apply the rolled-back release.')
+      return
+    }
+
+    console.log('Usage: lework runtime <status | install [--bundle <tar.gz> | --local] [--no-service] | upgrade | rollback>')
+    process.exit(1)
+  }
+
   if (sub === 'service') {
     const action = args[1] ?? 'status'
     const role: 'master' | 'slave' | 'standalone' = roleOverride ?? cfg.role
-    const desc = generateServiceDescriptor({ role, repoRoot })
+    const runtimeLayout = resolveRuntimeLayout()
+    const forceSource = args.includes('--source')
+    const forceManaged = args.includes('--managed')
+    const hasManagedRuntime =
+      fs.existsSync(runtimeLayout.launcherScript) && fs.existsSync(runtimeLayout.currentLink)
+    const useManaged = !forceSource && (forceManaged || hasManagedRuntime)
+    if (forceManaged && !hasManagedRuntime) {
+      console.error(
+        `Managed runtime not found at ${runtimeLayout.runtimeDir}. Run 'lework runtime install' (or 'lework runtime install --local') first.`,
+      )
+      process.exit(1)
+    }
+    const desc = generateServiceDescriptor({
+      role,
+      repoRoot,
+      ...(useManaged ? { managedRuntimeDir: runtimeLayout.runtimeDir } : {}),
+    })
 
     if (desc.platform === 'linux') {
       const unit = desc.unitOrLabel
@@ -891,7 +1094,16 @@ async function main(): Promise<void> {
 
   if (sub === 'service-config') {
     const role: 'master' | 'slave' | 'standalone' = cfg.role
-    const desc = generateServiceDescriptor({ role, repoRoot })
+    const runtimeLayout = resolveRuntimeLayout()
+    const hasManagedRuntime =
+      !args.includes('--source') &&
+      fs.existsSync(runtimeLayout.launcherScript) &&
+      fs.existsSync(runtimeLayout.currentLink)
+    const desc = generateServiceDescriptor({
+      role,
+      repoRoot,
+      ...(hasManagedRuntime ? { managedRuntimeDir: runtimeLayout.runtimeDir } : {}),
+    })
     console.log(`# Target path (${desc.platform}): ${desc.pathHint}\n`)
     console.log(desc.content)
     return
@@ -909,6 +1121,7 @@ async function main(): Promise<void> {
       )
       process.exit(1)
     }
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const status = await server.buildStatus()
     const s0 = status.slaves[0]!
@@ -1007,7 +1220,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Usage: lework <serve|service|config|status|clients|engines|slaves|pair|tsnet|notify|automations|install-cli|token rotate|tokens|slave-token|join|service-config> [--role master|slave] [--port N]',
+    'Usage: lework <serve|service|runtime|config|status|clients|engines|slaves|pair|tsnet|notify|automations|install-cli|token rotate|tokens|slave-token|join|service-config> [--role master|slave] [--port N]',
   )
 }
 

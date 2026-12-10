@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { z } from 'zod'
 import {
   ErrorCode,
+  HUB_SELF_UPDATE_CAPABILITY,
   Methods,
   PROTOCOL_VERSION,
   RpcRequest,
@@ -22,6 +23,8 @@ import {
   type GitHubPrListStateFilter,
   type GitHubReviewEvent,
   type HubInfo,
+  type HubUpdateApplyMode,
+  type HubUpdateStatus,
   type MethodName,
   type ProfileInfo,
   type PromptFileAttachment,
@@ -81,6 +84,48 @@ import {
 import { UsageService } from './usage/index.ts'
 import { GitHubService } from './github/github-service.ts'
 import { HUB_VERSION } from './version.ts'
+import { HubUpdateManager } from './updates/manager.ts'
+import { EXIT_CODE_APPLY_UPDATE } from './updates/runtime-paths.ts'
+
+/**
+ * Methods that stay available even when the pre-restart update fence is engaged so clients can
+ * inspect update progress, cancel active work, or respond to approvals cleanly.
+ */
+const UPDATE_FENCE_BYPASS_METHODS = new Set<MethodName>([
+  'hub.hello',
+  'hub.status',
+  'hub.update.status',
+  'hub.update.check',
+  'hub.update.apply',
+  'hub.update.cancel',
+  'hub.update.configure',
+  'slave.list',
+  'profile.list',
+  'provider.list',
+  'engine.list',
+  'workspace.list',
+  'workspace.files',
+  'host.browseDirs',
+  'fs.list',
+  'fs.read',
+  'session.list',
+  'session.search',
+  'session.cancel',
+  'artifact.list',
+  'artifact.read',
+  'stream.subscribe',
+  'stream.unsubscribe',
+  'approval.respond',
+  'checkpoint.list',
+  'usage.summary',
+  'usage.quota',
+  'usage.session',
+  'usage.proxy',
+  'git.status',
+  'git.diff',
+  'automation.list',
+  'automation.runs',
+])
 
 interface ClientConn {
   id: number
@@ -133,6 +178,10 @@ export interface HubServerOptions {
   configFilePath?: string | null
   /** Optional home directory override for `host.browseDirs` / `~` expansion in tests. */
   browseHomeDir?: string
+  /** Optional custom HubUpdateManager (used in tests). */
+  updateManager?: HubUpdateManager
+  /** Optional hook invoked when a staged Hub upgrade is ready to exit and hand off to supervisor. */
+  onTriggerUpdateRestart?: () => Promise<void> | void
 }
 
 const HELLO_DEADLINE_MS = 10_000
@@ -166,10 +215,13 @@ export class HubServer {
   private readonly tsnetManager: TsnetManager
   private readonly notifier: NotificationDispatcher
   private readonly automationManager: AutomationManager
+  private readonly updateManager: HubUpdateManager
   private readonly config: HubConfig
   private bonjour: BonjourAdvertiser | null = null
   private wsHeartbeatTimer: NodeJS.Timeout | null = null
   private boundPort = 0
+  private ready = false
+  private stopping = false
   private readonly tls: HubTlsMaterial
   private readonly configFilePath: string | null | undefined
   private readonly browseHomeDir: string | undefined
@@ -263,6 +315,26 @@ export class HubServer {
       ...(opts.automationDataDir ? { dataDir: opts.automationDataDir } : {}),
     })
 
+    const restartTrigger =
+      opts.onTriggerUpdateRestart ??
+      (async () => {
+        // Give WebSocket notifications a brief window to flush to connected clients before exit.
+        await delay(250)
+        await this.stop()
+        process.exit(EXIT_CODE_APPLY_UPDATE)
+      })
+
+    this.updateManager =
+      opts.updateManager ??
+      new HubUpdateManager({
+        idleGate: this.sessionManager.updateGate,
+        getPort: () => this.boundPort || this.config.port,
+        getBusyTaskCount: () =>
+          this.sessionManager.countUpdateBlockingWork() + this.automationManager.countRunning(),
+        onStatusChanged: status => this.broadcastHubUpdateChanged(status),
+        onTriggerRestart: restartTrigger,
+      })
+
     // TLS terminates here (end-to-end): relays / SSH tunnels only forward ciphertext.
     this.httpServer = https.createServer(
       { key: this.tls.key, cert: this.tls.cert, minVersion: 'TLSv1.2' },
@@ -273,6 +345,10 @@ export class HubServer {
 
     this.wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD })
     this.httpServer.on('upgrade', (req, socket, head) => {
+      if (this.stopping) {
+        socket.destroy()
+        return
+      }
       const url = new URL(req.url ?? '/', 'https://localhost')
       // Browsers always send Origin on WebSocket upgrades; native clients don't. Rejecting it
       // blocks cross-site WebSocket hijacking / DNS-rebinding from malicious web pages.
@@ -357,6 +433,7 @@ export class HubServer {
     this.bonjour.start()
     await this.tsnetManager.startIfConfigured(port)
     this.automationManager.start()
+    this.updateManager.start()
     if (!this.wsHeartbeatTimer) {
       this.wsHeartbeatTimer = setInterval(() => {
         for (const c of this.clients) {
@@ -379,10 +456,14 @@ export class HubServer {
       }, 20_000)
       this.wsHeartbeatTimer.unref()
     }
+    this.ready = true
     return { port, host: this.config.host }
   }
 
   async stop(): Promise<void> {
+    this.stopping = true
+    this.ready = false
+    this.updateManager.stop()
     if (this.wsHeartbeatTimer) {
       clearInterval(this.wsHeartbeatTimer)
       this.wsHeartbeatTimer = null
@@ -618,14 +699,20 @@ export class HubServer {
       return
     }
     if (req.method === 'GET' && (url.pathname === '/healthz' || url.pathname === '/v1/auth/discover')) {
+      if (url.pathname === '/healthz' && (!this.ready || this.stopping)) {
+        json(503, { ok: false })
+        return
+      }
       // Unauthenticated: reveal only what the login screen needs. Relay URLs are returned
       // after authentication (hub.hello) so an impostor cannot be "learned" from here.
       const oauth = this.deviceAuth.describe()
       const tsPeer =
         url.pathname === '/v1/auth/discover' ? await this.tsnetManager.verifyInboundSocket(req.socket) : null
+      const hubInfo = this.getHubInfo()
       json(200, {
         ok: true,
-        hub: this.getHubInfo(),
+        ...(url.pathname === '/healthz' ? { version: hubInfo.version } : {}),
+        hub: hubInfo,
         oauthEnabled: oauth.enabled,
         oauthProvider: oauth.provider,
         oauthDisplayName: oauth.displayName,
@@ -1012,7 +1099,12 @@ export class HubServer {
     }
 
     try {
-      const result = await this.dispatchMethod(conn, methodName, parsedParams.data)
+      const dispatch = () => this.dispatchMethod(conn, methodName, parsedParams.data)
+      const needsAdmission = !UPDATE_FENCE_BYPASS_METHODS.has(methodName)
+      if (needsAdmission && this.stopping) {
+        throw new HubRpcError(ErrorCode.Conflict, '主机正在升级重启，请稍候片刻…')
+      }
+      const result = await (needsAdmission ? this.sessionManager.updateGate.run(dispatch) : dispatch())
       this.sendJson(conn.ws, { jsonrpc: '2.0', id, result })
     } catch (err) {
       if (err instanceof HubRpcError) {
@@ -1092,11 +1184,31 @@ export class HubServer {
             'feature.search.v1',
             'feature.automations.v1',
             'hub.observability.v1',
+            HUB_SELF_UPDATE_CAPABILITY,
           ],
         }
       }
       case 'hub.status':
         return await this.buildStatus()
+      case 'hub.update.status':
+        return this.updateManager.getStatus()
+      case 'hub.update.check': {
+        const p = (params ?? {}) as { force?: boolean }
+        return await this.updateManager.checkForUpdates({ force: p.force })
+      }
+      case 'hub.update.apply': {
+        const p = (params ?? {}) as { mode?: HubUpdateApplyMode; forceWhenBusy?: boolean }
+        return await this.updateManager.applyUpdate({
+          mode: p.mode,
+          forceWhenBusy: p.forceWhenBusy,
+        })
+      }
+      case 'hub.update.cancel':
+        return this.updateManager.cancelUpdate()
+      case 'hub.update.configure': {
+        const p = params as { autoUpdateOnIdle: boolean }
+        return this.updateManager.configure({ autoUpdateOnIdle: p.autoUpdateOnIdle })
+      }
       case 'slave.list': {
         const status = await this.buildStatus()
         return { slaves: status.slaves }
@@ -1711,6 +1823,19 @@ export class HubServer {
       jsonrpc: '2.0',
       method: 'workspaces.updated',
       params: { workspaces },
+    }
+    for (const c of this.clients) {
+      if (c.authenticated) {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastHubUpdateChanged(status: HubUpdateStatus): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'hub.update.changed',
+      params: { status },
     }
     for (const c of this.clients) {
       if (c.authenticated) {

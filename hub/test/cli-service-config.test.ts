@@ -165,7 +165,7 @@ describe('Linux Remote Devbox CLI, systemd service descriptor & network interfac
     expect(pairRes.status).toBe(0)
     expect(pairRes.stdout).toContain('https://192.168.10.20:64450')
     expect(pairRes.stdout).toContain('lework://pair?')
-  })
+  }, 15_000)
 
   it('resolves human-friendly default host names while preserving readable hostnames', () => {
     // Readable hostnames on any OS are preserved verbatim

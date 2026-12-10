@@ -423,6 +423,18 @@ fun formatDiffReviewCommentsPrompt(comments: List<DiffReviewComment>): String {
     }.trimEnd()
 }
 
+data class HostHubUpdateUiState(
+    val status: HubUpdateStatus? = null,
+    val busy: Boolean = false,
+    val actionError: String? = null,
+    val actionNotice: String? = null,
+    val restartingFromVersion: String? = null,
+    val restartingToVersion: String? = null,
+) {
+    val isRestartingForUpgrade: Boolean
+        get() = status?.phase == HubUpdatePhase.RESTARTING || !restartingToVersion.isNullOrBlank()
+}
+
 data class ConsoleUiState(
     val hasEnteredWorkspace: Boolean = false,
     val canReturnToWorkspace: Boolean = false,
@@ -444,6 +456,7 @@ data class ConsoleUiState(
     val hubProtocolVersion: Int = PROTOCOL_VERSION,
     val hubCapabilities: Set<String> = emptySet(),
     val connectedClients: List<ConnectedClientInfo> = emptyList(),
+    val hubUpdateStates: Map<String, HostHubUpdateUiState> = emptyMap(),
     val slaves: List<SlaveInfo> = emptyList(),
     val engines: List<EngineInfo> = emptyList(),
     val providers: List<ProviderInfo> = emptyList(),
@@ -666,6 +679,7 @@ data class ConsoleUiState(
             } else {
                 connectedClients
             },
+            hubUpdateStatus = this@ConsoleUiState.hubUpdateStates[hubId]?.status ?: hubUpdateStatus,
             baseUrl = this@ConsoleUiState.discoveredBaseUrl.ifBlank { baseUrl },
             wsUrl = this@ConsoleUiState.discoveredWsUrl.ifBlank { wsUrl },
             phase = when (this@ConsoleUiState.connectionStatus) {
@@ -778,6 +792,20 @@ data class ConsoleUiState(
         val raw = sessionDraftKey(sessionId)
         val scoped = hostId?.takeIf { it.isNotBlank() }?.let { hostScopedKey(it, raw) }
         return if (scoped != null && scoped != raw) listOf(scoped, raw) else listOf(raw)
+    }
+
+    val activeHubSupportsSelfUpdate: Boolean
+        get() = HUB_SELF_UPDATE_CAPABILITY in hubCapabilities
+
+    val activeHubUpdateState: HostHubUpdateUiState
+        get() {
+            val hostId = effectiveActiveHostId ?: return HostHubUpdateUiState()
+            return hubUpdateStates[hostId] ?: HostHubUpdateUiState()
+        }
+
+    fun hubUpdateStateFor(hubId: String?): HostHubUpdateUiState {
+        val clean = hubId?.trim()?.takeIf { it.isNotEmpty() } ?: return HostHubUpdateUiState()
+        return hubUpdateStates[clean] ?: HostHubUpdateUiState()
     }
 
     val activeDraftKey: String

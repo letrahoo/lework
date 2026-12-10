@@ -212,6 +212,13 @@ internal object DesktopCliInstaller {
     internal fun resolveCliLauncherTarget(env: CliInstallerEnv = CliInstallerEnv()): File? {
         val candidates = mutableListOf<File>()
 
+        // Prefer zero-source managed Hub runtime (~/.lework/runtime/current/hub/bin/hub.js) first.
+        val explicitRuntimeDir = env.env["LEWORK_RUNTIME_DIR"]?.trim()?.takeIf { it.isNotEmpty() }
+        val leworkHomeDir = env.env["LEWORK_HOME"]?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it) }
+            ?: File(env.userHome, ".lework")
+        val managedRuntimeRoot = explicitRuntimeDir?.let { File(it) } ?: File(leworkHomeDir, "runtime")
+        candidates.add(File(managedRuntimeRoot, "current/$LAUNCHER_RELATIVE_PATH"))
+
         env.env["LEWORK_REPO_ROOT"]?.trim()?.takeIf { it.isNotEmpty() }?.let { root ->
             candidates.add(File(root, LAUNCHER_RELATIVE_PATH))
         }

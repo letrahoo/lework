@@ -88,6 +88,8 @@ interface HubTransport {
         get() = EmptyAutomationRunUpdatesFlow
     val workspaceUpdates: SharedFlow<List<Workspace>>
         get() = EMPTY_WORKSPACE_UPDATES
+    val hubUpdateChanges: SharedFlow<HubUpdateStatus>
+        get() = EMPTY_HUB_UPDATE_CHANGES
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -133,6 +135,24 @@ interface HubTransport {
     ): HubHelloResult
 
     suspend fun fetchStatus(): HubStatusResult
+    suspend fun fetchHubUpdateStatus(): HubUpdateStatus {
+        throw UnsupportedOperationException("hub.update.status not implemented in this transport")
+    }
+    suspend fun checkHubUpdate(force: Boolean = false): HubUpdateStatus {
+        throw UnsupportedOperationException("hub.update.check not implemented in this transport")
+    }
+    suspend fun applyHubUpdate(
+        mode: HubUpdateApplyMode = HubUpdateApplyMode.NOW,
+        forceWhenBusy: Boolean = false,
+    ): HubUpdateStatus {
+        throw UnsupportedOperationException("hub.update.apply not implemented in this transport")
+    }
+    suspend fun cancelHubUpdate(): HubUpdateStatus {
+        throw UnsupportedOperationException("hub.update.cancel not implemented in this transport")
+    }
+    suspend fun configureHubUpdate(autoUpdateOnIdle: Boolean): HubUpdateStatus {
+        throw UnsupportedOperationException("hub.update.configure not implemented in this transport")
+    }
     suspend fun listWorkspaces(): List<Workspace>
     suspend fun addWorkspace(path: String): WorkspaceAddResult {
         throw UnsupportedOperationException("workspace.add not implemented in this transport")
@@ -425,6 +445,13 @@ class HubRpcClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val workspaceUpdates: SharedFlow<List<Workspace>> = _workspaceUpdates.asSharedFlow()
+
+    private val _hubUpdateChanges = MutableSharedFlow<HubUpdateStatus>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val hubUpdateChanges: SharedFlow<HubUpdateStatus> = _hubUpdateChanges.asSharedFlow()
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -1419,6 +1446,35 @@ class HubRpcClient(
             encodeParams(AutomationMarkReviewedParams(runId = runId, all = all)),
         )
 
+    override suspend fun fetchHubUpdateStatus(): HubUpdateStatus =
+        call("hub.update.status")
+
+    override suspend fun checkHubUpdate(force: Boolean): HubUpdateStatus =
+        call(
+            "hub.update.check",
+            encodeParams(HubUpdateCheckParams(force = force)),
+            timeoutMs = 30_000L,
+        )
+
+    override suspend fun applyHubUpdate(
+        mode: HubUpdateApplyMode,
+        forceWhenBusy: Boolean,
+    ): HubUpdateStatus =
+        call(
+            "hub.update.apply",
+            encodeParams(HubUpdateApplyParams(mode = mode, forceWhenBusy = forceWhenBusy)),
+            timeoutMs = 30_000L,
+        )
+
+    override suspend fun cancelHubUpdate(): HubUpdateStatus =
+        call("hub.update.cancel")
+
+    override suspend fun configureHubUpdate(autoUpdateOnIdle: Boolean): HubUpdateStatus =
+        call(
+            "hub.update.configure",
+            encodeParams(HubUpdateConfigureParams(autoUpdateOnIdle = autoUpdateOnIdle)),
+        )
+
     override suspend fun disconnect() {
         val s = wsSession
         if (s != null) {
@@ -1528,6 +1584,9 @@ class HubRpcClient(
                         is IncomingRpcFrame.WorkspacesNotification -> {
                             _workspaceUpdates.tryEmit(decoded.workspaces)
                         }
+                        is IncomingRpcFrame.HubUpdateChanged -> {
+                            _hubUpdateChanges.tryEmit(decoded.status)
+                        }
                         IncomingRpcFrame.Unknown -> Unit
                     }
                 }
@@ -1569,3 +1628,4 @@ class HubRpcClient(
 }
 
 private val EMPTY_WORKSPACE_UPDATES: SharedFlow<List<Workspace>> = MutableSharedFlow<List<Workspace>>().asSharedFlow()
+private val EMPTY_HUB_UPDATE_CHANGES: SharedFlow<HubUpdateStatus> = MutableSharedFlow<HubUpdateStatus>().asSharedFlow()

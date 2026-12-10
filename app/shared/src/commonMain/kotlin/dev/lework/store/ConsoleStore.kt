@@ -610,6 +610,10 @@ class ConsoleStore(
                     handleHostWorkspacesUpdated(hubId, workspaces)
                 }
 
+                override fun onHostHubUpdateChanged(hubId: String, status: HubUpdateStatus) {
+                    handleHostHubUpdateChanged(hubId, status)
+                }
+
                 override fun onHostDisconnected(hubId: String, reason: String) {
                     handleHostDisconnected(hubId, reason)
                 }
@@ -1873,6 +1877,10 @@ class ConsoleStore(
             }
             if (activateAfterConnect) {
                 activateHostContext(realHubId)
+            }
+            if (HUB_SELF_UPDATE_CAPABILITY in hello.capabilities) {
+                reconcilePostUpgradeReconnect(realHubId, status.hub.version)
+                refreshHubUpdateStatus(hubId = realHubId, silent = true)
             }
             logRuntimeEvent(
                 "MULTIHOST",
@@ -4296,6 +4304,10 @@ class ConsoleStore(
             subscribedHostId = status.hub.id
             reconcileDesktopRunningWarmSubscriptions(sessions)
             checkForAppUpdates(manual = false)
+            if (HUB_SELF_UPDATE_CAPABILITY in hello.capabilities) {
+                reconcilePostUpgradeReconnect(status.hub.id, status.hub.version)
+                refreshHubUpdateStatus(hubId = status.hub.id, silent = true)
+            }
             if (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities) {
                 refreshAutomations(silent = true)
             }
@@ -7948,6 +7960,232 @@ class ConsoleStore(
                     )
                 }
             }
+        }
+    }
+
+    private fun resolveTargetHostAndTransport(hubId: String?): Pair<String, HubTransport>? {
+        val targetId = hubId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: _state.value.effectiveActiveHostId
+            ?: _state.value.hub?.id
+            ?: return null
+        val transport = hostPool.transportFor(targetId)
+            ?: if (targetId == _state.value.hub?.id || targetId == _state.value.activeHostId) rpc else null
+            ?: return null
+        return targetId to transport
+    }
+
+    private fun handleHostHubUpdateChanged(hubId: String, status: HubUpdateStatus) {
+        _state.update { s ->
+            val prev = s.hubUpdateStates[hubId] ?: HostHubUpdateUiState()
+            val nextRestartingTo = when (status.phase) {
+                HubUpdatePhase.RESTARTING -> status.latestVersion ?: prev.restartingToVersion
+                HubUpdatePhase.UP_TO_DATE, HubUpdatePhase.ROLLED_BACK, HubUpdatePhase.FAILED, HubUpdatePhase.IDLE -> null
+                else -> prev.restartingToVersion
+            }
+            val nextRestartingFrom = when (status.phase) {
+                HubUpdatePhase.RESTARTING -> status.currentVersion
+                HubUpdatePhase.UP_TO_DATE, HubUpdatePhase.ROLLED_BACK, HubUpdatePhase.FAILED, HubUpdatePhase.IDLE -> null
+                else -> prev.restartingFromVersion
+            }
+            val nextNotice = when (status.phase) {
+                HubUpdatePhase.UP_TO_DATE -> status.message ?: prev.actionNotice
+                HubUpdatePhase.RESTARTING -> status.message ?: "主机正在重启升级，连接将自动恢复…"
+                else -> prev.actionNotice
+            }
+            val nextError = when (status.phase) {
+                HubUpdatePhase.FAILED, HubUpdatePhase.ROLLED_BACK -> status.error ?: status.message
+                HubUpdatePhase.DOWNLOADING, HubUpdatePhase.VERIFYING, HubUpdatePhase.STAGING,
+                HubUpdatePhase.WAITING_IDLE, HubUpdatePhase.RESTARTING, HubUpdatePhase.UP_TO_DATE -> null
+                else -> prev.actionError
+            }
+            val updatedEntry = prev.copy(
+                status = status,
+                busy = false,
+                actionError = nextError,
+                actionNotice = nextNotice,
+                restartingFromVersion = nextRestartingFrom,
+                restartingToVersion = nextRestartingTo,
+            )
+            val updatedHost = s.connectedHosts[hubId]?.copy(hubUpdateStatus = status)
+            s.copy(
+                hubUpdateStates = s.hubUpdateStates + (hubId to updatedEntry),
+                connectedHosts = if (updatedHost != null) s.connectedHosts + (hubId to updatedHost) else s.connectedHosts,
+            )
+        }
+    }
+
+    private fun reconcilePostUpgradeReconnect(hubId: String, connectedVersion: String) {
+        val prev = _state.value.hubUpdateStates[hubId] ?: return
+        val expectedTo = prev.restartingToVersion?.trim()?.removePrefix("v")?.takeIf { it.isNotEmpty() } ?: return
+        val actual = connectedVersion.trim().removePrefix("v")
+        val upgraded = actual == expectedTo || actual.startsWith("$expectedTo-") || actual.startsWith("$expectedTo+")
+        _state.update { s ->
+            val cur = s.hubUpdateStates[hubId] ?: prev
+            val next = if (upgraded) {
+                cur.copy(
+                    busy = false,
+                    actionError = null,
+                    actionNotice = "主机已成功升级至 v$actual",
+                    restartingFromVersion = null,
+                    restartingToVersion = null,
+                )
+            } else {
+                cur.copy(
+                    busy = false,
+                    restartingFromVersion = null,
+                    restartingToVersion = null,
+                )
+            }
+            s.copy(hubUpdateStates = s.hubUpdateStates + (hubId to next))
+        }
+    }
+
+    fun refreshHubUpdateStatus(hubId: String? = null, silent: Boolean = true) {
+        val (targetId, transport) = resolveTargetHostAndTransport(hubId) ?: return
+        scope.launch {
+            if (!silent) {
+                _state.update { s ->
+                    val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                    s.copy(hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = true, actionError = null)))
+                }
+            }
+            runCatching { transport.fetchHubUpdateStatus() }
+                .onSuccess { status ->
+                    handleHostHubUpdateChanged(targetId, status)
+                }
+                .onFailure { err ->
+                    if (!silent) {
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: "未能读取主机更新状态"
+                        _state.update { s ->
+                            val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                            s.copy(
+                                hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = false, actionError = msg)),
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun checkForHubUpdate(hubId: String? = null, force: Boolean = true) {
+        val (targetId, transport) = resolveTargetHostAndTransport(hubId) ?: return
+        scope.launch {
+            _state.update { s ->
+                val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                s.copy(
+                    hubUpdateStates = s.hubUpdateStates + (
+                        targetId to cur.copy(
+                            busy = true,
+                            actionError = null,
+                            actionNotice = null,
+                        )
+                        ),
+                )
+            }
+            runCatching { transport.checkHubUpdate(force = force) }
+                .onSuccess { status ->
+                    handleHostHubUpdateChanged(targetId, status)
+                }
+                .onFailure { err ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "检查主机更新失败，请稍后重试"
+                    _state.update { s ->
+                        val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                        s.copy(
+                            hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = false, actionError = msg)),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun applyHubUpdate(
+        hubId: String? = null,
+        mode: HubUpdateApplyMode = HubUpdateApplyMode.NOW,
+        forceWhenBusy: Boolean = false,
+    ) {
+        val (targetId, transport) = resolveTargetHostAndTransport(hubId) ?: return
+        scope.launch {
+            _state.update { s ->
+                val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                s.copy(
+                    hubUpdateStates = s.hubUpdateStates + (
+                        targetId to cur.copy(
+                            busy = true,
+                            actionError = null,
+                            actionNotice = null,
+                        )
+                        ),
+                )
+            }
+            runCatching { transport.applyHubUpdate(mode = mode, forceWhenBusy = forceWhenBusy) }
+                .onSuccess { status ->
+                    handleHostHubUpdateChanged(targetId, status)
+                }
+                .onFailure { err ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "触发主机升级失败"
+                    _state.update { s ->
+                        val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                        s.copy(
+                            hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = false, actionError = msg)),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun cancelHubUpdate(hubId: String? = null) {
+        val (targetId, transport) = resolveTargetHostAndTransport(hubId) ?: return
+        scope.launch {
+            _state.update { s ->
+                val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                s.copy(hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = true, actionError = null)))
+            }
+            runCatching { transport.cancelHubUpdate() }
+                .onSuccess { status ->
+                    handleHostHubUpdateChanged(targetId, status)
+                }
+                .onFailure { err ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "取消主机升级失败"
+                    _state.update { s ->
+                        val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                        s.copy(
+                            hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = false, actionError = msg)),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun configureHubAutoUpdate(hubId: String? = null, enabled: Boolean) {
+        val (targetId, transport) = resolveTargetHostAndTransport(hubId) ?: return
+        scope.launch {
+            _state.update { s ->
+                val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                s.copy(hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = true, actionError = null)))
+            }
+            runCatching { transport.configureHubUpdate(autoUpdateOnIdle = enabled) }
+                .onSuccess { status ->
+                    handleHostHubUpdateChanged(targetId, status)
+                }
+                .onFailure { err ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "保存主机自动更新设置失败"
+                    _state.update { s ->
+                        val cur = s.hubUpdateStates[targetId] ?: HostHubUpdateUiState()
+                        s.copy(
+                            hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(busy = false, actionError = msg)),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearHubUpdateFeedback(hubId: String? = null) {
+        val targetId = hubId?.trim()?.takeIf { it.isNotEmpty() } ?: _state.value.effectiveActiveHostId ?: return
+        _state.update { s ->
+            val cur = s.hubUpdateStates[targetId] ?: return@update s
+            s.copy(
+                hubUpdateStates = s.hubUpdateStates + (targetId to cur.copy(actionError = null, actionNotice = null)),
+            )
         }
     }
 

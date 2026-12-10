@@ -42,6 +42,205 @@
       ],
       "additionalProperties": false
     },
+    "HubRuntimeMode": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "managed",
+        "source",
+        "dev_preview"
+      ]
+    },
+    "HubUpdatePhase": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "idle",
+        "checking",
+        "available",
+        "waiting_idle",
+        "downloading",
+        "verifying",
+        "staging",
+        "restarting",
+        "up_to_date",
+        "failed",
+        "rolled_back"
+      ]
+    },
+    "HubUpdateApplyMode": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "now",
+        "on_idle"
+      ]
+    },
+    "HubUpdateStatus": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "runtimeMode": {
+          "type": "string",
+          "enum": [
+            "managed",
+            "source",
+            "dev_preview"
+          ]
+        },
+        "currentVersion": {
+          "type": "string"
+        },
+        "currentCommit": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "arch": {
+          "type": "string"
+        },
+        "autoUpdateOnIdle": {
+          "type": "boolean"
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "checking",
+            "available",
+            "waiting_idle",
+            "downloading",
+            "verifying",
+            "staging",
+            "restarting",
+            "up_to_date",
+            "failed",
+            "rolled_back"
+          ]
+        },
+        "hasUpdate": {
+          "type": "boolean"
+        },
+        "latestVersion": {
+          "type": "string"
+        },
+        "latestTag": {
+          "type": "string"
+        },
+        "releaseNotes": {
+          "type": "string"
+        },
+        "releaseUrl": {
+          "type": "string"
+        },
+        "publishedAt": {
+          "type": "string"
+        },
+        "assetName": {
+          "type": "string"
+        },
+        "assetSizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "progressFraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "busyTaskCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pendingApplyMode": {
+          "type": "string",
+          "enum": [
+            "now",
+            "on_idle"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "unsupportedReason": {
+          "type": "string"
+        },
+        "previousVersion": {
+          "type": "string"
+        },
+        "lastCheckedAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "lastUpdatedAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "supported",
+        "runtimeMode",
+        "currentVersion",
+        "platform",
+        "arch",
+        "autoUpdateOnIdle",
+        "phase",
+        "hasUpdate",
+        "busyTaskCount"
+      ],
+      "additionalProperties": false
+    },
+    "HubUpdateCheckParams": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HubUpdateApplyParams": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "now",
+            "on_idle"
+          ]
+        },
+        "forceWhenBusy": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HubUpdateConfigureParams": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "autoUpdateOnIdle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "autoUpdateOnIdle"
+      ],
+      "additionalProperties": false
+    },
     "SlaveInfo": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -6883,6 +7082,693 @@
             "engines",
             "providers",
             "profiles"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "hub.update.status": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            },
+            "runtimeMode": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "source",
+                "dev_preview"
+              ]
+            },
+            "currentVersion": {
+              "type": "string"
+            },
+            "currentCommit": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "autoUpdateOnIdle": {
+              "type": "boolean"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "idle",
+                "checking",
+                "available",
+                "waiting_idle",
+                "downloading",
+                "verifying",
+                "staging",
+                "restarting",
+                "up_to_date",
+                "failed",
+                "rolled_back"
+              ]
+            },
+            "hasUpdate": {
+              "type": "boolean"
+            },
+            "latestVersion": {
+              "type": "string"
+            },
+            "latestTag": {
+              "type": "string"
+            },
+            "releaseNotes": {
+              "type": "string"
+            },
+            "releaseUrl": {
+              "type": "string"
+            },
+            "publishedAt": {
+              "type": "string"
+            },
+            "assetName": {
+              "type": "string"
+            },
+            "assetSizeBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "progressFraction": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "busyTaskCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "pendingApplyMode": {
+              "type": "string",
+              "enum": [
+                "now",
+                "on_idle"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "unsupportedReason": {
+              "type": "string"
+            },
+            "previousVersion": {
+              "type": "string"
+            },
+            "lastCheckedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "lastUpdatedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "supported",
+            "runtimeMode",
+            "currentVersion",
+            "platform",
+            "arch",
+            "autoUpdateOnIdle",
+            "phase",
+            "hasUpdate",
+            "busyTaskCount"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "hub.update.check": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "force": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            },
+            "runtimeMode": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "source",
+                "dev_preview"
+              ]
+            },
+            "currentVersion": {
+              "type": "string"
+            },
+            "currentCommit": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "autoUpdateOnIdle": {
+              "type": "boolean"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "idle",
+                "checking",
+                "available",
+                "waiting_idle",
+                "downloading",
+                "verifying",
+                "staging",
+                "restarting",
+                "up_to_date",
+                "failed",
+                "rolled_back"
+              ]
+            },
+            "hasUpdate": {
+              "type": "boolean"
+            },
+            "latestVersion": {
+              "type": "string"
+            },
+            "latestTag": {
+              "type": "string"
+            },
+            "releaseNotes": {
+              "type": "string"
+            },
+            "releaseUrl": {
+              "type": "string"
+            },
+            "publishedAt": {
+              "type": "string"
+            },
+            "assetName": {
+              "type": "string"
+            },
+            "assetSizeBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "progressFraction": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "busyTaskCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "pendingApplyMode": {
+              "type": "string",
+              "enum": [
+                "now",
+                "on_idle"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "unsupportedReason": {
+              "type": "string"
+            },
+            "previousVersion": {
+              "type": "string"
+            },
+            "lastCheckedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "lastUpdatedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "supported",
+            "runtimeMode",
+            "currentVersion",
+            "platform",
+            "arch",
+            "autoUpdateOnIdle",
+            "phase",
+            "hasUpdate",
+            "busyTaskCount"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "hub.update.apply": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "now",
+                "on_idle"
+              ]
+            },
+            "forceWhenBusy": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            },
+            "runtimeMode": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "source",
+                "dev_preview"
+              ]
+            },
+            "currentVersion": {
+              "type": "string"
+            },
+            "currentCommit": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "autoUpdateOnIdle": {
+              "type": "boolean"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "idle",
+                "checking",
+                "available",
+                "waiting_idle",
+                "downloading",
+                "verifying",
+                "staging",
+                "restarting",
+                "up_to_date",
+                "failed",
+                "rolled_back"
+              ]
+            },
+            "hasUpdate": {
+              "type": "boolean"
+            },
+            "latestVersion": {
+              "type": "string"
+            },
+            "latestTag": {
+              "type": "string"
+            },
+            "releaseNotes": {
+              "type": "string"
+            },
+            "releaseUrl": {
+              "type": "string"
+            },
+            "publishedAt": {
+              "type": "string"
+            },
+            "assetName": {
+              "type": "string"
+            },
+            "assetSizeBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "progressFraction": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "busyTaskCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "pendingApplyMode": {
+              "type": "string",
+              "enum": [
+                "now",
+                "on_idle"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "unsupportedReason": {
+              "type": "string"
+            },
+            "previousVersion": {
+              "type": "string"
+            },
+            "lastCheckedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "lastUpdatedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "supported",
+            "runtimeMode",
+            "currentVersion",
+            "platform",
+            "arch",
+            "autoUpdateOnIdle",
+            "phase",
+            "hasUpdate",
+            "busyTaskCount"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "hub.update.cancel": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            },
+            "runtimeMode": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "source",
+                "dev_preview"
+              ]
+            },
+            "currentVersion": {
+              "type": "string"
+            },
+            "currentCommit": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "autoUpdateOnIdle": {
+              "type": "boolean"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "idle",
+                "checking",
+                "available",
+                "waiting_idle",
+                "downloading",
+                "verifying",
+                "staging",
+                "restarting",
+                "up_to_date",
+                "failed",
+                "rolled_back"
+              ]
+            },
+            "hasUpdate": {
+              "type": "boolean"
+            },
+            "latestVersion": {
+              "type": "string"
+            },
+            "latestTag": {
+              "type": "string"
+            },
+            "releaseNotes": {
+              "type": "string"
+            },
+            "releaseUrl": {
+              "type": "string"
+            },
+            "publishedAt": {
+              "type": "string"
+            },
+            "assetName": {
+              "type": "string"
+            },
+            "assetSizeBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "progressFraction": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "busyTaskCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "pendingApplyMode": {
+              "type": "string",
+              "enum": [
+                "now",
+                "on_idle"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "unsupportedReason": {
+              "type": "string"
+            },
+            "previousVersion": {
+              "type": "string"
+            },
+            "lastCheckedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "lastUpdatedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "supported",
+            "runtimeMode",
+            "currentVersion",
+            "platform",
+            "arch",
+            "autoUpdateOnIdle",
+            "phase",
+            "hasUpdate",
+            "busyTaskCount"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "hub.update.configure": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "autoUpdateOnIdle": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "autoUpdateOnIdle"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            },
+            "runtimeMode": {
+              "type": "string",
+              "enum": [
+                "managed",
+                "source",
+                "dev_preview"
+              ]
+            },
+            "currentVersion": {
+              "type": "string"
+            },
+            "currentCommit": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "autoUpdateOnIdle": {
+              "type": "boolean"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "idle",
+                "checking",
+                "available",
+                "waiting_idle",
+                "downloading",
+                "verifying",
+                "staging",
+                "restarting",
+                "up_to_date",
+                "failed",
+                "rolled_back"
+              ]
+            },
+            "hasUpdate": {
+              "type": "boolean"
+            },
+            "latestVersion": {
+              "type": "string"
+            },
+            "latestTag": {
+              "type": "string"
+            },
+            "releaseNotes": {
+              "type": "string"
+            },
+            "releaseUrl": {
+              "type": "string"
+            },
+            "publishedAt": {
+              "type": "string"
+            },
+            "assetName": {
+              "type": "string"
+            },
+            "assetSizeBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "progressFraction": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "busyTaskCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "pendingApplyMode": {
+              "type": "string",
+              "enum": [
+                "now",
+                "on_idle"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "unsupportedReason": {
+              "type": "string"
+            },
+            "previousVersion": {
+              "type": "string"
+            },
+            "lastCheckedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "lastUpdatedAt": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "supported",
+            "runtimeMode",
+            "currentVersion",
+            "platform",
+            "arch",
+            "autoUpdateOnIdle",
+            "phase",
+            "hasUpdate",
+            "busyTaskCount"
           ],
           "additionalProperties": false
         }
@@ -19785,6 +20671,140 @@
         },
         "required": [
           "workspaces"
+        ],
+        "additionalProperties": false
+      },
+      "hub.update.changed": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "object",
+            "properties": {
+              "supported": {
+                "type": "boolean"
+              },
+              "runtimeMode": {
+                "type": "string",
+                "enum": [
+                  "managed",
+                  "source",
+                  "dev_preview"
+                ]
+              },
+              "currentVersion": {
+                "type": "string"
+              },
+              "currentCommit": {
+                "type": "string"
+              },
+              "platform": {
+                "type": "string"
+              },
+              "arch": {
+                "type": "string"
+              },
+              "autoUpdateOnIdle": {
+                "type": "boolean"
+              },
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "idle",
+                  "checking",
+                  "available",
+                  "waiting_idle",
+                  "downloading",
+                  "verifying",
+                  "staging",
+                  "restarting",
+                  "up_to_date",
+                  "failed",
+                  "rolled_back"
+                ]
+              },
+              "hasUpdate": {
+                "type": "boolean"
+              },
+              "latestVersion": {
+                "type": "string"
+              },
+              "latestTag": {
+                "type": "string"
+              },
+              "releaseNotes": {
+                "type": "string"
+              },
+              "releaseUrl": {
+                "type": "string"
+              },
+              "publishedAt": {
+                "type": "string"
+              },
+              "assetName": {
+                "type": "string"
+              },
+              "assetSizeBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "progressFraction": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "busyTaskCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "pendingApplyMode": {
+                "type": "string",
+                "enum": [
+                  "now",
+                  "on_idle"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              },
+              "unsupportedReason": {
+                "type": "string"
+              },
+              "previousVersion": {
+                "type": "string"
+              },
+              "lastCheckedAt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "lastUpdatedAt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "supported",
+              "runtimeMode",
+              "currentVersion",
+              "platform",
+              "arch",
+              "autoUpdateOnIdle",
+              "phase",
+              "hasUpdate",
+              "busyTaskCount"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "status"
         ],
         "additionalProperties": false
       }
