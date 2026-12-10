@@ -60,6 +60,79 @@ function statSignature(filePath: string): string {
   }
 }
 
+function sha256Hex(input: string | Buffer): string {
+  return crypto.createHash('sha256').update(input).digest('hex')
+}
+
+function readAgyOAuthIdentitySignature(tokenPath: string): string {
+  let raw: Buffer
+  try {
+    raw = fs.readFileSync(tokenPath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing'
+    return `unreadable:${statSignature(tokenPath)}`
+  }
+
+  try {
+    const parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const tokenObj =
+        parsed.token && typeof parsed.token === 'object' && !Array.isArray(parsed.token)
+          ? (parsed.token as Record<string, unknown>)
+          : undefined
+      const authMethod = typeof parsed.auth_method === 'string' ? parsed.auth_method.trim() : ''
+      const email =
+        typeof parsed.id_token_email === 'string'
+          ? parsed.id_token_email.trim().toLowerCase()
+          : typeof parsed.email === 'string'
+            ? parsed.email.trim().toLowerCase()
+            : typeof parsed.account === 'string'
+              ? parsed.account.trim().toLowerCase()
+              : ''
+      const refreshToken =
+        typeof tokenObj?.refresh_token === 'string'
+          ? tokenObj.refresh_token.trim()
+          : typeof parsed.refresh_token === 'string'
+            ? parsed.refresh_token.trim()
+            : ''
+
+      // Bind to stable account/grant identity fields (hashed, never logged) so routine
+      // OAuth access_token refreshes (which rewrite access_token, expiry, writer_id,
+      // inode and mtime on the same account) do not trigger spurious session restarts.
+      if (email || refreshToken) {
+        return `json:${sha256Hex(JSON.stringify([authMethod, email, refreshToken]))}`
+      }
+    }
+  } catch {
+    // Non-JSON token format — fall back to raw content digest below.
+  }
+
+  return `raw:${sha256Hex(raw)}`
+}
+
+/**
+ * Computes a privacy-preserving fingerprint of the active host AGY account/auth identity.
+ * Stable across routine OAuth access-token refreshes on the same account, while changing
+ * immediately on `/logout`, Google account switches, re-login grants, or API key / ADC changes.
+ */
+export function readAgyAuthIdentityFingerprint(env?: NodeJS.ProcessEnv): string {
+  const home = env?.HOME?.trim() || process.env.HOME?.trim() || os.homedir()
+  const oauthSig = readAgyOAuthIdentitySignature(
+    path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+  )
+  const rawApiKey = env && 'GEMINI_API_KEY' in env ? env.GEMINI_API_KEY : process.env.GEMINI_API_KEY
+  const apiKey = rawApiKey?.trim() ?? ''
+  const apiKeySig = apiKey ? sha256Hex(apiKey) : 'none'
+  const rawAdcPath =
+    env && 'GOOGLE_APPLICATION_CREDENTIALS' in env
+      ? env.GOOGLE_APPLICATION_CREDENTIALS
+      : process.env.GOOGLE_APPLICATION_CREDENTIALS
+  const adcPath = rawAdcPath?.trim() ?? ''
+  const adcSig = adcPath ? statSignature(adcPath) : 'none'
+  return `${home}|${oauthSig}|${apiKeySig}|${adcPath}:${adcSig}`
+}
+
 /**
  * Google Antigravity (`agy`) CLI adapter.
  * Prefers AGY's native ACP JSON-RPC server (`agy acp`) for zero-restart model/effort/mode switching,
@@ -102,12 +175,14 @@ export class AgyEngineAdapter implements EngineAdapter {
 
   private buildAuthFingerprint(bin: string): string {
     const binSig = statSignature(bin)
-    const home = process.env.HOME || os.homedir()
-    const oauthSig = statSignature(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
-    const hasApiKey = process.env.GEMINI_API_KEY?.trim() ? '1' : '0'
-    const adcPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ?? ''
-    const adcSig = adcPath ? statSignature(adcPath) : 'none'
-    return `${bin}|${binSig}|${home}|${oauthSig}|${hasApiKey}|${adcPath}:${adcSig}`
+    return `${bin}|${binSig}|${readAgyAuthIdentityFingerprint()}`
+  }
+
+  private invalidateAuthState(): void {
+    this.authCache = null
+    if (!this.opts.binary) {
+      setCachedAgyCatalog(null)
+    }
   }
 
   private async probeAuthStatus(bin: string): Promise<NonNullable<EngineStatus['authStatus']>> {
@@ -199,9 +274,11 @@ export class AgyEngineAdapter implements EngineAdapter {
     const bin = this.resolveBinary()
     if (!bin) throw new Error('agy binary is not available on this host')
 
+    const onAuthChanged = () => this.invalidateAuthState()
+
     if (this.shouldUseAcp()) {
       const acpArgs = this.opts.args ?? ['acp']
-      const acpSession = new AgyAcpSession(init, bin, acpArgs)
+      const acpSession = new AgyAcpSession(init, bin, acpArgs, onAuthChanged)
       try {
         await acpSession.start()
         return acpSession
@@ -219,6 +296,7 @@ export class AgyEngineAdapter implements EngineAdapter {
             init,
             bin,
             ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+            onAuthChanged,
           )
           await fallback.start()
           return fallback
@@ -231,6 +309,7 @@ export class AgyEngineAdapter implements EngineAdapter {
       init,
       bin,
       this.opts.args ?? ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+      onAuthChanged,
     )
     await session.start()
     return session
@@ -334,18 +413,42 @@ class AgyAcpSession implements EngineSession {
   private latestTurnUsage: { inputTokens?: number; outputTokens?: number } | null = null
   private lastEmittedContextTokens: number | undefined
   private lastSubagentsHintAt = 0
+  private startedAuthFingerprint: string | null = null
+  private pendingAuthRestart = false
+  private hasConversationTurns: boolean
 
   constructor(
     private readonly init: EngineSessionInit,
     private readonly bin: string,
     private readonly acpArgs: string[],
+    private readonly onAuthChanged?: () => void,
   ) {
     this.sessionId = init.sessionId
     this.cwd = init.cwd
     this.lastNativeSessionId = init.resumeNativeId
+    this.hasConversationTurns = Boolean(init.resumeNativeId)
     this.modelFlag = init.modelId
     this.effortFlag = init.reasoningEffort
     this.activeMode = init.mode
+  }
+
+  private hasAuthChanged(): boolean {
+    if (!this.startedAuthFingerprint) return false
+    return readAgyAuthIdentityFingerprint(this.init.env) !== this.startedAuthFingerprint
+  }
+
+  private async closeStaleRpcForRestart(): Promise<void> {
+    const stale = this.rpc
+    const staleSessionId = this.acpSessionId
+    this.rpc = null
+    this.acpSessionId = null
+    this.clearPendingInteractions(!this.closed, false)
+    if (stale?.isAlive() && staleSessionId) {
+      await stale
+        .request('session/close', { sessionId: staleSessionId }, 2_000)
+        .catch(() => undefined)
+    }
+    await stale?.close().catch(() => undefined)
   }
 
   isAlive(): boolean {
@@ -354,12 +457,15 @@ class AgyAcpSession implements EngineSession {
 
   async start(): Promise<void> {
     this.starting = true
+    let rpc: StdioJsonRpcProcess | null = null
     try {
-      const hostAgy = readAgyLocalSettings()
+      const homeDir = this.init.env?.HOME?.trim() || process.env.HOME?.trim() || os.homedir()
+      const hostAgy = readAgyLocalSettings(homeDir)
       if (!this.modelFlag && hostAgy.model) this.modelFlag = hostAgy.model
       if (!this.effortFlag && hostAgy.effort) this.effortFlag = hostAgy.effort
+      const authFingerprint = readAgyAuthIdentityFingerprint(this.init.env)
 
-      const rpc = new StdioJsonRpcProcess({
+      const spawnedRpc = new StdioJsonRpcProcess({
         command: this.bin,
         args: this.acpArgs,
         cwd: this.cwd,
@@ -370,21 +476,21 @@ class AgyAcpSession implements EngineSession {
         },
         onInbound: msg => this.handleInbound(msg),
         onExit: (code, signal) => {
+          if (this.rpc !== spawnedRpc) return
           this.clearPendingInteractions(!this.closed, false)
-          if (this.rpc === rpc) {
-            this.acpSessionId = null
-          }
+          this.acpSessionId = null
           if (!this.closed && this.activeTurnToken === 0 && !this.starting) {
             const detail = formatEngineTurnError(
               new Error(`AGY ACP process exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`),
-              rpc.getStderrTail(),
+              spawnedRpc.getStderrTail(),
             )
             this.init.emit({ type: 'session.state', state: 'error', detail })
           }
         },
       })
-      this.rpc = rpc
-      rpc.start()
+      rpc = spawnedRpc
+      this.rpc = spawnedRpc
+      spawnedRpc.start()
 
       const initRes = (await rpc.request(
         'initialize',
@@ -402,6 +508,10 @@ class AgyAcpSession implements EngineSession {
         },
         25_000,
       )) as Record<string, unknown> | null
+
+      if (this.closed) {
+        throw new Error('AGY ACP session closed')
+      }
 
       const agentCaps =
         initRes?.agentCapabilities && typeof initRes.agentCapabilities === 'object'
@@ -475,8 +585,19 @@ class AgyAcpSession implements EngineSession {
         throw new Error('AGY ACP session/new did not return a valid sessionId')
       }
 
+      if (this.closed) {
+        await rpc.close().catch(() => undefined)
+        if (this.rpc === rpc) {
+          this.rpc = null
+          this.acpSessionId = null
+        }
+        throw new Error('AGY ACP session closed')
+      }
+
       this.acpSessionId = upstreamId
       this.lastNativeSessionId = upstreamId
+      this.startedAuthFingerprint = authFingerprint
+      this.pendingAuthRestart = false
       this.init.onNativeSessionLinked?.(upstreamId)
 
       const desiredModel = this.modelFlag
@@ -492,6 +613,15 @@ class AgyAcpSession implements EngineSession {
       } finally {
         this.syncingInitialConfig = false
       }
+    } catch (err) {
+      if (rpc) {
+        if (this.rpc === rpc) {
+          this.rpc = null
+          this.acpSessionId = null
+        }
+        await rpc.close().catch(() => undefined)
+      }
+      throw err
     } finally {
       this.starting = false
     }
@@ -555,12 +685,17 @@ class AgyAcpSession implements EngineSession {
   }
 
   private async ensureRunning(): Promise<void> {
-    if (this.isAlive()) return
-    const stale = this.rpc
-    this.rpc = null
-    this.acpSessionId = null
-    this.clearPendingInteractions(!this.closed, false)
-    await stale?.close().catch(() => undefined)
+    const authChanged = this.hasAuthChanged() || this.pendingAuthRestart
+    if (this.isAlive() && !authChanged) return
+    if (authChanged) {
+      this.onAuthChanged?.()
+      if (!this.hasConversationTurns) {
+        // Brand-new empty session with no turns yet: start cleanly with `session/new`
+        // on the switched account instead of resuming an unpersisted empty conversation.
+        this.lastNativeSessionId = undefined
+      }
+    }
+    await this.closeStaleRpcForRestart()
     await this.start()
   }
 
@@ -594,12 +729,18 @@ class AgyAcpSession implements EngineSession {
 
     try {
       await this.ensureRunning()
+      if (this.cancelled || this.closed) {
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'session.state', state: 'idle' })
+        return
+      }
       const rpc = this.rpc
       const acpSessionId = this.acpSessionId
       if (!rpc || !acpSessionId) {
         throw new Error('AGY ACP session is not initialized')
       }
       this.activeTurnToken = myToken
+      this.hasConversationTurns = true
       rpc.clearStderrTail()
 
       // Pass timeoutMs=0 so active long-running tasks and interactive approval waits never hit
@@ -792,7 +933,9 @@ class AgyAcpSession implements EngineSession {
     const parsed = parseAgyModelString(modelId)
     const nextModel = parsed.modelId ?? modelId
     const nextEffort = parsed.effort ?? this.effortFlag
-    if (!this.isAlive() || !this.rpc || !this.acpSessionId) {
+    const deferForAuthSwitch = this.activeTurnToken === 0 && (this.hasAuthChanged() || this.pendingAuthRestart)
+    if (!this.isAlive() || !this.rpc || !this.acpSessionId || deferForAuthSwitch) {
+      if (deferForAuthSwitch) this.pendingAuthRestart = true
       this.modelFlag = nextModel
       if (parsed.effort) this.effortFlag = parsed.effort
       return
@@ -840,7 +983,9 @@ class AgyAcpSession implements EngineSession {
   }
 
   async setEffort(effort: ReasoningEffort): Promise<void> {
-    if (!this.isAlive() || !this.rpc || !this.acpSessionId) {
+    const deferForAuthSwitch = this.activeTurnToken === 0 && (this.hasAuthChanged() || this.pendingAuthRestart)
+    if (!this.isAlive() || !this.rpc || !this.acpSessionId || deferForAuthSwitch) {
+      if (deferForAuthSwitch) this.pendingAuthRestart = true
       this.effortFlag = effort
       return
     }
@@ -869,7 +1014,9 @@ class AgyAcpSession implements EngineSession {
   }
 
   async setMode(mode: SessionMode): Promise<void> {
-    if (!this.isAlive() || !this.rpc || !this.acpSessionId) {
+    const deferForAuthSwitch = this.activeTurnToken === 0 && (this.hasAuthChanged() || this.pendingAuthRestart)
+    if (!this.isAlive() || !this.rpc || !this.acpSessionId || deferForAuthSwitch) {
+      if (deferForAuthSwitch) this.pendingAuthRestart = true
       this.activeMode = mode
       return
     }
@@ -1618,6 +1765,7 @@ class AgyStreamSession implements EngineSession {
   private effortFlag: ReasoningEffort | undefined
   private activeMode: SessionMode | undefined
   private spawnedSpecKey: string | null = null
+  private spawnedAuthFingerprint: string | null = null
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private emittedDeltaInTurn = false
   private emittedPlanStepKeys = new Set<string>()
@@ -1635,6 +1783,7 @@ class AgyStreamSession implements EngineSession {
     private readonly init: EngineSessionInit,
     private readonly bin: string,
     private readonly baseArgs: string[],
+    private readonly onAuthChanged?: () => void,
   ) {
     this.sessionId = init.sessionId
     this.cwd = init.cwd
@@ -1648,7 +1797,8 @@ class AgyStreamSession implements EngineSession {
   }
 
   async start(): Promise<void> {
-    const hostAgy = readAgyLocalSettings()
+    const homeDir = this.init.env?.HOME?.trim() || process.env.HOME?.trim() || os.homedir()
+    const hostAgy = readAgyLocalSettings(homeDir)
     if (!this.modelFlag && hostAgy.model) {
       this.modelFlag = hostAgy.model
     }
@@ -1665,15 +1815,18 @@ class AgyStreamSession implements EngineSession {
     wireModel?: string
     wireEffort?: ReasoningEffort
     mode?: SessionMode
+    authFingerprint: string
     key: string
   } {
     const { wireModel, wireEffort } = resolveAgyWireModel(this.modelFlag, this.effortFlag)
     const mode = this.activeMode
+    const authFingerprint = readAgyAuthIdentityFingerprint(this.init.env)
     return {
       wireModel,
       wireEffort,
       mode,
-      key: `${wireModel ?? ''}|${wireEffort ?? ''}|${mode ?? 'default'}`,
+      authFingerprint,
+      key: `${wireModel ?? ''}|${wireEffort ?? ''}|${mode ?? 'default'}|${authFingerprint}`,
     }
   }
 
@@ -1681,6 +1834,7 @@ class AgyStreamSession implements EngineSession {
     const child = this.proc
     this.proc = null
     this.spawnedSpecKey = null
+    this.spawnedAuthFingerprint = null
     if (!child || child.exitCode !== null) return
 
     await new Promise<void>(resolve => {
@@ -1749,6 +1903,7 @@ class AgyStreamSession implements EngineSession {
     })
     this.proc = child
     this.spawnedSpecKey = spec.key
+    this.spawnedAuthFingerprint = spec.authFingerprint
     this.buf = Buffer.alloc(0)
     this.stderrTail = ''
 
@@ -1854,8 +2009,11 @@ class AgyStreamSession implements EngineSession {
     const effectiveContent = buildTerminalImagePrompt(images ?? [], text, files ?? [])
 
     try {
-      const desiredKey = this.resolveCurrentSpec().key
-      if (!this.isAlive() || this.spawnedSpecKey !== desiredKey) {
+      const desired = this.resolveCurrentSpec()
+      if (this.spawnedAuthFingerprint && this.spawnedAuthFingerprint !== desired.authFingerprint) {
+        this.onAuthChanged?.()
+      }
+      if (!this.isAlive() || this.spawnedSpecKey !== desired.key) {
         await this.stopWorkerAndWait()
         await this.spawnWorker()
       }
