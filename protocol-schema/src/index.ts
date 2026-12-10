@@ -737,6 +737,181 @@ export const GitApplyWorktreeResult = z.object({
 })
 export type GitApplyWorktreeResult = z.infer<typeof GitApplyWorktreeResult>
 
+export const GitHubPrState = z.enum(['open', 'closed', 'merged'])
+export type GitHubPrState = z.infer<typeof GitHubPrState>
+
+export const GitHubPrListStateFilter = z.enum(['open', 'closed', 'merged', 'all'])
+export type GitHubPrListStateFilter = z.infer<typeof GitHubPrListStateFilter>
+
+export const GitHubReviewDecision = z.enum(['approved', 'changes_requested', 'review_required', 'none'])
+export type GitHubReviewDecision = z.infer<typeof GitHubReviewDecision>
+
+export const GitHubMergeableState = z.enum(['mergeable', 'conflicting', 'unknown'])
+export type GitHubMergeableState = z.infer<typeof GitHubMergeableState>
+
+export const GitHubCheckBucket = z.enum(['pass', 'fail', 'pending', 'skipping', 'cancel'])
+export type GitHubCheckBucket = z.infer<typeof GitHubCheckBucket>
+
+export const GitHubMergeMethod = z.enum(['merge', 'squash', 'rebase'])
+export type GitHubMergeMethod = z.infer<typeof GitHubMergeMethod>
+
+export const GitHubReviewEvent = z.enum(['approve', 'comment', 'request_changes'])
+export type GitHubReviewEvent = z.infer<typeof GitHubReviewEvent>
+
+export const GitHubDiffSide = z.enum(['LEFT', 'RIGHT'])
+export type GitHubDiffSide = z.infer<typeof GitHubDiffSide>
+
+export const GitHubCheckSummary = z.object({
+  total: z.number().int().nonnegative(),
+  passed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  pending: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+})
+export type GitHubCheckSummary = z.infer<typeof GitHubCheckSummary>
+
+export const GitHubPrCheckRun = z.object({
+  name: z.string(),
+  workflow: z.string().optional(),
+  status: z.string(),
+  conclusion: z.string().optional(),
+  bucket: GitHubCheckBucket,
+  link: z.string().optional(),
+  startedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+  runId: z.string().optional(),
+  jobId: z.string().optional(),
+})
+export type GitHubPrCheckRun = z.infer<typeof GitHubPrCheckRun>
+
+export const GitHubPrReview = z.object({
+  id: z.string(),
+  author: z.string(),
+  state: z.string(),
+  body: z.string(),
+  submittedAt: z.string().optional(),
+})
+export type GitHubPrReview = z.infer<typeof GitHubPrReview>
+
+export const GitHubReviewComment = z.object({
+  id: z.string(),
+  author: z.string(),
+  body: z.string(),
+  createdAt: z.string(),
+  url: z.string().optional(),
+})
+export type GitHubReviewComment = z.infer<typeof GitHubReviewComment>
+
+export const GitHubReviewThread = z.object({
+  id: z.string(),
+  path: z.string(),
+  line: z.number().int().positive().optional(),
+  originalLine: z.number().int().positive().optional(),
+  diffSide: GitHubDiffSide.optional(),
+  isResolved: z.boolean(),
+  isOutdated: z.boolean(),
+  comments: z.array(GitHubReviewComment),
+})
+export type GitHubReviewThread = z.infer<typeof GitHubReviewThread>
+
+export const GitHubPrCommit = z.object({
+  oid: z.string(),
+  messageHeadline: z.string(),
+  author: z.string(),
+  committedDate: z.string(),
+})
+export type GitHubPrCommit = z.infer<typeof GitHubPrCommit>
+
+export const GitHubPrChangedFile = z.object({
+  path: z.string(),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  status: z.string().optional(),
+})
+export type GitHubPrChangedFile = z.infer<typeof GitHubPrChangedFile>
+
+export const GitHubPrSummary = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  state: GitHubPrState,
+  isDraft: z.boolean(),
+  url: z.string(),
+  headRefName: z.string(),
+  baseRefName: z.string(),
+  author: z.string(),
+  updatedAt: z.string(),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  changedFiles: z.number().int().nonnegative(),
+  reviewDecision: GitHubReviewDecision,
+  mergeable: GitHubMergeableState,
+  checks: GitHubCheckSummary,
+  unresolvedThreadCount: z.number().int().nonnegative().optional(),
+})
+export type GitHubPrSummary = z.infer<typeof GitHubPrSummary>
+
+export const GitHubPrDetail = z.object({
+  summary: GitHubPrSummary,
+  body: z.string(),
+  files: z.array(GitHubPrChangedFile),
+  checkRuns: z.array(GitHubPrCheckRun),
+  reviews: z.array(GitHubPrReview),
+  reviewThreads: z.array(GitHubReviewThread),
+  commits: z.array(GitHubPrCommit),
+  canMerge: z.boolean(),
+  viewerLogin: z.string().optional(),
+})
+export type GitHubPrDetail = z.infer<typeof GitHubPrDetail>
+
+export const GitHubPrListResult = z.object({
+  available: z.boolean(),
+  isGitHubRepo: z.boolean(),
+  repoSlug: z.string().optional(),
+  currentBranch: z.string().optional(),
+  currentPrNumber: z.number().int().positive().optional(),
+  prs: z.array(GitHubPrSummary),
+  unavailableReason: z.string().optional(),
+})
+export type GitHubPrListResult = z.infer<typeof GitHubPrListResult>
+
+export const GitHubPrDetailResult = z.object({
+  pr: GitHubPrDetail.nullable(),
+  repoSlug: z.string().optional(),
+  currentBranch: z.string().optional(),
+})
+export type GitHubPrDetailResult = z.infer<typeof GitHubPrDetailResult>
+
+export const GitHubPrDiffResult = z.object({
+  number: z.number().int().positive(),
+  filePath: z.string().optional(),
+  diff: z.string(),
+  truncated: z.boolean(),
+})
+export type GitHubPrDiffResult = z.infer<typeof GitHubPrDiffResult>
+
+export const GitHubCheckLogResult = z.object({
+  runId: z.string(),
+  jobId: z.string().optional(),
+  log: z.string(),
+  truncated: z.boolean(),
+})
+export type GitHubCheckLogResult = z.infer<typeof GitHubCheckLogResult>
+
+export const GitHubInlineReviewCommentInput = z.object({
+  path: z.string().min(1).max(4096),
+  line: z.number().int().positive(),
+  side: GitHubDiffSide.optional(),
+  body: z.string().min(1).max(16_000),
+})
+export type GitHubInlineReviewCommentInput = z.infer<typeof GitHubInlineReviewCommentInput>
+
+export const GitHubActionResult = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  url: z.string().optional(),
+})
+export type GitHubActionResult = z.infer<typeof GitHubActionResult>
+
 export const SessionCancelQueuedParamsSchema = z.object({
   sessionId: z.string().min(1),
   index: z.number().int().min(0).optional(),
@@ -1308,6 +1483,80 @@ export const Methods = {
       mode: GitApplyWorktreeMode.optional(),
     }),
     result: GitApplyWorktreeResult,
+  },
+  'github.prList': {
+    params: z.object({
+      path: z.string().min(1),
+      state: GitHubPrListStateFilter.optional(),
+      limit: z.number().int().min(1).max(50).optional(),
+    }),
+    result: GitHubPrListResult,
+  },
+  'github.prDetail': {
+    params: z.object({
+      path: z.string().min(1),
+      number: z.number().int().positive().optional(),
+    }),
+    result: GitHubPrDetailResult,
+  },
+  'github.prDiff': {
+    params: z.object({
+      path: z.string().min(1),
+      number: z.number().int().positive(),
+      filePath: z.string().min(1).max(4096).optional(),
+    }),
+    result: GitHubPrDiffResult,
+  },
+  'github.checkLog': {
+    params: z.object({
+      path: z.string().min(1),
+      runId: z.string().min(1).max(64),
+      jobId: z.string().min(1).max(64).optional(),
+    }),
+    result: GitHubCheckLogResult,
+  },
+  'github.rerunFailed': {
+    params: z.object({
+      path: z.string().min(1),
+      runId: z.string().min(1).max(64),
+    }),
+    result: GitHubActionResult,
+  },
+  'github.prReviewSubmit': {
+    params: z.object({
+      path: z.string().min(1),
+      number: z.number().int().positive(),
+      event: GitHubReviewEvent,
+      body: z.string().max(32_000).optional(),
+      comments: z.array(GitHubInlineReviewCommentInput).max(50).optional(),
+    }),
+    result: GitHubActionResult,
+  },
+  'github.prThreadReply': {
+    params: z.object({
+      path: z.string().min(1),
+      threadId: z.string().min(1).max(256),
+      body: z.string().min(1).max(16_000),
+    }),
+    result: GitHubActionResult,
+  },
+  'github.prThreadResolve': {
+    params: z.object({
+      path: z.string().min(1),
+      threadId: z.string().min(1).max(256),
+      resolved: z.boolean(),
+    }),
+    result: GitHubActionResult,
+  },
+  'github.prMerge': {
+    params: z.object({
+      path: z.string().min(1),
+      number: z.number().int().positive(),
+      method: GitHubMergeMethod.optional(),
+      deleteBranch: z.boolean().optional(),
+      auto: z.boolean().optional(),
+    }),
+    result: GitHubActionResult,
   },
   'automation.list': {
     params: z.object({}).optional(),

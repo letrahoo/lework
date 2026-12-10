@@ -33,6 +33,7 @@ import dev.lework.platform.openExternalUrl
 import dev.lework.protocol.*
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.DiffReviewSide
+import dev.lework.store.shortBadgeLabel
 import kotlinx.coroutines.delay
 
 @Composable
@@ -60,6 +61,7 @@ internal fun DiffAndCheckpointsSheet(
     onSendReviewComments: () -> Unit = {},
     onFillReviewComments: () -> Unit = {},
     onDismissGitError: () -> Unit = {},
+    onOpenPullRequests: (() -> Unit)? = null,
 ) {
     var activeTab by remember { mutableStateOf(0) } // 0 = 变更对比, 1 = 快照回退
     var confirmingRestoreId by remember { mutableStateOf<String?>(null) }
@@ -365,6 +367,62 @@ internal fun DiffAndCheckpointsSheet(
                         .fillMaxWidth(),
                 )
             } else {
+                // Current-branch GitHub PR quick jump banner
+                val linkedBranchPr = state.githubPr.currentBranchPr
+                if (linkedBranchPr != null && onOpenPullRequests != null && !isNonGitRepo) {
+                    val prColor = when {
+                        linkedBranchPr.checks.failed > 0 || linkedBranchPr.mergeable == GitHubMergeableState.CONFLICTING -> Everforest.Red
+                        linkedBranchPr.checks.pending > 0 -> Everforest.BoldGold
+                        linkedBranchPr.checks.total > 0 && linkedBranchPr.checks.passed == linkedBranchPr.checks.total -> Everforest.Green
+                        else -> Everforest.Aqua
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = prColor.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, prColor.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(onClick = onOpenPullRequests)
+                            .testTag("diff_current_pr_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MergeType,
+                                    contentDescription = null,
+                                    tint = prColor,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "PR #${linkedBranchPr.number} · ${linkedBranchPr.checks.shortBadgeLabel()}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Everforest.Fg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "查看评审与检查 →",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = prColor,
+                            )
+                        }
+                    }
+                }
+
                 // Worktree Merge Banner (shown ONLY for active sessions using an isolated branch worktree)
                 if (activeWorktree != null && !isNonGitRepo) {
                     WorktreeMergeBanner(

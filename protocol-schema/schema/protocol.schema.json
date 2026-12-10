@@ -3977,6 +3977,1519 @@
       ],
       "additionalProperties": false
     },
+    "GitHubPrState": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "open",
+        "closed",
+        "merged"
+      ]
+    },
+    "GitHubPrListStateFilter": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "open",
+        "closed",
+        "merged",
+        "all"
+      ]
+    },
+    "GitHubReviewDecision": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "approved",
+        "changes_requested",
+        "review_required",
+        "none"
+      ]
+    },
+    "GitHubMergeableState": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "mergeable",
+        "conflicting",
+        "unknown"
+      ]
+    },
+    "GitHubCheckBucket": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail",
+        "pending",
+        "skipping",
+        "cancel"
+      ]
+    },
+    "GitHubMergeMethod": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "merge",
+        "squash",
+        "rebase"
+      ]
+    },
+    "GitHubReviewEvent": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "approve",
+        "comment",
+        "request_changes"
+      ]
+    },
+    "GitHubDiffSide": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "LEFT",
+        "RIGHT"
+      ]
+    },
+    "GitHubCheckSummary": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "total",
+        "passed",
+        "failed",
+        "pending",
+        "skipped"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrCheckRun": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "conclusion": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail",
+            "pending",
+            "skipping",
+            "cancel"
+          ]
+        },
+        "link": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string"
+        },
+        "completedAt": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "jobId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "bucket"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrReview": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "submittedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "state",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubReviewComment": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "body",
+        "createdAt"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubReviewThread": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "originalLine": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "diffSide": {
+          "type": "string",
+          "enum": [
+            "LEFT",
+            "RIGHT"
+          ]
+        },
+        "isResolved": {
+          "type": "boolean"
+        },
+        "isOutdated": {
+          "type": "boolean"
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "body",
+              "createdAt"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "isResolved",
+        "isOutdated",
+        "comments"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrCommit": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "oid": {
+          "type": "string"
+        },
+        "messageHeadline": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "committedDate": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "oid",
+        "messageHeadline",
+        "author",
+        "committedDate"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrChangedFile": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "additions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deletions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrSummary": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ]
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        },
+        "headRefName": {
+          "type": "string"
+        },
+        "baseRefName": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "additions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "deletions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "changedFiles": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reviewDecision": {
+          "type": "string",
+          "enum": [
+            "approved",
+            "changes_requested",
+            "review_required",
+            "none"
+          ]
+        },
+        "mergeable": {
+          "type": "string",
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ]
+        },
+        "checks": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "passed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "pending": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "skipped": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "total",
+            "passed",
+            "failed",
+            "pending",
+            "skipped"
+          ],
+          "additionalProperties": false
+        },
+        "unresolvedThreadCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "state",
+        "isDraft",
+        "url",
+        "headRefName",
+        "baseRefName",
+        "author",
+        "updatedAt",
+        "additions",
+        "deletions",
+        "changedFiles",
+        "reviewDecision",
+        "mergeable",
+        "checks"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrDetail": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "object",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "title": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "open",
+                "closed",
+                "merged"
+              ]
+            },
+            "isDraft": {
+              "type": "boolean"
+            },
+            "url": {
+              "type": "string"
+            },
+            "headRefName": {
+              "type": "string"
+            },
+            "baseRefName": {
+              "type": "string"
+            },
+            "author": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            },
+            "additions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "deletions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "changedFiles": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "reviewDecision": {
+              "type": "string",
+              "enum": [
+                "approved",
+                "changes_requested",
+                "review_required",
+                "none"
+              ]
+            },
+            "mergeable": {
+              "type": "string",
+              "enum": [
+                "mergeable",
+                "conflicting",
+                "unknown"
+              ]
+            },
+            "checks": {
+              "type": "object",
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "passed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "failed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pending": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "skipped": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "total",
+                "passed",
+                "failed",
+                "pending",
+                "skipped"
+              ],
+              "additionalProperties": false
+            },
+            "unresolvedThreadCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "number",
+            "title",
+            "state",
+            "isDraft",
+            "url",
+            "headRefName",
+            "baseRefName",
+            "author",
+            "updatedAt",
+            "additions",
+            "deletions",
+            "changedFiles",
+            "reviewDecision",
+            "mergeable",
+            "checks"
+          ],
+          "additionalProperties": false
+        },
+        "body": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "additions": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "deletions": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "additions",
+              "deletions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "checkRuns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "workflow": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "conclusion": {
+                "type": "string"
+              },
+              "bucket": {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail",
+                  "pending",
+                  "skipping",
+                  "cancel"
+                ]
+              },
+              "link": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "string"
+              },
+              "completedAt": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string"
+              },
+              "jobId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "status",
+              "bucket"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              },
+              "submittedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "state",
+              "body"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "reviewThreads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "originalLine": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "diffSide": {
+                "type": "string",
+                "enum": [
+                  "LEFT",
+                  "RIGHT"
+                ]
+              },
+              "isResolved": {
+                "type": "boolean"
+              },
+              "isOutdated": {
+                "type": "boolean"
+              },
+              "comments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "author": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    },
+                    "createdAt": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "author",
+                    "body",
+                    "createdAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "id",
+              "path",
+              "isResolved",
+              "isOutdated",
+              "comments"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "oid": {
+                "type": "string"
+              },
+              "messageHeadline": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "committedDate": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "oid",
+              "messageHeadline",
+              "author",
+              "committedDate"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "canMerge": {
+          "type": "boolean"
+        },
+        "viewerLogin": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "body",
+        "files",
+        "checkRuns",
+        "reviews",
+        "reviewThreads",
+        "commits",
+        "canMerge"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrListResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "isGitHubRepo": {
+          "type": "boolean"
+        },
+        "repoSlug": {
+          "type": "string"
+        },
+        "currentBranch": {
+          "type": "string"
+        },
+        "currentPrNumber": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "prs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "title": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "closed",
+                  "merged"
+                ]
+              },
+              "isDraft": {
+                "type": "boolean"
+              },
+              "url": {
+                "type": "string"
+              },
+              "headRefName": {
+                "type": "string"
+              },
+              "baseRefName": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "additions": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "deletions": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "changedFiles": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reviewDecision": {
+                "type": "string",
+                "enum": [
+                  "approved",
+                  "changes_requested",
+                  "review_required",
+                  "none"
+                ]
+              },
+              "mergeable": {
+                "type": "string",
+                "enum": [
+                  "mergeable",
+                  "conflicting",
+                  "unknown"
+                ]
+              },
+              "checks": {
+                "type": "object",
+                "properties": {
+                  "total": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "passed": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "failed": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pending": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "skipped": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "total",
+                  "passed",
+                  "failed",
+                  "pending",
+                  "skipped"
+                ],
+                "additionalProperties": false
+              },
+              "unresolvedThreadCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "number",
+              "title",
+              "state",
+              "isDraft",
+              "url",
+              "headRefName",
+              "baseRefName",
+              "author",
+              "updatedAt",
+              "additions",
+              "deletions",
+              "changedFiles",
+              "reviewDecision",
+              "mergeable",
+              "checks"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unavailableReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "available",
+        "isGitHubRepo",
+        "prs"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrDetailResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "pr": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "summary": {
+                  "type": "object",
+                  "properties": {
+                    "number": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "closed",
+                        "merged"
+                      ]
+                    },
+                    "isDraft": {
+                      "type": "boolean"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "headRefName": {
+                      "type": "string"
+                    },
+                    "baseRefName": {
+                      "type": "string"
+                    },
+                    "author": {
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "type": "string"
+                    },
+                    "additions": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "deletions": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "changedFiles": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "reviewDecision": {
+                      "type": "string",
+                      "enum": [
+                        "approved",
+                        "changes_requested",
+                        "review_required",
+                        "none"
+                      ]
+                    },
+                    "mergeable": {
+                      "type": "string",
+                      "enum": [
+                        "mergeable",
+                        "conflicting",
+                        "unknown"
+                      ]
+                    },
+                    "checks": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "passed": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "failed": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "pending": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "skipped": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "total",
+                        "passed",
+                        "failed",
+                        "pending",
+                        "skipped"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "unresolvedThreadCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "number",
+                    "title",
+                    "state",
+                    "isDraft",
+                    "url",
+                    "headRefName",
+                    "baseRefName",
+                    "author",
+                    "updatedAt",
+                    "additions",
+                    "deletions",
+                    "changedFiles",
+                    "reviewDecision",
+                    "mergeable",
+                    "checks"
+                  ],
+                  "additionalProperties": false
+                },
+                "body": {
+                  "type": "string"
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "additions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "deletions": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "additions",
+                      "deletions"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "checkRuns": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "workflow": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "conclusion": {
+                        "type": "string"
+                      },
+                      "bucket": {
+                        "type": "string",
+                        "enum": [
+                          "pass",
+                          "fail",
+                          "pending",
+                          "skipping",
+                          "cancel"
+                        ]
+                      },
+                      "link": {
+                        "type": "string"
+                      },
+                      "startedAt": {
+                        "type": "string"
+                      },
+                      "completedAt": {
+                        "type": "string"
+                      },
+                      "runId": {
+                        "type": "string"
+                      },
+                      "jobId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "status",
+                      "bucket"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "reviews": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "author": {
+                        "type": "string"
+                      },
+                      "state": {
+                        "type": "string"
+                      },
+                      "body": {
+                        "type": "string"
+                      },
+                      "submittedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "author",
+                      "state",
+                      "body"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "reviewThreads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "originalLine": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "diffSide": {
+                        "type": "string",
+                        "enum": [
+                          "LEFT",
+                          "RIGHT"
+                        ]
+                      },
+                      "isResolved": {
+                        "type": "boolean"
+                      },
+                      "isOutdated": {
+                        "type": "boolean"
+                      },
+                      "comments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "author": {
+                              "type": "string"
+                            },
+                            "body": {
+                              "type": "string"
+                            },
+                            "createdAt": {
+                              "type": "string"
+                            },
+                            "url": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "author",
+                            "body",
+                            "createdAt"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "path",
+                      "isResolved",
+                      "isOutdated",
+                      "comments"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "commits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "oid": {
+                        "type": "string"
+                      },
+                      "messageHeadline": {
+                        "type": "string"
+                      },
+                      "author": {
+                        "type": "string"
+                      },
+                      "committedDate": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "oid",
+                      "messageHeadline",
+                      "author",
+                      "committedDate"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "canMerge": {
+                  "type": "boolean"
+                },
+                "viewerLogin": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "summary",
+                "body",
+                "files",
+                "checkRuns",
+                "reviews",
+                "reviewThreads",
+                "commits",
+                "canMerge"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repoSlug": {
+          "type": "string"
+        },
+        "currentBranch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pr"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubPrDiffResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "filePath": {
+          "type": "string"
+        },
+        "diff": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "number",
+        "diff",
+        "truncated"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubCheckLogResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "log": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runId",
+        "log",
+        "truncated"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubInlineReviewCommentInput": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "line": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "LEFT",
+            "RIGHT"
+          ]
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "GitHubActionResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "message"
+      ],
+      "additionalProperties": false
+    },
     "AgentEvent": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "oneOf": [
@@ -13801,6 +15314,1005 @@
             "ok",
             "branch",
             "baseBranch",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.prList": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "open",
+                "closed",
+                "merged",
+                "all"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "available": {
+              "type": "boolean"
+            },
+            "isGitHubRepo": {
+              "type": "boolean"
+            },
+            "repoSlug": {
+              "type": "string"
+            },
+            "currentBranch": {
+              "type": "string"
+            },
+            "currentPrNumber": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "prs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "number": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "closed",
+                      "merged"
+                    ]
+                  },
+                  "isDraft": {
+                    "type": "boolean"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "headRefName": {
+                    "type": "string"
+                  },
+                  "baseRefName": {
+                    "type": "string"
+                  },
+                  "author": {
+                    "type": "string"
+                  },
+                  "updatedAt": {
+                    "type": "string"
+                  },
+                  "additions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deletions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "changedFiles": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "reviewDecision": {
+                    "type": "string",
+                    "enum": [
+                      "approved",
+                      "changes_requested",
+                      "review_required",
+                      "none"
+                    ]
+                  },
+                  "mergeable": {
+                    "type": "string",
+                    "enum": [
+                      "mergeable",
+                      "conflicting",
+                      "unknown"
+                    ]
+                  },
+                  "checks": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "passed": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "failed": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "pending": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "skipped": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "total",
+                      "passed",
+                      "failed",
+                      "pending",
+                      "skipped"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "unresolvedThreadCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "number",
+                  "title",
+                  "state",
+                  "isDraft",
+                  "url",
+                  "headRefName",
+                  "baseRefName",
+                  "author",
+                  "updatedAt",
+                  "additions",
+                  "deletions",
+                  "changedFiles",
+                  "reviewDecision",
+                  "mergeable",
+                  "checks"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "unavailableReason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "available",
+            "isGitHubRepo",
+            "prs"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.prDetail": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "pr": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "summary": {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "open",
+                            "closed",
+                            "merged"
+                          ]
+                        },
+                        "isDraft": {
+                          "type": "boolean"
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "headRefName": {
+                          "type": "string"
+                        },
+                        "baseRefName": {
+                          "type": "string"
+                        },
+                        "author": {
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "additions": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "deletions": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "changedFiles": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "reviewDecision": {
+                          "type": "string",
+                          "enum": [
+                            "approved",
+                            "changes_requested",
+                            "review_required",
+                            "none"
+                          ]
+                        },
+                        "mergeable": {
+                          "type": "string",
+                          "enum": [
+                            "mergeable",
+                            "conflicting",
+                            "unknown"
+                          ]
+                        },
+                        "checks": {
+                          "type": "object",
+                          "properties": {
+                            "total": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "passed": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "failed": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "pending": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "skipped": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "passed",
+                            "failed",
+                            "pending",
+                            "skipped"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "unresolvedThreadCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "number",
+                        "title",
+                        "state",
+                        "isDraft",
+                        "url",
+                        "headRefName",
+                        "baseRefName",
+                        "author",
+                        "updatedAt",
+                        "additions",
+                        "deletions",
+                        "changedFiles",
+                        "reviewDecision",
+                        "mergeable",
+                        "checks"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "body": {
+                      "type": "string"
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "additions": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "deletions": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "additions",
+                          "deletions"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "checkRuns": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "workflow": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "conclusion": {
+                            "type": "string"
+                          },
+                          "bucket": {
+                            "type": "string",
+                            "enum": [
+                              "pass",
+                              "fail",
+                              "pending",
+                              "skipping",
+                              "cancel"
+                            ]
+                          },
+                          "link": {
+                            "type": "string"
+                          },
+                          "startedAt": {
+                            "type": "string"
+                          },
+                          "completedAt": {
+                            "type": "string"
+                          },
+                          "runId": {
+                            "type": "string"
+                          },
+                          "jobId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "status",
+                          "bucket"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "reviews": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "author": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string"
+                          },
+                          "body": {
+                            "type": "string"
+                          },
+                          "submittedAt": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "author",
+                          "state",
+                          "body"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "reviewThreads": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "line": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "originalLine": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "diffSide": {
+                            "type": "string",
+                            "enum": [
+                              "LEFT",
+                              "RIGHT"
+                            ]
+                          },
+                          "isResolved": {
+                            "type": "boolean"
+                          },
+                          "isOutdated": {
+                            "type": "boolean"
+                          },
+                          "comments": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "author": {
+                                  "type": "string"
+                                },
+                                "body": {
+                                  "type": "string"
+                                },
+                                "createdAt": {
+                                  "type": "string"
+                                },
+                                "url": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "author",
+                                "body",
+                                "createdAt"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "path",
+                          "isResolved",
+                          "isOutdated",
+                          "comments"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "commits": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "oid": {
+                            "type": "string"
+                          },
+                          "messageHeadline": {
+                            "type": "string"
+                          },
+                          "author": {
+                            "type": "string"
+                          },
+                          "committedDate": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "oid",
+                          "messageHeadline",
+                          "author",
+                          "committedDate"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "canMerge": {
+                      "type": "boolean"
+                    },
+                    "viewerLogin": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary",
+                    "body",
+                    "files",
+                    "checkRuns",
+                    "reviews",
+                    "reviewThreads",
+                    "commits",
+                    "canMerge"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "repoSlug": {
+              "type": "string"
+            },
+            "currentBranch": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.prDiff": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "filePath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "path",
+            "number"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "filePath": {
+              "type": "string"
+            },
+            "diff": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "number",
+            "diff",
+            "truncated"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.checkLog": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "jobId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "path",
+            "runId"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "runId": {
+              "type": "string"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "log": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "runId",
+            "log",
+            "truncated"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.rerunFailed": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "path",
+            "runId"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "message": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.prReviewSubmit": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "event": {
+              "type": "string",
+              "enum": [
+                "approve",
+                "comment",
+                "request_changes"
+              ]
+            },
+            "body": {
+              "type": "string",
+              "maxLength": 32000
+            },
+            "comments": {
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "line": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "side": {
+                    "type": "string",
+                    "enum": [
+                      "LEFT",
+                      "RIGHT"
+                    ]
+                  },
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16000
+                  }
+                },
+                "required": [
+                  "path",
+                  "line",
+                  "body"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "path",
+            "number",
+            "event"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "message": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.prThreadReply": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threadId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16000
+            }
+          },
+          "required": [
+            "path",
+            "threadId",
+            "body"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "message": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.prThreadResolve": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threadId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "resolved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "threadId",
+            "resolved"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "message": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "github.prMerge": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "number": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "merge",
+                "squash",
+                "rebase"
+              ]
+            },
+            "deleteBranch": {
+              "type": "boolean"
+            },
+            "auto": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "number"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "message": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
             "message"
           ],
           "additionalProperties": false

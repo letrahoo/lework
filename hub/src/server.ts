@@ -17,6 +17,10 @@ import {
   type AutomationRun,
   type ConnectedClientInfo,
   type GitApplyWorktreeMode,
+  type GitHubInlineReviewCommentInput,
+  type GitHubMergeMethod,
+  type GitHubPrListStateFilter,
+  type GitHubReviewEvent,
   type HubInfo,
   type MethodName,
   type ProfileInfo,
@@ -75,6 +79,7 @@ import {
   unstageWorkspaceFiles,
 } from './storage/workspace-fs.ts'
 import { UsageService } from './usage/index.ts'
+import { GitHubService } from './github/github-service.ts'
 import { HUB_VERSION } from './version.ts'
 
 interface ClientConn {
@@ -117,6 +122,7 @@ export interface HubServerOptions {
   adapters?: EngineAdapter[]
   hostInspector?: HostTaskInspector
   usageService?: UsageService
+  githubService?: GitHubService
   tsnetManager?: TsnetManager
   notificationDispatcher?: NotificationDispatcher
   /** Optional isolated directory for automation persistence (used in tests). */
@@ -154,6 +160,7 @@ export class HubServer {
   private readonly sessionManager: SessionManager
   private readonly registry: ModelRegistry
   private readonly usageService: UsageService
+  private readonly githubService: GitHubService
   private readonly deviceAuth: DeviceFlowAuth
   private readonly pairManager = new PairingTicketManager()
   private readonly tsnetManager: TsnetManager
@@ -226,6 +233,7 @@ export class HubServer {
       })
     }
 
+    this.githubService = opts.githubService ?? new GitHubService()
     this.notifier =
       opts.notificationDispatcher ??
       new NotificationDispatcher({
@@ -1511,6 +1519,83 @@ export class HubServer {
       case 'git.applyWorktree': {
         const p = params as { sessionId: string; mode?: GitApplyWorktreeMode }
         return this.sessionManager.applySessionWorktree(p.sessionId, p.mode)
+      }
+      case 'github.prList': {
+        const p = params as { path: string; state?: GitHubPrListStateFilter; limit?: number }
+        return await this.githubService.listPullRequests(p.path, this.effectiveWorkspaceRoots(), {
+          state: p.state,
+          limit: p.limit,
+        })
+      }
+      case 'github.prDetail': {
+        const p = params as { path: string; number?: number }
+        return await this.githubService.getPullRequestDetail(p.path, this.effectiveWorkspaceRoots(), {
+          number: p.number,
+        })
+      }
+      case 'github.prDiff': {
+        const p = params as { path: string; number: number; filePath?: string }
+        return await this.githubService.getPullRequestDiff(p.path, this.effectiveWorkspaceRoots(), {
+          number: p.number,
+          filePath: p.filePath,
+        })
+      }
+      case 'github.checkLog': {
+        const p = params as { path: string; runId: string; jobId?: string }
+        return await this.githubService.getCheckRunLog(p.path, this.effectiveWorkspaceRoots(), {
+          runId: p.runId,
+          jobId: p.jobId,
+        })
+      }
+      case 'github.rerunFailed': {
+        const p = params as { path: string; runId: string }
+        return await this.githubService.rerunFailedJobs(p.path, this.effectiveWorkspaceRoots(), {
+          runId: p.runId,
+        })
+      }
+      case 'github.prReviewSubmit': {
+        const p = params as {
+          path: string
+          number: number
+          event: GitHubReviewEvent
+          body?: string
+          comments?: GitHubInlineReviewCommentInput[]
+        }
+        return await this.githubService.submitPullRequestReview(p.path, this.effectiveWorkspaceRoots(), {
+          number: p.number,
+          event: p.event,
+          body: p.body,
+          comments: p.comments,
+        })
+      }
+      case 'github.prThreadReply': {
+        const p = params as { path: string; threadId: string; body: string }
+        return await this.githubService.replyToReviewThread(p.path, this.effectiveWorkspaceRoots(), {
+          threadId: p.threadId,
+          body: p.body,
+        })
+      }
+      case 'github.prThreadResolve': {
+        const p = params as { path: string; threadId: string; resolved: boolean }
+        return await this.githubService.setReviewThreadResolved(p.path, this.effectiveWorkspaceRoots(), {
+          threadId: p.threadId,
+          resolved: p.resolved,
+        })
+      }
+      case 'github.prMerge': {
+        const p = params as {
+          path: string
+          number: number
+          method?: GitHubMergeMethod
+          deleteBranch?: boolean
+          auto?: boolean
+        }
+        return await this.githubService.mergePullRequest(p.path, this.effectiveWorkspaceRoots(), {
+          number: p.number,
+          method: p.method,
+          deleteBranch: p.deleteBranch,
+          auto: p.auto,
+        })
       }
       case 'automation.list': {
         return this.automationManager.listState()

@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -176,6 +177,15 @@ internal fun DesktopConsoleApp(
         }
     }
 
+    val activeGitHubProbePath = state.activeSession?.cwd?.takeIf { it.isNotBlank() }
+        ?: state.activeWorkspaces.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: state.selectedWorkspacePath
+    LaunchedEffect(state.connectionStatus, state.effectiveActiveHostId, activeGitHubProbePath) {
+        if (state.connectionStatus == ConnectionStatus.CONNECTED && activeGitHubProbePath.isNotBlank()) {
+            store.probeGitHubPrForWorkspace(activeGitHubProbePath)
+        }
+    }
+
     CompositionLocalProvider(
         LocalModalEscapeDispatcher provides escapeDispatcher,
         LocalFileLinkClickHandler provides { rawTarget ->
@@ -329,6 +339,15 @@ internal fun DesktopConsoleApp(
                             } else {
                                 store.refreshDiffAndCheckpoints()
                                 activeInspectorTab = DesktopInspectorTab.DIFF
+                            }
+                            true
+                        }
+                        ev.key == Key.G && ev.isShiftPressed -> {
+                            if (activeInspectorTab == DesktopInspectorTab.PULL_REQUESTS) {
+                                activeInspectorTab = null
+                            } else {
+                                store.refreshGitHubPrList(autoSelectCurrent = true)
+                                activeInspectorTab = DesktopInspectorTab.PULL_REQUESTS
                             }
                             true
                         }
@@ -523,10 +542,19 @@ internal fun DesktopConsoleApp(
                                     ?: if (hasArtifacts) DesktopInspectorTab.ARTIFACTS else DesktopInspectorTab.FILES
                                 when (next) {
                                     DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
+                                    DesktopInspectorTab.PULL_REQUESTS -> store.refreshGitHubPrList(autoSelectCurrent = true)
                                     DesktopInspectorTab.FILES -> store.browseDirectory()
                                     DesktopInspectorTab.ARTIFACTS -> store.refreshSessionArtifacts()
                                 }
                                 activeInspectorTab = next
+                            }
+                        },
+                        onOpenPullRequests = {
+                            if (activeInspectorTab == DesktopInspectorTab.PULL_REQUESTS) {
+                                activeInspectorTab = null
+                            } else {
+                                store.refreshGitHubPrList(autoSelectCurrent = true)
+                                activeInspectorTab = DesktopInspectorTab.PULL_REQUESTS
                             }
                         },
                         onSelectSession = { sid ->
@@ -882,6 +910,7 @@ internal fun DesktopConsoleApp(
                             activeInspectorTab = nextTab
                             when (nextTab) {
                                 DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
+                                DesktopInspectorTab.PULL_REQUESTS -> store.refreshGitHubPrList(autoSelectCurrent = true)
                                 DesktopInspectorTab.FILES -> store.browseDirectory()
                                 DesktopInspectorTab.ARTIFACTS -> store.refreshSessionArtifacts()
                             }
@@ -987,6 +1016,50 @@ internal fun DesktopConsoleApp(
                                 }
                             },
                             onDismissGitError = store::clearGitFeedback,
+                            onOpenPullRequests = if (state.githubPr.isGitHubReady) {
+                                {
+                                    store.refreshGitHubPrList(autoSelectCurrent = true)
+                                    activeInspectorTab = DesktopInspectorTab.PULL_REQUESTS
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                        DesktopInspectorTab.PULL_REQUESTS -> GitHubPrSheet(
+                            state = state,
+                            onRefreshList = { store.refreshGitHubPrList() },
+                            onSelectStateFilter = store::setGitHubPrStateFilter,
+                            onSelectPr = { num -> store.selectGitHubPr(num) },
+                            onBackToList = store::backToGitHubPrList,
+                            onSelectSubTab = store::setGitHubPrSubTab,
+                            onOpenPrDiff = store::openGitHubPrDiff,
+                            onLoadCheckLog = store::loadGitHubCheckLog,
+                            onCloseCheckLog = store::closeGitHubCheckLog,
+                            onRerunFailed = store::rerunGitHubFailedJobs,
+                            onSendCiFailureToAgent = { check, log, sendNow ->
+                                if (store.sendCiFailureToAgent(check, log, sendNow)) {
+                                    activeInspectorTab = null
+                                }
+                            },
+                            onSubmitReview = store::submitGitHubPrReview,
+                            onReplyThread = store::replyGitHubReviewThread,
+                            onToggleThreadResolved = store::toggleGitHubReviewThreadResolved,
+                            onSendThreadsToAgent = { threads, sendNow ->
+                                if (store.sendGitHubReviewThreadsToAgent(threads, sendNow)) {
+                                    activeInspectorTab = null
+                                }
+                            },
+                            onMergePr = store::mergeGitHubPr,
+                            onAddPrDraftComment = store::addPrDraftReviewComment,
+                            onUpdatePrDraftComment = store::updatePrDraftReviewComment,
+                            onRemovePrDraftComment = store::removePrDraftReviewComment,
+                            onClearPrDraftComments = store::clearPrDraftReviewComments,
+                            onSendPrDraftCommentsToAgent = { sendNow ->
+                                if (store.sendPrDraftReviewCommentsToAgent(sendNow)) {
+                                    activeInspectorTab = null
+                                }
+                            },
+                            onDismissFeedback = store::clearGitHubPrFeedback,
                         )
                         DesktopInspectorTab.FILES -> WorkspaceFileTreeSheet(
                             state = state,
@@ -1328,6 +1401,31 @@ private fun DesktopRightInspectorPane(
                             testTag = "inspector_tab_diff",
                             onClick = { onSelectTab(DesktopInspectorTab.DIFF) },
                         )
+                        if (state.githubPr.isGitHubReady || tab == DesktopInspectorTab.PULL_REQUESTS) {
+                            val prCur = state.githubPr.currentBranchPr
+                            val prAlertDot = prCur != null && (
+                                prCur.checks.failed > 0 ||
+                                    prCur.checks.pending > 0 ||
+                                    (prCur.unresolvedThreadCount ?: 0) > 0
+                                )
+                            val prDotColor = when {
+                                prCur != null && prCur.checks.failed > 0 -> Everforest.Red
+                                else -> Everforest.BoldGold
+                            }
+                            LeworkIconActionButton(
+                                icon = Icons.AutoMirrored.Rounded.MergeType,
+                                tooltip = "GitHub 拉取请求",
+                                shortcut = "⇧⌘G",
+                                active = tab == DesktopInspectorTab.PULL_REQUESTS,
+                                activeTint = Everforest.BoldGold,
+                                showBadgeDot = prAlertDot,
+                                badgeColor = prDotColor,
+                                size = DesktopControlSize,
+                                iconSize = 16.5.dp,
+                                testTag = "inspector_tab_pull_requests",
+                                onClick = { onSelectTab(DesktopInspectorTab.PULL_REQUESTS) },
+                            )
+                        }
                         LeworkIconActionButton(
                             icon = Icons.Rounded.FolderOpen,
                             tooltip = "工作区文件",
@@ -1343,6 +1441,7 @@ private fun DesktopRightInspectorPane(
                             text = when (tab) {
                                 DesktopInspectorTab.ARTIFACTS -> "会话产物"
                                 DesktopInspectorTab.DIFF -> "代码变更与快照"
+                                DesktopInspectorTab.PULL_REQUESTS -> "GitHub 拉取请求"
                                 DesktopInspectorTab.FILES -> "工作区文件"
                             },
                             fontSize = 12.5.sp,
@@ -1396,6 +1495,43 @@ private fun DesktopRightInspectorPane(
                         onSendReviewComments = { store.submitDiffReviewComments(sendImmediately = true) },
                         onFillReviewComments = { store.submitDiffReviewComments(sendImmediately = false) },
                         onDismissGitError = store::clearGitFeedback,
+                        onOpenPullRequests = if (state.githubPr.isGitHubReady) {
+                            { onSelectTab(DesktopInspectorTab.PULL_REQUESTS) }
+                        } else {
+                            null
+                        },
+                    )
+                    DesktopInspectorTab.PULL_REQUESTS -> GitHubPrSheet(
+                        state = state,
+                        onRefreshList = { store.refreshGitHubPrList() },
+                        onSelectStateFilter = store::setGitHubPrStateFilter,
+                        onSelectPr = { num -> store.selectGitHubPr(num) },
+                        onBackToList = store::backToGitHubPrList,
+                        onSelectSubTab = store::setGitHubPrSubTab,
+                        onOpenPrDiff = store::openGitHubPrDiff,
+                        onLoadCheckLog = store::loadGitHubCheckLog,
+                        onCloseCheckLog = store::closeGitHubCheckLog,
+                        onRerunFailed = store::rerunGitHubFailedJobs,
+                        onSendCiFailureToAgent = { check, log, sendNow ->
+                            store.sendCiFailureToAgent(check, log, sendNow)
+                        },
+                        onSubmitReview = store::submitGitHubPrReview,
+                        onReplyThread = store::replyGitHubReviewThread,
+                        onToggleThreadResolved = store::toggleGitHubReviewThreadResolved,
+                        onSendThreadsToAgent = { threads, sendNow ->
+                            store.sendGitHubReviewThreadsToAgent(threads, sendNow)
+                        },
+                        onMergePr = store::mergeGitHubPr,
+                        onAddPrDraftComment = store::addPrDraftReviewComment,
+                        onUpdatePrDraftComment = store::updatePrDraftReviewComment,
+                        onRemovePrDraftComment = store::removePrDraftReviewComment,
+                        onClearPrDraftComments = store::clearPrDraftReviewComments,
+                        onSendPrDraftCommentsToAgent = { sendNow ->
+                            store.sendPrDraftReviewCommentsToAgent(sendNow)
+                        },
+                        onDismissFeedback = store::clearGitHubPrFeedback,
+                        showHeaderTitle = false,
+                        fillHeight = true,
                     )
                     DesktopInspectorTab.FILES -> WorkspaceFileTreeSheet(
                         state = state,

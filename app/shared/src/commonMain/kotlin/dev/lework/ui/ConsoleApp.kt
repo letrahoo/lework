@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -111,6 +112,7 @@ private fun MobileConsoleApp(
     var showUsageSheet by remember { mutableStateOf(false) }
     var showAutomationsSheet by remember { mutableStateOf(false) }
     var showDiffSheet by remember { mutableStateOf(false) }
+    var showGitHubPrSheet by remember { mutableStateOf(false) }
     var showArtifactsSheet by remember { mutableStateOf(false) }
     var renamingSessionId by remember { mutableStateOf<String?>(null) }
     var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
@@ -163,12 +165,21 @@ private fun MobileConsoleApp(
     // Automatically resign software keyboard before any modal bottom sheet or pairing dialog appears
     val anyOverlaySheetOpen =
         showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showAutomationsSheet ||
-            showDiffSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
+            showDiffSheet || showGitHubPrSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
             state.inspectedSubagent != null || state.activeFilePreview != null ||
             state.appUpdate.showUpdateDialog
     LaunchedEffect(anyOverlaySheetOpen) {
         if (anyOverlaySheetOpen) {
             dismissKeyboard()
+        }
+    }
+
+    val mobileGitHubProbePath = state.activeSession?.cwd?.takeIf { it.isNotBlank() }
+        ?: state.activeWorkspaces.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: state.selectedWorkspacePath
+    LaunchedEffect(state.connectionStatus, state.effectiveActiveHostId, mobileGitHubProbePath) {
+        if (state.connectionStatus == ConnectionStatus.CONNECTED && mobileGitHubProbePath.isNotBlank()) {
+            store.probeGitHubPrForWorkspace(mobileGitHubProbePath)
         }
     }
 
@@ -329,6 +340,11 @@ private fun MobileConsoleApp(
                         dismissKeyboard()
                         store.refreshDiffAndCheckpoints()
                         showDiffSheet = true
+                    },
+                    onOpenGitHubPrSheet = {
+                        dismissKeyboard()
+                        store.refreshGitHubPrList(autoSelectCurrent = true)
+                        showGitHubPrSheet = true
                     },
                     onOpenFilesSheet = {
                         dismissKeyboard()
@@ -963,6 +979,72 @@ private fun MobileConsoleApp(
                         }
                     },
                     onDismissGitError = store::clearGitFeedback,
+                    onOpenPullRequests = if (state.githubPr.isGitHubReady) {
+                        {
+                            showDiffSheet = false
+                            store.refreshGitHubPrList(autoSelectCurrent = true)
+                            showGitHubPrSheet = true
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+
+        if (showGitHubPrSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showGitHubPrSheet = false },
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                GitHubPrSheet(
+                    state = state,
+                    onRefreshList = { store.refreshGitHubPrList() },
+                    onSelectStateFilter = store::setGitHubPrStateFilter,
+                    onSelectPr = { num -> store.selectGitHubPr(num) },
+                    onBackToList = store::backToGitHubPrList,
+                    onSelectSubTab = store::setGitHubPrSubTab,
+                    onOpenPrDiff = store::openGitHubPrDiff,
+                    onLoadCheckLog = store::loadGitHubCheckLog,
+                    onCloseCheckLog = store::closeGitHubCheckLog,
+                    onRerunFailed = store::rerunGitHubFailedJobs,
+                    onSendCiFailureToAgent = { check, log, sendNow ->
+                        if (store.sendCiFailureToAgent(check, log, sendNow)) {
+                            val nextDraft = store.state.value.activeDraftText
+                            if (nextDraft.isNotEmpty()) {
+                                promptField = TextFieldValue(nextDraft, TextRange(nextDraft.length))
+                            }
+                            showGitHubPrSheet = false
+                        }
+                    },
+                    onSubmitReview = store::submitGitHubPrReview,
+                    onReplyThread = store::replyGitHubReviewThread,
+                    onToggleThreadResolved = store::toggleGitHubReviewThreadResolved,
+                    onSendThreadsToAgent = { threads, sendNow ->
+                        if (store.sendGitHubReviewThreadsToAgent(threads, sendNow)) {
+                            val nextDraft = store.state.value.activeDraftText
+                            if (nextDraft.isNotEmpty()) {
+                                promptField = TextFieldValue(nextDraft, TextRange(nextDraft.length))
+                            }
+                            showGitHubPrSheet = false
+                        }
+                    },
+                    onMergePr = store::mergeGitHubPr,
+                    onAddPrDraftComment = store::addPrDraftReviewComment,
+                    onUpdatePrDraftComment = store::updatePrDraftReviewComment,
+                    onRemovePrDraftComment = store::removePrDraftReviewComment,
+                    onClearPrDraftComments = store::clearPrDraftReviewComments,
+                    onSendPrDraftCommentsToAgent = { sendNow ->
+                        if (store.sendPrDraftReviewCommentsToAgent(sendNow)) {
+                            val nextDraft = store.state.value.activeDraftText
+                            if (nextDraft.isNotEmpty()) {
+                                promptField = TextFieldValue(nextDraft, TextRange(nextDraft.length))
+                            }
+                            showGitHubPrSheet = false
+                        }
+                    },
+                    onDismissFeedback = store::clearGitHubPrFeedback,
                 )
             }
         }
@@ -1317,6 +1399,7 @@ private fun MinimalTopBar(
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
     onOpenDiffSheet: () -> Unit,
+    onOpenGitHubPrSheet: () -> Unit = {},
     onOpenFilesSheet: () -> Unit,
 ) {
     val engineLabel = shortEngineLabel(state.selectedEngineId)
@@ -1453,6 +1536,39 @@ private fun MinimalTopBar(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (state.githubPr.isGitHubReady) {
+                val curPr = state.githubPr.currentBranchPr
+                val dotColor = when {
+                    curPr == null -> null
+                    curPr.checks.failed > 0 || curPr.mergeable == GitHubMergeableState.CONFLICTING -> Everforest.Red
+                    curPr.checks.pending > 0 -> Everforest.BoldGold
+                    curPr.checks.total > 0 && curPr.checks.passed == curPr.checks.total -> Everforest.Green
+                    else -> Everforest.Aqua
+                }
+                Box {
+                    IconButton(
+                        onClick = onOpenGitHubPrSheet,
+                        modifier = Modifier.size(36.dp).testTag("topbar_btn_github_pr"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.MergeType,
+                            contentDescription = "GitHub 拉取请求",
+                            tint = if (curPr != null) Everforest.BoldGold else Everforest.Grey2,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (dotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                    }
+                }
+            }
             IconButton(
                 onClick = onOpenDiffSheet,
                 modifier = Modifier.size(36.dp).testTag("topbar_btn_diff"),
