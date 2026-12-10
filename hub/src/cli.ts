@@ -13,12 +13,6 @@ import { collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjou
 import { loadOrCreateConfig } from './config.ts'
 import { HUB_BUILD_CHANNEL, HUB_VERSION } from './version.ts'
 import {
-  defaultFetchChecksums,
-  defaultFetchLatestRelease,
-  installHubBundleIntoRuntime,
-  parseSha256Sums,
-} from './updates/manager.ts'
-import {
   atomicSymlink,
   detectRuntimeContext,
   readPersistedUpdateStatus,
@@ -41,7 +35,11 @@ import {
   resolveSshServerAddress,
 } from './platform/index.ts'
 import { loadOrCreateHubTls, shortFingerprint } from './security/tls.ts'
-import { HubServer } from './server.ts'
+
+async function loadHubServer() {
+  const { HubServer } = await import('./server.ts')
+  return HubServer
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../..')
@@ -178,6 +176,7 @@ async function main(): Promise<void> {
     process.on('unhandledRejection', err => {
       console.error('[hubd] unhandled rejection:', err instanceof Error ? err.message : err)
     })
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const { port, host } = await server.start()
     const lanIps = listLanAddresses()
@@ -208,7 +207,7 @@ async function main(): Promise<void> {
       pathname: '/v1/status',
       timeoutMs: 2_500,
     })
-    const status = liveStatus ?? (await new HubServer({ config: cfg }).buildStatus())
+    const status = liveStatus ?? (await new (await loadHubServer())({ config: cfg }).buildStatus())
     const isLive = liveStatus !== null
     const lanIps = listLanAddresses()
     const statusChannel = isLive
@@ -293,6 +292,7 @@ async function main(): Promise<void> {
   }
 
   if (sub === 'engines') {
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const status = await server.buildStatus()
     console.log('Engines on this host:')
@@ -308,6 +308,7 @@ async function main(): Promise<void> {
   }
 
   if (sub === 'slaves') {
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const status = await server.buildStatus()
     console.log('Registered Slaves:')
@@ -835,6 +836,12 @@ async function main(): Promise<void> {
     }
 
     if (action === 'install' || action === 'upgrade') {
+      const {
+        defaultFetchChecksums,
+        defaultFetchLatestRelease,
+        installHubBundleIntoRuntime,
+        parseSha256Sums,
+      } = await import('./updates/manager.ts')
       const bundleArg = parseStringFlag(args, '--bundle')
       const localPack = args.includes('--local')
       const skipService = args.includes('--no-service')
@@ -1114,6 +1121,7 @@ async function main(): Promise<void> {
       )
       process.exit(1)
     }
+    const HubServer = await loadHubServer()
     const server = new HubServer({ config: cfg })
     const status = await server.buildStatus()
     const s0 = status.slaves[0]!
