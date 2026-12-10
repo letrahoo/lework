@@ -1909,24 +1909,29 @@ export class HubServer {
           sessionId: string
           requestId: string
           optionId?: string | null
+          optionIds?: string[]
           customInput?: string
         }
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
         const normalizedOptionId = p.optionId ?? null
+        const normalizedOptionIds = Array.isArray(p.optionIds)
+          ? p.optionIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          : undefined
         try {
           await this.sessionManager.respondPermission(
             p.sessionId,
             p.requestId,
             normalizedOptionId,
             p.customInput,
+            normalizedOptionIds,
           )
           console.log(
-            `[lework-approval] OK session=${p.sessionId} requestId=${p.requestId} option=${normalizedOptionId ?? 'cancel'}`,
+            `[lework-approval] OK session=${p.sessionId} requestId=${p.requestId} option=${normalizedOptionIds?.length ? normalizedOptionIds.join(',') : (normalizedOptionId ?? 'cancel')}`,
           )
           return { ok: true as const }
         } catch (err) {
           console.warn(
-            `[lework-approval] FAIL session=${p.sessionId} requestId=${p.requestId} option=${normalizedOptionId ?? 'cancel'}: ${err instanceof Error ? err.message : String(err)}`,
+            `[lework-approval] FAIL session=${p.sessionId} requestId=${p.requestId} option=${normalizedOptionIds?.length ? normalizedOptionIds.join(',') : (normalizedOptionId ?? 'cancel')}: ${err instanceof Error ? err.message : String(err)}`,
           )
           throw err
         }

@@ -8,6 +8,7 @@ import {
   describeToolActivity,
   extractProjectRootFromToolInput,
   mergeUniqueWorkspaces,
+  parseAskQuestionArgs,
   readFirstAndLastLines,
   readFullSessionLines,
   resolveStableFileCreatedAt,
@@ -17,6 +18,7 @@ import {
   type CachedTranscript,
   type HostTranscriptEntry,
   type ParsedHostTranscript,
+  type PendingAskQuestionPrompt,
 } from './common.ts'
 import {
   loadImagePreviewBase64FromFile,
@@ -640,6 +642,7 @@ export function parseAgyTranscript(
   const events: AgentEvent[] = []
   const workspaces: string[] = []
   let pendingToolIds: Array<string | null> = []
+  const openAskQuestions = new Map<string, PendingAskQuestionPrompt>()
   let isRunning = false
   let turnStartedAt: number | undefined
   let lastUserInputTs = 0
@@ -682,6 +685,13 @@ export function parseAgyTranscript(
     ) {
       next.thinking = fullRec.thinking
     }
+    if (
+      Array.isArray(fullRec.tool_calls) &&
+      fullRec.tool_calls.length > 0 &&
+      (fieldSet.has('tool_calls') || Array.from(fieldSet).some(f => f.startsWith('tool_calls')))
+    ) {
+      next.tool_calls = fullRec.tool_calls
+    }
     return next
   }
   let seq = 0
@@ -722,6 +732,7 @@ export function parseAgyTranscript(
       })
     }
     pendingToolIds = []
+    openAskQuestions.clear()
   }
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx]!
@@ -831,6 +842,7 @@ export function parseAgyTranscript(
           failOpenTools(ts)
         } else {
           pendingToolIds = []
+          openAskQuestions.clear()
         }
         if (typeof o.thinking === 'string' && o.thinking.trim()) {
           hasTurnActivitySinceCancel = true
@@ -869,8 +881,18 @@ export function parseAgyTranscript(
               const rawInput = cleanArgsObj ? JSON.stringify(cleanArgsObj) : undefined
               const normalized = classifyRawToolCall(tc.name, rawInput)
               const callId = tc.id ?? `tc_${o.step_index ?? seq}_${tc.name}`
+              const isAskQuestion = normalized.title === 'Question'
               if (!plannerAborted) {
                 pendingToolIds.push(callId)
+                if (isAskQuestion) {
+                  const parsedQuestions = parseAskQuestionArgs(cleanArgsObj ?? rawInput)
+                  if (parsedQuestions.length > 0) {
+                    openAskQuestions.set(callId, {
+                      toolCallId: callId,
+                      questions: parsedQuestions,
+                    })
+                  }
+                }
               }
               events.push({
                 seq: seq++,
@@ -881,7 +903,7 @@ export function parseAgyTranscript(
                 title: normalized.title,
                 kind: normalized.kind,
                 status: plannerAborted ? 'failed' : 'in_progress',
-                input: normalized.input?.slice(0, 1600),
+                input: normalized.input?.slice(0, isAskQuestion ? 12_000 : 1600),
                 ...(plannerAborted ? { output: '已停止' } : {}),
               })
               hasTurnActivitySinceCancel = true
@@ -921,6 +943,7 @@ export function parseAgyTranscript(
       ) {
         const callId = pendingToolIds.shift()
         if (callId) {
+          openAskQuestions.delete(callId)
           const failed = stepCancelled || upperStatus === 'ERROR' || upperStatus === 'FAILED'
           events.push({
             seq: seq++,
@@ -956,6 +979,8 @@ export function parseAgyTranscript(
     latestModelRaw,
     agyCatalog,
   )
+  const pendingAskQuestion =
+    openAskQuestions.size > 0 ? Array.from(openAskQuestions.values()).at(-1) : undefined
   return {
     events,
     workspaces,
@@ -965,6 +990,7 @@ export function parseAgyTranscript(
     recentUserTexts,
     model: resolvedModel.modelId,
     reasoningEffort: resolvedModel.effort,
+    ...(pendingAskQuestion ? { pendingAskQuestion } : {}),
   }
 }
 

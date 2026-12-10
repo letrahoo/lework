@@ -1854,11 +1854,12 @@ export class SessionManager {
     requestId: string,
     optionId: string | null,
     customInput?: string,
+    optionIds?: string[],
   ): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!this.tasks.has(sessionId) && (!managed || requestId.startsWith('tty_perm_')) && sessionId.startsWith('host:')) {
       try {
-        await this.hostInspector.respondHostPermission(sessionId, requestId, optionId)
+        await this.hostInspector.respondHostPermission(sessionId, requestId, optionId, customInput, optionIds)
         return
       } catch (err) {
         throw new HubRpcError(
@@ -1871,7 +1872,7 @@ export class SessionManager {
       throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
     }
     try {
-      await managed.handle.respondPermission(requestId, optionId, customInput)
+      await managed.handle.respondPermission(requestId, optionId, customInput, optionIds)
     } catch (err) {
       throw new HubRpcError(
         ErrorCode.InvalidParams,

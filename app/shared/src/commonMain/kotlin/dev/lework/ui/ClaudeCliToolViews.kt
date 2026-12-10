@@ -171,6 +171,12 @@ internal enum class CliToolCategory {
     OTHER,
 }
 
+internal data class ParsedAskQuestionEntry(
+    val question: String,
+    val options: List<String>,
+    val isMultiSelect: Boolean,
+)
+
 internal data class ParsedCliTool(
     val category: CliToolCategory,
     val badge: String,
@@ -182,6 +188,7 @@ internal data class ParsedCliTool(
     val description: String?,
     val fullCommandOrDetail: String?,
     val outputLineCount: Int,
+    val askQuestions: List<ParsedAskQuestionEntry> = emptyList(),
 )
 
 internal sealed interface CondensedStep {
@@ -428,7 +435,11 @@ internal fun buildProcessHeadline(
                 CliToolCategory.BASH -> append("正在执行 · ${p.conciseLabel}")
                 CliToolCategory.EDIT -> append("正在修改 ${p.conciseLabel}")
                 CliToolCategory.TASK -> append("正在调度子任务 · ${p.conciseLabel}")
-                else -> append("正在处理 · ${p.conciseLabel}")
+                else -> if (p.badge == "提问") {
+                    append("等待回答 · ${p.conciseLabel}")
+                } else {
+                    append("正在处理 · ${p.conciseLabel}")
+                }
             }
         }
         if (tools.size > 1) {
@@ -751,161 +762,388 @@ internal fun ClaudeCliToolCallRow(
             }
         }
 
-        // Level 2: Terminal Detail Panel (only when user taps this specific Bash / Skill row)
+        // Level 2: Terminal Detail Panel (only when user taps this specific Bash / Skill / Question row)
         AnimatedVisibility(visible = expanded && hasDetail) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Everforest.BgDim,
-                border = BorderStroke(1.dp, Everforest.Bg3),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    val headerText = parsed.fullCommandOrDetail
-                    if (!headerText.isNullOrBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Everforest.Bg1)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+            if (parsed.askQuestions.isNotEmpty()) {
+                AskQuestionToolDetailPanel(
+                    item = item,
+                    parsed = parsed,
+                    copied = copied,
+                    onCopy = {
+                        val formattedOut = formatAskQuestionOutput(item.output)
+                        val payload = buildString {
+                            append(parsed.fullCommandOrDetail.orEmpty())
+                            if (formattedOut.isNotEmpty()) {
+                                append("\n\n回答：\n")
+                                append(formattedOut)
+                            }
+                        }
+                        if (copyTextToClipboard(payload)) {
+                            copyCount++
+                        }
+                    },
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Everforest.BgDim,
+                    border = BorderStroke(1.dp, Everforest.Bg3),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val headerText = parsed.fullCommandOrDetail
+                        if (!headerText.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Everforest.Bg1)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Text(
-                                    text = when (parsed.category) {
-                                        CliToolCategory.BASH -> parsed.description?.let { "# $it" } ?: "终端命令"
-                                        CliToolCategory.SKILL -> "技能 · ${parsed.conciseLabel}"
-                                        else -> parsed.badge
-                                    },
-                                    fontSize = 10.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontStyle = FontStyle.Italic,
-                                    color = Everforest.CommentGrey,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable {
-                                            val payload = buildString {
-                                                append(headerText)
-                                                if (!item.output.isNullOrBlank()) {
-                                                    append("\n\n")
-                                                    append(item.output)
+                                ) {
+                                    Text(
+                                        text = when (parsed.category) {
+                                            CliToolCategory.BASH -> parsed.description?.let { "# $it" } ?: "终端命令"
+                                            CliToolCategory.SKILL -> "技能 · ${parsed.conciseLabel}"
+                                            else -> parsed.badge
+                                        },
+                                        fontSize = 10.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontStyle = FontStyle.Italic,
+                                        color = Everforest.CommentGrey,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                val payload = buildString {
+                                                    append(headerText)
+                                                    if (!item.output.isNullOrBlank()) {
+                                                        append("\n\n")
+                                                        append(item.output)
+                                                    }
+                                                }
+                                                if (copyTextToClipboard(payload)) {
+                                                    copyCount++
                                                 }
                                             }
-                                            if (copyTextToClipboard(payload)) {
-                                                copyCount++
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            contentDescription = "复制",
+                                            tint = if (copied) Everforest.Green else Everforest.CommentGrey,
+                                            modifier = Modifier.size(11.5.dp),
+                                        )
+                                        Text(
+                                            text = if (copied) "已复制" else "复制",
+                                            fontSize = 10.sp,
+                                            color = if (copied) Everforest.Green else Everforest.CommentGrey,
+                                        )
+                                    }
+                                }
+
+                                SelectionContainer {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                    ) {
+                                        if (parsed.category == CliToolCategory.BASH) {
+                                            val zshStyled = remember(headerText) {
+                                                highlightShellZsh("$ $headerText")
                                             }
+                                            Text(
+                                                text = zshStyled,
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 17.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                            )
+                                        } else if (
+                                            parsed.category == CliToolCategory.EDIT &&
+                                            (headerText.startsWith("--- ") || headerText.startsWith("*** ") || headerText.contains("\n@@ "))
+                                        ) {
+                                            val palette = Everforest.activePalette
+                                            val diffStyled = remember(headerText, palette) {
+                                                highlightEverforestCode(headerText, "diff")
+                                            }
+                                            Text(
+                                                text = diffStyled,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = headerText,
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 17.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = Everforest.Fg,
+                                            )
                                         }
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                        contentDescription = "复制",
-                                        tint = if (copied) Everforest.Green else Everforest.CommentGrey,
-                                        modifier = Modifier.size(11.5.dp),
-                                    )
-                                    Text(
-                                        text = if (copied) "已复制" else "复制",
-                                        fontSize = 10.sp,
-                                        color = if (copied) Everforest.Green else Everforest.CommentGrey,
-                                    )
+                                    }
                                 }
                             }
+                        }
 
+                        val out = cleanToolOutput(item.output)
+                        if (out.isNotEmpty()) {
+                            if (!headerText.isNullOrBlank()) {
+                                HorizontalDivider(color = Everforest.Bg2, thickness = 1.dp)
+                            }
                             SelectionContainer {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
                                 ) {
-                                    if (parsed.category == CliToolCategory.BASH) {
-                                        val zshStyled = remember(headerText) {
-                                            highlightShellZsh("$ $headerText")
-                                        }
-                                        Text(
-                                            text = zshStyled,
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 17.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                        )
-                                    } else if (
-                                        parsed.category == CliToolCategory.EDIT &&
-                                        (headerText.startsWith("--- ") || headerText.startsWith("*** ") || headerText.contains("\n@@ "))
-                                    ) {
-                                        val palette = Everforest.activePalette
-                                        val diffStyled = remember(headerText, palette) {
-                                            highlightEverforestCode(headerText, "diff")
-                                        }
-                                        Text(
-                                            text = diffStyled,
-                                            fontSize = 11.sp,
-                                            lineHeight = 16.5.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                        )
-                                    } else {
-                                        Text(
-                                            text = headerText,
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 17.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = Everforest.Fg,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    val out = cleanToolOutput(item.output)
-                    if (out.isNotEmpty()) {
-                        if (!headerText.isNullOrBlank()) {
-                            HorizontalDivider(color = Everforest.Bg2, thickness = 1.dp)
-                        }
-                        SelectionContainer {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 220.dp)
-                                    .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                            ) {
-                                val palette = Everforest.activePalette
-                                val outputStyled = remember(out, item.status, palette) {
-                                    if (item.status == ToolStatus.FAILED) {
-                                        buildAnnotatedString {
-                                            withStyle(SpanStyle(color = Everforest.Red)) { append(out) }
-                                        }
-                                    } else if (out.startsWith("diff ") || out.startsWith("--- ") || out.contains("\n@@ ")) {
-                                        highlightEverforestCode(out, "diff")
-                                    } else {
-                                        buildAnnotatedString {
-                                            withStyle(SpanStyle(color = Everforest.Fg)) { append(out) }
+                                    val palette = Everforest.activePalette
+                                    val outputStyled = remember(out, item.status, palette) {
+                                        if (item.status == ToolStatus.FAILED) {
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = Everforest.Red)) { append(out) }
+                                            }
+                                        } else if (out.startsWith("diff ") || out.startsWith("--- ") || out.contains("\n@@ ")) {
+                                            highlightEverforestCode(out, "diff")
+                                        } else {
+                                            buildAnnotatedString {
+                                                withStyle(SpanStyle(color = Everforest.Fg)) { append(out) }
+                                            }
                                         }
                                     }
+                                    Text(
+                                        text = outputStyled,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
                                 }
-                                Text(
-                                    text = outputStyled,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AskQuestionToolDetailPanel(
+    item: ChatTimelineItem.Tool,
+    parsed: ParsedCliTool,
+    copied: Boolean,
+    onCopy: () -> Unit,
+) {
+    val questions = parsed.askQuestions
+    val headerLabel = when {
+        questions.size > 1 -> "提问 · 共 ${questions.size} 题"
+        questions.firstOrNull()?.isMultiSelect == true -> "提问 · 可多选"
+        else -> "提问 · 单选"
+    }
+    val formattedOutput = remember(item.output) { formatAskQuestionOutput(item.output) }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Everforest.BgDim,
+        border = BorderStroke(1.dp, Everforest.Aqua.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, top = 4.dp, bottom = 4.dp)
+            .testTag("ask_question_tool_detail"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Everforest.Bg1)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = headerLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Everforest.Aqua,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onCopy)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = "复制",
+                        tint = if (copied) Everforest.Green else Everforest.CommentGrey,
+                        modifier = Modifier.size(11.5.dp),
+                    )
+                    Text(
+                        text = if (copied) "已复制" else "复制",
+                        fontSize = 10.sp,
+                        color = if (copied) Everforest.Green else Everforest.CommentGrey,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = Everforest.Bg2, thickness = 1.dp)
+
+            SelectionContainer {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    questions.forEachIndexed { qIdx, q ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (questions.size > 1) "${qIdx + 1}. ${q.question}" else q.question,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Everforest.BoldFg,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (q.isMultiSelect) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = Everforest.Aqua.copy(alpha = 0.14f),
+                                    ) {
+                                        Text(
+                                            text = "多选",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Everforest.Aqua,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (q.options.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    q.options.forEachIndexed { optIdx, rawOpt ->
+                                        val (cleanOpt, isRecommended) = stripRecommendedLabel(rawOpt)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (isRecommended) {
+                                                        Everforest.Aqua.copy(alpha = 0.08f)
+                                                    } else {
+                                                        Everforest.Bg1.copy(alpha = 0.7f)
+                                                    },
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "${optIdx + 1}.",
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 17.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isRecommended) Everforest.Aqua else Everforest.CommentGrey,
+                                            )
+                                            Text(
+                                                text = cleanOpt,
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 17.sp,
+                                                color = if (isRecommended) Everforest.BoldFg else Everforest.Fg,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (isRecommended) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = Everforest.Green.copy(alpha = 0.16f),
+                                                ) {
+                                                    Text(
+                                                        text = "推荐",
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Everforest.Green,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (formattedOutput.isNotEmpty()) {
+                HorizontalDivider(color = Everforest.Bg2, thickness = 1.dp)
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Everforest.Bg1.copy(alpha = 0.55f))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = if (item.status == ToolStatus.FAILED) "状态" else "已提交回答",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (item.status == ToolStatus.FAILED) Everforest.SoftRed else Everforest.Green,
+                        )
+                        Text(
+                            text = formattedOutput,
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = if (item.status == ToolStatus.FAILED) Everforest.SoftRed else Everforest.Fg,
+                        )
+                    }
+                }
+            } else if (item.status == ToolStatus.PENDING || item.status == ToolStatus.IN_PROGRESS) {
+                HorizontalDivider(color = Everforest.Bg2, thickness = 1.dp)
+                Text(
+                    text = "等待你的选择，可在下方选项卡片直接作答",
+                    fontSize = 11.sp,
+                    color = Everforest.CommentGrey,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
             }
         }
     }
@@ -1118,27 +1356,37 @@ private fun parseCliToolUncached(item: ChatTimelineItem.Tool): ParsedCliTool {
     }
 
     // 6b. Interactive question, scheduled tasks, agent messaging & MCP tools
-    if (lowerTitle == "ask_question" || lowerTitle == "question") {
-        val firstQuestion = (jsonObj?.get("questions") as? JsonArray)
-            ?.firstOrNull()
-            ?.let { it as? JsonObject }
-            ?.str("question")
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
+    val askQuestions = parseAskQuestionEntries(jsonObj)
+    if (
+        lowerTitle in setOf("ask_question", "question", "ask question", "askquestion") ||
+        askQuestions.isNotEmpty()
+    ) {
+        val firstQuestion = askQuestions.firstOrNull()?.question
         val statusLabel = when (item.status) {
             ToolStatus.COMPLETED -> "已确认"
             ToolStatus.FAILED -> "已取消"
             ToolStatus.PENDING, ToolStatus.IN_PROGRESS -> "等待你的确认"
         }
+        val concise = when {
+            firstQuestion != null && askQuestions.size > 1 ->
+                "${oneLine(firstQuestion, 34)} (+${askQuestions.size - 1}题)"
+            firstQuestion != null -> oneLine(firstQuestion, 42)
+            else -> statusLabel
+        }
         return ParsedCliTool(
             category = CliToolCategory.OTHER,
             badge = "提问",
             badgeColor = Everforest.Aqua,
-            conciseLabel = oneLine(firstQuestion ?: statusLabel, 42),
+            conciseLabel = concise,
             microTag = "提问",
             description = null,
-            fullCommandOrDetail = item.input,
+            fullCommandOrDetail = if (askQuestions.isNotEmpty()) {
+                formatAskQuestionPlainText(askQuestions)
+            } else {
+                item.input
+            },
             outputLineCount = outLines,
+            askQuestions = askQuestions,
         )
     }
     if (lowerTitle == "schedule") {
@@ -1224,6 +1472,115 @@ private fun cleanToolOutput(raw: String?): String {
         }
         .joinToString("\n")
         .trim()
+}
+
+internal fun parseAskQuestionEntries(jsonObj: JsonObject?): List<ParsedAskQuestionEntry> {
+    val arr = jsonObj?.get("questions") as? JsonArray ?: return emptyList()
+    return arr.mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val question = obj.str("question")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val options = (obj["options"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .orEmpty()
+        val isMultiSelect =
+            (obj["is_multi_select"] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true ||
+                (obj["isMultiSelect"] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true
+        ParsedAskQuestionEntry(
+            question = question,
+            options = options,
+            isMultiSelect = isMultiSelect,
+        )
+    }
+}
+
+internal fun formatAskQuestionPlainText(questions: List<ParsedAskQuestionEntry>): String = buildString {
+    questions.forEachIndexed { idx, q ->
+        if (idx > 0) append("\n\n")
+        val modeSuffix = if (q.isMultiSelect) "（多选）" else ""
+        if (questions.size > 1) {
+            append("${idx + 1}. ${q.question}$modeSuffix")
+        } else {
+            append("${q.question}$modeSuffix")
+        }
+        q.options.forEachIndexed { optIdx, opt ->
+            append("\n  ${optIdx + 1}. $opt")
+        }
+    }
+}
+
+internal fun formatAskQuestionOutput(rawOutput: String?): String {
+    val cleaned = cleanToolOutput(rawOutput)
+    if (cleaned.isEmpty()) return ""
+    val obj = parseInputJsonObject(cleaned) ?: return cleaned
+    val answersArr = (obj["answers"] as? JsonArray) ?: (obj["responses"] as? JsonArray)
+    if (answersArr != null && answersArr.isNotEmpty()) {
+        val lines = answersArr.mapIndexedNotNull { idx, item ->
+            val aObj = item as? JsonObject ?: return@mapIndexedNotNull null
+            val qText = aObj.str("question")
+            val selected = (aObj["selected_options"] as? JsonArray ?: aObj["selectedOptions"] as? JsonArray ?: aObj["selected_option_ids"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .orEmpty()
+            val writeIn = aObj.str("write_in_response") ?: aObj.str("writeInResponse") ?: aObj.str("answer")
+            val skipped = (aObj["skipped"] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true
+            val body = when {
+                skipped -> "已跳过"
+                selected.isNotEmpty() && !writeIn.isNullOrBlank() -> "${selected.joinToString("、")}；补充：$writeIn"
+                selected.isNotEmpty() -> selected.joinToString("、")
+                !writeIn.isNullOrBlank() -> writeIn
+                else -> null
+            } ?: return@mapIndexedNotNull null
+            if (!qText.isNullOrBlank() && answersArr.size > 1) {
+                "${idx + 1}. $qText：$body"
+            } else {
+                body
+            }
+        }
+        if (lines.isNotEmpty()) return lines.joinToString("\n")
+    }
+    val action = obj.str("action")?.lowercase()
+    if (action == "decline" || action == "cancel") {
+        return if (action == "decline") "已暂不回答" else "已取消"
+    }
+    val contentObj = obj["content"] as? JsonObject
+    if (action == "accept" && contentObj != null && contentObj.isNotEmpty()) {
+        val keys = contentObj.keys.toList()
+        val keySet = keys.toSet()
+        val otherKeys = keys.filter { it.endsWith("_other") && it.removeSuffix("_other") in keySet }.toSet()
+        val orderedBases = keys
+            .filterNot { it in otherKeys }
+            .sortedWith(
+                compareBy<String>(
+                    { Regex("^q(\\d+)(?:_other)?$", RegexOption.IGNORE_CASE).matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE },
+                    { it },
+                ),
+            )
+        val formatted = orderedBases.mapNotNull { key ->
+            val baseVal = formatElicitationContentValue(contentObj[key])
+            val otherVal = formatElicitationContentValue(contentObj["${key}_other"])
+            when {
+                baseVal != null && otherVal != null -> "$baseVal；补充：$otherVal"
+                baseVal != null -> baseVal
+                otherVal != null -> otherVal
+                else -> null
+            }
+        }
+        if (formatted.isNotEmpty()) {
+            return if (formatted.size == 1) {
+                formatted.first()
+            } else {
+                formatted.mapIndexed { idx, line -> "${idx + 1}. $line" }.joinToString("\n")
+            }
+        }
+    }
+    return cleaned
+}
+
+private fun formatElicitationContentValue(el: kotlinx.serialization.json.JsonElement?): String? = when (el) {
+    is JsonPrimitive -> el.content.trim().takeIf { it.isNotEmpty() }
+    is JsonArray -> el.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString("、")
+    else -> null
 }
 
 private fun parseInputJsonObject(raw: String?): JsonObject? {

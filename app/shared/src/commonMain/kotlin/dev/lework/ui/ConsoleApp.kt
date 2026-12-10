@@ -2109,6 +2109,15 @@ private fun MobileActiveConversationSection(
                 onCustomAnswer = { reqId, customInput, sessId ->
                     store.respondApproval(reqId, "__custom__", sessId, customInput)
                 },
+                onMultiSelectSubmit = { reqId, optionIds, customInput, sessId ->
+                    store.respondApproval(
+                        requestId = reqId,
+                        optionId = optionIds.firstOrNull() ?: if (!customInput.isNullOrBlank()) "__custom__" else null,
+                        sessionId = sessId,
+                        customInput = customInput,
+                        optionIds = optionIds,
+                    )
+                },
                 maxHeight = approvalMaxHeight,
             )
         }

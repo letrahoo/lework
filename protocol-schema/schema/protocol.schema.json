@@ -8188,6 +8188,9 @@
             },
             "allowCustomInput": {
               "type": "boolean"
+            },
+            "multiSelect": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -18007,6 +18010,9 @@
                       },
                       "allowCustomInput": {
                         "type": "boolean"
+                      },
+                      "multiSelect": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -18340,6 +18346,13 @@
                 "string",
                 "null"
               ]
+            },
+            "optionIds": {
+              "maxItems": 64,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "customInput": {
               "type": "string",
@@ -24625,6 +24638,9 @@
                     ]
                   },
                   "allowCustomInput": {
+                    "type": "boolean"
+                  },
+                  "multiSelect": {
                     "type": "boolean"
                   }
                 },

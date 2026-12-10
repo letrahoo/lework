@@ -7771,6 +7771,7 @@ class ConsoleStore(
         optionId: String?,
         sessionId: String? = null,
         customInput: String? = null,
+        optionIds: List<String>? = null,
     ) {
         val targetSessionId = sessionId ?: _state.value.activeSessionId ?: return
         if (_state.value.submittingApprovalRequestId == requestId) return
@@ -7778,7 +7779,8 @@ class ConsoleStore(
         val existingPerm = _state.value.transcripts[targetSessionId]?.pendingPermissions
             ?.lastOrNull { it.requestId == requestId }
         val isQuestion = existingPerm?.interactionKind == InteractionKind.QUESTION ||
-            requestId.startsWith("elicit_")
+            requestId.startsWith("elicit_") ||
+            requestId.startsWith("tty_perm_askq_")
         _state.update {
             it.copy(
                 submittingApprovalRequestId = requestId,
@@ -7792,6 +7794,7 @@ class ConsoleStore(
                     requestId = requestId,
                     optionId = optionId,
                     customInput = customInput,
+                    optionIds = optionIds,
                 )
                 _state.update { s ->
                     val prev = s.transcripts[targetSessionId]
