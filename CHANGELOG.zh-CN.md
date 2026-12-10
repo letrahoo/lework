@@ -12,6 +12,20 @@
 
 ---
 
+## [v0.10.2] - 2026-12-10
+
+### 修复
+- **show host badges and cross-host routing in mobile multi-host workspace**（[#97](https://github.com/letrahoo/lework/pull/97)）
+
+---
+
+## [v0.10.1] - 2026-12-10
+
+### 新增
+- **change global show/hide hotkey to Cmd+Shift+E (⇧⌘E)**（[#95](https://github.com/letrahoo/lework/pull/95)）
+
+---
+
 ## [v0.10.0] - 2026-12-10
 
 ### 变更
@@ -628,7 +642,9 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.0...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.2...HEAD
+[v0.10.2]: https://github.com/letrahoo/lework/compare/v0.10.1...v0.10.2
+[v0.10.1]: https://github.com/letrahoo/lework/compare/v0.10.0...v0.10.1
 [v0.10.0]: https://github.com/letrahoo/lework/compare/v0.9.23...v0.10.0
 [v0.9.23]: https://github.com/letrahoo/lework/compare/v0.9.22...v0.9.23
 [v0.9.22]: https://github.com/letrahoo/lework/compare/v0.9.21...v0.9.22
