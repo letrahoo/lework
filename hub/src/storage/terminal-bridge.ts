@@ -215,6 +215,26 @@ export class TerminalBridge {
     return out
   }
 
+  async resolveLiveTmuxTarget(params: {
+    nativeId: string
+    engineId: string
+    cwd?: string
+    title?: string
+    claudeRuntime?: ClaudeLiveSessionMeta
+  }): Promise<{ paneId: string; socketPath?: string } | null> {
+    if (process.platform !== 'darwin' && process.platform !== 'linux') return null
+    let target = await this.findTarget(params)
+    if (!target && this.topologyCache) {
+      this.topologyCache = null
+      target = await this.findTarget(params)
+    }
+    if (!target || target.kind !== 'tmux') return null
+    return {
+      paneId: target.id,
+      ...(target.socketPath ? { socketPath: target.socketPath } : {}),
+    }
+  }
+
   async inspectSessionTerminal(params: {
     nativeId: string
     engineId: string

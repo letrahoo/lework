@@ -156,7 +156,10 @@ internal fun DesktopWorkspaceHeader(
     showExpandSidebarButton: Boolean,
     activeInspectorTab: DesktopInspectorTab?,
     showInspectorToggle: Boolean = true,
+    terminalOpen: Boolean = false,
+    hasActiveTerminals: Boolean = false,
     onExpandSidebar: () -> Unit,
+    onToggleTerminal: () -> Unit = {},
     onToggleInspector: () -> Unit,
     onOpenPullRequests: () -> Unit = {},
     onSelectSession: (String) -> Unit,
@@ -258,6 +261,7 @@ internal fun DesktopWorkspaceHeader(
             val leftReserve: Dp = (if (showExpandSidebarButton) leadingInset + DesktopControlSize + 10.dp else 4.dp) +
                 (if (isDevPreview) 48.dp else 0.dp)
             val rightReserve: Dp = (if (showInspectorToggle) DesktopControlSize + 8.dp else 0.dp) +
+                (DesktopControlSize + 6.dp) +
                 (if (externalOpenPath.isNotBlank() && isLocalHost) DesktopControlSize + 6.dp else 0.dp) +
                 (if (showPrPill) 128.dp else 0.dp) +
                 4.dp
@@ -312,6 +316,19 @@ internal fun DesktopWorkspaceHeader(
                         testTag = "topbar_btn_open_external_app",
                     )
                 }
+                LeworkIconActionButton(
+                    icon = Icons.Rounded.Terminal,
+                    tooltip = if (terminalOpen) "收起内置终端" else "打开内置终端",
+                    shortcut = "⌃`",
+                    active = terminalOpen,
+                    activeTint = Everforest.CodeGreen,
+                    showBadgeDot = hasActiveTerminals && !terminalOpen,
+                    badgeColor = Everforest.CodeGreen,
+                    size = DesktopControlSize,
+                    iconSize = 16.dp,
+                    testTag = "topbar_btn_terminal",
+                    onClick = onToggleTerminal,
+                )
                 if (showInspectorToggle) {
                     LeworkIconActionButton(
                         icon = LeworkPanelRightIcon,

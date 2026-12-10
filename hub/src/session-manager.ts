@@ -69,6 +69,7 @@ import {
   getManagedWorktreesRoot,
   restoreSessionWorktreeIfNeeded,
 } from './storage/workspace-fs.ts'
+import type { PreparedSessionTerminalContext } from './terminal/terminal-manager.ts'
 
 import { HandoffHistory, handoffContext, type TaskRecord } from './storage/task-handoff.ts'
 
@@ -132,6 +133,7 @@ export class SessionManager {
   private readonly titlePendingQueue: string[] = []
   private claudeCliTitleBackoffUntil = 0
   private closedAll = false
+  private terminalOccupancyChecker?: (sessionId: string) => boolean
 
   private readonly workspaceRootsProvider: () => string[]
 
@@ -184,8 +186,12 @@ export class SessionManager {
     }
   }
 
-  private getWorkspaceRoots(): string[] {
+  getWorkspaceRoots(): string[] {
     return this.workspaceRootsProvider()
+  }
+
+  setTerminalOccupancyChecker(checker: (sessionId: string) => boolean): void {
+    this.terminalOccupancyChecker = checker
   }
 
   async listEngines(): Promise<EngineInfo[]> {
@@ -615,6 +621,12 @@ export class SessionManager {
     const rawFiles = overrides?.files ?? []
     if (!text.trim() && rawImages.length === 0 && rawFiles.length === 0) {
       throw new HubRpcError(ErrorCode.InvalidParams, 'Prompt text or attachment is required.')
+    }
+    if (this.terminalOccupancyChecker?.(sessionId)) {
+      throw new HubRpcError(
+        ErrorCode.Conflict,
+        '当前会话已在底部内置终端中运行交互任务，请直接在下方终端输入，或关闭该引擎终端标签页后切回对话模式。',
+      )
     }
 
     const turnId = `turn_${crypto.randomBytes(6).toString('hex')}`
@@ -2298,6 +2310,135 @@ export class SessionManager {
         return resolveAllowedWorkspacePath(hostEntry.meta.cwd, allowedRoots)
       }
     }
+    throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+  }
+
+  async prepareSessionTerminalContext(
+    sessionId: string,
+    opts: { releaseIdleHandle: boolean },
+  ): Promise<PreparedSessionTerminalContext> {
+    const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
+    const managed = this.sessions.get(sessionId)
+
+    // Resurrect missing worktree checkout if needed before opening terminal in its cwd
+    const persistedWt = managed?.meta.worktree ?? this.metaStore.get(sessionId)?.worktree
+    if (
+      persistedWt &&
+      (persistedWt.cleanedUp || !fs.existsSync(path.join(persistedWt.worktreePath, '.git')))
+    ) {
+      const restored = restoreSessionWorktreeIfNeeded(persistedWt, managed?.meta.cwd)
+      const aliasId =
+        managed?.nativeId && !sessionId.startsWith('host:')
+          ? `host:${managed.meta.engineId}:${managed.nativeId}`
+          : undefined
+      this.metaStore.setWorktree(sessionId, restored.worktree, {
+        hostAliasId: aliasId,
+        nativeId: managed?.nativeId,
+        baseMeta: managed ? { ...managed.meta, title: managed.autoTitle } : undefined,
+      })
+      if (managed) {
+        managed.meta.cwd = restored.sessionCwd
+        managed.meta.worktree = restored.worktree
+      }
+    }
+
+    if (managed) {
+      const decorated = this.decorateManagedMeta(managed)
+      const cwd = resolveAllowedWorkspacePath(
+        decorated.worktree?.worktreePath ?? decorated.cwd,
+        allowedRoots,
+      )
+      const isBusy =
+        managed.meta.state === 'running' ||
+        managed.meta.state === 'waiting_permission' ||
+        managed.queuedTurns.length > 0
+      const hostAliasId =
+        managed.nativeId && !sessionId.startsWith('host:')
+          ? `host:${managed.meta.engineId}:${managed.nativeId}`
+          : sessionId.startsWith('host:')
+            ? sessionId
+            : undefined
+      const liveTmux = hostAliasId
+        ? await this.hostInspector.resolveLiveSessionTmuxTarget(hostAliasId).catch(() => null)
+        : null
+
+      if (opts.releaseIdleHandle && !isBusy) {
+        if (sessionId.startsWith('host:')) {
+          managed.closed = true
+          this.sessions.delete(sessionId)
+          await managed.handle?.close().catch(() => undefined)
+          this.hostInspector.retainWatch(sessionId)
+        } else {
+          await managed.handle?.close().catch(() => undefined)
+          if (hostAliasId) {
+            this.hostInspector.retainWatch(hostAliasId)
+          }
+        }
+      }
+
+      return {
+        sessionId,
+        hostAliasId,
+        engineId: decorated.engineId,
+        nativeId: managed.nativeId,
+        title: decorated.title,
+        cwd,
+        isBusy,
+        providerId: decorated.providerId ?? managed.providerId,
+        extraEnv: managed.extraEnv,
+        liveTmux,
+      }
+    }
+
+    if (sessionId.startsWith('host:')) {
+      const hostLoaded = this.hostInspector.readHostSessionEvents(sessionId)
+      const hostEntry = this.hostInspector.getHostSession(sessionId)
+      if (!hostEntry && !hostLoaded) {
+        throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+      }
+      const baseMeta = this.metaStore.applyToMeta(hostLoaded?.session ?? hostEntry!.meta)
+      const cwd = this.resolveHostMaterializeCwd(baseMeta)
+      const liveTmux = await this.hostInspector
+        .resolveLiveSessionTmuxTarget(sessionId)
+        .catch(() => null)
+      const isBusy =
+        !liveTmux && (baseMeta.state === 'running' || baseMeta.state === 'waiting_permission')
+
+      let extraEnv: NodeJS.ProcessEnv | undefined
+      if (this.registry && (baseMeta.providerId || baseMeta.model)) {
+        try {
+          extraEnv = this.registry.resolveSessionEnv(
+            baseMeta.engineId,
+            baseMeta.providerId,
+            baseMeta.model,
+          )
+        } catch {
+          extraEnv = undefined
+        }
+      }
+
+      if (opts.releaseIdleHandle) {
+        const pendingClose = this.pendingCloses.get(sessionId)
+        if (pendingClose) {
+          await pendingClose.catch(() => undefined)
+        }
+        this.hostInspector.retainWatch(sessionId)
+      }
+
+      return {
+        sessionId,
+        hostAliasId: sessionId,
+        engineId: baseMeta.engineId,
+        nativeId: hostEntry?.nativeId,
+        title: baseMeta.title,
+        cwd,
+        isBusy,
+        providerId: baseMeta.providerId,
+        extraEnv,
+        liveTmux,
+      }
+    }
+
     throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
   }
 

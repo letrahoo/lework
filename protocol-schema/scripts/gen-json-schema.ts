@@ -90,6 +90,19 @@ import {
   GitHubCheckLogResult,
   GitHubInlineReviewCommentInput,
   GitHubActionResult,
+  TERMINAL_CAPABILITY,
+  TerminalLaunchMode,
+  TerminalTargetKind,
+  TerminalSessionInfo,
+  TerminalOpenParams,
+  TerminalOpenResult,
+  TerminalListParams,
+  TerminalListResult,
+  TerminalWriteParams,
+  TerminalResizeParams,
+  TerminalCloseParams,
+  TerminalOutputNotification,
+  TerminalExitedNotification,
   RpcRequest,
   RpcResponse,
   RpcNotification,
@@ -195,6 +208,18 @@ const bundle = {
     GitHubCheckLogResult: z.toJSONSchema(GitHubCheckLogResult),
     GitHubInlineReviewCommentInput: z.toJSONSchema(GitHubInlineReviewCommentInput),
     GitHubActionResult: z.toJSONSchema(GitHubActionResult),
+    TerminalLaunchMode: z.toJSONSchema(TerminalLaunchMode),
+    TerminalTargetKind: z.toJSONSchema(TerminalTargetKind),
+    TerminalSessionInfo: z.toJSONSchema(TerminalSessionInfo),
+    TerminalOpenParams: z.toJSONSchema(TerminalOpenParams),
+    TerminalOpenResult: z.toJSONSchema(TerminalOpenResult),
+    TerminalListParams: z.toJSONSchema(TerminalListParams),
+    TerminalListResult: z.toJSONSchema(TerminalListResult),
+    TerminalWriteParams: z.toJSONSchema(TerminalWriteParams),
+    TerminalResizeParams: z.toJSONSchema(TerminalResizeParams),
+    TerminalCloseParams: z.toJSONSchema(TerminalCloseParams),
+    TerminalOutputNotification: z.toJSONSchema(TerminalOutputNotification),
+    TerminalExitedNotification: z.toJSONSchema(TerminalExitedNotification),
     AgentEvent: z.toJSONSchema(AgentEvent),
     RpcRequest: z.toJSONSchema(RpcRequest),
     RpcResponse: z.toJSONSchema(RpcResponse),
@@ -2225,6 +2250,99 @@ data class HubUpdateConfigureParams(
 @Serializable
 data class HubUpdateChangedNotification(
     val status: HubUpdateStatus,
+)
+
+const val TERMINAL_CAPABILITY: String = "${TERMINAL_CAPABILITY}"
+
+@Serializable
+enum class TerminalLaunchMode {
+    @SerialName("auto") AUTO,
+    @SerialName("engine") ENGINE,
+    @SerialName("shell") SHELL,
+}
+
+@Serializable
+enum class TerminalTargetKind {
+    @SerialName("engine_cli") ENGINE_CLI,
+    @SerialName("tmux_attach") TMUX_ATTACH,
+    @SerialName("shell") SHELL,
+}
+
+@Serializable
+data class TerminalSessionInfo(
+    val terminalId: String,
+    val sessionId: String? = null,
+    val engineId: String? = null,
+    val targetKind: TerminalTargetKind = TerminalTargetKind.SHELL,
+    val title: String,
+    val cwd: String,
+    val commandPreview: String? = null,
+    val cols: Int = 100,
+    val rows: Int = 28,
+    val running: Boolean = true,
+    val exitCode: Int? = null,
+    val engineBusyFallback: Boolean? = null,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class TerminalOpenParams(
+    val sessionId: String? = null,
+    val cwd: String? = null,
+    val mode: TerminalLaunchMode? = null,
+    val cols: Int? = null,
+    val rows: Int? = null,
+    val reuseExisting: Boolean? = null,
+)
+
+@Serializable
+data class TerminalOpenResult(
+    val terminal: TerminalSessionInfo,
+    val replayDataBase64: String? = null,
+    val replaySeq: Int = 0,
+)
+
+@Serializable
+data class TerminalListParams(
+    val sessionId: String? = null,
+)
+
+@Serializable
+data class TerminalListResult(
+    val terminals: List<TerminalSessionInfo> = emptyList(),
+)
+
+@Serializable
+data class TerminalWriteParams(
+    val terminalId: String,
+    val data: String,
+    val isBase64: Boolean? = null,
+)
+
+@Serializable
+data class TerminalResizeParams(
+    val terminalId: String,
+    val cols: Int,
+    val rows: Int,
+)
+
+@Serializable
+data class TerminalCloseParams(
+    val terminalId: String,
+)
+
+@Serializable
+data class TerminalOutputNotification(
+    val terminalId: String,
+    val seq: Int,
+    val dataBase64: String,
+)
+
+@Serializable
+data class TerminalExitedNotification(
+    val terminalId: String,
+    val exitCode: Int? = null,
+    val signal: String? = null,
 )
 `
 

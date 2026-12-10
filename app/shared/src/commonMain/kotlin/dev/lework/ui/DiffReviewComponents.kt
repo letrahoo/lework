@@ -483,7 +483,7 @@ internal fun ExternalAppOpenerButton(
 
 private fun externalAppIcon(app: ExternalAppOption) = when (app.id) {
     "cursor", "vscode", "xcode" -> Icons.Rounded.Code
-    "iterm", "terminal" -> Icons.Rounded.Terminal
+    "rex", "iterm", "terminal" -> Icons.Rounded.Terminal
     else -> Icons.Rounded.FolderOpen
 }
 

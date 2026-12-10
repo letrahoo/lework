@@ -12,6 +12,7 @@ import {
   Methods,
   PROTOCOL_VERSION,
   RpcRequest,
+  TERMINAL_CAPABILITY,
   type AgentEvent,
   type AutomationDefinition,
   type AutomationInput,
@@ -34,6 +35,11 @@ import {
   type SessionMeta,
   type SessionMode,
   type SlaveInfo,
+  type TerminalCloseParams,
+  type TerminalListParams,
+  type TerminalOpenParams,
+  type TerminalResizeParams,
+  type TerminalWriteParams,
   type Workspace,
 } from '@lework/protocol'
 import { loadOrCreateConfig, persistConfigPatch, type HubConfig } from './config.ts'
@@ -83,6 +89,7 @@ import {
 } from './storage/workspace-fs.ts'
 import { UsageService } from './usage/index.ts'
 import { GitHubService } from './github/github-service.ts'
+import { TerminalManager, type TerminalManagerOptions } from './terminal/terminal-manager.ts'
 import { HUB_VERSION } from './version.ts'
 import { HubUpdateManager } from './updates/manager.ts'
 import { EXIT_CODE_APPLY_UPDATE } from './updates/runtime-paths.ts'
@@ -125,6 +132,8 @@ const UPDATE_FENCE_BYPASS_METHODS = new Set<MethodName>([
   'git.diff',
   'automation.list',
   'automation.runs',
+  'terminal.list',
+  'terminal.close',
 ])
 
 interface ClientConn {
@@ -142,6 +151,7 @@ interface ClientConn {
   authenticated: boolean
   isAlive: boolean
   subscribedSessions: Set<string>
+  subscribedTerminals: Set<string>
   helloTimer: NodeJS.Timeout | null
 }
 
@@ -182,6 +192,8 @@ export interface HubServerOptions {
   updateManager?: HubUpdateManager
   /** Optional hook invoked when a staged Hub upgrade is ready to exit and hand off to supervisor. */
   onTriggerUpdateRestart?: () => Promise<void> | void
+  /** Optional terminal PTY overrides (used in tests). */
+  terminalOptions?: TerminalManagerOptions
 }
 
 const HELLO_DEADLINE_MS = 10_000
@@ -216,6 +228,7 @@ export class HubServer {
   private readonly notifier: NotificationDispatcher
   private readonly automationManager: AutomationManager
   private readonly updateManager: HubUpdateManager
+  private readonly terminalManager: TerminalManager
   private readonly config: HubConfig
   private bonjour: BonjourAdvertiser | null = null
   private wsHeartbeatTimer: NodeJS.Timeout | null = null
@@ -334,6 +347,20 @@ export class HubServer {
         onStatusChanged: status => this.broadcastHubUpdateChanged(status),
         onTriggerRestart: restartTrigger,
       })
+
+    this.terminalManager = new TerminalManager(
+      this.sessionManager,
+      {
+        onOutput: (terminalId, seq, dataBase64) =>
+          this.broadcastTerminalOutput(terminalId, seq, dataBase64),
+        onExited: (terminalId, exitCode, signal) =>
+          this.broadcastTerminalExited(terminalId, exitCode, signal),
+      },
+      opts.terminalOptions,
+    )
+    this.sessionManager.setTerminalOccupancyChecker(sid =>
+      this.terminalManager.hasRunningEngineTerminalForSession(sid),
+    )
 
     // TLS terminates here (end-to-end): relays / SSH tunnels only forward ciphertext.
     this.httpServer = https.createServer(
@@ -481,6 +508,7 @@ export class HubServer {
       }
     }
     this.clients.clear()
+    this.terminalManager.closeAll()
     await this.sessionManager.closeAll()
     await new Promise<void>(resolve => {
       this.wss.close(() => {
@@ -1021,6 +1049,7 @@ export class HubServer {
       authenticated: false,
       isAlive: true,
       subscribedSessions: new Set(),
+      subscribedTerminals: new Set(),
       helloTimer: null,
     }
     conn.helloTimer = setTimeout(() => {
@@ -1048,6 +1077,7 @@ export class HubServer {
         this.sessionManager.releaseHostWatch(sid)
       }
       conn.subscribedSessions.clear()
+      conn.subscribedTerminals.clear()
       this.clients.delete(conn)
       const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf ?? '')
       const durMs = Math.max(0, Date.now() - conn.connectedAtMs)
@@ -1185,6 +1215,7 @@ export class HubServer {
             'feature.automations.v1',
             'hub.observability.v1',
             HUB_SELF_UPDATE_CAPABILITY,
+            TERMINAL_CAPABILITY,
           ],
         }
       }
@@ -1743,6 +1774,35 @@ export class HubServer {
         const p = (params ?? {}) as { runId?: string; all?: boolean }
         return this.automationManager.markReviewed(p)
       }
+      case 'terminal.open': {
+        const p = (params ?? {}) as TerminalOpenParams
+        const opened = await this.terminalManager.open(p)
+        conn.subscribedTerminals.add(opened.terminal.terminalId)
+        return opened
+      }
+      case 'terminal.list': {
+        const p = (params ?? {}) as TerminalListParams
+        return { terminals: this.terminalManager.list(p.sessionId) }
+      }
+      case 'terminal.write': {
+        const p = params as TerminalWriteParams
+        conn.subscribedTerminals.add(p.terminalId)
+        this.terminalManager.write(p)
+        return { ok: true as const }
+      }
+      case 'terminal.resize': {
+        const p = params as TerminalResizeParams
+        this.terminalManager.resize(p)
+        return { ok: true as const }
+      }
+      case 'terminal.close': {
+        const p = params as TerminalCloseParams
+        this.terminalManager.close(p.terminalId)
+        for (const c of this.clients) {
+          c.subscribedTerminals.delete(p.terminalId)
+        }
+        return { ok: true as const }
+      }
     }
   }
 
@@ -1779,6 +1839,36 @@ export class HubServer {
     }
     for (const c of this.clients) {
       if (c.authenticated) {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastTerminalOutput(terminalId: string, seq: number, dataBase64: string): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'terminal.output',
+      params: { terminalId, seq, dataBase64 },
+    }
+    for (const c of this.clients) {
+      if (c.authenticated && c.subscribedTerminals.has(terminalId)) {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastTerminalExited(terminalId: string, exitCode?: number, signal?: string): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'terminal.exited',
+      params: {
+        terminalId,
+        ...(typeof exitCode === 'number' ? { exitCode } : {}),
+        ...(signal ? { signal } : {}),
+      },
+    }
+    for (const c of this.clients) {
+      if (c.authenticated && c.subscribedTerminals.has(terminalId)) {
         this.sendJson(c.ws, msg)
       }
     }

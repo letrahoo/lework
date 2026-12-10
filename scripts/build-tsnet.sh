@@ -43,7 +43,7 @@ echo "==> Testing tsnet-bridge Go module ($("$GO_BIN" version))..."
 if [[ ! -f go.sum ]]; then
   "$GO_BIN" mod tidy
 fi
-"$GO_BIN" test ./internal/mesh/...
+"$GO_BIN" test ./internal/mesh/... ./internal/pty/...
 
 if [[ "$MODE" == "--all" || "$MODE" == "--host" ]]; then
   HOST_ARCH="$(uname -m)"

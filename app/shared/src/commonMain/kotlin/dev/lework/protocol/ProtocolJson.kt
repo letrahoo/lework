@@ -51,6 +51,14 @@ sealed interface IncomingRpcFrame {
         val status: HubUpdateStatus,
     ) : IncomingRpcFrame
 
+    data class TerminalOutput(
+        val notification: TerminalOutputNotification,
+    ) : IncomingRpcFrame
+
+    data class TerminalExited(
+        val notification: TerminalExitedNotification,
+    ) : IncomingRpcFrame
+
     data object Unknown : IncomingRpcFrame
 }
 
@@ -126,6 +134,18 @@ fun decodeIncomingRpcFrame(raw: String): IncomingRpcFrame {
                 ProtocolJson.decodeFromJsonElement<HubUpdateChangedNotification>(params)
             }.getOrNull()
             if (n != null) IncomingRpcFrame.HubUpdateChanged(n.status) else IncomingRpcFrame.Unknown
+        }
+        "terminal.output" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<TerminalOutputNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.TerminalOutput(n) else IncomingRpcFrame.Unknown
+        }
+        "terminal.exited" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<TerminalExitedNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.TerminalExited(n) else IncomingRpcFrame.Unknown
         }
         else -> IncomingRpcFrame.Unknown
     }

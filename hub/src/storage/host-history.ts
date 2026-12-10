@@ -889,6 +889,26 @@ export class HostTaskInspector {
     return this.terminalBridge.checkAgyPresenceLock(nativeId)
   }
 
+  async resolveLiveSessionTmuxTarget(
+    sessionId: string,
+  ): Promise<{ paneId: string; socketPath?: string } | null> {
+    const entry = this.getHostSession(sessionId)
+    if (!entry) return null
+    const engineId = entry.meta.engineId
+    if (engineId !== 'claude' && engineId !== 'agy') return null
+    if (engineId === 'claude') {
+      this.claudeRuntimeMap = this.terminalBridge.readClaudeRuntimeMap()
+    }
+    const claudeRt = engineId === 'claude' ? this.claudeRuntimeMap.get(entry.nativeId) : undefined
+    return this.terminalBridge.resolveLiveTmuxTarget({
+      nativeId: entry.nativeId,
+      engineId,
+      cwd: entry.meta.cwd,
+      title: entry.meta.title,
+      claudeRuntime: claudeRt,
+    })
+  }
+
   private resolveLiveTerminalModelArg(
     engineId: string,
     modelId: string,

@@ -78,7 +78,7 @@ class ConsoleStore(
             return if (activeHub != null) hostPool.transportFor(activeHub) ?: primaryRpc else primaryRpc
         }
 
-    private fun transportForHost(hubId: String?): HubTransport =
+    internal fun transportForHost(hubId: String?): HubTransport =
         hubId?.takeIf { it.isNotBlank() }?.let { hostPool.transportFor(it) } ?: rpc
 
     private val initialPrefs = loadSessionPrefs()

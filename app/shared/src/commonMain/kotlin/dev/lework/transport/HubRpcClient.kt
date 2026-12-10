@@ -90,6 +90,10 @@ interface HubTransport {
         get() = EMPTY_WORKSPACE_UPDATES
     val hubUpdateChanges: SharedFlow<HubUpdateStatus>
         get() = EMPTY_HUB_UPDATE_CHANGES
+    val terminalOutputs: SharedFlow<TerminalOutputNotification>
+        get() = EMPTY_TERMINAL_OUTPUTS
+    val terminalExits: SharedFlow<TerminalExitedNotification>
+        get() = EMPTY_TERMINAL_EXITS
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -377,6 +381,18 @@ interface HubTransport {
         runId: String? = null,
         all: Boolean? = null,
     ): AutomationMarkReviewedResult = AutomationMarkReviewedResult()
+    suspend fun openTerminal(params: TerminalOpenParams): TerminalOpenResult =
+        throw UnsupportedOperationException("terminal.open not implemented in this transport")
+    suspend fun listTerminals(sessionId: String? = null): List<TerminalSessionInfo> = emptyList()
+    suspend fun writeTerminal(terminalId: String, data: String, isBase64: Boolean = false) {
+        throw UnsupportedOperationException("terminal.write not implemented in this transport")
+    }
+    suspend fun resizeTerminal(terminalId: String, cols: Int, rows: Int) {
+        throw UnsupportedOperationException("terminal.resize not implemented in this transport")
+    }
+    suspend fun closeTerminal(terminalId: String) {
+        throw UnsupportedOperationException("terminal.close not implemented in this transport")
+    }
     suspend fun disconnect()
 }
 
@@ -452,6 +468,20 @@ class HubRpcClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val hubUpdateChanges: SharedFlow<HubUpdateStatus> = _hubUpdateChanges.asSharedFlow()
+
+    private val _terminalOutputs = MutableSharedFlow<TerminalOutputNotification>(
+        replay = 0,
+        extraBufferCapacity = 2048,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val terminalOutputs: SharedFlow<TerminalOutputNotification> = _terminalOutputs.asSharedFlow()
+
+    private val _terminalExits = MutableSharedFlow<TerminalExitedNotification>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val terminalExits: SharedFlow<TerminalExitedNotification> = _terminalExits.asSharedFlow()
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -1475,6 +1505,45 @@ class HubRpcClient(
             encodeParams(HubUpdateConfigureParams(autoUpdateOnIdle = autoUpdateOnIdle)),
         )
 
+    override suspend fun openTerminal(params: TerminalOpenParams): TerminalOpenResult =
+        call(
+            "terminal.open",
+            encodeParams(params),
+        )
+
+    override suspend fun listTerminals(sessionId: String?): List<TerminalSessionInfo> =
+        call<TerminalListResult>(
+            "terminal.list",
+            encodeParams(TerminalListParams(sessionId = sessionId)),
+        ).terminals
+
+    override suspend fun writeTerminal(terminalId: String, data: String, isBase64: Boolean) {
+        call<OkResult>(
+            "terminal.write",
+            encodeParams(
+                TerminalWriteParams(
+                    terminalId = terminalId,
+                    data = data,
+                    isBase64 = if (isBase64) true else null,
+                ),
+            ),
+        )
+    }
+
+    override suspend fun resizeTerminal(terminalId: String, cols: Int, rows: Int) {
+        call<OkResult>(
+            "terminal.resize",
+            encodeParams(TerminalResizeParams(terminalId = terminalId, cols = cols, rows = rows)),
+        )
+    }
+
+    override suspend fun closeTerminal(terminalId: String) {
+        call<OkResult>(
+            "terminal.close",
+            encodeParams(TerminalCloseParams(terminalId = terminalId)),
+        )
+    }
+
     override suspend fun disconnect() {
         val s = wsSession
         if (s != null) {
@@ -1587,6 +1656,12 @@ class HubRpcClient(
                         is IncomingRpcFrame.HubUpdateChanged -> {
                             _hubUpdateChanges.tryEmit(decoded.status)
                         }
+                        is IncomingRpcFrame.TerminalOutput -> {
+                            _terminalOutputs.tryEmit(decoded.notification)
+                        }
+                        is IncomingRpcFrame.TerminalExited -> {
+                            _terminalExits.tryEmit(decoded.notification)
+                        }
                         IncomingRpcFrame.Unknown -> Unit
                     }
                 }
@@ -1629,3 +1704,7 @@ class HubRpcClient(
 
 private val EMPTY_WORKSPACE_UPDATES: SharedFlow<List<Workspace>> = MutableSharedFlow<List<Workspace>>().asSharedFlow()
 private val EMPTY_HUB_UPDATE_CHANGES: SharedFlow<HubUpdateStatus> = MutableSharedFlow<HubUpdateStatus>().asSharedFlow()
+private val EMPTY_TERMINAL_OUTPUTS: SharedFlow<TerminalOutputNotification> =
+    MutableSharedFlow<TerminalOutputNotification>().asSharedFlow()
+private val EMPTY_TERMINAL_EXITS: SharedFlow<TerminalExitedNotification> =
+    MutableSharedFlow<TerminalExitedNotification>().asSharedFlow()

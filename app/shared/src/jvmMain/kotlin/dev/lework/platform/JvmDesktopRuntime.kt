@@ -937,6 +937,7 @@ object JvmDesktopRuntime {
             if (macAppExists("Cursor.app")) add(ExternalAppOption("cursor", "Cursor"))
             if (macAppExists("Visual Studio Code.app")) add(ExternalAppOption("vscode", "VS Code"))
             if (macAppExists("Xcode.app")) add(ExternalAppOption("xcode", "Xcode"))
+            if (macAppExists("Rex.app")) add(ExternalAppOption("rex", "Rex"))
             if (macAppExists("iTerm.app")) add(ExternalAppOption("iterm", "iTerm2"))
             if (macAppExists("Terminal.app")) add(ExternalAppOption("terminal", "终端 (Terminal)"))
             add(ExternalAppOption("finder", "访达 (Finder)"))
@@ -992,6 +993,7 @@ object JvmDesktopRuntime {
                 }
             }
             "xcode" -> listOf("open", "-a", "Xcode", target.absolutePath)
+            "rex" -> listOf("open", "-a", "Rex", targetDir.absolutePath)
             "iterm" -> listOf("open", "-a", "iTerm", targetDir.absolutePath)
             "terminal" -> listOf("open", "-a", "Terminal", targetDir.absolutePath)
             "finder" -> if (target.isFile) {
