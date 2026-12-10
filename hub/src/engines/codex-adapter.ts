@@ -15,29 +15,39 @@ import type {
   StagedPromptImage,
 } from './types.ts'
 
+export const CODEX_BROWSER_MCP_TOKEN_ENV = 'LEWORK_BROWSER_MCP_TOKEN'
+
 export function buildCodexLaunchArgs(
   baseArgs: string[],
-  init: Pick<EngineSessionInit, 'providerId' | 'env'>,
+  init: Pick<EngineSessionInit, 'providerId' | 'env' | 'browserMcp'>,
 ): string[] {
+  const args = [...baseArgs]
   const baseUrl = init.env?.OPENAI_BASE_URL?.trim()
-  if (!isExternalProviderId(init.providerId) || !baseUrl) {
-    return [...baseArgs]
+  if (isExternalProviderId(init.providerId) && baseUrl) {
+    const providerName = init.env?.LEWORK_PROVIDER_NAME?.trim() || 'External Proxy'
+    const wireApi = init.env?.LEWORK_CODEX_WIRE_API === 'chat' ? 'chat' : 'responses'
+    args.push(
+      '-c',
+      'model_provider=lework_proxy',
+      '-c',
+      `model_providers.lework_proxy.name=${JSON.stringify(providerName)}`,
+      '-c',
+      `model_providers.lework_proxy.base_url=${JSON.stringify(baseUrl)}`,
+      '-c',
+      'model_providers.lework_proxy.env_key="OPENAI_API_KEY"',
+      '-c',
+      `model_providers.lework_proxy.wire_api=${JSON.stringify(wireApi)}`,
+    )
   }
-  const providerName = init.env?.LEWORK_PROVIDER_NAME?.trim() || 'External Proxy'
-  const wireApi = init.env?.LEWORK_CODEX_WIRE_API === 'chat' ? 'chat' : 'responses'
-  return [
-    ...baseArgs,
-    '-c',
-    'model_provider=lework_proxy',
-    '-c',
-    `model_providers.lework_proxy.name=${JSON.stringify(providerName)}`,
-    '-c',
-    `model_providers.lework_proxy.base_url=${JSON.stringify(baseUrl)}`,
-    '-c',
-    'model_providers.lework_proxy.env_key="OPENAI_API_KEY"',
-    '-c',
-    `model_providers.lework_proxy.wire_api=${JSON.stringify(wireApi)}`,
-  ]
+  if (init.browserMcp?.url) {
+    args.push(
+      '-c',
+      `mcp_servers.lework_browser.url=${JSON.stringify(init.browserMcp.url)}`,
+      '-c',
+      `mcp_servers.lework_browser.bearer_token_env_var=${JSON.stringify(CODEX_BROWSER_MCP_TOKEN_ENV)}`,
+    )
+  }
+  return args
 }
 
 export interface CodexAdapterOptions {
@@ -155,7 +165,12 @@ class CodexAppServerSession implements EngineSession {
       command: this.bin,
       args: this.args,
       cwd: this.cwd,
-      env: mergeSessionEnv(process.env, this.init.env),
+      env: mergeSessionEnv(process.env, {
+        ...this.init.env,
+        ...(this.init.browserMcp?.token
+          ? { [CODEX_BROWSER_MCP_TOKEN_ENV]: this.init.browserMcp.token }
+          : {}),
+      }),
       onInbound: msg => this.handleInbound(msg),
       onExit: (code, signal) => {
         this.pendingApprovals.clear()

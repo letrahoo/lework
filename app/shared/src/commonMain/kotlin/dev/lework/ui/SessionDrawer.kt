@@ -123,6 +123,11 @@ internal fun TasksSidebarContent(
     onCancelHubUpdate: () -> Unit = {},
     onToggleHubAutoUpdate: (enabled: Boolean) -> Unit = {},
     onSelectThemeMode: (ConsoleThemeMode) -> Unit = {},
+    onRefreshBrowser: () -> Unit = {},
+    onSelectBrowser: (enabled: Boolean, providerId: String?) -> Unit = { _, _ -> },
+    onUpsertCustomBrowser: (BrowserCustomProviderInput, onSuccess: () -> Unit) -> Unit = { _, _ -> },
+    onRemoveCustomBrowser: (providerId: String) -> Unit = {},
+    onClearBrowserFeedback: () -> Unit = {},
     isDrawerVisible: Boolean = true,
 ) {
     var showHostSwitcher by remember { mutableStateOf(false) }
@@ -132,6 +137,7 @@ internal fun TasksSidebarContent(
     var confirmingLogout by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showMobileHubUpdateDialog by remember { mutableStateOf(false) }
+    var showMobileBrowserDialog by remember { mutableStateOf(false) }
     var mobileDiagCopyCount by remember { mutableIntStateOf(0) }
     var copiedMobileDiag by remember { mutableStateOf(false) }
     var copiedResignCount by remember { mutableIntStateOf(0) }
@@ -1991,6 +1997,23 @@ internal fun TasksSidebarContent(
                                 .testTag("drawer_hub_update_btn"),
                         )
                     }
+                    if (state.activeHubSupportsBrowser && state.hub != null) {
+                        val browserActive = state.activeBrowserState?.enabled == true && state.hasReadyBrowserProvider
+                        Text(
+                            text = if (browserActive) "浏览器·开" else "浏览器",
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = if (browserActive) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (browserActive) Everforest.Green else Everforest.CommentGrey,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { showMobileBrowserDialog = true }
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .testTag("drawer_browser_btn"),
+                        )
+                    }
                     Text(
                         text = "诊断",
                         fontSize = 10.sp,
@@ -2023,6 +2046,21 @@ internal fun TasksSidebarContent(
                 onToggleAutoUpdate = onToggleHubAutoUpdate,
             )
         }
+    }
+
+    if (showMobileBrowserDialog) {
+        MobileBrowserSettingsDialog(
+            state = state,
+            onDismiss = {
+                onClearBrowserFeedback()
+                showMobileBrowserDialog = false
+            },
+            onRefresh = onRefreshBrowser,
+            onSelect = onSelectBrowser,
+            onUpsertCustom = onUpsertCustomBrowser,
+            onRemoveCustom = onRemoveCustomBrowser,
+            onClearFeedback = onClearBrowserFeedback,
+        )
     }
 
     if (showDiagnosticsDialog) {

@@ -32,6 +32,13 @@ class FakeHubTransport : HubTransport {
     )
     override val workspaceUpdates: SharedFlow<List<Workspace>> = _workspaceUpdates.asSharedFlow()
 
+    private val _browserUpdates = MutableSharedFlow<BrowserStateResult>(
+        replay = 0,
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val browserUpdates: SharedFlow<BrowserStateResult> = _browserUpdates.asSharedFlow()
+
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
         extraBufferCapacity = 64,
@@ -52,6 +59,16 @@ class FakeHubTransport : HubTransport {
     var customBaseUrl: String? = null
     var disconnectCallCount: Int = 0
     var customEngines: List<EngineInfo>? = null
+    var customCapabilities: List<String>? = null
+    var browserState: BrowserStateResult? = null
+    val selectBrowserCalls = mutableListOf<Pair<Boolean, String?>>()
+    val upsertCustomBrowserCalls = mutableListOf<BrowserCustomProviderInput>()
+    val removeCustomBrowserCalls = mutableListOf<String>()
+
+    fun emitBrowserUpdate(next: BrowserStateResult) {
+        browserState = next
+        _browserUpdates.tryEmit(next)
+    }
 
     private fun effectiveHubInfo(): HubInfo = hubInfo.copy(
         id = customHubId ?: hubInfo.id,
@@ -231,7 +248,7 @@ class FakeHubTransport : HubTransport {
         return HubHelloResult(
             protocolVersion = PROTOCOL_VERSION,
             hub = effectiveHubInfo(),
-            capabilities = listOf("stream", "approvals"),
+            capabilities = customCapabilities ?: listOf("stream", "approvals"),
         )
     }
 
@@ -274,6 +291,7 @@ class FakeHubTransport : HubTransport {
             ),
             providers = providersList.toList(),
             profiles = emptyList(),
+            browser = browserState,
         )
 
     var workspacesList: MutableList<Workspace> = mutableListOf(
@@ -297,6 +315,70 @@ class FakeHubTransport : HubTransport {
     }
 
     override suspend fun listWorkspaces(): List<Workspace> = workspacesList.toList()
+
+    override suspend fun listBrowser(forceRefresh: Boolean): BrowserStateResult =
+        browserState ?: BrowserStateResult()
+
+    override suspend fun selectBrowser(enabled: Boolean, providerId: String?): BrowserStateResult {
+        selectBrowserCalls.add(enabled to providerId)
+        val cur = browserState ?: BrowserStateResult()
+        val next = cur.copy(
+            enabled = enabled,
+            activeProviderId = providerId ?: cur.activeProviderId,
+        )
+        browserState = next
+        return next
+    }
+
+    override suspend fun upsertCustomBrowser(input: BrowserCustomProviderInput): BrowserUpsertCustomResult {
+        upsertCustomBrowserCalls.add(input)
+        val cur = browserState ?: BrowserStateResult()
+        val id = input.id ?: "custom_${cur.providers.size + 1}"
+        val info = BrowserProviderInfo(
+            id = id,
+            name = input.name,
+            kind = if (input.kind == BrowserCustomProviderKind.MCP_HTTP) {
+                BrowserProviderKind.MCP_HTTP
+            } else {
+                BrowserProviderKind.MCP_STDIO
+            },
+            builtIn = false,
+            installed = true,
+            ready = true,
+            command = input.command,
+            args = input.args,
+            url = input.url,
+            hasAuthToken = !input.authToken.isNullOrBlank(),
+            description = input.description ?: "自定义 MCP 浏览器工具",
+        )
+        val nextProviders = cur.providers.filterNot { it.id == id } + info
+        val nextState = cur.copy(
+            enabled = true,
+            activeProviderId = cur.activeProviderId ?: id,
+            mcpEndpointReady = true,
+            providers = nextProviders,
+        )
+        browserState = nextState
+        return BrowserUpsertCustomResult(provider = info, state = nextState)
+    }
+
+    override suspend fun removeCustomBrowser(providerId: String): BrowserStateResult {
+        removeCustomBrowserCalls.add(providerId)
+        val cur = browserState ?: BrowserStateResult()
+        val nextProviders = cur.providers.filterNot { it.id == providerId }
+        val nextActive = if (cur.activeProviderId == providerId) {
+            nextProviders.firstOrNull { it.ready }?.id
+        } else {
+            cur.activeProviderId
+        }
+        val nextState = cur.copy(
+            enabled = cur.enabled && nextActive != null,
+            activeProviderId = nextActive,
+            providers = nextProviders,
+        )
+        browserState = nextState
+        return nextState
+    }
 
     override suspend fun addWorkspace(path: String): WorkspaceAddResult {
         addWorkspaceException?.let { throw it }

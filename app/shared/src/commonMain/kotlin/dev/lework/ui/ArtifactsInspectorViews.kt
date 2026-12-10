@@ -592,6 +592,7 @@ private fun ArtifactSourceBadge(source: ArtifactSource) {
         ArtifactSource.CLAUDE_ARTIFACT -> "Claude 产物"
         ArtifactSource.CODEX_PLAN -> "Codex 计划"
         ArtifactSource.SESSION_PLAN -> "会话计划"
+        ArtifactSource.BROWSER_CAPTURE -> "浏览器截图"
         ArtifactSource.OTHER -> "产物"
     }
     Surface(

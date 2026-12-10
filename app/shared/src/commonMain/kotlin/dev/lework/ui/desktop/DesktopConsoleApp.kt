@@ -1362,6 +1362,7 @@ internal fun DesktopConsoleApp(
                 state = state,
                 onDismiss = {
                     store.clearProviderFeedback()
+                    store.clearBrowserFeedback()
                     autoInstallGlobalCliNonce = 0
                     showSettingsDialog = false
                 },
@@ -1374,6 +1375,11 @@ internal fun DesktopConsoleApp(
                 onUpsertProvider = store::upsertProvider,
                 onRemoveProvider = store::removeProvider,
                 onClearProviderFeedback = store::clearProviderFeedback,
+                onRefreshBrowser = { store.refreshBrowserProviders(forceRefresh = true) },
+                onSelectBrowser = store::selectBrowserProvider,
+                onUpsertCustomBrowser = store::upsertCustomBrowserProvider,
+                onRemoveCustomBrowser = store::removeCustomBrowserProvider,
+                onClearBrowserFeedback = store::clearBrowserFeedback,
                 onCheckForUpdates = { store.checkForAppUpdates(manual = true) },
                 onOpenAppUpdateDialog = {
                     showSettingsDialog = false

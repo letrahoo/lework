@@ -94,6 +94,8 @@ interface HubTransport {
         get() = EMPTY_TERMINAL_OUTPUTS
     val terminalExits: SharedFlow<TerminalExitedNotification>
         get() = EMPTY_TERMINAL_EXITS
+    val browserUpdates: SharedFlow<BrowserStateResult>
+        get() = EMPTY_BROWSER_UPDATES
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -425,6 +427,16 @@ interface HubTransport {
         actionId: String,
         values: Map<String, String> = emptyMap(),
     ): QuickActionInvokeResult = QuickActionInvokeResult(ok = false, message = "当前主机不支持该快捷动作")
+    suspend fun listBrowser(forceRefresh: Boolean = false): BrowserStateResult = BrowserStateResult()
+    suspend fun selectBrowser(enabled: Boolean, providerId: String? = null): BrowserStateResult {
+        throw UnsupportedOperationException("browser.select not implemented in this transport")
+    }
+    suspend fun upsertCustomBrowser(input: BrowserCustomProviderInput): BrowserUpsertCustomResult {
+        throw UnsupportedOperationException("browser.upsertCustom not implemented in this transport")
+    }
+    suspend fun removeCustomBrowser(providerId: String): BrowserStateResult {
+        throw UnsupportedOperationException("browser.removeCustom not implemented in this transport")
+    }
     suspend fun disconnect()
 }
 
@@ -514,6 +526,13 @@ class HubRpcClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val terminalExits: SharedFlow<TerminalExitedNotification> = _terminalExits.asSharedFlow()
+
+    private val _browserUpdates = MutableSharedFlow<BrowserStateResult>(
+        replay = 0,
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val browserUpdates: SharedFlow<BrowserStateResult> = _browserUpdates.asSharedFlow()
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -1623,6 +1642,30 @@ class HubRpcClient(
         )
     }
 
+    override suspend fun listBrowser(forceRefresh: Boolean): BrowserStateResult =
+        call(
+            "browser.list",
+            encodeParams(BrowserListParams(forceRefresh = if (forceRefresh) true else null)),
+        )
+
+    override suspend fun selectBrowser(enabled: Boolean, providerId: String?): BrowserStateResult =
+        call(
+            "browser.select",
+            encodeParams(BrowserSelectParams(enabled = enabled, providerId = providerId)),
+        )
+
+    override suspend fun upsertCustomBrowser(input: BrowserCustomProviderInput): BrowserUpsertCustomResult =
+        call(
+            "browser.upsertCustom",
+            encodeParams(BrowserUpsertCustomParams(provider = input)),
+        )
+
+    override suspend fun removeCustomBrowser(providerId: String): BrowserStateResult =
+        call(
+            "browser.removeCustom",
+            encodeParams(BrowserRemoveCustomParams(providerId = providerId)),
+        )
+
     override suspend fun disconnect() {
         val s = wsSession
         if (s != null) {
@@ -1741,6 +1784,9 @@ class HubRpcClient(
                         is IncomingRpcFrame.TerminalExited -> {
                             _terminalExits.tryEmit(decoded.notification)
                         }
+                        is IncomingRpcFrame.BrowserUpdated -> {
+                            _browserUpdates.tryEmit(decoded.state)
+                        }
                         IncomingRpcFrame.Unknown -> Unit
                     }
                 }
@@ -1787,3 +1833,5 @@ private val EMPTY_TERMINAL_OUTPUTS: SharedFlow<TerminalOutputNotification> =
     MutableSharedFlow<TerminalOutputNotification>().asSharedFlow()
 private val EMPTY_TERMINAL_EXITS: SharedFlow<TerminalExitedNotification> =
     MutableSharedFlow<TerminalExitedNotification>().asSharedFlow()
+private val EMPTY_BROWSER_UPDATES: SharedFlow<BrowserStateResult> =
+    MutableSharedFlow<BrowserStateResult>().asSharedFlow()

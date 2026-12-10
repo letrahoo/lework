@@ -8,6 +8,10 @@ import {
   normalizeBaseUrlForAnthropic,
   normalizeBaseUrlForOpenAi,
 } from '../registry/provider-adapters.ts'
+import type {
+  BrowserToolCallResult,
+  BrowserToolDef,
+} from '../browser/types.ts'
 import { buildPiFileContextBlock } from '../storage/attachment-store.ts'
 import { formatEngineTurnError } from './network-error.ts'
 import { PiSkillCatalog } from './pi-skills.ts'
@@ -69,7 +73,7 @@ class PiEmbeddedSession implements EngineSession {
   private selectedModel: string
   private mode: SessionMode
   private readonly sessionAllowedWriteOrExec = new Set<string>()
-  private readonly history: Array<{ role: 'system' | 'user' | 'assistant'; content: unknown }> = []
+  private readonly history: Array<Record<string, unknown>> = []
   private pendingApprovalResolve: ((opt: string | null) => void) | null = null
   private pendingRequestId: string | null = null
   private abortController: AbortController | null = null
@@ -286,53 +290,306 @@ class PiEmbeddedSession implements EngineSession {
     }
   }
 
+  private formatToolOutputForText(result: BrowserToolCallResult): string {
+    const parts: string[] = []
+    for (const block of result.content) {
+      if (block.type === 'text' && block.text.trim()) {
+        parts.push(block.text.trim())
+      } else if (block.type === 'image') {
+        parts.push(`[Image ${block.mimeType} (${Math.round((block.data.length * 3) / 4)} bytes)]`)
+      }
+    }
+    return parts.join('\n').slice(0, 12_000) || (result.isError ? 'Browser tool failed.' : 'OK')
+  }
+
+  private async requestBrowserApprovalIfNeeded(
+    toolCallId: string,
+    toolName: string,
+    argsSummary: string,
+    readOnly: boolean,
+  ): Promise<boolean> {
+    if (readOnly || this.mode === 'bypassPermissions' || this.sessionAllowedWriteOrExec.has('browser')) {
+      return true
+    }
+    const requestId = `perm_${crypto.randomUUID()}`
+    this.init.emit({
+      type: 'session.state',
+      state: 'waiting_permission',
+      detail: `Pi Engine 请求调用浏览器工具 ${toolName}`,
+    })
+    this.init.emit({
+      type: 'permission.requested',
+      requestId,
+      toolCallId,
+      title: `允许调用浏览器工具 \`${toolName}\`${argsSummary ? `（${argsSummary.slice(0, 120)}）` : ''}`,
+      options: [
+        { id: 'allow_once', name: '允许一次', kind: 'allow_once' },
+        { id: 'allow_session', name: '本会话允许浏览器操作', kind: 'allow_always' },
+        { id: 'reject', name: '拒绝', kind: 'reject_once' },
+      ],
+    })
+    this.pendingRequestId = requestId
+    const decision = await new Promise<string | null>(resolve => {
+      this.pendingApprovalResolve = resolve
+    })
+    this.pendingApprovalResolve = null
+    this.pendingRequestId = null
+    if (decision === 'allow_session') {
+      this.sessionAllowedWriteOrExec.add('browser')
+      return true
+    }
+    return decision === 'allow_once'
+  }
+
+  private async executeBrowserToolCall(
+    toolName: string,
+    args: Record<string, unknown>,
+    toolMap: Map<string, BrowserToolDef>,
+    signal: AbortSignal,
+  ): Promise<BrowserToolCallResult> {
+    const bridge = this.init.browserBridge
+    if (!bridge) {
+      return { isError: true, content: [{ type: 'text', text: 'Browser capability is not enabled.' }] }
+    }
+    const def = toolMap.get(toolName)
+    const callId = `pi_browser_${crypto.randomUUID().slice(0, 8)}`
+    const argsPreview = JSON.stringify(args).slice(0, 400)
+    const readOnly = Boolean(def?.readOnly)
+    this.init.emit({
+      type: 'tool.call',
+      toolCallId: callId,
+      title: `Browser (${bridge.providerName}): ${toolName}`,
+      kind: readOnly ? 'fetch' : 'execute',
+      status: 'in_progress',
+      input: argsPreview,
+    })
+
+    const approved = await this.requestBrowserApprovalIfNeeded(callId, toolName, argsPreview, readOnly)
+    if (!approved) {
+      this.init.emit({
+        type: 'tool.update',
+        toolCallId: callId,
+        status: 'failed',
+        output: '用户拒绝了本次浏览器操作。',
+      })
+      return { isError: true, content: [{ type: 'text', text: 'User rejected this browser tool call.' }] }
+    }
+
+    const result = await bridge.callTool(toolName, args, {
+      sessionId: this.sessionId,
+      signal,
+    })
+    this.init.emit({
+      type: 'tool.update',
+      toolCallId: callId,
+      status: result.isError ? 'failed' : 'completed',
+      output: this.formatToolOutputForText(result).slice(0, 2000),
+    })
+    return result
+  }
+
   private async tryStreamFromCpa(msgId: string, signal: AbortSignal): Promise<boolean> {
     const conn = this.registry?.resolveProviderConnection(this.init.providerId)
     const baseUrl = conn?.baseUrl ?? this.cpaEndpoint
     const apiKey = conn?.apiKey ?? this.registry?.getCpaApiKey()
     const useAnthropicOnly =
       Boolean(conn && conn.wireApis.length === 1 && conn.wireApis[0] === 'anthropic-messages')
-    const ctl = new AbortController()
-    const timer = setTimeout(() => ctl.abort(), 15_000)
-    timer.unref?.()
-    const onAbort = () => ctl.abort()
-    signal.addEventListener('abort', onAbort, { once: true })
+    const browserTools = this.init.browserBridge
+      ? await this.init.browserBridge.listTools().catch(() => [])
+      : []
+    const toolMap = new Map<string, BrowserToolDef>(browserTools.map(t => [t.name, t]))
+    const MAX_TOOL_ROUNDS = 8
+
+    const fetchWithTimeout = async (url: string, initReq: RequestInit): Promise<Response> => {
+      const ctl = new AbortController()
+      const timer = setTimeout(() => ctl.abort(), 30_000)
+      timer.unref?.()
+      const onAbort = () => ctl.abort()
+      signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        return await fetch(url, { ...initReq, signal: ctl.signal })
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
 
     try {
       if (useAnthropicOnly) {
         const systemEntry = this.history.find(h => h.role === 'system')
-        const messages = this.history
+        const anthTools =
+          browserTools.length > 0
+            ? browserTools.map(t => ({
+                name: t.name,
+                description: t.description,
+                input_schema: t.inputSchema,
+              }))
+            : undefined
+        const messages: Array<{ role: string; content: unknown }> = this.history
           .filter(h => h.role !== 'system')
           .slice(-10)
           .map(h => ({
-            role: h.role,
+            role: String(h.role),
             content: typeof h.content === 'string' ? h.content : JSON.stringify(h.content),
           }))
-        const res = await fetch(`${normalizeBaseUrlForAnthropic(baseUrl)}/v1/messages`, {
+
+        for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+          const res = await fetchWithTimeout(`${normalizeBaseUrlForAnthropic(baseUrl)}/v1/messages`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'anthropic-version': '2023-06-01',
+              ...(apiKey ? { 'x-api-key': apiKey, authorization: `Bearer ${apiKey}` } : {}),
+            },
+            body: JSON.stringify({
+              model: this.selectedModel,
+              max_tokens: 4096,
+              ...(typeof systemEntry?.content === 'string' ? { system: systemEntry.content } : {}),
+              ...(anthTools ? { tools: anthTools } : {}),
+              messages,
+            }),
+          })
+          if (!res.ok) return false
+          const data = (await res.json()) as {
+            content?: Array<{
+              type?: string
+              text?: string
+              id?: string
+              name?: string
+              input?: Record<string, unknown>
+            }>
+          }
+          const blocks = data.content ?? []
+          const toolUses = blocks.filter(b => b.type === 'tool_use' && typeof b.name === 'string')
+          const textOut = blocks
+            .filter(b => b.type === 'text' && typeof b.text === 'string')
+            .map(b => b.text)
+            .join('\n')
+
+          if (toolUses.length > 0 && browserTools.length > 0) {
+            if (textOut.trim()) {
+              this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${textOut}\n` })
+            }
+            messages.push({ role: 'assistant', content: blocks })
+            const resultBlocks: Array<Record<string, unknown>> = []
+            for (const tu of toolUses) {
+              if (this.cancelled || signal.aborted) return true
+              const toolRes = await this.executeBrowserToolCall(
+                tu.name!,
+                tu.input && typeof tu.input === 'object' ? tu.input : {},
+                toolMap,
+                signal,
+              )
+              resultBlocks.push({
+                type: 'tool_result',
+                tool_use_id: tu.id ?? `tu_${round}`,
+                ...(toolRes.isError ? { is_error: true } : {}),
+                content: toolRes.content.map(b =>
+                  b.type === 'image'
+                    ? {
+                        type: 'image',
+                        source: { type: 'base64', media_type: b.mimeType, data: b.data },
+                      }
+                    : { type: 'text', text: b.text },
+                ),
+              })
+            }
+            messages.push({ role: 'user', content: resultBlocks })
+            continue
+          }
+
+          if (textOut.trim().length > 0) {
+            this.init.emit({
+              type: 'message.assistant.delta',
+              messageId: msgId,
+              text: textOut,
+            })
+            this.history.push({ role: 'assistant', content: textOut })
+            return true
+          }
+          return false
+        }
+        return false
+      }
+
+      const openAiTools =
+        browserTools.length > 0
+          ? browserTools.map(t => ({
+              type: 'function' as const,
+              function: {
+                name: t.name,
+                description: t.description,
+                parameters: t.inputSchema,
+              },
+            }))
+          : undefined
+      const workingMessages: Array<Record<string, unknown>> = this.history.slice(-10)
+
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        const res = await fetchWithTimeout(`${normalizeBaseUrlForOpenAi(baseUrl)}/chat/completions`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'anthropic-version': '2023-06-01',
-            ...(apiKey ? { 'x-api-key': apiKey, authorization: `Bearer ${apiKey}` } : {}),
+            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
           },
           body: JSON.stringify({
             model: this.selectedModel,
-            max_tokens: 4096,
-            ...(typeof systemEntry?.content === 'string' ? { system: systemEntry.content } : {}),
-            messages,
+            stream: false,
+            ...(openAiTools ? { tools: openAiTools } : {}),
+            messages: workingMessages,
           }),
-          signal: ctl.signal,
         })
-        clearTimeout(timer)
         if (!res.ok) return false
         const data = (await res.json()) as {
-          content?: Array<{ type?: string; text?: string }>
+          choices?: Array<{
+            message?: {
+              content?: string | null
+              tool_calls?: Array<{
+                id?: string
+                type?: string
+                function?: { name?: string; arguments?: string }
+              }>
+            }
+          }>
         }
-        const content = (data.content ?? [])
-          .filter(b => b.type === 'text' && typeof b.text === 'string')
-          .map(b => b.text)
-          .join('\n')
-        if (content.trim().length > 0) {
+        const message = data.choices?.[0]?.message
+        const toolCalls = message?.tool_calls ?? []
+        const content = message?.content
+
+        if (toolCalls.length > 0 && browserTools.length > 0) {
+          if (typeof content === 'string' && content.trim()) {
+            this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${content}\n` })
+          }
+          workingMessages.push({
+            role: 'assistant',
+            content: content ?? null,
+            tool_calls: toolCalls,
+          })
+          for (const tc of toolCalls) {
+            if (this.cancelled || signal.aborted) return true
+            const toolName = tc.function?.name?.trim() ?? ''
+            let parsedArgs: Record<string, unknown> = {}
+            if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
+              try {
+                const parsed = JSON.parse(tc.function.arguments) as unknown
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  parsedArgs = parsed as Record<string, unknown>
+                }
+              } catch {
+                parsedArgs = {}
+              }
+            }
+            const toolRes = await this.executeBrowserToolCall(toolName, parsedArgs, toolMap, signal)
+            workingMessages.push({
+              role: 'tool',
+              tool_call_id: tc.id ?? `call_${round}`,
+              content: this.formatToolOutputForText(toolRes),
+            })
+          }
+          continue
+        }
+
+        if (typeof content === 'string' && content.trim().length > 0) {
           this.init.emit({
             type: 'message.assistant.delta',
             messageId: msgId,
@@ -343,41 +600,9 @@ class PiEmbeddedSession implements EngineSession {
         }
         return false
       }
-
-      const res = await fetch(`${normalizeBaseUrlForOpenAi(baseUrl)}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-        },
-        body: JSON.stringify({
-          model: this.selectedModel,
-          stream: false,
-          messages: this.history.slice(-10),
-        }),
-        signal: ctl.signal,
-      })
-      clearTimeout(timer)
-      if (!res.ok) return false
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>
-      }
-      const content = data.choices?.[0]?.message?.content
-      if (typeof content === 'string' && content.trim().length > 0) {
-        this.init.emit({
-          type: 'message.assistant.delta',
-          messageId: msgId,
-          text: content,
-        })
-        this.history.push({ role: 'assistant', content })
-        return true
-      }
       return false
     } catch {
-      clearTimeout(timer)
       return false
-    } finally {
-      signal.removeEventListener('abort', onAbort)
     }
   }
 

@@ -346,6 +346,11 @@ private fun MobileConsoleApp(
                                 store.configureHubAutoUpdate(enabled = enabled)
                             },
                             onSelectThemeMode = store::setThemeMode,
+                            onRefreshBrowser = { store.refreshBrowserProviders(forceRefresh = true) },
+                            onSelectBrowser = store::selectBrowserProvider,
+                            onUpsertCustomBrowser = store::upsertCustomBrowserProvider,
+                            onRemoveCustomBrowser = store::removeCustomBrowserProvider,
+                            onClearBrowserFeedback = store::clearBrowserFeedback,
                             isDrawerVisible = drawerState.targetValue == DrawerValue.Open,
                         )
                     } else {
