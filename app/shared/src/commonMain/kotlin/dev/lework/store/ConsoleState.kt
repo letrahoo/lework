@@ -548,6 +548,11 @@ data class ConsoleUiState(
     val sidebarHostFilterId: String? = null,
     /** Owning Hub ID of the currently active session or draft composer context. */
     val activeSessionHostId: String? = null,
+    /**
+     * Exact Hub ID that populated top-level [sessions], [workspaces], [engines], and [providers].
+     * Prevents transitional auth/pairing `hub` mutations from attributing Host A's workspaces/sessions to Host B.
+     */
+    val topLevelWorkspaceHostId: String? = null,
     /** Host ID lookup for cross-host global full-text search hits (`sessionId -> hubId`). */
     val searchHitHostIds: Map<String, String> = emptyMap(),
     // Composer `@file` autocomplete, per-session drafts/attachments & signing expiry reminder
@@ -619,8 +624,11 @@ data class ConsoleUiState(
             ?: activeHostId?.takeIf { it.isNotBlank() }
 
     private fun HostConnectionState.overlayActiveTopLevelIfCurrent(): HostConnectionState {
+        if (!this@ConsoleUiState.hasEnteredWorkspace) return this
         val activeId = effectiveActiveHostId ?: return this
         if (hubId != activeId) return this
+        val ownerId = this@ConsoleUiState.topLevelWorkspaceHostId
+        if (!ownerId.isNullOrBlank() && ownerId != hubId) return this
         val syncedSessions = if (this@ConsoleUiState.sessions.isNotEmpty() || sessions.isEmpty()) {
             this@ConsoleUiState.sessions
         } else {
