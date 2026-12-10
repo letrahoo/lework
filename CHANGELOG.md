@@ -12,6 +12,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.10.7] - 2026-12-10
+
+### Fixed
+- **simplify multi-host sidebar header to single-line online ratio badge** ([#107](https://github.com/letrahoo/lework/pull/107))
+
+---
+
+## [v0.10.6] - 2026-12-10
+
+### Added
+- **integrate GitHub PR status, reviews, diff and CI checks** ([#105](https://github.com/letrahoo/lework/pull/105))
+
+---
+
 ## [v0.10.5] - 2026-12-10
 
 ### Fixed
@@ -663,7 +677,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.5...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.7...HEAD
+[v0.10.7]: https://github.com/letrahoo/lework/compare/v0.10.6...v0.10.7
+[v0.10.6]: https://github.com/letrahoo/lework/compare/v0.10.5...v0.10.6
 [v0.10.5]: https://github.com/letrahoo/lework/compare/v0.10.4...v0.10.5
 [v0.10.4]: https://github.com/letrahoo/lework/compare/v0.10.3...v0.10.4
 [v0.10.3]: https://github.com/letrahoo/lework/compare/v0.10.2...v0.10.3
