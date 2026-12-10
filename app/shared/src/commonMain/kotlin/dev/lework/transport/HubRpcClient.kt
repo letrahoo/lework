@@ -103,6 +103,8 @@ interface HubTransport {
         get() = EMPTY_TERMINAL_EXITS
     val browserUpdates: SharedFlow<BrowserStateResult>
         get() = EMPTY_BROWSER_UPDATES
+    val alerts: SharedFlow<NotificationAlert>
+        get() = EMPTY_ALERTS
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -447,9 +449,23 @@ interface HubTransport {
     suspend fun removeCustomBrowser(providerId: String): BrowserStateResult {
         throw UnsupportedOperationException("browser.removeCustom not implemented in this transport")
     }
+    suspend fun fetchNotificationConfig(): NotificationConfigSnapshot =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.getConfig not supported")
+    suspend fun updateNotificationSettings(patch: NotificationSettingsPatch): NotificationConfigSnapshot =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.updateSettings not supported")
+    suspend fun upsertNotificationChannel(input: NotificationChannelInput): NotificationUpsertChannelResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.upsertChannel not supported")
+    suspend fun removeNotificationChannel(channelId: String): NotificationConfigSnapshot =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.removeChannel not supported")
+    suspend fun sendNotificationTest(
+        channelId: String? = null,
+        includeClientPush: Boolean? = null,
+    ): NotificationTestResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.test not supported")
     suspend fun disconnect()
 }
 
+private val EMPTY_ALERTS: SharedFlow<NotificationAlert> = MutableSharedFlow<NotificationAlert>().asSharedFlow()
 private val EmptyAutomationUpdatesFlow: SharedFlow<AutomationUpdatedNotification> =
     MutableSharedFlow<AutomationUpdatedNotification>().asSharedFlow()
 
@@ -548,6 +564,13 @@ class HubRpcClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val browserUpdates: SharedFlow<BrowserStateResult> = _browserUpdates.asSharedFlow()
+
+    private val _alerts = MutableSharedFlow<NotificationAlert>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val alerts: SharedFlow<NotificationAlert> = _alerts.asSharedFlow()
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -1565,6 +1588,36 @@ class HubRpcClient(
             ),
         )
 
+    override suspend fun fetchNotificationConfig(): NotificationConfigSnapshot =
+        call("notification.getConfig")
+
+    override suspend fun updateNotificationSettings(
+        patch: NotificationSettingsPatch,
+    ): NotificationConfigSnapshot =
+        call("notification.updateSettings", encodeParams(patch))
+
+    override suspend fun upsertNotificationChannel(
+        input: NotificationChannelInput,
+    ): NotificationUpsertChannelResult =
+        call("notification.upsertChannel", encodeParams(NotificationUpsertChannelParams(channel = input)))
+
+    override suspend fun removeNotificationChannel(channelId: String): NotificationConfigSnapshot =
+        call("notification.removeChannel", encodeParams(NotificationRemoveChannelParams(channelId = channelId)))
+
+    override suspend fun sendNotificationTest(
+        channelId: String?,
+        includeClientPush: Boolean?,
+    ): NotificationTestResult =
+        call(
+            "notification.test",
+            encodeParams(
+                NotificationTestParams(
+                    channelId = channelId,
+                    includeClientPush = includeClientPush,
+                ),
+            ),
+        )
+
     override suspend fun markAutomationRunReviewed(
         runId: String?,
         all: Boolean?,
@@ -1812,6 +1865,9 @@ class HubRpcClient(
                         }
                         is IncomingRpcFrame.BrowserUpdated -> {
                             _browserUpdates.tryEmit(decoded.state)
+                        }
+                        is IncomingRpcFrame.AlertNotification -> {
+                            _alerts.tryEmit(decoded.alert)
                         }
                         IncomingRpcFrame.Unknown -> Unit
                     }

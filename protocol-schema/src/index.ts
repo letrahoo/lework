@@ -1603,6 +1603,132 @@ export const BrowserRemoveCustomParams = z.object({
 })
 export type BrowserRemoveCustomParams = z.infer<typeof BrowserRemoveCustomParams>
 
+// ---------------------------------------------------------------------------
+// Notification Center v2 models (multi-platform client push + pluggable channels)
+// ---------------------------------------------------------------------------
+
+export const NotificationEventKind = z.enum(['approval_needed', 'turn_completed', 'turn_failed'])
+export type NotificationEventKind = z.infer<typeof NotificationEventKind>
+
+export const NotificationAlertKind = z.enum(['approval_needed', 'turn_completed', 'turn_failed', 'test'])
+export type NotificationAlertKind = z.infer<typeof NotificationAlertKind>
+
+export const NotificationUrgency = z.enum(['high', 'normal'])
+export type NotificationUrgency = z.infer<typeof NotificationUrgency>
+
+export const NotificationChannelType = z.enum(['feishu', 'wecom', 'telegram', 'bark', 'webhook'])
+export type NotificationChannelType = z.infer<typeof NotificationChannelType>
+
+export const NotificationAlert = z.object({
+  id: z.string().min(1),
+  kind: NotificationAlertKind,
+  urgency: NotificationUrgency,
+  title: z.string(),
+  body: z.string(),
+  hubId: z.string(),
+  hubName: z.string(),
+  sessionId: z.string().optional(),
+  sessionTitle: z.string().optional(),
+  engineId: z.string().optional(),
+  requestId: z.string().optional(),
+  deepLink: z.string(),
+  ts: z.number().int(),
+})
+export type NotificationAlert = z.infer<typeof NotificationAlert>
+
+export const NotificationSettings = z.object({
+  enabled: z.boolean(),
+  clientPushEnabled: z.boolean(),
+  events: z.array(NotificationEventKind),
+  approvalDelayMs: z.number().int().min(0).max(300_000),
+  minTurnDurationMs: z.number().int().min(0).max(3_600_000),
+  watchHostSessions: z.boolean(),
+})
+export type NotificationSettings = z.infer<typeof NotificationSettings>
+
+export const NotificationSettingsPatch = z.object({
+  enabled: z.boolean().optional(),
+  clientPushEnabled: z.boolean().optional(),
+  events: z.array(NotificationEventKind).max(8).optional(),
+  approvalDelayMs: z.number().int().min(0).max(300_000).optional(),
+  minTurnDurationMs: z.number().int().min(0).max(3_600_000).optional(),
+  watchHostSessions: z.boolean().optional(),
+})
+export type NotificationSettingsPatch = z.infer<typeof NotificationSettingsPatch>
+
+export const NotificationChannelInput = z.object({
+  id: z.string().min(1).max(64).optional(),
+  name: z.string().min(1).max(80),
+  type: NotificationChannelType,
+  enabled: z.boolean().default(true),
+  events: z.array(NotificationEventKind).max(8).optional(),
+  url: z.string().max(1024).optional(),
+  secret: z.string().max(512).optional(),
+  clearSecret: z.boolean().optional(),
+  botToken: z.string().max(512).optional(),
+  chatId: z.string().max(128).optional(),
+  apiBaseUrl: z.string().max(512).optional(),
+})
+export type NotificationChannelInput = z.infer<typeof NotificationChannelInput>
+
+export const NotificationDeliveryRecord = z.object({
+  id: z.string(),
+  ts: z.number().int(),
+  alertKind: NotificationAlertKind,
+  targetId: z.string(),
+  targetName: z.string(),
+  targetType: z.string(),
+  ok: z.boolean(),
+  title: z.string(),
+  detail: z.string().optional(),
+  error: z.string().optional(),
+})
+export type NotificationDeliveryRecord = z.infer<typeof NotificationDeliveryRecord>
+
+export const NotificationChannelSummary = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: NotificationChannelType,
+  enabled: z.boolean(),
+  events: z.array(NotificationEventKind),
+  endpointPreview: z.string(),
+  url: z.string().optional(),
+  chatId: z.string().optional(),
+  apiBaseUrl: z.string().optional(),
+  hasSecret: z.boolean(),
+  hasBotToken: z.boolean(),
+  lastDelivery: NotificationDeliveryRecord.optional(),
+})
+export type NotificationChannelSummary = z.infer<typeof NotificationChannelSummary>
+
+export const NotificationChannelTypeMeta = z.object({
+  type: NotificationChannelType,
+  label: z.string(),
+  description: z.string(),
+  requiresUrl: z.boolean(),
+  supportsSecret: z.boolean(),
+  requiresBotToken: z.boolean(),
+})
+export type NotificationChannelTypeMeta = z.infer<typeof NotificationChannelTypeMeta>
+
+export const NotificationConfigSnapshot = z.object({
+  settings: NotificationSettings,
+  channels: z.array(NotificationChannelSummary),
+  supportedChannelTypes: z.array(NotificationChannelTypeMeta),
+  activeWatchedHostSessions: z.number().int().nonnegative(),
+  connectedClientCount: z.number().int().nonnegative(),
+  recentDeliveries: z.array(NotificationDeliveryRecord),
+})
+export type NotificationConfigSnapshot = z.infer<typeof NotificationConfigSnapshot>
+
+export const NotificationTestResult = z.object({
+  ok: z.boolean(),
+  deliveredCount: z.number().int().nonnegative(),
+  results: z.array(NotificationDeliveryRecord),
+  snapshot: NotificationConfigSnapshot,
+})
+export type NotificationTestResult = z.infer<typeof NotificationTestResult>
+
 export const Methods = {
   'hub.hello': {
     params: z.object({ protocolVersion: z.number().int(), token: z.string().min(8).max(1024), client: ClientInfo }),
@@ -2164,6 +2290,34 @@ export const Methods = {
     params: BrowserRemoveCustomParams,
     result: BrowserStateResult,
   },
+  'notification.getConfig': {
+    params: z.object({}).optional(),
+    result: NotificationConfigSnapshot,
+  },
+  'notification.updateSettings': {
+    params: NotificationSettingsPatch,
+    result: NotificationConfigSnapshot,
+  },
+  'notification.upsertChannel': {
+    params: z.object({ channel: NotificationChannelInput }),
+    result: z.object({
+      channel: NotificationChannelSummary,
+      snapshot: NotificationConfigSnapshot,
+    }),
+  },
+  'notification.removeChannel': {
+    params: z.object({ channelId: z.string().min(1).max(64) }),
+    result: NotificationConfigSnapshot,
+  },
+  'notification.test': {
+    params: z
+      .object({
+        channelId: z.string().min(1).max(64).optional(),
+        includeClientPush: z.boolean().optional(),
+      })
+      .optional(),
+    result: NotificationTestResult,
+  },
 } as const
 
 export type MethodName = keyof typeof Methods
@@ -2201,6 +2355,8 @@ export const Notifications = {
   'terminal.exited': TerminalExitedNotification,
   /** Host browser providers or active selection changed. Sent to all authenticated clients. */
   'browser.updated': BrowserStateResult,
+  /** Cross-session alert pushed to authenticated owner clients for native OS notifications. */
+  'notification.push': z.object({ alert: NotificationAlert }),
 } as const
 
 export type NotificationName = keyof typeof Notifications

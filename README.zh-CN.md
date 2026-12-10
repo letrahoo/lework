@@ -21,7 +21,7 @@ Lework 由运行在工作站或远端 Linux 开发机上的 **Host Hub** 守护�
   - **局域网**：Bonjour / mDNS / Android NSD（`_lework._tcp.local`）自动发现。
   - **跨网段**：双端内嵌用户态 Tailscale `tsnet`（同账号自动握手，免系统级 VPN/root 权限）、桌面端 SSH 一键配对、一次性二维码配对（`lework pair`）。
 - **工作区能力**：独立 Git Worktree 会话隔离、行级与工作区 Diff、基于 `git stash create` 的无损快照与回退、`@文件` 引用及图片多模态输入。
-- **用量与通知**：上下文窗口占用条、多引擎增量用量与额度看板、锁屏离线推送（Bark / Telegram / 飞书机器人 / Webhook）。
+- **用量与通知**：上下文窗口占用条、多引擎增量用量与额度看板、本机系统通知与离线推送（Bark / Telegram / 飞书机器人 / 企业微信机器人 / Webhook）。
 
 ## 架构全景
 

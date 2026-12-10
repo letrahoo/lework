@@ -166,6 +166,17 @@ interface IosNativeDelegate {
         healthArchiveJson: String?,
         reqId: Long,
     )
+    fun queryLocalNotificationPermission(reqId: Long)
+    fun requestLocalNotificationPermission(reqId: Long)
+    fun deliverLocalNotification(
+        id: String,
+        title: String,
+        subtitle: String,
+        body: String,
+        deepLink: String,
+        urgent: Boolean,
+        reqId: Long,
+    )
 }
 
 /**
@@ -183,6 +194,8 @@ object IosNativeBridge {
     private val pendingImages = mutableMapOf<Long, (List<PickedImagePayload>) -> Unit>()
     private val pendingFiles = mutableMapOf<Long, (FilePickOutcome) -> Unit>()
     private val pendingPortalErrors = mutableMapOf<Long, (String) -> Unit>()
+    private val pendingNotifPerm = mutableMapOf<Long, (LocalNotificationPermission) -> Unit>()
+    private val pendingNotifDelivery = mutableMapOf<Long, (LocalNotificationDeliveryResult) -> Unit>()
 
     internal val incomingUriFlow = MutableStateFlow<String?>(null)
     internal val networkEpochFlow = MutableStateFlow(0L)
@@ -248,6 +261,45 @@ object IosNativeBridge {
 
     fun clearPortalErrorCallback(reqId: Long) {
         pendingPortalErrors.remove(reqId)
+    }
+
+    internal fun allocNotifPermCallback(cb: (LocalNotificationPermission) -> Unit): Long {
+        val id = nextReqId++
+        pendingNotifPerm[id] = cb
+        return id
+    }
+
+    internal fun cancelNotifPermCallback(reqId: Long) {
+        pendingNotifPerm.remove(reqId)
+    }
+
+    internal fun allocNotifDeliveryCallback(cb: (LocalNotificationDeliveryResult) -> Unit): Long {
+        val id = nextReqId++
+        pendingNotifDelivery[id] = cb
+        return id
+    }
+
+    internal fun cancelNotifDeliveryCallback(reqId: Long) {
+        pendingNotifDelivery.remove(reqId)
+    }
+
+    fun completeLocalNotificationPermission(reqId: Long, status: String) {
+        val perm = when (status.trim().lowercase()) {
+            "granted" -> LocalNotificationPermission.GRANTED
+            "denied" -> LocalNotificationPermission.DENIED
+            "unsupported" -> LocalNotificationPermission.UNSUPPORTED
+            else -> LocalNotificationPermission.NOT_DETERMINED
+        }
+        pendingNotifPerm.remove(reqId)?.invoke(perm)
+    }
+
+    fun completeLocalNotificationDelivery(reqId: Long, delivered: Boolean, error: String?) {
+        val res = if (delivered) {
+            LocalNotificationDeliveryResult(delivered = true, detail = "已通过 iOS 通知中心展示")
+        } else {
+            LocalNotificationDeliveryResult(delivered = false, error = error?.ifBlank { null } ?: "iOS 通知发送失败")
+        }
+        pendingNotifDelivery.remove(reqId)?.invoke(res)
     }
 
     fun completeTsnetRequest(reqId: Long, json: String) {
@@ -751,6 +803,14 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         "false" -> false
         else -> true
     }
+    val localNotificationsEnabled = when (d.stringForKey("lework_pref_local_notifications_enabled")?.trim()?.lowercase()) {
+        "false" -> false
+        else -> true
+    }
+    val notifyFocusedOther = when (d.stringForKey("lework_pref_notify_focused_other")?.trim()?.lowercase()) {
+        "false" -> false
+        else -> true
+    }
     return SavedSessionPrefs(
         engineId = d.stringForKey(KEY_PREF_ENGINE)?.ifBlank { null } ?: "claude",
         providerId = d.stringForKey(KEY_PREF_PROVIDER)?.ifBlank { null },
@@ -767,6 +827,8 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         unreadSessionKeys = unreadKeys,
         trackedActiveSessionKeys = trackedActiveKeys,
         themeMode = d.stringForKey("lework_pref_theme_mode")?.ifBlank { null } ?: "everforest",
+        localNotificationsEnabled = localNotificationsEnabled,
+        notifyWhenFocusedOtherSession = notifyFocusedOther,
     )
 }
 
@@ -802,6 +864,14 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         d.removeObjectForKey("lework_pref_dismissed_update_tag")
     }
     d.setObject(if (prefs.sidebarGroupByProject) "true" else "false", forKey = "lework_pref_sidebar_group_by_project")
+    d.setObject(
+        if (prefs.localNotificationsEnabled) "true" else "false",
+        forKey = "lework_pref_local_notifications_enabled",
+    )
+    d.setObject(
+        if (prefs.notifyWhenFocusedOtherSession) "true" else "false",
+        forKey = "lework_pref_notify_focused_other",
+    )
     if (prefs.collapsedProjectGroupKeys.isNotEmpty()) {
         d.setObject(
             prefs.collapsedProjectGroupKeys.joinToString("|"),
@@ -1664,4 +1734,52 @@ actual fun openPortalInApp(
         reqId = reqId,
     )
     return true
+}
+
+actual fun canDeliverLocalNotifications(): Boolean = IosNativeBridge.delegate != null
+
+actual fun localNotificationChannelLabel(): String = "iOS 本地通知"
+
+actual suspend fun queryLocalNotificationPermission(): LocalNotificationPermission {
+    val delegate = IosNativeBridge.delegate ?: return LocalNotificationPermission.UNSUPPORTED
+    return suspendCancellableCoroutine { cont ->
+        val reqId = IosNativeBridge.allocNotifPermCallback { perm ->
+            if (cont.isActive) cont.resume(perm)
+        }
+        cont.invokeOnCancellation { IosNativeBridge.cancelNotifPermCallback(reqId) }
+        delegate.queryLocalNotificationPermission(reqId)
+    }
+}
+
+actual suspend fun requestLocalNotificationPermission(): LocalNotificationPermission {
+    val delegate = IosNativeBridge.delegate ?: return LocalNotificationPermission.UNSUPPORTED
+    return suspendCancellableCoroutine { cont ->
+        val reqId = IosNativeBridge.allocNotifPermCallback { perm ->
+            if (cont.isActive) cont.resume(perm)
+        }
+        cont.invokeOnCancellation { IosNativeBridge.cancelNotifPermCallback(reqId) }
+        delegate.requestLocalNotificationPermission(reqId)
+    }
+}
+
+actual suspend fun deliverLocalNotification(
+    request: LocalNotificationRequest,
+): LocalNotificationDeliveryResult {
+    val delegate = IosNativeBridge.delegate
+        ?: return LocalNotificationDeliveryResult(delivered = false, error = "iOS 通知桥接未就绪")
+    return suspendCancellableCoroutine { cont ->
+        val reqId = IosNativeBridge.allocNotifDeliveryCallback { res ->
+            if (cont.isActive) cont.resume(res)
+        }
+        cont.invokeOnCancellation { IosNativeBridge.cancelNotifDeliveryCallback(reqId) }
+        delegate.deliverLocalNotification(
+            id = request.id,
+            title = request.title,
+            subtitle = request.subtitle.orEmpty(),
+            body = request.body,
+            deepLink = request.deepLink.orEmpty(),
+            urgent = request.urgent,
+            reqId = reqId,
+        )
+    }
 }

@@ -63,6 +63,10 @@ sealed interface IncomingRpcFrame {
         val state: BrowserStateResult,
     ) : IncomingRpcFrame
 
+    data class AlertNotification(
+        val alert: NotificationAlert,
+    ) : IncomingRpcFrame
+
     data object Unknown : IncomingRpcFrame
 }
 
@@ -156,6 +160,12 @@ fun decodeIncomingRpcFrame(raw: String): IncomingRpcFrame {
                 ProtocolJson.decodeFromJsonElement<BrowserStateResult>(params)
             }.getOrNull()
             if (n != null) IncomingRpcFrame.BrowserUpdated(n) else IncomingRpcFrame.Unknown
+        }
+        "notification.push" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<NotificationPushNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.AlertNotification(n.alert) else IncomingRpcFrame.Unknown
         }
         else -> IncomingRpcFrame.Unknown
     }

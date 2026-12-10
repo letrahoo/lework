@@ -6,8 +6,9 @@ import Shared
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 
-final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelegate {
+final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelegate, UNUserNotificationCenterDelegate {
     @Published var isShowingScanner: Bool = false
     @Published var isShowingPhotoPicker: Bool = false
     @Published var isShowingCameraCapture: Bool = false
@@ -26,6 +27,7 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
     override init() {
         super.init()
         IosNativeBridge.shared.registerDelegate(delegate: self)
+        UNUserNotificationCenter.current().delegate = self
         startPathMonitor()
     }
 
@@ -117,6 +119,91 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
             let json = self.consumeGoCString(LeworkTsnetLogout())
             DispatchQueue.main.async {
                 IosNativeBridge.shared.completeTsnetRequest(reqId: reqId, json: json)
+            }
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let deepLink = response.notification.request.content.userInfo["deepLink"] as? String,
+           !deepLink.isEmpty {
+            DispatchQueue.main.async {
+                IosNativeBridge.shared.handleIncomingUrl(url: deepLink)
+            }
+        }
+        completionHandler()
+    }
+
+    func queryLocalNotificationPermission(reqId: Int64) {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let status: String
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                status = "granted"
+            case .denied:
+                status = "denied"
+            case .notDetermined:
+                status = "not_determined"
+            @unknown default:
+                status = "not_determined"
+            }
+            DispatchQueue.main.async {
+                IosNativeBridge.shared.completeLocalNotificationPermission(reqId: reqId, status: status)
+            }
+        }
+    }
+
+    func requestLocalNotificationPermission(reqId: Int64) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            let status = granted ? "granted" : "denied"
+            DispatchQueue.main.async {
+                IosNativeBridge.shared.completeLocalNotificationPermission(reqId: reqId, status: status)
+            }
+        }
+    }
+
+    func deliverLocalNotification(
+        id: String,
+        title: String,
+        subtitle: String,
+        body: String,
+        deepLink: String,
+        urgent: Bool,
+        reqId: Int64
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title.isEmpty ? "Lework" : title
+        if !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
+        content.body = body
+        content.sound = .default
+        if !deepLink.isEmpty {
+            content.userInfo = ["deepLink": deepLink]
+        }
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = urgent ? .timeSensitive : .active
+        }
+        let identifier = id.isEmpty ? UUID().uuidString : id
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            DispatchQueue.main.async {
+                IosNativeBridge.shared.completeLocalNotificationDelivery(
+                    reqId: reqId,
+                    delivered: error == nil,
+                    error: error?.localizedDescription
+                )
             }
         }
     }

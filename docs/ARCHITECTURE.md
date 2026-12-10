@@ -56,7 +56,10 @@ Lework 采用单仓四模块架构，以 **Zod 单一协议真相源** 约束全
 - **统一事件总线**（[hub/src/session-manager.ts](../hub/src/session-manager.ts)）：单会话 20,000 条事件缓冲，支持 `afterSeq` / `beforeSeq` / `aroundSeq` 续传与双向分页、Prompt 排队与取消（`session.cancelQueued`）、取消与新 Prompt 串行化防竞态、防休眠与图片附件暂存。
 - **宿主机原生历史与终端接管**（[hub/src/storage/host-history.ts](../hub/src/storage/host-history.ts)、[hub/src/storage/terminal-bridge.ts](../hub/src/storage/terminal-bridge.ts)）：实时 Watch 宿主机原生会话，自动投影 Subagent 活动树与 Plan 执行步骤；通过 `tmux` / `iTerm2`（`it2`）TTY 拓扑远程审批与注入 Prompt。
 - **工作区、产物与全文检索**（[hub/src/storage/workspace-fs.ts](../hub/src/storage/workspace-fs.ts)、[hub/src/storage/artifacts.ts](../hub/src/storage/artifacts.ts)、[hub/src/storage/search-index.ts](../hub/src/storage/search-index.ts)）：只读目录/文件预览、`@file` 模糊补全、`git.status` / `git.diff`、隔离 Worktree、无损检查点、多引擎产物检查以及基于 `node:sqlite` 的跨引擎增量全文索引。
-- **用量计量与离线通知**（[hub/src/usage/service.ts](../hub/src/usage/service.ts)、[hub/src/notifications/notifier.ts](../hub/src/notifications/notifier.ts)）：跨引擎 Token/估算费用/Cache 命中率/上下文窗口占比、5h & 7d 订阅配额燃尽率预测、CPA Proxy 流量统计与智能延迟离线推送。
+- **用量计量与离线通知**（[hub/src/usage/service.ts](../hub/src/usage/service.ts)、[hub/src/notifications/service.ts](../hub/src/notifications/service.ts)）：跨引擎 Token/估算费用/Cache 命中率/上下文窗口占比、5h & 7d 订阅配额燃尽率预测、CPA Proxy 流量统计与智能延迟离线推送。
+  - 桌面端打开「设置 → 通知」，移动端打开会话抽屉中的「通知」。本机提醒需要系统授权和在线连接。客户端在前台查看同一会话时会抑制重复提醒。移动系统挂起连接后，离线提醒依赖主机上已启用的外部通道。
+  - 仅主机所有者可管理通道、查看最近投递记录或接收跨会话提醒。外部通道会收到会话标题、审批摘要或异常信息，请仅配置可信的接收方。可用 `lework notify status` 查看通道，再用 `lework notify test <通道 ID>` 测试单个通道。
+  - 主机首次读取旧版 `config.json` 中的单通道配置。保存后以 `LEWORK_HOME/notifications.json` 为准，重启时不会再次导入已移除的旧通道。
 - **三端富文本与原生体验**：Everforest Dark 主题下的 Markdown / LaTeX / Mermaid 渲染、执行步骤卡、内联审批条、产物与子代理检查器；桌面端具备全局热键（[LeworkMacHotkey.m](../app/desktopApp/src/native/macos/LeworkMacHotkey.m)）、本机 Hub 自动引导、SSH 配对与全局 `lework` CLI 注册；移动端具备硬件级密钥存储、原生扫码与相机/多图上传。
 
 ---
