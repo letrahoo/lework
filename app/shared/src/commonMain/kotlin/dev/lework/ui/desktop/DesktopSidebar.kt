@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,8 +52,10 @@ import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.SessionProjectGroup
 import dev.lework.store.SidebarGroupingMode
+import dev.lework.store.SidebarSessionItem
 import dev.lework.store.formatHubVersionBadge
 import dev.lework.store.hostScopedKey
+import kotlinx.coroutines.flow.first
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.LocalSidebarAnimationPhase
@@ -73,9 +76,169 @@ import dev.lework.ui.buildSidebarSessionSubtitle
 import dev.lework.ui.connectionChannelLabel
 import dev.lework.ui.shortEngineLabel
 
+internal data class DesktopSidebarScrollTarget(
+    val key: String,
+    val lazyIndex: Int,
+)
+
+internal data class DesktopSidebarScrollSyncKey(
+    val activeSessionId: String?,
+    val activeHostId: String?,
+    val drawerShowArchived: Boolean,
+    val drawerOnlyRunning: Boolean,
+    val drawerOnlyUnread: Boolean,
+    val sidebarGroupingMode: SidebarGroupingMode,
+)
+
+internal class DesktopSidebarScrollSyncState(
+    var lastSyncedKey: DesktopSidebarScrollSyncKey? = null,
+)
+
+internal fun resolveDesktopSidebarActiveItemTarget(
+    state: ConsoleUiState,
+    isGroupedByProject: Boolean,
+    collapsedGroupKeys: Set<String>,
+    pinnedCollapsed: Boolean,
+    pinnedList: List<SidebarSessionItem>,
+    waitingList: List<SidebarSessionItem>,
+    projectGroups: List<SessionProjectGroup>,
+    flatTimeList: List<SidebarSessionItem>,
+    archivedList: List<SidebarSessionItem>,
+    archivedGroups: List<SessionProjectGroup>,
+): DesktopSidebarScrollTarget? {
+    if (state.activeSessionId == null) return null
+    var index = 0
+    if (state.drawerShowArchived) {
+        // item(key = "hdr_archived_hint")
+        index++
+        if (archivedList.isEmpty()) {
+            // item(key = "empty_archived")
+            return null
+        } else if (isGroupedByProject) {
+            for (group in archivedGroups) {
+                val collapsed = group.key in collapsedGroupKeys
+                val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                // item(key = "arch_grp_${group.key}")
+                index++
+                if (!collapsed) {
+                    for (sess in group.sessions) {
+                        if (state.isActiveSession(sess.id, groupHostId)) {
+                            return DesktopSidebarScrollTarget(
+                                key = "arch_${hostScopedKey(group.hostId, sess.id)}",
+                                lazyIndex = index,
+                            )
+                        }
+                        index++
+                    }
+                }
+            }
+        } else {
+            for (item in archivedList) {
+                val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+                if (state.isActiveSession(item.session.id, itemHostId)) {
+                    return DesktopSidebarScrollTarget(
+                        key = "arch_${item.compositeId}",
+                        lazyIndex = index,
+                    )
+                }
+                index++
+            }
+        }
+        return null
+    }
+
+    val newDraftPreview = state.draftPreviewFor(null)
+    val query = state.drawerSearchQuery.trim()
+    if (
+        newDraftPreview != null &&
+        (query.isEmpty() || newDraftPreview.contains(query, ignoreCase = true) || "新会话草稿".contains(query))
+    ) {
+        // item(key = "new_session_draft_row")
+        index++
+    }
+
+    if (pinnedList.isNotEmpty()) {
+        // item(key = "hdr_pinned")
+        index++
+        if (!pinnedCollapsed) {
+            for (item in pinnedList) {
+                val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+                if (state.isActiveSession(item.session.id, itemHostId)) {
+                    return DesktopSidebarScrollTarget(
+                        key = "pin_${item.compositeId}",
+                        lazyIndex = index,
+                    )
+                }
+                index++
+            }
+        }
+        // item(key = "sp_pinned")
+        index++
+    }
+
+    if (waitingList.isNotEmpty()) {
+        // item(key = "hdr_waiting")
+        index++
+        for (item in waitingList) {
+            val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+            if (state.isActiveSession(item.session.id, itemHostId)) {
+                return DesktopSidebarScrollTarget(
+                    key = "wait_${item.compositeId}",
+                    lazyIndex = index,
+                )
+            }
+            index++
+        }
+        // item(key = "sp_waiting")
+        index++
+    }
+
+    val noMainItems = if (isGroupedByProject) projectGroups.isEmpty() else flatTimeList.isEmpty()
+    if (!isGroupedByProject && flatTimeList.isNotEmpty()) {
+        // item(key = "hdr_history")
+        index++
+    }
+    if (noMainItems && pinnedList.isEmpty() && waitingList.isEmpty()) {
+        // item(key = "empty_history")
+        return null
+    } else if (isGroupedByProject) {
+        for (group in projectGroups) {
+            val collapsed = group.key in collapsedGroupKeys
+            val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+            // item(key = "grp_${group.key}")
+            index++
+            if (!collapsed) {
+                for (sess in group.sessions) {
+                    if (state.isActiveSession(sess.id, groupHostId)) {
+                        return DesktopSidebarScrollTarget(
+                            key = hostScopedKey(group.hostId, sess.id),
+                            lazyIndex = index,
+                        )
+                    }
+                    index++
+                }
+            }
+        }
+    } else {
+        for (item in flatTimeList) {
+            val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+            if (state.isActiveSession(item.session.id, itemHostId)) {
+                return DesktopSidebarScrollTarget(
+                    key = item.compositeId,
+                    lazyIndex = index,
+                )
+            }
+            index++
+        }
+    }
+    return null
+}
+
 @Composable
 internal fun DesktopSidebar(
     state: ConsoleUiState,
+    listState: LazyListState = rememberLazyListState(),
+    scrollSyncState: DesktopSidebarScrollSyncState = remember { DesktopSidebarScrollSyncState() },
     onNewSession: () -> Unit,
     onNewSessionInWorkspace: (String) -> Unit = { onNewSession() },
     onNewSessionInHostWorkspace: (path: String, hostId: String?) -> Unit = { path, _ -> onNewSessionInWorkspace(path) },
@@ -124,7 +287,6 @@ internal fun DesktopSidebar(
     var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
     var removingProjectGroup by remember { mutableStateOf<SessionProjectGroup?>(null) }
     var showFilterMenu by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
     val hostName = state.activeHostDisplayName
     val isMultiHost = state.isMultiHostActive
     val isUnifiedAllHosts = state.isUnifiedAllHostsView
@@ -966,39 +1128,56 @@ internal fun DesktopSidebar(
 
         Spacer(Modifier.height(6.dp))
 
+        val scrollSyncKey = DesktopSidebarScrollSyncKey(
+            activeSessionId = state.activeSessionId,
+            activeHostId = state.effectiveActiveHostId,
+            drawerShowArchived = state.drawerShowArchived,
+            drawerOnlyRunning = state.drawerOnlyRunning,
+            drawerOnlyUnread = state.drawerOnlyUnread,
+            sidebarGroupingMode = state.sidebarGroupingMode,
+        )
+
         // Keep keyboard-selected session (`⌥↑`/`⌥↓`, `⌘1`..`⌘9`, `⌘[`/`⌘]`) scrolled into view in the sidebar
-        LaunchedEffect(
-            state.activeSessionId,
-            state.effectiveActiveHostId,
-            state.drawerShowArchived,
-            state.drawerOnlyRunning,
-            state.drawerOnlyUnread,
-            state.sidebarGroupingMode,
-            collapsedGroupKeys,
-            pinnedCollapsed,
-        ) {
-            val activeId = state.activeSessionId ?: return@LaunchedEffect
-            val activeHost = state.effectiveActiveHostId.orEmpty()
-            val compositeKey = hostScopedKey(activeHost, activeId)
-            val targetKey = when {
-                state.drawerShowArchived -> "arch_$compositeKey"
-                pinnedList.any { it.session.id == activeId && (activeHost.isBlank() || it.hostId == activeHost) } -> "pin_$compositeKey"
-                waitingList.any { it.session.id == activeId && (activeHost.isBlank() || it.hostId == activeHost) } -> "wait_$compositeKey"
-                else -> compositeKey
+        // without causing a post-mount scroll jump when reopening the sidebar or expanding/collapsing groups.
+        LaunchedEffect(scrollSyncKey) {
+            if (scrollSyncState.lastSyncedKey == scrollSyncKey) {
+                return@LaunchedEffect
             }
-            val visibleInfo = listState.layoutInfo.visibleItemsInfo
-            if (visibleInfo.any { it.key == targetKey }) return@LaunchedEffect
-            val activeIndex = state.unifiedVisibleSidebarSessions.indexOfFirst {
-                it.session.id == activeId && (activeHost.isBlank() || it.hostId.isBlank() || it.hostId == activeHost)
+            val target = resolveDesktopSidebarActiveItemTarget(
+                state = state,
+                isGroupedByProject = isGroupedByProject,
+                collapsedGroupKeys = collapsedGroupKeys,
+                pinnedCollapsed = pinnedCollapsed,
+                pinnedList = pinnedList,
+                waitingList = waitingList,
+                projectGroups = projectGroups,
+                flatTimeList = flatTimeList,
+                archivedList = archivedList,
+                archivedGroups = archivedGroups,
+            )
+            if (target == null) {
+                scrollSyncState.lastSyncedKey = scrollSyncKey
+                return@LaunchedEffect
             }
-            if (activeIndex >= 0) {
-                listState.scrollToItem(activeIndex.coerceAtLeast(0))
+            // Wait for the current composition's LazyColumn layout pass so visibleItemsInfo reflects
+            // the actual rendered viewport (never empty on initial mount, never stale after mode switch).
+            withFrameNanos {}
+            val visibleInfo = listState.layoutInfo.visibleItemsInfo.ifEmpty {
+                snapshotFlow { listState.layoutInfo.visibleItemsInfo }
+                    .first { it.isNotEmpty() }
             }
+            scrollSyncState.lastSyncedKey = scrollSyncKey
+            if (visibleInfo.any { it.key == target.key }) {
+                return@LaunchedEffect
+            }
+            listState.scrollToItem(target.lazyIndex.coerceAtLeast(0))
         }
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("desktop_sidebar_session_list"),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             if (state.drawerShowArchived) {
