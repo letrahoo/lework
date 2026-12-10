@@ -54,6 +54,13 @@ Lework 经常由多个 AI 会话或 git worktree 并行迭代。**开工前**与
 - **尾部追加热点测试**：`app/shared/src/jvmTest/kotlin/dev/lework/UiAutomationStressTest.kt`、`ConsoleStoreStateTest.kt`、`protocol-schema/test/protocol.test.ts`
   - **防冲突最佳实践**：独立新功能的单测 / UI 测试**优先新建独立测试文件**（如 `hub/test/artifacts.test.ts`、`app/shared/src/jvmTest/kotlin/dev/lework/SubagentInspectorTest.kt`），减少往巨型测试文件末尾集中追加。
 
+### 2.4 Worktree 合入后清理与保护红线
+- **合入即收尾**：通过独立同级 worktree（如 `../lework-<feature>`）开发的 PR 合入 `main` 后，应在确认发版/收尾阶段执行 `git worktree remove <path>` 并删除对应本地分支，防止 `node_modules` / Gradle 缓存长期堆积（每个约 0.5–1.4 GB）。
+- **清理前必查三条红线**：
+  1. **保护运行态 worktree**：本机主力 Hub 守护进程（`:64450`）与 `lework-tsnet` 可能直接运行在独立 detached worktree（如 `../lework-hub`）中；清理任何 worktree 前必须先核查 `ps aux` / `lsof`，严禁删除有进程挂载的目录。
+  2. **警惕沙箱 `prunable` 误报**：受限沙箱看不到仓库外同级目录，会导致 `git worktree list --porcelain` 将活跃 worktree 误标为 `prunable`；禁止在未核实真实磁盘状态时直接 `git worktree prune`。
+  3. **区分 Squash/聚合合入与未合入 WIP**：对 `dirty > 0` 或 `ahead > 0` 的 worktree，必须结合 `git status`、`git cherry` 与 `gh pr list --state all` 核对；确认已被合入/替代的才可清理，真实未合入 WIP 必须保留并提示用户决策。
+
 ---
 
 ## 3. 跨平台与 UI 工程约束
