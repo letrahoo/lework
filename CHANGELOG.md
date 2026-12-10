@@ -12,6 +12,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.10.5] - 2026-12-10
+
+### Fixed
+- **isolate top-level host workspace state during multi-host pairing** ([#103](https://github.com/letrahoo/lework/pull/103))
+
+---
+
 ## [v0.10.4] - 2026-12-10
 
 ### Fixed
@@ -656,7 +663,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.4...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.5...HEAD
+[v0.10.5]: https://github.com/letrahoo/lework/compare/v0.10.4...v0.10.5
 [v0.10.4]: https://github.com/letrahoo/lework/compare/v0.10.3...v0.10.4
 [v0.10.3]: https://github.com/letrahoo/lework/compare/v0.10.2...v0.10.3
 [v0.10.2]: https://github.com/letrahoo/lework/compare/v0.10.1...v0.10.2
