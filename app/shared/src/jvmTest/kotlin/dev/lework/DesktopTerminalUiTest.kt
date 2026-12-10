@@ -197,7 +197,7 @@ class DesktopTerminalUiTest {
         }
 
         waitUntil(timeoutMillis = 5_000L) { storeRef.state.value.hasEnteredWorkspace }
-        storeRef.selectSession("host:agy:conv-777")
+        runOnIdle { storeRef.selectSession("host:agy:conv-777") }
         waitForIdle()
 
         // 1. Topbar terminal toggle button is visible; clicking it opens the bottom terminal dock
