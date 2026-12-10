@@ -12,6 +12,27 @@
 
 ---
 
+## [v0.10.12] - 2026-12-10
+
+### 新增
+- **integrated bottom terminal dock with auto engine task resume**（[#108](https://github.com/letrahoo/lework/pull/108)）
+
+---
+
+## [v0.10.11] - 2026-12-10
+
+### 新增
+- **zero-source Hub runtime bundles & client-driven remote self-upgrade with auto-rollback**（[#102](https://github.com/letrahoo/lework/pull/102)）
+
+---
+
+## [v0.10.10] - 2026-12-10
+
+### 新增
+- **切换引擎时保留任务并自动交接上下文**（[#113](https://github.com/letrahoo/lework/pull/113)）
+
+---
+
 ## [v0.10.9] - 2026-12-10
 
 ### 新增
@@ -691,7 +712,10 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.9...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.12...HEAD
+[v0.10.12]: https://github.com/letrahoo/lework/compare/v0.10.11...v0.10.12
+[v0.10.11]: https://github.com/letrahoo/lework/compare/v0.10.10...v0.10.11
+[v0.10.10]: https://github.com/letrahoo/lework/compare/v0.10.9...v0.10.10
 [v0.10.9]: https://github.com/letrahoo/lework/compare/v0.10.8...v0.10.9
 [v0.10.8]: https://github.com/letrahoo/lework/compare/v0.10.7...v0.10.8
 [v0.10.7]: https://github.com/letrahoo/lework/compare/v0.10.6...v0.10.7
