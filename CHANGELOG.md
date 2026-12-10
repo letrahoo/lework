@@ -12,6 +12,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.10.0] - 2026-12-10
+
+### Changed
+- **add post-merge worktree cleanup rules and safety guardrails** ([#96](https://github.com/letrahoo/lework/pull/96))
+- **bump baseline to 0.10.0 and fix iOS Release Kotlin/Native heap OOM** ([#94](https://github.com/letrahoo/lework/pull/94))
+
+---
+
 ## [v0.9.23] - 2026-12-09
 
 ### Added
@@ -620,7 +628,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.9.23...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.0...HEAD
+[v0.10.0]: https://github.com/letrahoo/lework/compare/v0.9.23...v0.10.0
 [v0.9.23]: https://github.com/letrahoo/lework/compare/v0.9.22...v0.9.23
 [v0.9.22]: https://github.com/letrahoo/lework/compare/v0.9.21...v0.9.22
 [v0.9.21]: https://github.com/letrahoo/lework/compare/v0.9.20...v0.9.21
