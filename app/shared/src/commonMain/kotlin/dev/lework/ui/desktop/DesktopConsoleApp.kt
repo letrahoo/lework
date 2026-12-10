@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -361,6 +362,8 @@ internal fun DesktopConsoleApp(
             )
             val activeDrag = sidebarDragState
             val showSidebar = if (activeDrag != null) !activeDrag.previewCollapsed else sidebarExpanded
+            val sidebarListState = rememberLazyListState()
+            val sidebarScrollSyncState = remember { DesktopSidebarScrollSyncState() }
             val renderedSidebarWidthDp = when {
                 activeDrag != null -> activeDrag.renderedWidthDp(maxSidebarWidthDp)
                 sidebarExpanded -> savedSidebarWidthDp.coerceIn(DESKTOP_SIDEBAR_MIN_WIDTH_DP, maxSidebarWidthDp)
@@ -406,6 +409,8 @@ internal fun DesktopConsoleApp(
                             ) {
                                 DesktopSidebar(
                                     state = state,
+                                    listState = sidebarListState,
+                                    scrollSyncState = sidebarScrollSyncState,
                                     showCollapseButton = false,
                                     topPadding = 2.dp,
                                     onNewSession = {
