@@ -425,6 +425,7 @@ export const SessionMeta = z.object({
   id: z.string(),
   engineId: z.string(),
   cwd: z.string(),
+  customCwd: z.string().optional(),
   workspaces: z.array(z.string()).optional(),
   worktree: SessionWorktreeInfo.optional(),
   automation: AutomationSessionRef.optional(),
@@ -1643,6 +1644,10 @@ export const Methods = {
   'session.rename': {
     params: z.object({ sessionId: z.string().min(1).max(256), title: z.string().max(160) }),
     result: z.object({ session: SessionMeta }),
+  },
+  'session.setWorkspace': {
+    params: z.object({ sessionId: z.string().min(1).max(256), cwd: z.string().max(4096) }),
+    result: z.object({ session: SessionMeta, workspaces: z.array(Workspace).optional() }),
   },
   'session.regenerateTitle': {
     params: z.object({ sessionId: z.string().min(1).max(256) }),

@@ -4874,6 +4874,118 @@ class ConsoleStore(
         }
     }
 
+    fun moveSessionToWorkspace(sessionId: String, targetCwd: String, hostId: String? = null) {
+        if (sessionId.isBlank()) return
+        val cleanCwd = targetCwd.trim()
+        val targetHostId = resolveHostIdForSession(sessionId, hostId)
+        val targetTransport = transportForHost(targetHostId)
+        val isTargetActive = targetHostId == null || targetHostId == _state.value.effectiveActiveHostId
+        val prevSession = if (isTargetActive) {
+            _state.value.sessions.firstOrNull { it.id == sessionId }
+        } else {
+            _state.value.connectedHosts[targetHostId]?.sessions?.firstOrNull { it.id == sessionId }
+        }
+        val optimisticDestKey = cleanCwd.takeIf { it.isNotEmpty() }?.let { normalizeProjectPath(it) }
+        _state.update { s ->
+            val base = if (cleanCwd.isNotEmpty()) {
+                updateSessionMetaOnHost(s, targetHostId, sessionId) { item ->
+                    val rest = item.workspaces.orEmpty().filterNot { it == item.cwd || it == cleanCwd }
+                    item.copy(
+                        cwd = cleanCwd,
+                        customCwd = cleanCwd,
+                        workspaces = listOf(cleanCwd) + rest,
+                    )
+                }
+            } else {
+                s
+            }
+            val keysToExpand = buildSet {
+                if (!optimisticDestKey.isNullOrEmpty()) {
+                    add(optimisticDestKey)
+                    if (!targetHostId.isNullOrBlank()) {
+                        add(multiHostProjectGroupKey(targetHostId, optimisticDestKey))
+                    }
+                }
+            }
+            base.copy(
+                collapsedProjectGroupKeys = base.collapsedProjectGroupKeys - keysToExpand,
+                workspaceActionBusy = true,
+                workspaceActionError = null,
+                workspaceActionNotice = null,
+            )
+        }
+        scope.launch {
+            try {
+                if (isTargetActive && _state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                    ensureConnectedForSend(forceReconnect = false)
+                }
+                val result = targetTransport.setSessionWorkspace(sessionId, cleanCwd)
+                val updated = result.session
+                val updatedWorkspaces = result.workspaces
+                val destKey = resolveSessionProjectGroupKey(updated)
+                val destLabel = normalizeProjectPath(updated.cwd)
+                    .substringAfterLast('/')
+                    .ifBlank { updated.cwd }
+                val noticeText = if (cleanCwd.isEmpty()) {
+                    "已恢复会话原始目录"
+                } else {
+                    "已将会话归类到「$destLabel」"
+                }
+                _state.update { s ->
+                    val withSession = updateSessionMetaOnHost(s, targetHostId, updated.id) { updated }
+                    val nextConnected = if (updatedWorkspaces != null && !targetHostId.isNullOrBlank()) {
+                        withSession.connectedHosts[targetHostId]?.let { host ->
+                            withSession.connectedHosts + (
+                                targetHostId to host.copy(
+                                    workspaces = updatedWorkspaces,
+                                    lastActivityAtMs = epochMillis(),
+                                )
+                            )
+                        } ?: withSession.connectedHosts
+                    } else {
+                        withSession.connectedHosts
+                    }
+                    val keysToExpand = buildSet {
+                        add(destKey)
+                        if (!targetHostId.isNullOrBlank()) {
+                            add(multiHostProjectGroupKey(targetHostId, destKey))
+                        }
+                    }
+                    val nextTopWorkspaces = if (updatedWorkspaces != null && isTargetActive) {
+                        updatedWorkspaces
+                    } else {
+                        withSession.workspaces
+                    }
+                    withSession.copy(
+                        connectedHosts = nextConnected,
+                        workspaces = nextTopWorkspaces,
+                        collapsedProjectGroupKeys = withSession.collapsedProjectGroupKeys - keysToExpand,
+                        workspaceActionBusy = false,
+                        workspaceActionError = null,
+                        workspaceActionNotice = noticeText,
+                    )
+                }
+                scheduleClearWorkspaceNotice()
+            } catch (ce: CancellationException) {
+                _state.update { it.copy(workspaceActionBusy = false) }
+                if (!isActive) throw ce
+            } catch (t: Throwable) {
+                val msg = sessionMoveWorkspaceErrorText(t)
+                _state.update { s ->
+                    val rolledBack = if (prevSession != null) {
+                        updateSessionMetaOnHost(s, targetHostId, sessionId) { prevSession }
+                    } else {
+                        s
+                    }
+                    rolledBack.copy(
+                        workspaceActionBusy = false,
+                        workspaceActionError = msg,
+                    )
+                }
+            }
+        }
+    }
+
     private var promptNoticeUndoArchiveHostId: String? = null
 
     fun archiveSession(sessionId: String, archived: Boolean, hostId: String? = null) {
@@ -5529,8 +5641,9 @@ class ConsoleStore(
         }
     }
 
-    fun browseHostDirectories(path: String? = null) {
+    fun browseHostDirectories(path: String? = null, hostId: String? = null) {
         val target = path?.trim()?.takeIf { it.isNotEmpty() }
+        val targetTransport = transportForHost(hostId)
         val token = ++hostDirBrowseRequestToken
         hostDirBrowseJob?.cancel()
         _state.update {
@@ -5541,7 +5654,7 @@ class ConsoleStore(
         }
         hostDirBrowseJob = scope.launch {
             try {
-                val res = rpc.browseHostDirectories(target)
+                val res = targetTransport.browseHostDirectories(target)
                 if (token != hostDirBrowseRequestToken) return@launch
                 _state.update {
                     it.copy(
@@ -11630,4 +11743,12 @@ private fun workspaceManageErrorText(t: Throwable): String {
         return "当前 Lework Hub 主机版本过旧，暂不支持在线添加或浏览目录，请升级并重启 Hub（或暂在主机运行 lework config add-workspace <目录>）"
     }
     return t.message?.takeIf { it.isNotBlank() } ?: "操作失败，请检查与主机的连接后重试"
+}
+
+/** 更改会话项目目录失败文案；兼容旧版 Hub 主机并给出明确指引。 */
+private fun sessionMoveWorkspaceErrorText(t: Throwable): String {
+    if (t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND) {
+        return "当前 Lework Hub 主机版本过旧，暂不支持更改会话目录，请升级并重启 Hub 后重试"
+    }
+    return t.message?.takeIf { it.isNotBlank() } ?: "更改会话目录失败，请检查与主机的连接后重试"
 }

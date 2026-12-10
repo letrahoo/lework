@@ -738,6 +738,9 @@ class FakeHubTransport : HubTransport {
 
     val regeneratedTitleSessionIds = mutableListOf<String>()
     var regenerateTitleHandler: ((SessionMeta) -> String)? = null
+    val setSessionWorkspaceCalls = mutableListOf<Pair<String, String>>()
+    var setSessionWorkspaceException: Throwable? = null
+    private val originalSessionWorkspaceById = mutableMapOf<String, Pair<String, List<String>?>>()
 
     override suspend fun renameSession(sessionId: String, title: String): SessionMeta {
         val idx = sessions.indexOfFirst { it.id == sessionId }
@@ -751,6 +754,59 @@ class FakeHubTransport : HubTransport {
         }
         sessions[idx] = updated
         return updated
+    }
+
+    override suspend fun setSessionWorkspace(sessionId: String, cwd: String): SessionSetWorkspaceResult {
+        setSessionWorkspaceCalls.add(sessionId to cwd)
+        setSessionWorkspaceException?.let { throw it }
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        val prev = sessions[idx]
+        if (prev.worktree != null) {
+            throw dev.lework.transport.RpcCallException(
+                ErrorCode.CONFLICT,
+                "独立分支工作区会话已绑定 Worktree，暂不支持更改项目目录。",
+            )
+        }
+        val orig = originalSessionWorkspaceById.getOrPut(sessionId) { prev.cwd to prev.workspaces }
+        val clean = cwd.trim().trimEnd('/').ifEmpty { cwd.trim() }
+        val updated: SessionMeta
+        var updatedWorkspaces: List<Workspace>? = null
+        if (clean.isEmpty()) {
+            updated = prev.copy(
+                cwd = orig.first,
+                customCwd = null,
+                workspaces = orig.second,
+            )
+        } else {
+            val rest = prev.workspaces.orEmpty().filterNot { it == prev.cwd || it == clean }
+            updated = prev.copy(
+                cwd = clean,
+                customCwd = clean,
+                workspaces = listOf(clean) + rest,
+            )
+            val covered = workspacesList.any { ws ->
+                val normWs = ws.path.trimEnd('/')
+                clean == normWs || clean.startsWith("$normWs/")
+            }
+            if (!covered) {
+                val added = Workspace(
+                    id = "ws_pinned_${workspacesList.size + 1}",
+                    name = clean.substringAfterLast('/').ifBlank { clean },
+                    path = clean,
+                    pinned = true,
+                )
+                workspacesList.add(0, added)
+                updatedWorkspaces = workspacesList.toList()
+                _workspaceUpdates.tryEmit(updatedWorkspaces)
+            }
+        }
+        sessions[idx] = updated
+        _sessionUpdates.tryEmit(updated)
+        return SessionSetWorkspaceResult(
+            session = updated,
+            workspaces = updatedWorkspaces,
+        )
     }
 
     override suspend fun regenerateSessionTitle(sessionId: String): SessionMeta {

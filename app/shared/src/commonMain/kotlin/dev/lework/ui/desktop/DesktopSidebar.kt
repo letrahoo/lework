@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -281,6 +282,10 @@ internal fun DesktopSidebar(
     onTogglePinSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onTogglePinSession(sid) },
     onRequestRenameSession: (SessionMeta) -> Unit,
     onRequestRenameSessionOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ -> onRequestRenameSession(sess) },
+    onRequestMoveSessionWorkspace: (SessionMeta) -> Unit = {},
+    onRequestMoveSessionWorkspaceOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ ->
+        onRequestMoveSessionWorkspace(sess)
+    },
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit,
     onToggleArchiveSessionOnHost: (sessionId: String, archived: Boolean, hostId: String?) -> Unit = { sid, archived, _ ->
         onToggleArchiveSession(sid, archived)
@@ -1244,6 +1249,8 @@ internal fun DesktopSidebar(
                                     onClick = { onSelectSessionOnHost(sess.id, groupHostId) },
                                     onTogglePin = {},
                                     onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
                                     onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, groupHostId) },
                                 )
                             }
@@ -1263,6 +1270,8 @@ internal fun DesktopSidebar(
                             onClick = { onSelectSessionOnHost(sess.id, itemHostId) },
                             onTogglePin = {},
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, itemHostId) },
                         )
                     }
@@ -1323,6 +1332,8 @@ internal fun DesktopSidebar(
                                 },
                                 onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                                 onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                                allowMoveWorkspace = !state.isFamilyMemberRole,
+                                onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                                 onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                                 onMarkRead = { onMarkSessionRead(sess.id, itemHostId) },
                                 onMarkUnread = { onMarkSessionUnread(sess.id, itemHostId) },
@@ -1371,6 +1382,8 @@ internal fun DesktopSidebar(
                             },
                             onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                         )
                     }
@@ -1459,6 +1472,8 @@ internal fun DesktopSidebar(
                                     },
                                     onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
                                     onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
                                     onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
                                     onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
                                     onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
@@ -1488,6 +1503,8 @@ internal fun DesktopSidebar(
                             },
                             onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
+                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                             onMarkRead = { onMarkSessionRead(sess.id, itemHostId) },
                             onMarkUnread = { onMarkSessionUnread(sess.id, itemHostId) },
@@ -2130,6 +2147,8 @@ private fun DesktopSessionRow(
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
+    allowMoveWorkspace: Boolean = true,
+    onMoveWorkspace: () -> Unit = {},
     onToggleArchive: () -> Unit,
     onMarkRead: () -> Unit = {},
     onMarkUnread: () -> Unit = {},
@@ -2225,6 +2244,16 @@ private fun DesktopSessionRow(
                         onClick = onRename,
                     ),
                 )
+                if (allowMoveWorkspace && session.worktree == null) {
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "move_workspace_${session.id}",
+                            label = "归类到项目目录…",
+                            icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                            onClick = onMoveWorkspace,
+                        ),
+                    )
+                }
                 add(
                     LeworkContextMenuEntry.Action(
                         id = "archive_${session.id}",

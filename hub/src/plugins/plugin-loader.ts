@@ -44,6 +44,7 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'workspace.add',
   'workspace.remove',
   'workspace.files',
+  'session.setWorkspace',
   'host.browseDirs',
   'fs.list',
   'fs.read',

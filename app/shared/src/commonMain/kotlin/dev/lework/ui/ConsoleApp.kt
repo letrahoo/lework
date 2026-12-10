@@ -118,6 +118,8 @@ private fun MobileConsoleApp(
     var showArtifactsSheet by remember { mutableStateOf(false) }
     var renamingSessionId by remember { mutableStateOf<String?>(null) }
     var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
+    var movingSessionId by remember { mutableStateOf<String?>(null) }
+    var movingSessionHostId by remember { mutableStateOf<String?>(null) }
     val activeDraftKey = state.activeDraftKey
     val activeDraftText = state.activeDraftText
     var promptField by remember(activeDraftKey) {
@@ -169,7 +171,7 @@ private fun MobileConsoleApp(
         showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showAutomationsSheet ||
             showDiffSheet || showGitHubPrSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
             state.inspectedSubagent != null || state.activeFilePreview != null ||
-            state.appUpdate.showUpdateDialog || state.activeQuickAction != null
+            state.appUpdate.showUpdateDialog || state.activeQuickAction != null || movingSessionId != null
     LaunchedEffect(anyOverlaySheetOpen) {
         if (anyOverlaySheetOpen) {
             dismissKeyboard()
@@ -315,6 +317,14 @@ private fun MobileConsoleApp(
                             onRequestRenameSessionOnHost = { sess, hostId ->
                                 renamingSessionId = sess.id
                                 renamingSessionHostId = hostId
+                            },
+                            onRequestMoveSessionWorkspace = { sess ->
+                                movingSessionId = sess.id
+                                movingSessionHostId = state.effectiveActiveHostId
+                            },
+                            onRequestMoveSessionWorkspaceOnHost = { sess, hostId ->
+                                movingSessionId = sess.id
+                                movingSessionHostId = hostId
                             },
                             onRegenerateSessionTitle = store::regenerateSessionTitle,
                             onRegenerateSessionTitleOnHost = store::regenerateSessionTitle,
@@ -1206,6 +1216,47 @@ private fun MobileConsoleApp(
                 store.renameSession(renamingTarget.id, nextTitle, hostId = targetHostId)
             },
         )
+    }
+
+    val movingTarget = movingSessionId?.let { targetId ->
+        val hostSessions = movingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }
+        hostSessions?.firstOrNull { it.id == targetId }
+            ?: state.sessions.firstOrNull { it.id == targetId }
+            ?: state.connectedHosts.values.firstNotNullOfOrNull { h -> h.sessions.firstOrNull { it.id == targetId } }
+    }
+    if (movingTarget != null) {
+        val targetHostId = movingSessionHostId
+        ModalBottomSheet(
+            onDismissRequest = {
+                movingSessionId = null
+                movingSessionHostId = null
+            },
+            containerColor = Everforest.Bg1,
+            contentColor = Everforest.Fg,
+        ) {
+            MoveSessionWorkspaceContent(
+                session = movingTarget,
+                hostId = targetHostId,
+                state = state,
+                onSelectWorkspace = { targetCwd ->
+                    movingSessionId = null
+                    movingSessionHostId = null
+                    store.moveSessionToWorkspace(movingTarget.id, targetCwd, hostId = targetHostId)
+                },
+                onRestoreOriginalWorkspace = {
+                    movingSessionId = null
+                    movingSessionHostId = null
+                    store.moveSessionToWorkspace(movingTarget.id, "", hostId = targetHostId)
+                },
+                onBrowseHostDir = { path ->
+                    store.browseHostDirectories(path = path, hostId = targetHostId)
+                },
+                onDismiss = {
+                    movingSessionId = null
+                    movingSessionHostId = null
+                },
+            )
+        }
     }
 }
 

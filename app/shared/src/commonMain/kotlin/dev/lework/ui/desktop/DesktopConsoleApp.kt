@@ -83,6 +83,8 @@ internal fun DesktopConsoleApp(
     var workspaceRootLeftPx by remember { mutableFloatStateOf(0f) }
     var renamingSessionId by remember { mutableStateOf<String?>(null) }
     var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
+    var movingSessionId by remember { mutableStateOf<String?>(null) }
+    var movingSessionHostId by remember { mutableStateOf<String?>(null) }
     var focusComposerNonce by remember { mutableIntStateOf(0) }
     val composerFocusRequester = remember { FocusRequester() }
     val promptText = state.activeDraftText
@@ -92,7 +94,7 @@ internal fun DesktopConsoleApp(
             showUsageDialog || showAutomationsDialog || showSettingsDialog || state.hostDirBrowserOpen ||
             state.inSessionFindOpen || state.inspectedSubagent != null ||
             state.activeFilePreview != null || state.pendingDeepLinkPairing != null ||
-            state.appUpdate.showUpdateDialog || renamingSessionId != null
+            state.appUpdate.showUpdateDialog || renamingSessionId != null || movingSessionId != null
 
     LaunchedEffect(state.activeSessionId) {
         if (state.activeSessionId == null && activeInspectorTab == DesktopInspectorTab.ARTIFACTS) {
@@ -560,6 +562,14 @@ internal fun DesktopConsoleApp(
                                     onRequestRenameSessionOnHost = { sess, hostId ->
                                         renamingSessionId = sess.id
                                         renamingSessionHostId = hostId
+                                    },
+                                    onRequestMoveSessionWorkspace = { sess ->
+                                        movingSessionId = sess.id
+                                        movingSessionHostId = state.effectiveActiveHostId
+                                    },
+                                    onRequestMoveSessionWorkspaceOnHost = { sess, hostId ->
+                                        movingSessionId = sess.id
+                                        movingSessionHostId = hostId
                                     },
                                     onToggleArchiveSession = store::archiveSession,
                                     onToggleArchiveSessionOnHost = store::archiveSession,
@@ -1456,6 +1466,47 @@ internal fun DesktopConsoleApp(
                 store.renameSession(renamingTarget.id, nextTitle, hostId = targetHostId)
             },
         )
+    }
+
+    val movingTarget = movingSessionId?.let { targetId ->
+        val hostSessions = movingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }
+        hostSessions?.firstOrNull { it.id == targetId }
+            ?: state.sessions.firstOrNull { it.id == targetId }
+            ?: state.connectedHosts.values.firstNotNullOfOrNull { h -> h.sessions.firstOrNull { it.id == targetId } }
+    }
+    if (movingTarget != null) {
+        val targetHostId = movingSessionHostId
+        DesktopModalFrame(
+            onDismiss = {
+                movingSessionId = null
+                movingSessionHostId = null
+            },
+            maxWidth = 560.dp,
+            testTag = "desktop_move_session_workspace_dialog",
+        ) {
+            MoveSessionWorkspaceContent(
+                session = movingTarget,
+                hostId = targetHostId,
+                state = state,
+                onSelectWorkspace = { targetCwd ->
+                    movingSessionId = null
+                    movingSessionHostId = null
+                    store.moveSessionToWorkspace(movingTarget.id, targetCwd, hostId = targetHostId)
+                },
+                onRestoreOriginalWorkspace = {
+                    movingSessionId = null
+                    movingSessionHostId = null
+                    store.moveSessionToWorkspace(movingTarget.id, "", hostId = targetHostId)
+                },
+                onBrowseHostDir = { path ->
+                    store.browseHostDirectories(path = path, hostId = targetHostId)
+                },
+                onDismiss = {
+                    movingSessionId = null
+                    movingSessionHostId = null
+                },
+            )
+        }
     }
     }
 }

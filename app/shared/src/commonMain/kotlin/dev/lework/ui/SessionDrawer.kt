@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -105,6 +106,10 @@ internal fun TasksSidebarContent(
     onTogglePinSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onTogglePinSession(sid) },
     onRequestRenameSession: (SessionMeta) -> Unit = {},
     onRequestRenameSessionOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ -> onRequestRenameSession(sess) },
+    onRequestMoveSessionWorkspace: (SessionMeta) -> Unit = {},
+    onRequestMoveSessionWorkspaceOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ ->
+        onRequestMoveSessionWorkspace(sess)
+    },
     onRegenerateSessionTitle: (String) -> Unit = {},
     onRegenerateSessionTitleOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onRegenerateSessionTitle(sid) },
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit = { _, _ -> },
@@ -1156,6 +1161,11 @@ internal fun TasksSidebarContent(
                                         dismissKeyboard()
                                         onRequestRenameSessionOnHost(sess, groupHostId)
                                     },
+                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    onMoveWorkspace = {
+                                        dismissKeyboard()
+                                        onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
+                                    },
                                     onRegenerateTitle = {
                                         dismissKeyboard()
                                         onRegenerateSessionTitleOnHost(sess.id, groupHostId)
@@ -1186,6 +1196,11 @@ internal fun TasksSidebarContent(
                             onRename = {
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
+                            },
+                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            onMoveWorkspace = {
+                                dismissKeyboard()
+                                onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
                             },
                             onRegenerateTitle = {
                                 dismissKeyboard()
@@ -1284,6 +1299,11 @@ internal fun TasksSidebarContent(
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
                             },
+                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            onMoveWorkspace = {
+                                dismissKeyboard()
+                                onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
+                            },
                             onRegenerateTitle = {
                                 dismissKeyboard()
                                 onRegenerateSessionTitleOnHost(sess.id, itemHostId)
@@ -1346,6 +1366,11 @@ internal fun TasksSidebarContent(
                             onRename = {
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
+                            },
+                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            onMoveWorkspace = {
+                                dismissKeyboard()
+                                onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
                             },
                             onRegenerateTitle = {
                                 dismissKeyboard()
@@ -1466,6 +1491,11 @@ internal fun TasksSidebarContent(
                                         dismissKeyboard()
                                         onRequestRenameSessionOnHost(sess, groupHostId)
                                     },
+                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    onMoveWorkspace = {
+                                        dismissKeyboard()
+                                        onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
+                                    },
                                     onRegenerateTitle = {
                                         dismissKeyboard()
                                         onRegenerateSessionTitleOnHost(sess.id, groupHostId)
@@ -1511,6 +1541,11 @@ internal fun TasksSidebarContent(
                             onRename = {
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
+                            },
+                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            onMoveWorkspace = {
+                                dismissKeyboard()
+                                onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
                             },
                             onRegenerateTitle = {
                                 dismissKeyboard()
@@ -2478,6 +2513,8 @@ private fun SessionDrawerRow(
     onClick: () -> Unit,
     onTogglePin: () -> Unit = {},
     onRename: () -> Unit = {},
+    allowMoveWorkspace: Boolean = true,
+    onMoveWorkspace: () -> Unit = {},
     onRegenerateTitle: () -> Unit = {},
     onToggleArchive: () -> Unit = {},
     onMarkRead: () -> Unit = {},
@@ -2733,6 +2770,24 @@ private fun SessionDrawerRow(
                     onRegenerateTitle()
                 },
             )
+            if (allowMoveWorkspace && session.worktree == null) {
+                DropdownMenuItem(
+                    text = { Text("归类到项目目录…", fontSize = 13.sp, color = Everforest.Fg) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                            contentDescription = null,
+                            tint = Everforest.Aqua,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("session_menu_move_workspace_${session.id}"),
+                    onClick = {
+                        menuExpanded = false
+                        onMoveWorkspace()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = {
                     Text(

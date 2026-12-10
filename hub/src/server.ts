@@ -1365,6 +1365,7 @@ export class HubServer {
             'workspace.manage.v1',
             'usage.stats.v1',
             'session.organize.v1',
+            'session.moveWorkspace.v1',
             'session.auto-title.v1',
             'feature.artifacts.v1',
             'feature.search.v1',
@@ -1701,6 +1702,35 @@ export class HubServer {
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
         const session = this.sessionManager.renameSession(p.sessionId, p.title)
         return { session }
+      }
+      case 'session.setWorkspace': {
+        const p = params as { sessionId: string; cwd: string }
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        const rawCwd = typeof p.cwd === 'string' ? p.cwd.trim() : ''
+        if (!rawCwd) {
+          const session = this.sessionManager.setSessionWorkspace(p.sessionId, '')
+          return { session }
+        }
+        const { realPath } = resolveAddableProjectDirectory(rawCwd, this.browseHomeDir)
+        const session = this.sessionManager.setSessionWorkspace(p.sessionId, realPath)
+        let updatedWorkspaces: Workspace[] | undefined
+        let coveredByRoots = false
+        try {
+          resolveAllowedWorkspacePath(realPath, this.effectiveWorkspaceRoots())
+          coveredByRoots = true
+        } catch {
+          coveredByRoots = false
+        }
+        if (!coveredByRoots) {
+          const existing = this.config.projects ?? []
+          if (!existing.includes(realPath)) {
+            this.config.projects = [...existing, realPath]
+            this.persistProjectsConfig()
+          }
+          updatedWorkspaces = this.discoverWorkspaces()
+          this.broadcastWorkspacesUpdated(updatedWorkspaces)
+        }
+        return { session, ...(updatedWorkspaces ? { workspaces: updatedWorkspaces } : {}) }
       }
       case 'session.regenerateTitle': {
         const p = params as { sessionId: string }
