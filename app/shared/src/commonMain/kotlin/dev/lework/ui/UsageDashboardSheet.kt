@@ -26,6 +26,8 @@ import dev.lework.platform.epochMillis
 import dev.lework.platform.localDateTimeParts
 import dev.lework.protocol.*
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.HostUsageBreakdownItem
+import dev.lework.store.resolveUsageDashboardView
 import kotlin.math.roundToInt
 
 private const val HOURS_PER_DAY = 24
@@ -263,12 +265,27 @@ internal fun UsageDashboardSheet(
     state: ConsoleUiState,
     onSelectDays: (Int) -> Unit,
     onRefresh: () -> Unit,
+    onSelectHostScope: (String?) -> Unit = {},
 ) {
-    val summary = state.usageSummary
-    val quota = state.usageQuota
+    val nowMs = remember(state.usageSummary, state.usageQuota, state.usageByHost) { epochMillis() }
+    val view = remember(
+        state.usageByHost,
+        state.usageHostScopeId,
+        state.usageSelectedDays,
+        state.connectedHosts,
+        state.pairedHosts,
+        state.hub,
+        state.effectiveActiveHostId,
+        state.usageSummary,
+        state.usageQuota,
+        state.proxyUsage,
+        state.activeSessionUsage,
+        nowMs,
+    ) {
+        resolveUsageDashboardView(state, nowMs)
+    }
+    val summary = view.summary
     val sessionUsage = state.activeSessionUsage
-    val proxy = state.proxyUsage
-    val nowMs = remember(quota, summary) { epochMillis() }
 
     Column(
         modifier = Modifier
@@ -278,13 +295,13 @@ internal fun UsageDashboardSheet(
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Header + Day range pills + Refresh
+        // Header + Refresh
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "用量与额度",
                     fontSize = 16.sp,
@@ -292,9 +309,12 @@ internal fun UsageDashboardSheet(
                     color = Everforest.Fg,
                 )
                 Text(
-                    text = "今日消耗 · 上下文容量 · 5小时/周窗口 · 多引擎账单估算",
+                    text = view.scopeHeaderSubtitle,
                     fontSize = 11.5.sp,
                     color = Everforest.CommentGrey,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("usage_scope_subtitle"),
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -319,19 +339,50 @@ internal fun UsageDashboardSheet(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (d in USAGE_RANGE_PRESETS) {
-                Box(modifier = Modifier.testTag("usage_range_pill_$d")) {
-                    SidebarFilterPill(
-                        label = formatUsageRangeLabel(d),
-                        selected = state.usageSelectedDays == d,
-                        onClick = { onSelectDays(d) },
-                    )
+        // Compact host scope bar (shown ONLY when 2+ hosts are connected) + Day range pills
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (view.isMultiHostMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("usage_host_scope_row"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(modifier = Modifier.testTag("usage_host_pill_all")) {
+                        SidebarFilterPill(
+                            label = "全部主机 (${view.totalHostCount})",
+                            selected = view.effectiveScopeHostId == null,
+                            onClick = { onSelectHostScope(null) },
+                        )
+                    }
+                    for (host in view.hostOptions) {
+                        val pillLabel = if (host.isOnline) host.displayName else "${host.displayName} · 离线"
+                        Box(modifier = Modifier.testTag("usage_host_pill_${host.hubId}")) {
+                            SidebarFilterPill(
+                                label = pillLabel,
+                                selected = view.effectiveScopeHostId == host.hubId,
+                                onClick = { onSelectHostScope(host.hubId) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (d in USAGE_RANGE_PRESETS) {
+                    Box(modifier = Modifier.testTag("usage_range_pill_$d")) {
+                        SidebarFilterPill(
+                            label = formatUsageRangeLabel(d),
+                            selected = state.usageSelectedDays == d,
+                            onClick = { onSelectDays(d) },
+                        )
+                    }
                 }
             }
         }
@@ -347,13 +398,30 @@ internal fun UsageDashboardSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Active Session Context Card
-            if (sessionUsage != null) {
-                SessionContextCard(sessionUsage)
+            // 1. Active Session Context Card (hidden when inspecting another host's single-host view)
+            if (view.showActiveSessionContext && sessionUsage != null) {
+                SessionContextCard(
+                    u = sessionUsage,
+                    hostLabel = view.activeSessionHostLabel,
+                )
             }
 
-            if (isTodayView) {
-                // Today-focused primary view: full today KPIs, hourly distribution, engine & model breakdown
+            if (view.selectedHostOfflineNote != null && summary == null && !state.usageLoading) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Everforest.BgDim,
+                    border = BorderStroke(1.dp, Everforest.Bg2),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = view.selectedHostOfflineNote,
+                        fontSize = 12.sp,
+                        color = Everforest.CommentGrey,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            } else if (isTodayView) {
+                // Today-focused primary view: full today KPIs, hourly distribution, host/engine/model breakdown
                 if (summary != null && resolvedToday != null) {
                     val deltaLabel = formatDeltaComparisonLabel(
                         todayTokens = resolvedToday.totals.totalTokens,
@@ -378,6 +446,13 @@ internal fun UsageDashboardSheet(
                         hasAnyTodayActivity = resolvedToday.totals.totalTokens > 0L || resolvedToday.totals.requests > 0,
                         onSwitchToWeek = { onSelectDays(7) },
                     )
+                    if (view.todayHostBreakdown.isNotEmpty()) {
+                        HostBreakdownCard(
+                            hosts = view.todayHostBreakdown,
+                            title = "今日按主机分布",
+                            onSelectHost = { onSelectHostScope(it) },
+                        )
+                    }
                     val todayEngines = if (resolvedToday.byEngine.isNotEmpty()) {
                         resolvedToday.byEngine
                     } else if (summary.days <= 1) {
@@ -406,7 +481,7 @@ internal fun UsageDashboardSheet(
                     }
                 } else if (!state.usageLoading) {
                     Text(
-                        text = "正在等待本机日志汇总数据…",
+                        text = "正在等待主机日志汇总数据…",
                         fontSize = 12.5.sp,
                         color = Everforest.CommentGrey,
                         modifier = Modifier.padding(vertical = 12.dp),
@@ -414,10 +489,14 @@ internal fun UsageDashboardSheet(
                 }
 
                 // Subscription Quota Windows (5h / Weekly)
-                if (quota != null && quota.windows.isNotEmpty()) {
+                if (view.quotaWindows.isNotEmpty()) {
                     SectionHeader("订阅窗口与重置倒计时")
-                    for (w in quota.windows) {
-                        QuotaWindowCard(window = w, nowMs = nowMs)
+                    for (scoped in view.quotaWindows) {
+                        QuotaWindowCard(
+                            window = scoped.window,
+                            nowMs = nowMs,
+                            hostLabel = scoped.hostLabel,
+                        )
                     }
                 }
             } else {
@@ -430,14 +509,18 @@ internal fun UsageDashboardSheet(
                 }
 
                 // 2. Subscription Quota Windows (5h / Weekly)
-                if (quota != null && quota.windows.isNotEmpty()) {
+                if (view.quotaWindows.isNotEmpty()) {
                     SectionHeader("订阅窗口与重置倒计时")
-                    for (w in quota.windows) {
-                        QuotaWindowCard(window = w, nowMs = nowMs)
+                    for (scoped in view.quotaWindows) {
+                        QuotaWindowCard(
+                            window = scoped.window,
+                            nowMs = nowMs,
+                            hostLabel = scoped.hostLabel,
+                        )
                     }
                 }
 
-                // 3. Global Summary KPIs + Daily Bars + Engine/Model Breakdown
+                // 3. Summary KPIs + Daily Bars + Host/Engine/Model Breakdown
                 if (summary != null && summary.days > 1) {
                     val activeDaysCount = summary.daily.count { it.totalTokens > 0L || it.requests > 0 }
                     val avgPerActiveDay = if (activeDaysCount > 1 && summary.totals.totalTokens > 0L) {
@@ -446,7 +529,11 @@ internal fun UsageDashboardSheet(
                         null
                     }
                     SectionHeaderRow(
-                        title = "近 ${summary.days} 天全局消耗",
+                        title = if (view.isMultiHostMode && view.effectiveScopeHostId == null) {
+                            "近 ${summary.days} 天全部主机合计"
+                        } else {
+                            "近 ${summary.days} 天全局消耗"
+                        },
                         trailing = avgPerActiveDay?.let { "活跃日均 ${formatTokenCompact(it)} Token" },
                     )
                     SummaryKpiGrid(totals = summary.totals)
@@ -457,6 +544,14 @@ internal fun UsageDashboardSheet(
                             days = recentDays,
                             todayDate = resolvedToday?.date,
                             onClickToday = { onSelectDays(1) },
+                        )
+                    }
+
+                    if (view.hostBreakdown.isNotEmpty()) {
+                        HostBreakdownCard(
+                            hosts = view.hostBreakdown,
+                            title = "按主机分布",
+                            onSelectHost = { onSelectHostScope(it) },
                         )
                     }
 
@@ -476,7 +571,7 @@ internal fun UsageDashboardSheet(
                     )
                 } else {
                     Text(
-                        text = "正在等待本机日志汇总数据…",
+                        text = "正在等待主机日志汇总数据…",
                         fontSize = 12.5.sp,
                         color = Everforest.CommentGrey,
                         modifier = Modifier.padding(vertical = 12.dp),
@@ -485,9 +580,37 @@ internal fun UsageDashboardSheet(
             }
 
             // 4. Local API Proxy
-            if (proxy != null) {
+            if (view.proxies.isNotEmpty()) {
                 SectionHeader("本机模型代理")
-                ProxyStatsCard(proxy)
+                for (item in view.proxies) {
+                    ProxyStatsCard(proxy = item.proxy, hostLabel = item.hostLabel)
+                }
+            } else if (view.unavailableProxyHostCount > 0) {
+                SectionHeader("本机模型代理")
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Everforest.BgDim,
+                    border = BorderStroke(1.dp, Everforest.Bg2),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Everforest.Grey0),
+                        )
+                        Text(
+                            text = "已检查 ${view.unavailableProxyHostCount} 台在线主机，均未启动本机模型代理",
+                            fontSize = 11.5.sp,
+                            color = Everforest.CommentGrey,
+                        )
+                    }
+                }
             }
         }
     }
@@ -937,7 +1060,10 @@ private fun TodayHourlyUsageCard(
 }
 
 @Composable
-private fun SessionContextCard(u: SessionUsageResult) {
+private fun SessionContextCard(
+    u: SessionUsageResult,
+    hostLabel: String? = null,
+) {
     val pct = u.contextPercent.coerceIn(0.0, 100.0)
     val accent = when {
         pct >= 88.0 -> Everforest.Red
@@ -959,13 +1085,32 @@ private fun SessionContextCard(u: SessionUsageResult) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(
                         text = "当前会话上下文",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Everforest.BoldFg,
                     )
+                    if (!hostLabel.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Everforest.Bg1,
+                        ) {
+                            Text(
+                                text = hostLabel,
+                                fontSize = 9.5.sp,
+                                color = Everforest.Grey2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                     u.model?.takeIf { it.isNotBlank() }?.let { m ->
                         Text(
                             text = "· $m",
@@ -1040,7 +1185,11 @@ private fun SessionContextCard(u: SessionUsageResult) {
 }
 
 @Composable
-private fun QuotaWindowCard(window: QuotaWindowInfo, nowMs: Long) {
+private fun QuotaWindowCard(
+    window: QuotaWindowInfo,
+    nowMs: Long,
+    hostLabel: String? = null,
+) {
     val pct = window.usedPercent?.coerceIn(0.0, 100.0)
     val barColor = when {
         (pct ?: 0.0) >= 85.0 -> Everforest.Red
@@ -1063,14 +1212,35 @@ private fun QuotaWindowCard(window: QuotaWindowInfo, nowMs: Long) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     EngineGlyphIcon(engineId = window.engineId, size = 14.dp)
                     Text(
                         text = window.label,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = Everforest.Fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (!hostLabel.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Everforest.Bg2,
+                        ) {
+                            Text(
+                                text = hostLabel,
+                                fontSize = 9.5.sp,
+                                color = Everforest.Green,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = Everforest.Bg2,
@@ -1087,6 +1257,7 @@ private fun QuotaWindowCard(window: QuotaWindowInfo, nowMs: Long) {
                     text = formatResetCountdown(window.resetsAt, window.active, nowMs),
                     fontSize = 11.sp,
                     color = Everforest.CommentGrey,
+                    modifier = Modifier.padding(start = 6.dp),
                 )
             }
 
@@ -1431,7 +1602,140 @@ private fun ModelRankingCard(
 }
 
 @Composable
-private fun ProxyStatsCard(proxy: ProxyUsageResult) {
+private fun HostBreakdownCard(
+    hosts: List<HostUsageBreakdownItem>,
+    title: String = "按主机分布",
+    onSelectHost: (String) -> Unit,
+) {
+    val maxTokens = (hosts.maxOfOrNull { it.totalTokens } ?: 1L).coerceAtLeast(1L)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Everforest.BgDim,
+        border = BorderStroke(1.dp, Everforest.Bg2),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("usage_host_breakdown_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Everforest.Fg)
+                Text(
+                    text = "点击查看单主机",
+                    fontSize = 10.sp,
+                    color = Everforest.CommentGrey,
+                )
+            }
+            for (h in hosts) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelectHost(h.hubId) }
+                        .padding(vertical = 3.dp, horizontal = 2.dp)
+                        .testTag("usage_host_row_${h.hubId}"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (h.isOnline) Everforest.Green else Everforest.Grey0),
+                            )
+                            Text(
+                                text = h.displayName,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (h.isOnline || h.totalTokens > 0L) Everforest.Fg else Everforest.CommentGrey,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!h.statusNote.isNullOrBlank()) {
+                                Text(
+                                    text = h.statusNote,
+                                    fontSize = 10.sp,
+                                    color = Everforest.CommentGrey,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = if (h.totalTokens > 0L || h.requests > 0) {
+                                    buildString {
+                                        append(formatTokenCompact(h.totalTokens))
+                                        if (h.sharePercent >= 0.5) {
+                                            append(" (${h.sharePercent.roundToInt()}%)")
+                                        }
+                                        h.estimatedCostUsd?.takeIf { it >= 0.01 }?.let { c ->
+                                            append(" · ${formatUsd(c)}")
+                                        }
+                                    }
+                                } else {
+                                    "0 Token"
+                                },
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (h.totalTokens > 0L) Everforest.Grey2 else Everforest.CommentGrey,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "查看 ${h.displayName} 用量明细",
+                                tint = Everforest.Grey0,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+
+                    if (h.totalTokens > 0L) {
+                        val barRatio = (h.totalTokens.toFloat() / maxTokens.toFloat()).coerceIn(0.04f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Everforest.Bg2),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(barRatio)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Everforest.Green.copy(alpha = 0.85f)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProxyStatsCard(
+    proxy: ProxyUsageResult,
+    hostLabel: String? = null,
+) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Everforest.BgDim,
@@ -1447,7 +1751,11 @@ private fun ProxyStatsCard(proxy: ProxyUsageResult) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Box(
                         modifier = Modifier
                             .size(7.dp)
@@ -1455,10 +1763,17 @@ private fun ProxyStatsCard(proxy: ProxyUsageResult) {
                             .background(if (proxy.reachable) Everforest.Green else Everforest.Grey0),
                     )
                     Text(
-                        text = if (proxy.reachable) "在线 (${proxy.exposedModels} 个模型)" else "未启动或未连接",
+                        text = buildString {
+                            if (!hostLabel.isNullOrBlank()) {
+                                append("$hostLabel · ")
+                            }
+                            append(if (proxy.reachable) "在线 (${proxy.exposedModels} 个模型)" else "未启动或未连接")
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = Everforest.Fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
@@ -1466,6 +1781,7 @@ private fun ProxyStatsCard(proxy: ProxyUsageResult) {
                     fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace,
                     color = Everforest.CommentGrey,
+                    modifier = Modifier.padding(start = 6.dp),
                 )
             }
 

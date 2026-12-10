@@ -507,6 +507,8 @@ data class ConsoleUiState(
     // Usage & Subscription Quota Telemetry
     val usageSelectedDays: Int = 14,
     val usageLoading: Boolean = false,
+    val usageHostScopeId: String? = null,
+    val usageByHost: Map<String, HostUsageSnapshot> = emptyMap(),
     val usageSummary: UsageSummaryResult? = null,
     val usageQuota: UsageQuotaResult? = null,
     val activeSessionUsage: SessionUsageResult? = null,

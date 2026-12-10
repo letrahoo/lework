@@ -1545,9 +1545,9 @@ class ConsoleStore(
                 currentBrowsePath = resolvedWorkspace,
                 currentDiffWorkspacePath = resolvedWorkspace,
                 checkpoints = emptyList(),
-                usageSummary = null,
-                usageQuota = null,
-                proxyUsage = null,
+                usageSummary = if (snapshottedHosts.size > 1) s.usageSummary else null,
+                usageQuota = if (snapshottedHosts.size > 1) s.usageQuota else null,
+                proxyUsage = if (snapshottedHosts.size > 1) s.proxyUsage else null,
                 activeSessionUsage = null,
                 activeSessionArtifacts = emptyList(),
                 openedArtifact = null,
@@ -3450,11 +3450,28 @@ class ConsoleStore(
         _state.update { s ->
             val nextConnected = if (wasActive) s.connectedHosts else s.connectedHosts - hubId
             val nextFilter = if (s.sidebarHostFilterId == hubId) null else s.sidebarHostFilterId
+            val nextUsageByHost = if (wasActive) s.usageByHost else s.usageByHost - hubId
+            val nextUsageScope = if (!wasActive && s.usageHostScopeId == hubId) null else s.usageHostScopeId
+            val (projectedSummary, projectedQuota, projectedProxy) = if (nextUsageByHost != s.usageByHost) {
+                projectTopLevelUsageForScope(
+                    state = s.copy(connectedHosts = nextConnected),
+                    usageByHost = nextUsageByHost,
+                    usageHostScopeId = nextUsageScope,
+                    selectedDays = s.usageSelectedDays,
+                )
+            } else {
+                Triple(s.usageSummary, s.usageQuota, s.proxyUsage)
+            }
             s.copy(
                 pairedHosts = next,
                 activeHostId = loadActiveHostId(),
                 connectedHosts = nextConnected,
                 sidebarHostFilterId = nextFilter,
+                usageByHost = nextUsageByHost,
+                usageHostScopeId = nextUsageScope,
+                usageSummary = projectedSummary,
+                usageQuota = projectedQuota,
+                proxyUsage = projectedProxy,
             )
         }
     }
@@ -3899,6 +3916,12 @@ class ConsoleStore(
                 connectionError = null,
                 connectedHosts = emptyMap(),
                 sidebarHostFilterId = null,
+                usageHostScopeId = null,
+                usageByHost = emptyMap(),
+                usageSummary = null,
+                usageQuota = null,
+                proxyUsage = null,
+                activeSessionUsage = null,
                 activeSessionHostId = null,
                 topLevelWorkspaceHostId = null,
                 workspaces = emptyList(),
@@ -8667,13 +8690,59 @@ class ConsoleStore(
     // Usage & Subscription Quota Telemetry Actions
     // -----------------------------------------------------------------------
 
+    private var usageRefreshNonce: Long = 0L
+
+    fun selectUsageHostScope(hostId: String?) {
+        val clean = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        var needsFetch = false
+        _state.update { s ->
+            val validScope = clean?.takeIf { id ->
+                id in s.connectedHosts || id in s.usageByHost
+            }
+            if (validScope != null) {
+                val existing = s.usageByHost[validScope]
+                val hostOnline = s.connectedHosts[validScope]?.isOnline ?: true
+                if (hostOnline && (existing?.summary == null || existing.fetchedDays != s.usageSelectedDays)) {
+                    needsFetch = true
+                }
+            }
+            val (projectedSummary, projectedQuota, projectedProxy) = projectTopLevelUsageForScope(
+                state = s,
+                usageByHost = s.usageByHost,
+                usageHostScopeId = validScope,
+                selectedDays = s.usageSelectedDays,
+            )
+            s.copy(
+                usageHostScopeId = validScope,
+                usageSummary = projectedSummary,
+                usageQuota = projectedQuota,
+                proxyUsage = projectedProxy,
+            )
+        }
+        if (needsFetch) {
+            refreshUsageDashboard(days = _state.value.usageSelectedDays, forceRefresh = false)
+        }
+    }
+
     fun refreshActiveSessionUsage(sessionId: String = _state.value.activeSessionId.orEmpty()) {
         if (sessionId.isBlank()) return
+        val targetHostId = _state.value.effectiveActiveHostId
+        val targetTransport = transportForHost(targetHostId)
         scope.launch {
-            runCatching {
-                val usage = rpc.fetchSessionUsage(sessionId)
+            val usage = try {
+                targetTransport.fetchSessionUsage(sessionId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (usage != null) {
                 _state.update { s ->
-                    if (s.activeSessionId == sessionId) s.copy(activeSessionUsage = usage) else s
+                    if (s.activeSessionId == sessionId && s.effectiveActiveHostId == targetHostId) {
+                        s.copy(activeSessionUsage = usage)
+                    } else {
+                        s
+                    }
                 }
             }
         }
@@ -8684,21 +8753,147 @@ class ConsoleStore(
         forceRefresh: Boolean = false,
     ) {
         val clampedDays = days.coerceIn(1, 90)
+        val reqNonce = ++usageRefreshNonce
         _state.update { it.copy(usageSelectedDays = clampedDays, usageLoading = true) }
-        val activeSid = _state.value.activeSessionId
+        val snapshot = _state.value
+        val activeSid = snapshot.activeSessionId
+        val activeSessionHostId = snapshot.effectiveActiveHostId
+        val targets = buildList<Triple<String, String, HubTransport>> {
+            for (host in snapshot.orderedConnectedHosts) {
+                if (!host.isOnline) continue
+                val transport = hostPool.transportFor(host.hubId)
+                    ?: if (host.hubId == snapshot.effectiveActiveHostId) rpc else null
+                if (transport != null) {
+                    val displayName = snapshot.hostDisplayNameFor(host.hubId)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: host.displayName.takeIf { it.isNotBlank() }
+                        ?: host.hubId
+                    add(Triple(host.hubId, displayName, transport))
+                }
+            }
+            if (isEmpty()) {
+                val fallbackId = snapshot.effectiveActiveHostId
+                    ?: snapshot.hub?.id
+                    ?: "primary"
+                val fallbackName = snapshot.activeHostDisplayName
+                    ?.takeIf { it.isNotBlank() }
+                    ?: snapshot.hub?.name?.takeIf { it.isNotBlank() }
+                    ?: "当前主机"
+                add(Triple(fallbackId, fallbackName, rpc))
+            }
+        }
+
         scope.launch {
-            val summary = runCatching {
-                rpc.fetchUsageSummary(days = clampedDays, forceRefresh = forceRefresh)
-            }.getOrNull()
-            val quota = runCatching { rpc.fetchUsageQuota(forceRefresh = forceRefresh) }.getOrNull()
-            val proxy = runCatching { rpc.fetchProxyUsage() }.getOrNull()
-            val sessUsage = activeSid?.let { sid -> runCatching { rpc.fetchSessionUsage(sid) }.getOrNull() }
+            val (fetchedSnapshots, sessUsage) = coroutineScope {
+                val hostDeferreds = targets.map { (hubId, displayName, transport) ->
+                    async {
+                        val prev = snapshot.usageByHost[hubId]
+                        val sumDef = async {
+                            try {
+                                Result.success(
+                                    transport.fetchUsageSummary(days = clampedDays, forceRefresh = forceRefresh),
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                Result.failure(t)
+                            }
+                        }
+                        val quotaDef = async {
+                            try {
+                                transport.fetchUsageQuota(forceRefresh = forceRefresh)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                        val proxyDef = async {
+                            try {
+                                transport.fetchProxyUsage()
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                        val summaryRes = sumDef.await()
+                        val quota = quotaDef.await()
+                        val proxy = proxyDef.await()
+                        val fetchedSummary = summaryRes.getOrNull()
+                        val keepPrevSummary = fetchedSummary == null && prev?.fetchedDays == clampedDays
+                        val resolvedSummary = fetchedSummary ?: if (keepPrevSummary) prev?.summary else null
+                        val errMsg = if (fetchedSummary == null && !keepPrevSummary) {
+                            summaryRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "获取失败"
+                        } else {
+                            null
+                        }
+                        HostUsageSnapshot(
+                            hubId = hubId,
+                            hostDisplayName = displayName,
+                            isOnline = true,
+                            summary = resolvedSummary,
+                            quota = quota ?: prev?.quota,
+                            proxy = proxy ?: prev?.proxy,
+                            fetchedDays = if (resolvedSummary != null) clampedDays else (prev?.fetchedDays ?: 0),
+                            error = errMsg,
+                        )
+                    }
+                }
+                val sessDeferred = activeSid?.let { sid ->
+                    async {
+                        try {
+                            transportForHost(activeSessionHostId).fetchSessionUsage(sid)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                }
+                hostDeferreds.awaitAll() to sessDeferred?.await()
+            }
+
+            if (reqNonce != usageRefreshNonce) return@launch
+
             _state.update { s ->
+                val activeHubIds = if (s.connectedHosts.isNotEmpty()) {
+                    s.connectedHosts.keys
+                } else {
+                    fetchedSnapshots.map { it.hubId }.toSet()
+                }
+                val nextByHost = LinkedHashMap<String, HostUsageSnapshot>()
+                for ((hubId, prev) in s.usageByHost) {
+                    if (hubId !in activeHubIds) continue
+                    val conn = s.connectedHosts[hubId]
+                    nextByHost[hubId] = prev.copy(
+                        hostDisplayName = s.hostDisplayNameFor(hubId)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: conn?.displayName?.takeIf { it.isNotBlank() }
+                            ?: prev.hostDisplayName,
+                        isOnline = conn?.isOnline ?: prev.isOnline,
+                    )
+                }
+                for (snap in fetchedSnapshots) {
+                    if (s.connectedHosts.isNotEmpty() && snap.hubId !in s.connectedHosts) continue
+                    nextByHost[snap.hubId] = snap
+                }
+                val validScope = s.usageHostScopeId?.takeIf { id ->
+                    id in s.connectedHosts || id in nextByHost
+                }
+                val (projectedSummary, projectedQuota, projectedProxy) = projectTopLevelUsageForScope(
+                    state = s,
+                    usageByHost = nextByHost,
+                    usageHostScopeId = validScope,
+                    selectedDays = clampedDays,
+                )
                 s.copy(
                     usageLoading = false,
-                    usageSummary = summary ?: s.usageSummary,
-                    usageQuota = quota ?: s.usageQuota,
-                    proxyUsage = proxy ?: s.proxyUsage,
+                    usageHostScopeId = validScope,
+                    usageByHost = nextByHost,
+                    usageSummary = projectedSummary ?: s.usageSummary,
+                    usageQuota = projectedQuota ?: s.usageQuota,
+                    proxyUsage = projectedProxy ?: s.proxyUsage,
                     activeSessionUsage = if (activeSid != null && s.activeSessionId == activeSid) {
                         sessUsage ?: s.activeSessionUsage
                     } else {
