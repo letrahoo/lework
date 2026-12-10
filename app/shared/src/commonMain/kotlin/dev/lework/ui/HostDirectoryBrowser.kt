@@ -40,6 +40,15 @@ internal fun HostDirectoryBrowserContent(
     onNavigateUp: () -> Unit,
     onConfirmAddPath: (String) -> Unit,
     onDismiss: () -> Unit,
+    hostDisplayName: String = state.activeHostDisplayName,
+    titleText: String = "选择「$hostDisplayName」上的项目目录",
+    subtitleText: String = "通过当前主机连接浏览远程目录，添加后立即出现在左侧项目列表",
+    confirmButtonLabel: String = "添加此目录",
+    busyButtonLabel: String = "正在添加…",
+    actionVerb: String = "将添加",
+    emptyHintText: String = "当前目录下没有子目录，可直接点下方「$confirmButtonLabel」",
+    allowAlreadyPinned: Boolean = false,
+    dismissButtonLabel: String = "取消",
 ) {
     var pathInput by remember(state.hostDirBrowserPath) {
         mutableStateOf(state.hostDirBrowserPath)
@@ -48,7 +57,7 @@ internal fun HostDirectoryBrowserContent(
     val normCurrent = normalizeProjectPath(currentPath)
     val normHome = normalizeProjectPath(state.hostDirBrowserHomePath)
     val isHomeOrRoot = normCurrent.isEmpty() || normCurrent == "/" || (normHome.isNotEmpty() && normCurrent == normHome)
-    val alreadyPinned = state.workspaces.any { it.pinned && normalizeProjectPath(it.path) == normCurrent }
+    val alreadyPinned = !allowAlreadyPinned && state.workspaces.any { it.pinned && normalizeProjectPath(it.path) == normCurrent }
     val currentBaseName = normCurrent.substringAfterLast('/').ifBlank { normCurrent.ifEmpty { "~" } }
     val canAddCurrent = currentPath.isNotBlank() &&
         !isHomeOrRoot &&
@@ -73,7 +82,7 @@ internal fun HostDirectoryBrowserContent(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = "选择「${state.activeHostDisplayName}」上的项目目录",
+                    text = titleText,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Everforest.Fg,
@@ -81,7 +90,7 @@ internal fun HostDirectoryBrowserContent(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "通过当前主机连接浏览远程目录，添加后立即出现在左侧项目列表",
+                    text = subtitleText,
                     fontSize = 11.5.sp,
                     color = Everforest.CommentGrey,
                 )
@@ -331,7 +340,7 @@ internal fun HostDirectoryBrowserContent(
                             text = if (errText != null) {
                                 "无法读取当前目录"
                             } else {
-                                "当前目录下没有子目录，可直接点下方「添加此目录」"
+                                emptyHintText
                             },
                             fontSize = 12.sp,
                             color = Everforest.CommentGrey,
@@ -415,9 +424,9 @@ internal fun HostDirectoryBrowserContent(
                 ) {
                     Text(
                         text = if (isHomeOrRoot) {
-                            "请进入具体项目目录后再添加"
+                            "请进入具体项目目录后再继续"
                         } else {
-                            "将添加：$currentBaseName"
+                            "$actionVerb：$currentBaseName"
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -459,7 +468,7 @@ internal fun HostDirectoryBrowserContent(
                     onClick = onDismiss,
                     enabled = !state.workspaceActionBusy,
                 ) {
-                    Text("取消", color = Everforest.Grey1, fontSize = 12.5.sp)
+                    Text(dismissButtonLabel, color = Everforest.Grey1, fontSize = 12.5.sp)
                 }
                 Button(
                     onClick = { onConfirmAddPath(currentPath) },
@@ -481,10 +490,10 @@ internal fun HostDirectoryBrowserContent(
                             modifier = Modifier.size(13.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("正在添加…", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(busyButtonLabel, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     } else {
                         Text(
-                            text = if (alreadyPinned) "已在列表中" else "添加此目录",
+                            text = if (alreadyPinned) "已在列表中" else confirmButtonLabel,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                         )

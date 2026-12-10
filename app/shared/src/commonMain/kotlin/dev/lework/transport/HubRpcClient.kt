@@ -260,6 +260,9 @@ interface HubTransport {
         provider: ProviderConfigInput? = null,
     ): ProviderProbeResult = ProviderProbeResult()
     suspend fun renameSession(sessionId: String, title: String): SessionMeta
+    suspend fun setSessionWorkspace(sessionId: String, cwd: String): SessionSetWorkspaceResult {
+        throw UnsupportedOperationException("session.setWorkspace not implemented in this transport")
+    }
     suspend fun regenerateSessionTitle(sessionId: String): SessionMeta {
         throw UnsupportedOperationException("session.regenerateTitle not implemented in this transport")
     }
@@ -1127,6 +1130,12 @@ class HubRpcClient(
             "session.rename",
             encodeParams(SessionRenameParams(sessionId = sessionId, title = title)),
         ).session
+
+    override suspend fun setSessionWorkspace(sessionId: String, cwd: String): SessionSetWorkspaceResult =
+        call(
+            "session.setWorkspace",
+            encodeParams(SessionSetWorkspaceParams(sessionId = sessionId, cwd = cwd)),
+        )
 
     override suspend fun regenerateSessionTitle(sessionId: String): SessionMeta =
         call<SessionCreateResult>(

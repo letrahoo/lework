@@ -707,6 +707,7 @@ data class SessionMeta(
     val id: String,
     val engineId: String,
     val cwd: String,
+    val customCwd: String? = null,
     val workspaces: List<String>? = null,
     val worktree: SessionWorktreeInfo? = null,
     val automation: AutomationSessionRef? = null,
@@ -1217,6 +1218,18 @@ data class SessionSetModelParams(
 data class SessionRenameParams(
     val sessionId: String,
     val title: String,
+)
+
+@Serializable
+data class SessionSetWorkspaceParams(
+    val sessionId: String,
+    val cwd: String,
+)
+
+@Serializable
+data class SessionSetWorkspaceResult(
+    val session: SessionMeta,
+    val workspaces: List<Workspace>? = null,
 )
 
 @Serializable

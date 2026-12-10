@@ -34,6 +34,7 @@ export function hasCurrentAutoTitle(rec?: SessionMetadataRecord): boolean {
 
 export interface SessionMetadataRecord {
   customTitle?: string
+  customCwd?: string
   autoTitle?: string
   autoTitleVersion?: number
   autoTitleSource?: AutoTitleSource
@@ -118,6 +119,7 @@ export class SessionMetadataStore {
     this.ensureLoaded()
     const rec = this.records.get(meta.id)
     const cleanCustom = rec?.customTitle?.trim()
+    const cleanCustomCwd = rec?.customCwd?.trim()
     const cleanAuto = (hasCurrentAutoTitle(rec) ? rec?.autoTitle?.trim() : undefined) || meta.autoTitle?.trim()
     const isArchived = rec?.archived === true
     const persistedWorktree = rec?.worktree ?? meta.worktree
@@ -143,6 +145,7 @@ export class SessionMetadataStore {
 
     if (
       !cleanCustom &&
+      !cleanCustomCwd &&
       !cleanAuto &&
       !isArchived &&
       !persistedWorktree &&
@@ -154,6 +157,7 @@ export class SessionMetadataStore {
     ) {
       if (
         !meta.customTitle &&
+        !meta.customCwd &&
         !meta.autoTitle &&
         !meta.archived &&
         meta.archivedAt === undefined &&
@@ -164,6 +168,7 @@ export class SessionMetadataStore {
       }
       const copy = { ...meta }
       delete copy.customTitle
+      delete copy.customCwd
       delete copy.autoTitle
       delete copy.archived
       delete copy.archivedAt
@@ -183,6 +188,16 @@ export class SessionMetadataStore {
       copy.customTitle = cleanCustom
     } else {
       delete copy.customTitle
+    }
+    if (cleanCustomCwd) {
+      copy.cwd = cleanCustomCwd
+      copy.customCwd = cleanCustomCwd
+      const extras = (meta.workspaces ?? []).filter(
+        w => Boolean(w && w.trim()) && w !== cleanCustomCwd && w !== meta.cwd,
+      )
+      copy.workspaces = [cleanCustomCwd, ...new Set(extras)]
+    } else {
+      delete copy.customCwd
     }
     if (cleanAuto) {
       copy.autoTitle = cleanAuto
@@ -212,6 +227,7 @@ export class SessionMetadataStore {
   private hasPersistedFields(rec: SessionMetadataRecord): boolean {
     return Boolean(
       rec.customTitle ||
+        rec.customCwd ||
         hasCurrentAutoTitle(rec) ||
         rec.archived ||
         rec.worktree ||
@@ -222,6 +238,43 @@ export class SessionMetadataStore {
         rec.preferredMode ||
         (rec.cancelledMarks && rec.cancelledMarks.length > 0),
     )
+  }
+
+  setCustomCwd(
+    sessionId: string,
+    cwd: string | undefined,
+    ctx?: {
+      hostAliasId?: string
+      filePath?: string
+      nativeId?: string
+      baseMeta?: SessionMeta
+    },
+  ): void {
+    this.ensureLoaded()
+    const clean = cwd?.trim() || undefined
+    const now = Date.now()
+    const ids = [sessionId, ctx?.hostAliasId].filter((v): v is string => Boolean(v && v.trim()))
+    for (const id of new Set(ids)) {
+      const prev = this.records.get(id)
+      const next: SessionMetadataRecord = {
+        ...prev,
+        updatedAt: now,
+        ...(ctx?.filePath ? { filePath: ctx.filePath } : {}),
+        ...(ctx?.nativeId ? { nativeId: ctx.nativeId } : {}),
+        ...(ctx?.baseMeta ? { snapshotMeta: stripOverrides(ctx.baseMeta, id) } : {}),
+      }
+      if (clean) {
+        next.customCwd = clean
+      } else {
+        delete next.customCwd
+      }
+      if (!this.hasPersistedFields(next)) {
+        this.records.delete(id)
+      } else {
+        this.records.set(id, next)
+      }
+    }
+    this.persist()
   }
 
   getCancelledMarks(sessionId: string): PersistedCancelledTurnMark[] {
@@ -541,6 +594,7 @@ export class SessionMetadataStore {
       autoTitleSource: chosenAutoRec?.autoTitleSource,
       autoTitleSignalCount: chosenAutoRec?.autoTitleSignalCount,
       autoTitleUpdatedAt: chosenAutoRec?.autoTitleUpdatedAt,
+      customCwd: hubRec?.customCwd ?? hostRec?.customCwd,
       archived: hubRec?.archived ?? hostRec?.archived,
       archivedAt: hubRec?.archivedAt ?? hostRec?.archivedAt,
       worktree: hubRec?.worktree ?? hostRec?.worktree,
@@ -562,7 +616,7 @@ export class SessionMetadataStore {
     this.ensureLoaded()
     const out: Array<{ sessionId: string; record: SessionMetadataRecord }> = []
     for (const [sessionId, record] of this.records.entries()) {
-      if (sessionId.startsWith('host:') && (record.archived || record.customTitle)) {
+      if (sessionId.startsWith('host:') && (record.archived || record.customTitle || record.customCwd)) {
         out.push({ sessionId, record })
       }
     }
@@ -632,6 +686,7 @@ function mergeCancelledMarks(
 function stripOverrides(meta: SessionMeta, overrideId: string): SessionMeta {
   const copy: SessionMeta = { ...meta, id: overrideId }
   delete copy.customTitle
+  delete copy.customCwd
   delete copy.autoTitle
   delete copy.archived
   delete copy.archivedAt

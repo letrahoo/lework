@@ -101,6 +101,8 @@ interface QueuedTurnItem {
 interface ManagedSession {
   meta: SessionMeta
   autoTitle: string
+  originalCwd?: string
+  originalWorkspaces?: string[]
   handoffPrefix?: string
   handle: EngineSession
   events: AgentEvent[]
@@ -342,6 +344,8 @@ export class SessionManager {
     const decorated = this.metaStore.applyToMeta({
       ...managed.meta,
       title: managed.autoTitle,
+      cwd: managed.originalCwd ?? managed.meta.cwd,
+      ...(managed.originalWorkspaces !== undefined ? { workspaces: managed.originalWorkspaces } : {}),
       ...(subagents && subagents.length > 0 ? { subagents } : {}),
     })
     if (!this.tasks.has(managed.meta.id)) return decorated
@@ -567,6 +571,8 @@ export class SessionManager {
     const managed: ManagedSession = {
       meta,
       autoTitle: initialAutoTitle,
+      originalCwd: meta.cwd,
+      originalWorkspaces: resolvedWorkspaces.length > 0 ? [...resolvedWorkspaces] : undefined,
       handle: null as unknown as EngineSession,
       events: [...seed],
       baseSeq: seed[0]?.seq ?? 0,
@@ -1971,6 +1977,64 @@ export class SessionManager {
     if (!title.trim()) {
       this.scheduleAutoTitleRefresh(sessionId)
     }
+    return updated
+  }
+
+  setSessionWorkspace(sessionId: string, cwd: string): SessionMeta {
+    const managed = this.sessions.get(sessionId)
+    const hostAliasId =
+      managed?.nativeId && !sessionId.startsWith('host:')
+        ? `host:${managed.meta.engineId}:${managed.nativeId}`
+        : undefined
+    const hostEntry =
+      sessionId.startsWith('host:') && !this.tasks.has(sessionId)
+        ? this.hostInspector.getHostSession(sessionId)
+        : hostAliasId
+          ? this.hostInspector.getHostSession(hostAliasId)
+          : undefined
+
+    const savedRecord = this.tasks.get(sessionId)
+    const saved = savedRecord?.meta
+    if (!managed && !hostEntry && !saved) {
+      throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+    }
+
+    const activeWorktree = managed?.meta.worktree ?? saved?.worktree ?? hostEntry?.meta.worktree
+    if (activeWorktree) {
+      throw new HubRpcError(ErrorCode.Conflict, '独立分支工作区会话已绑定 Worktree，暂不支持更改项目目录。')
+    }
+
+    if (managed && managed.originalCwd === undefined) {
+      managed.originalCwd = managed.meta.cwd
+      managed.originalWorkspaces = managed.meta.workspaces ? [...managed.meta.workspaces] : undefined
+    }
+
+    const baseMeta =
+      hostEntry?.meta ??
+      (managed
+        ? {
+            ...managed.meta,
+            title: managed.autoTitle,
+            cwd: managed.originalCwd ?? managed.meta.cwd,
+            ...(managed.originalWorkspaces !== undefined ? { workspaces: managed.originalWorkspaces } : {}),
+          }
+        : saved)
+
+    const cleanCwd = cwd.trim()
+    this.metaStore.setCustomCwd(sessionId, cleanCwd || undefined, {
+      hostAliasId,
+      filePath: hostEntry?.filePath,
+      nativeId: hostEntry?.nativeId ?? managed?.nativeId,
+      baseMeta,
+    })
+
+    if (managed) {
+      managed.meta = this.decorateManagedMeta(managed)
+      this.callbacks.onSessionUpdated(managed.meta)
+      return managed.meta
+    }
+    const updated = this.metaStore.applyToMeta(saved ?? hostEntry!.meta)
+    this.callbacks.onSessionUpdated(updated)
     return updated
   }
 
