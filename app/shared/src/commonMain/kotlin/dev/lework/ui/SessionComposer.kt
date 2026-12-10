@@ -58,6 +58,7 @@ internal fun ClaudeStyleComposer(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     onOpenWorkspaceSheet: () -> Unit,
+    onSwitchDraftTargetHost: (String) -> Unit = {},
     onSelectMode: (SessionMode) -> Unit,
     onCycleEffort: () -> Unit,
     onSend: () -> Unit,
@@ -87,6 +88,7 @@ internal fun ClaudeStyleComposer(
     val cameraSupported = remember { canCaptureCameraImage() }
     var showImageSourceMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember(state.activeDraftKey) { mutableStateOf(false) }
+    var showDraftHostMenu by remember(state.activeDraftKey) { mutableStateOf(false) }
     var lightboxIndex by remember { mutableStateOf<Int?>(null) }
 
     var browseSlashManually by remember(state.activeDraftKey) { mutableStateOf(false) }
@@ -111,6 +113,7 @@ internal fun ClaudeStyleComposer(
     LaunchedEffect(slashPopupVisible, mentionPopupVisible) {
         if (slashPopupVisible || mentionPopupVisible) {
             showModeMenu = false
+            showDraftHostMenu = false
         }
     }
 
@@ -613,6 +616,77 @@ internal fun ClaudeStyleComposer(
                                 .height(14.dp)
                                 .background(Everforest.Bg3),
                         )
+                        if (state.isMultiHostActive && activeSess == null) {
+                            Box {
+                                ComposerMetaChip(
+                                    icon = Icons.Rounded.Computer,
+                                    label = state.activeHostDisplayName,
+                                    tint = Everforest.Green,
+                                    labelColor = Everforest.Green,
+                                    trailingIcon = if (showDraftHostMenu) {
+                                        Icons.Rounded.KeyboardArrowUp
+                                    } else {
+                                        Icons.Rounded.KeyboardArrowDown
+                                    },
+                                    backgroundColor = if (showDraftHostMenu) Everforest.Bg3 else Everforest.Bg2,
+                                    border = if (showDraftHostMenu) {
+                                        BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.45f))
+                                    } else {
+                                        null
+                                    },
+                                    testTag = "composer_draft_host_chip",
+                                    onClick = { showDraftHostMenu = !showDraftHostMenu },
+                                )
+                                DropdownMenu(
+                                    expanded = showDraftHostMenu,
+                                    onDismissRequest = { showDraftHostMenu = false },
+                                    containerColor = Everforest.Bg1,
+                                ) {
+                                    for (host in state.orderedConnectedHosts) {
+                                        val isTarget = host.hubId == state.effectiveActiveHostId
+                                        val statusColor = when (host.phase) {
+                                            HostConnectionPhase.CONNECTED -> Everforest.Green
+                                            HostConnectionPhase.CONNECTING, HostConnectionPhase.RECONNECTING -> Everforest.BoldGold
+                                            HostConnectionPhase.OFFLINE -> Everforest.Grey0
+                                        }
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = host.displayName,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (isTarget) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isTarget) Everforest.Green else Everforest.Fg,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(statusColor),
+                                                )
+                                            },
+                                            trailingIcon = if (isTarget) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = Everforest.Green,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                showDraftHostMenu = false
+                                                if (!isTarget) onSwitchDraftTargetHost(host.hubId)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         val isWorktreeActive =
                             activeSess?.worktree != null || (activeSess == null && state.draftUseWorktree)
                         ComposerMetaChip(
