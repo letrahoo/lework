@@ -4,6 +4,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
@@ -510,11 +514,12 @@ class MultiHostUnifiedWorkspaceTest {
         var switchedDraftHost: String? = null
 
         setContent {
+            var uiState by remember { mutableStateOf(state) }
             MaterialTheme {
                 Surface(color = Everforest.BgDim) {
                     Column(modifier = Modifier.size(width = 480.dp, height = 760.dp)) {
                         DesktopWorkspaceHeader(
-                            state = state,
+                            state = uiState,
                             activeSession = null,
                             showExpandSidebarButton = false,
                             activeInspectorTab = null,
@@ -526,7 +531,7 @@ class MultiHostUnifiedWorkspaceTest {
                             onToggleArchiveSession = {},
                         )
                         DesktopSidebar(
-                            state = state,
+                            state = uiState,
                             onNewSession = {},
                             onOpenUsage = {},
                             onOpenSettings = {},
@@ -536,7 +541,10 @@ class MultiHostUnifiedWorkspaceTest {
                             onSelectSessionOnHost = { sid, hid -> selectedSessionPair = sid to hid },
                             onRefresh = {},
                             onSwitchHost = {},
-                            onSelectHostFilter = { selectedFilterHost = it },
+                            onSelectHostFilter = {
+                                selectedFilterHost = it
+                                uiState = uiState.copy(sidebarHostFilterId = it)
+                            },
                             onPairAnotherHost = {},
                             onSearchQueryChange = {},
                             onToggleArchivedView = {},
@@ -550,9 +558,9 @@ class MultiHostUnifiedWorkspaceTest {
         }
 
         waitForIdle()
-        // Header shows unified All Hosts + 2 online badge
+        // Header shows unified All Hosts + compact 2/2 online badge
         onNodeWithTag("drawer_host_switcher_btn").assertTextContains("全部主机", substring = true)
-        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("2 在线", substring = true)
+        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("2/2", substring = true)
         onNodeWithTag("topbar_active_host_badge", useUnmergedTree = true).assertTextContains("MacBook Pro", substring = true)
 
         // Both hosts' sessions are visible in unified sidebar without switching hosts!
@@ -562,13 +570,15 @@ class MultiHostUnifiedWorkspaceTest {
         waitForIdle()
         assertEquals("s_dev" to "hub_devbox", selectedSessionPair)
 
-        // Expand host control panel -> filter single host non-destructively
+        // Expand host control panel -> filter single host non-destructively while keeping compact 2/2 badge
         onNodeWithTag("drawer_host_switcher_btn").performClick()
         waitForIdle()
         onNodeWithTag("host_switcher_filter_all").assertExists()
         onNodeWithTag("host_switcher_item_hub_devbox").performClick()
         waitForIdle()
         assertEquals("hub_devbox", selectedFilterHost)
+        onNodeWithTag("drawer_host_switcher_btn").assertTextContains("Remote Devbox", substring = true)
+        onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("2/2", substring = true)
 
         // Verify draft composer host picker in separate composition
         assertEquals(null, switchedDraftHost)
