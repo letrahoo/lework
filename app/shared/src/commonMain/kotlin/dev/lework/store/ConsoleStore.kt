@@ -167,6 +167,7 @@ class ConsoleStore(
     )
 
     private var modelSwitchVersion: Long = 0L
+    private var pendingEngineTarget: Pair<String, String>? = null
     private val pendingModelSwitchBySession = mutableMapOf<String, Pair<Long, PendingModelSwitch>>()
     private var manualPairingMode: Boolean = false
     private var previousWorkspaceSnapshot: PreviousWorkspaceSnapshot? = null
@@ -1141,22 +1142,26 @@ class ConsoleStore(
                 nowMs = nowMs,
             )
             if (changed) unreadPrefsChanged = true
-            val syncMode = if (s.activeSessionId == mergedUpdated.id && mergedUpdated.mode != null) {
+            val pendingTarget = pendingEngineTarget?.takeIf { it.first == hostScopedKey(realHubId, mergedUpdated.id) }
+            val syncSelection = s.activeSessionId == mergedUpdated.id &&
+                (pendingTarget == null || pendingTarget.second == mergedUpdated.engineId)
+            if (pendingTarget?.second == mergedUpdated.engineId) pendingEngineTarget = null
+            val syncMode = if (syncSelection && mergedUpdated.mode != null) {
                 mergedUpdated.mode
             } else {
                 s.selectedMode
             }
-            val syncProvider = if (s.activeSessionId == mergedUpdated.id && !mergedUpdated.providerId.isNullOrBlank()) {
+            val syncProvider = if (syncSelection && !mergedUpdated.providerId.isNullOrBlank()) {
                 mergedUpdated.providerId
             } else {
                 s.selectedProviderId
             }
-            val syncModel = if (s.activeSessionId == mergedUpdated.id && !mergedUpdated.model.isNullOrBlank()) {
+            val syncModel = if (syncSelection && !mergedUpdated.model.isNullOrBlank()) {
                 mergedUpdated.model
             } else {
                 s.selectedModelId
             }
-            val syncEffort = if (s.activeSessionId == mergedUpdated.id && mergedUpdated.reasoningEffort != null) {
+            val syncEffort = if (syncSelection && mergedUpdated.reasoningEffort != null) {
                 mergedUpdated.reasoningEffort
             } else {
                 s.selectedEffort
@@ -1214,6 +1219,7 @@ class ConsoleStore(
                 connectedHosts = nextConnectedHosts,
                 unreadSessionKeys = nextUnread,
                 drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
+                selectedEngineId = if (syncSelection) mergedUpdated.engineId else s.selectedEngineId,
                 selectedMode = syncMode,
                 selectedProviderId = syncProvider,
                 selectedModelId = syncModel,
@@ -5025,8 +5031,8 @@ class ConsoleStore(
         if (effort != null) userManuallyPickedEffort = true
         val prevActive = _state.value.activeSession
         val switchedDifferentEngine = prevActive != null && prevActive.engineId != engineId
-        if (switchedDifferentEngine) {
-            switchSubscriptionTo(null)
+        pendingEngineTarget = prevActive?.takeIf { switchedDifferentEngine }?.let {
+            hostScopedKey(currentEffectiveHubId(), it.id) to engineId
         }
 
         _state.update { s ->
@@ -5067,21 +5073,6 @@ class ConsoleStore(
                 s.sessions
             }
             s.copy(
-                activeSessionId = if (switchedDifferentEngine) null else s.activeSessionId,
-                loadingSessionId = if (switchedDifferentEngine) null else s.loadingSessionId,
-                checkpoints = if (switchedDifferentEngine) emptyList() else s.checkpoints,
-                activeSessionUsage = if (switchedDifferentEngine) null else s.activeSessionUsage,
-                activeSessionArtifacts = if (switchedDifferentEngine) emptyList() else s.activeSessionArtifacts,
-                openedArtifact = if (switchedDifferentEngine) null else s.openedArtifact,
-                artifactError = if (switchedDifferentEngine) null else s.artifactError,
-                openedDiffContent = if (switchedDifferentEngine) null else s.openedDiffContent,
-                openedDiffTitle = if (switchedDifferentEngine) null else s.openedDiffTitle,
-                checkpointNotice = if (switchedDifferentEngine) null else s.checkpointNotice,
-                selectedWorkspacePath = if (switchedDifferentEngine) {
-                    prevActive.cwd.ifEmpty { s.selectedWorkspacePath }
-                } else {
-                    s.selectedWorkspacePath
-                },
                 sessions = updatedSessions,
                 selectedEngineId = engineId,
                 selectedProviderId = chosenModel?.providerId,
@@ -5103,7 +5094,7 @@ class ConsoleStore(
     fun selectEffort(effort: ReasoningEffort) {
         userManuallyPickedEffort = true
         _state.update { s ->
-            val activeId = s.activeSessionId
+            val activeId = s.activeSessionId.takeIf { s.activeSession?.engineId == s.selectedEngineId }
             s.copy(
                 selectedEffort = effort,
                 sessions = if (activeId != null) {
@@ -5120,7 +5111,7 @@ class ConsoleStore(
         val cur = _state.value
         val active = cur.activeSession
         val modelId = cur.selectedModelId ?: active?.model
-        if (active != null && modelId != null) {
+        if (active != null && active.engineId == cur.selectedEngineId && modelId != null) {
             syncSessionModelToHub(active.id, cur.selectedProviderId, modelId, effort, cur.selectedMode)
         }
     }
@@ -5169,7 +5160,7 @@ class ConsoleStore(
     fun selectMode(mode: SessionMode) {
         userManuallyPickedMode = true
         _state.update { s ->
-            val activeId = s.activeSessionId
+            val activeId = s.activeSessionId.takeIf { s.activeSession?.engineId == s.selectedEngineId }
             s.copy(
                 selectedMode = mode,
                 sessions = if (activeId != null) {
@@ -5186,7 +5177,7 @@ class ConsoleStore(
         val cur = _state.value
         val active = cur.activeSession
         val modelId = cur.selectedModelId ?: active?.model
-        if (active != null && modelId != null) {
+        if (active != null && active.engineId == cur.selectedEngineId && modelId != null) {
             syncSessionModelToHub(active.id, cur.selectedProviderId, modelId, cur.selectedEffort, mode)
         }
     }
@@ -6607,7 +6598,7 @@ class ConsoleStore(
         return PromptDispatchSnapshot(
             targetHostId = state.effectiveActiveHostId,
             targetSessionId = targetSessionId,
-            engineId = meta?.engineId ?: state.selectedEngineId,
+            engineId = if (isCrossSessionTarget) meta?.engineId ?: state.selectedEngineId else state.selectedEngineId,
             workspacePath = meta?.cwd?.takeIf { it.isNotBlank() } ?: state.selectedWorkspacePath,
             extraWorkspaces = if (isCrossSessionTarget) emptyList() else state.selectedExtraWorkspaces,
             useWorktree = if (isCrossSessionTarget) false else state.draftUseWorktree,
@@ -6699,6 +6690,7 @@ class ConsoleStore(
         try {
             targetTransport.sendPrompt(
                 sessionId = sessionId,
+                engineId = snapshot.engineId.takeIf { snapshot.targetSessionMeta != null && it != snapshot.targetSessionMeta.engineId },
                 text = trimmed,
                 images = attachedImages.takeIf { it.isNotEmpty() },
                 files = attachedFiles.takeIf { it.isNotEmpty() },
@@ -6743,6 +6735,7 @@ class ConsoleStore(
                 }
                 targetTransport.sendPrompt(
                     sessionId = remapped.id,
+                    engineId = snapshot.engineId.takeIf { snapshot.targetSessionMeta != null && it != snapshot.targetSessionMeta.engineId },
                     text = trimmed,
                     images = attachedImages.takeIf { it.isNotEmpty() },
                     files = attachedFiles.takeIf { it.isNotEmpty() },
@@ -8247,15 +8240,17 @@ class ConsoleStore(
             val nextConnected = s.connectedHosts[effectiveHubId]?.let { entry ->
                 s.connectedHosts + (effectiveHubId to entry.copy(sessions = updatedSessions))
             } ?: s.connectedHosts
+            val pendingHandoff = pendingEngineTarget == (hostScopedKey(effectiveHubId, sessionId) to s.selectedEngineId) &&
+                s.selectedEngineId != effectiveSession.engineId
             s.copy(
                 sessions = updatedSessions,
                 connectedHosts = nextConnected,
                 loadingSessionId = if (s.loadingSessionId == sessionId) null else s.loadingSessionId,
-                selectedEngineId = effectiveSession.engineId,
-                selectedProviderId = effectiveSession.providerId ?: s.selectedProviderId,
-                selectedModelId = effectiveSession.model ?: eng?.defaultModel ?: s.selectedModelId,
-                selectedMode = effectiveSession.mode ?: eng?.defaultMode ?: s.selectedMode,
-                selectedEffort = effectiveSession.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort,
+                selectedEngineId = if (pendingHandoff) s.selectedEngineId else effectiveSession.engineId,
+                selectedProviderId = if (pendingHandoff) s.selectedProviderId else effectiveSession.providerId ?: s.selectedProviderId,
+                selectedModelId = if (pendingHandoff) s.selectedModelId else effectiveSession.model ?: eng?.defaultModel ?: s.selectedModelId,
+                selectedMode = if (pendingHandoff) s.selectedMode else effectiveSession.mode ?: eng?.defaultMode ?: s.selectedMode,
+                selectedEffort = if (pendingHandoff) s.selectedEffort else effectiveSession.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort,
                 selectedWorkspacePath = effectiveSession.cwd,
                 currentBrowsePath = effectiveSession.cwd,
                 transcripts = storeTranscriptWithLru(effectiveHubId, sessionId, nextTranscript, s),

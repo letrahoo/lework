@@ -1278,8 +1278,10 @@ export class HubServer {
         conn.subscribedSessions.add(session.id)
         return { session }
       }
+      case 'session.handoffPrompt':
       case 'session.prompt': {
         const p = params as {
+          engineId?: string
           sessionId: string
           text: string
           images?: PromptImageAttachment[]
@@ -1294,6 +1296,7 @@ export class HubServer {
           this.sessionManager.retainHostWatch(p.sessionId)
         }
         return await this.sessionManager.prompt(p.sessionId, p.text, {
+          engineId: p.engineId,
           images: p.images,
           files: p.files,
           providerId: p.providerId,

@@ -275,6 +275,7 @@ class SessionIsolationTest {
                     modelId: String?,
                     reasoningEffort: ReasoningEffort?,
                     mode: SessionMode?,
+                    engineId: String?,
                 ): String {
                     releasePrompt.await()
                     sentPrompts.add(sessionId to text)
