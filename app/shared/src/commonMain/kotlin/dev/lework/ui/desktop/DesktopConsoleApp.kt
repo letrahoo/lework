@@ -43,6 +43,7 @@ import dev.lework.protocol.AgentEvent
 import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
 import dev.lework.store.*
+import dev.lework.terminal.DesktopTerminalController
 import dev.lework.ui.*
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -53,10 +54,16 @@ internal fun DesktopConsoleApp(
     state: ConsoleUiState,
     openSettingsSignal: Int = 0,
     toggleSidebarSignal: Int = 0,
+    toggleTerminalSignal: Int = 0,
     openGlobalSearchSignal: Int = 0,
     openInSessionFindSignal: Int = 0,
     registerGlobalCliSignal: Int = 0,
 ) {
+    val terminalScope = rememberCoroutineScope()
+    val terminalController = remember(store) { DesktopTerminalController(terminalScope, store) }
+    val terminalState by terminalController.state.collectAsState()
+    var terminalFocused by remember { mutableStateOf(false) }
+    var terminalFocusNonce by remember { mutableIntStateOf(0) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showWorkspaceDialog by remember { mutableStateOf(false) }
     var showUsageDialog by remember { mutableStateOf(false) }
@@ -103,9 +110,27 @@ internal fun DesktopConsoleApp(
         focusComposerNonce,
         anyModalBlockingComposerFocus,
     ) {
-        if (state.hasEnteredWorkspace && !anyModalBlockingComposerFocus) {
+        if (state.hasEnteredWorkspace && !anyModalBlockingComposerFocus && !terminalFocused) {
             withFrameNanos {}
             runCatching { composerFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(state.activeSessionId, state.effectiveActiveHostId) {
+        if (state.hasEnteredWorkspace) {
+            terminalController.onActiveSessionChanged(state)
+        }
+    }
+
+    LaunchedEffect(toggleTerminalSignal) {
+        if (toggleTerminalSignal > 0 && state.hasEnteredWorkspace) {
+            terminalController.toggleDock(state)
+            if (terminalController.state.value.isOpen) {
+                terminalFocusNonce++
+            } else {
+                terminalFocused = false
+                focusComposerNonce++
+            }
         }
     }
 
@@ -266,6 +291,29 @@ internal fun DesktopConsoleApp(
                             else -> Unit
                         }
                     }
+                    // Ctrl + ` (Grave): universal toggle for integrated bottom Terminal dock
+                    if (
+                        ev.isCtrlPressed &&
+                        !ev.isMetaPressed &&
+                        !ev.isAltPressed &&
+                        !ev.isShiftPressed &&
+                        ev.key == Key.Grave &&
+                        !anyModalBlockingComposerFocus
+                    ) {
+                        terminalController.toggleDock(state)
+                        if (terminalController.state.value.isOpen) {
+                            terminalFocusNonce++
+                        } else {
+                            terminalFocused = false
+                            focusComposerNonce++
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    // When the integrated Terminal has keyboard focus, preserve raw Ctrl+<letter>
+                    // sequences (Ctrl+C, Ctrl+R, Ctrl+B tmux prefix, Ctrl+N, Ctrl+K, etc.) for the PTY!
+                    if (terminalFocused && ev.isCtrlPressed && !ev.isMetaPressed) {
+                        return@onPreviewKeyEvent false
+                    }
                     val cmdOrCtrl = ev.isMetaPressed || ev.isCtrlPressed
                     if (!cmdOrCtrl || ev.isAltPressed) return@onPreviewKeyEvent false
                     if (!ev.isShiftPressed && !anyModalBlockingComposerFocus) {
@@ -298,12 +346,24 @@ internal fun DesktopConsoleApp(
                         }
                     }
                     when {
+                        ev.key == Key.J && !ev.isShiftPressed -> {
+                            terminalController.toggleDock(state)
+                            if (terminalController.state.value.isOpen) {
+                                terminalFocusNonce++
+                            } else {
+                                terminalFocused = false
+                                focusComposerNonce++
+                            }
+                            true
+                        }
                         ev.key == Key.F && ev.isShiftPressed -> {
                             openGlobalSearchPalette()
                             true
                         }
                         ev.key == Key.F && !ev.isShiftPressed -> {
-                            if (state.activeSessionId != null) {
+                            if (terminalState.isOpen && (terminalFocused || terminalState.findOpen)) {
+                                terminalController.openFind()
+                            } else if (state.activeSessionId != null) {
                                 inSessionFindOpenNonce++
                                 store.openInSessionFind()
                             } else {
@@ -374,6 +434,7 @@ internal fun DesktopConsoleApp(
                 },
         ) {
             val canDockInspector = maxWidth >= 1040.dp
+            val containerHeightDp = maxHeight.value
             val topActiveSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
             val maxSidebarWidthDp = computeEffectiveMaxSidebarWidthDp(
                 containerWidthDp = maxWidth.value,
@@ -527,9 +588,20 @@ internal fun DesktopConsoleApp(
                         showExpandSidebarButton = !showSidebar,
                         activeInspectorTab = activeInspectorTab,
                         showInspectorToggle = !(activeInspectorTab != null && canDockInspector),
+                        terminalOpen = terminalState.isOpen,
+                        hasActiveTerminals = terminalState.tabs.any { it.running },
                         onExpandSidebar = {
                             sidebarDragState = null
                             sidebarExpanded = true
+                        },
+                        onToggleTerminal = {
+                            terminalController.toggleDock(state)
+                            if (terminalController.state.value.isOpen) {
+                                terminalFocusNonce++
+                            } else {
+                                terminalFocused = false
+                                focusComposerNonce++
+                            }
                         },
                         onToggleInspector = {
                             if (activeInspectorTab != null) {
@@ -653,6 +725,12 @@ internal fun DesktopConsoleApp(
                             onOpenUsageDialog = {
                                 store.refreshUsageDashboard()
                                 showUsageDialog = true
+                            },
+                            onToggleTerminal = {
+                                terminalController.toggleDock(state)
+                                if (terminalController.state.value.isOpen) {
+                                    terminalFocusNonce++
+                                }
                             },
                             onOpenGlobalSearch = { q -> openGlobalSearchPalette(q) },
                             modifier = Modifier.weight(1f),
@@ -793,6 +871,15 @@ internal fun DesktopConsoleApp(
                                     store.refreshAutomations()
                                     showAutomationsDialog = true
                                 },
+                                onToggleTerminal = {
+                                    terminalController.toggleDock(state)
+                                    if (terminalController.state.value.isOpen) {
+                                        terminalFocusNonce++
+                                    } else {
+                                        terminalFocused = false
+                                        focusComposerNonce++
+                                    }
+                                },
                                 onOpenSearch = { q -> openGlobalSearchPalette(q.ifBlank { null }) },
                                 onRenameSession = { title ->
                                     val sid = state.activeSessionId
@@ -892,6 +979,15 @@ internal fun DesktopConsoleApp(
                             )
                         }
                     }
+
+                    DesktopTerminalDock(
+                        controller = terminalController,
+                        terminalState = terminalState,
+                        consoleState = state,
+                        availableHeightDp = (containerHeightDp - DesktopHeaderHeight.value).coerceAtLeast(240f),
+                        focusNonce = terminalFocusNonce,
+                        onTerminalFocusChanged = { focused -> terminalFocused = focused },
+                    )
                 }
 
                 // ── Right Docked Inspector Pane (Unified Top Chrome Side Drawer) ──
@@ -1577,6 +1673,7 @@ private fun DesktopActiveConversationSection(
     onOpenModelPicker: () -> Unit,
     onOpenInspectorTab: (DesktopInspectorTab) -> Unit,
     onOpenUsageDialog: () -> Unit,
+    onToggleTerminal: () -> Unit = {},
     onOpenGlobalSearch: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1619,6 +1716,7 @@ private fun DesktopActiveConversationSection(
                                     onOpenInspectorTab(DesktopInspectorTab.ARTIFACTS)
                                 },
                                 onOpenUsage = onOpenUsageDialog,
+                                onToggleTerminal = onToggleTerminal,
                                 onOpenSearch = { q -> onOpenGlobalSearch(q.ifBlank { null }) },
                                 onRenameSession = {},
                                 onSelectMode = store::selectMode,

@@ -78,6 +78,7 @@ fun main(args: Array<String>) {
         var globalHotkeyActive by remember { mutableStateOf(false) }
         var openSettingsSignal by remember { mutableIntStateOf(0) }
         var toggleSidebarSignal by remember { mutableIntStateOf(0) }
+        var toggleTerminalSignal by remember { mutableIntStateOf(0) }
         var openGlobalSearchSignal by remember { mutableIntStateOf(0) }
         var openInSessionFindSignal by remember { mutableIntStateOf(0) }
         var registerGlobalCliSignal by remember { mutableIntStateOf(0) }
@@ -331,6 +332,11 @@ fun main(args: Array<String>) {
                         shortcut = KeyShortcut(Key.B, meta = true),
                         onClick = { toggleSidebarSignal++ },
                     )
+                    Item(
+                        text = "打开 / 收起内置终端 (⌃`)",
+                        shortcut = KeyShortcut(Key.J, meta = true),
+                        onClick = { toggleTerminalSignal++ },
+                    )
                     Separator()
                     Item(
                         text = "全文搜索历史对话…",
@@ -422,6 +428,7 @@ fun main(args: Array<String>) {
                     externalStore = store,
                     openSettingsSignal = openSettingsSignal,
                     toggleSidebarSignal = toggleSidebarSignal,
+                    toggleTerminalSignal = toggleTerminalSignal,
                     openGlobalSearchSignal = openGlobalSearchSignal,
                     openInSessionFindSignal = openInSessionFindSignal,
                     registerGlobalCliSignal = registerGlobalCliSignal,

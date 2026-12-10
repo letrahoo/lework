@@ -18,7 +18,14 @@ private val HorizontalResizePointerIcon: PointerIcon by lazy {
     }.getOrDefault(PointerIcon.Default)
 }
 
+private val VerticalResizePointerIcon: PointerIcon by lazy {
+    runCatching {
+        PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR))
+    }.getOrDefault(PointerIcon.Default)
+}
+
 internal actual fun desktopHorizontalResizePointerIcon(): PointerIcon = HorizontalResizePointerIcon
+internal actual fun desktopVerticalResizePointerIcon(): PointerIcon = VerticalResizePointerIcon
 
 internal actual fun loadDesktopSidebarWidthDp(): Float? =
     if (JvmDesktopRuntime.isEnabled) {

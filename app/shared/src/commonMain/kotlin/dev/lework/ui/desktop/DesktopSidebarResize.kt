@@ -45,6 +45,7 @@ internal const val DESKTOP_SIDEBAR_INSPECTOR_DOCK_WIDTH_DP: Float = 420f
 internal const val DESKTOP_SIDEBAR_RESIZE_HANDLE_HIT_WIDTH_DP: Float = 10f
 
 internal expect fun desktopHorizontalResizePointerIcon(): PointerIcon
+internal expect fun desktopVerticalResizePointerIcon(): PointerIcon
 internal expect fun loadDesktopSidebarWidthDp(): Float?
 internal expect fun saveDesktopSidebarWidthDp(widthDp: Float?)
 

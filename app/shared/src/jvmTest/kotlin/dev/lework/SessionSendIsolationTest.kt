@@ -7,7 +7,7 @@ import dev.lework.transport.RpcCallException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
@@ -61,14 +61,15 @@ class SessionSendIsolationTest {
         fake: FakeHubTransport,
         block: suspend (ConsoleStore) -> Unit,
     ) = runBlocking {
-        val storeScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val scopeJob = SupervisorJob()
+        val storeScope = CoroutineScope(Dispatchers.Default + scopeJob)
         try {
             val store = ConsoleStore(rpc = fake, scope = storeScope)
             store.bootstrapOrConnect()
             awaitUntil { store.state.value.connectionStatus == dev.lework.store.ConnectionStatus.CONNECTED }
             block(store)
         } finally {
-            storeScope.cancel()
+            scopeJob.cancelAndJoin()
         }
     }
 

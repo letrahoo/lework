@@ -469,6 +469,7 @@ private class FakeSelfUpdateTransport(
         modelId: String?,
         reasoningEffort: ReasoningEffort?,
         mode: SessionMode?,
+        engineId: String?,
     ): String = "t1"
     override suspend fun cancelSession(sessionId: String) = Unit
     override suspend fun cancelQueuedPrompt(sessionId: String, index: Int?, all: Boolean): SessionCancelQueuedResult =

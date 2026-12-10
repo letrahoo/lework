@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"dev.lework/tsnetbridge/internal/mesh"
+	ptybridge "dev.lework/tsnetbridge/internal/pty"
 	"tailscale.com/net/netmon"
 )
 
@@ -239,6 +240,9 @@ func installSafeInterfaceGetterIfNeeded(rawSpec string) {
 var androidELFFallback string
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "pty" {
+		os.Exit(ptybridge.RunCLI(os.Args[2:]))
+	}
 	home, _ := os.UserHomeDir()
 	defaultDir := filepath.Join(home, ".lework", "tsnet")
 	host, _ := os.Hostname()

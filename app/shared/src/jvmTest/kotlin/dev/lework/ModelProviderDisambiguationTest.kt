@@ -14,7 +14,7 @@ import dev.lework.ui.desktop.DesktopSettingsDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -105,7 +105,8 @@ class ModelProviderDisambiguationTest {
 
     @Test
     fun storeSendsProviderIdOnSwitchAndManagesHostProviders() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + Dispatchers.Default)
         try {
             val transport = FakeHubTransport().apply {
                 customEngines = listOf(claudeEngineWithSameNameCollision())
@@ -169,7 +170,7 @@ class ModelProviderDisambiguationTest {
             delay(80)
             assertFalse(store.state.value.externalProviders.any { it.id == orId })
         } finally {
-            scope.cancel()
+            scopeJob.cancelAndJoin()
         }
     }
 

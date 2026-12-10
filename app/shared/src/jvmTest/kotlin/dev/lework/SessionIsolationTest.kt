@@ -20,7 +20,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -147,7 +147,8 @@ class SessionIsolationTest {
                 ): StreamSubscribeResult = base.subscribeSession(sessionId, afterSeq, beforeSeq, aroundSeq, limit)
             }
 
-            val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val scopeJob = SupervisorJob()
+            val scope = CoroutineScope(Dispatchers.Default + scopeJob)
             val store = ConsoleStore(scope, transport)
             try {
                 store.bootstrapOrConnect()
@@ -198,7 +199,7 @@ class SessionIsolationTest {
                 }
                 assertTrue(store.state.value.transcripts[sidB]?.pendingPermissions.orEmpty().isEmpty())
             } finally {
-                scope.cancel()
+                scopeJob.cancelAndJoin()
             }
         } finally {
             JvmPlatformTestHooks.reset()
@@ -283,7 +284,8 @@ class SessionIsolationTest {
                 }
             }
 
-            val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val scopeJob = SupervisorJob()
+            val scope = CoroutineScope(Dispatchers.Default + scopeJob)
             val store = ConsoleStore(scope, transport)
             try {
                 store.bootstrapOrConnect()
@@ -320,7 +322,7 @@ class SessionIsolationTest {
                 assertEquals(sidB, store.state.value.activeSessionId)
                 assertNull(store.state.value.approvalErrorText)
             } finally {
-                scope.cancel()
+                scopeJob.cancelAndJoin()
             }
         } finally {
             JvmPlatformTestHooks.reset()

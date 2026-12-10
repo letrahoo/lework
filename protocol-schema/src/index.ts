@@ -1243,6 +1243,95 @@ export const HubUpdateConfigureParams = z
   .strict()
 export type HubUpdateConfigureParams = z.infer<typeof HubUpdateConfigureParams>
 
+// ---------------------------------------------------------------------------
+// Integrated PTY Terminal models
+// ---------------------------------------------------------------------------
+
+export const TERMINAL_CAPABILITY = 'terminal.v1'
+
+export const TerminalLaunchMode = z.enum(['auto', 'engine', 'shell'])
+export type TerminalLaunchMode = z.infer<typeof TerminalLaunchMode>
+
+export const TerminalTargetKind = z.enum(['engine_cli', 'tmux_attach', 'shell'])
+export type TerminalTargetKind = z.infer<typeof TerminalTargetKind>
+
+export const TerminalSessionInfo = z.object({
+  terminalId: z.string().min(1).max(128),
+  sessionId: z.string().optional(),
+  engineId: z.string().optional(),
+  targetKind: TerminalTargetKind,
+  title: z.string(),
+  cwd: z.string(),
+  commandPreview: z.string().optional(),
+  cols: z.number().int().min(10).max(500),
+  rows: z.number().int().min(4).max(300),
+  running: z.boolean(),
+  exitCode: z.number().int().optional(),
+  engineBusyFallback: z.boolean().optional(),
+  createdAt: z.number().int(),
+})
+export type TerminalSessionInfo = z.infer<typeof TerminalSessionInfo>
+
+export const TerminalOpenParams = z.object({
+  sessionId: z.string().max(256).optional(),
+  cwd: z.string().max(4096).optional(),
+  mode: TerminalLaunchMode.optional(),
+  cols: z.number().int().min(10).max(500).optional(),
+  rows: z.number().int().min(4).max(300).optional(),
+  reuseExisting: z.boolean().optional(),
+})
+export type TerminalOpenParams = z.infer<typeof TerminalOpenParams>
+
+export const TerminalOpenResult = z.object({
+  terminal: TerminalSessionInfo,
+  replayDataBase64: z.string().optional(),
+  replaySeq: z.number().int().nonnegative(),
+})
+export type TerminalOpenResult = z.infer<typeof TerminalOpenResult>
+
+export const TerminalListParams = z.object({
+  sessionId: z.string().max(256).optional(),
+})
+export type TerminalListParams = z.infer<typeof TerminalListParams>
+
+export const TerminalListResult = z.object({
+  terminals: z.array(TerminalSessionInfo),
+})
+export type TerminalListResult = z.infer<typeof TerminalListResult>
+
+export const TerminalWriteParams = z.object({
+  terminalId: z.string().min(1).max(128),
+  data: z.string().max(262_144),
+  isBase64: z.boolean().optional(),
+})
+export type TerminalWriteParams = z.infer<typeof TerminalWriteParams>
+
+export const TerminalResizeParams = z.object({
+  terminalId: z.string().min(1).max(128),
+  cols: z.number().int().min(10).max(500),
+  rows: z.number().int().min(4).max(300),
+})
+export type TerminalResizeParams = z.infer<typeof TerminalResizeParams>
+
+export const TerminalCloseParams = z.object({
+  terminalId: z.string().min(1).max(128),
+})
+export type TerminalCloseParams = z.infer<typeof TerminalCloseParams>
+
+export const TerminalOutputNotification = z.object({
+  terminalId: z.string().min(1).max(128),
+  seq: z.number().int().nonnegative(),
+  dataBase64: z.string(),
+})
+export type TerminalOutputNotification = z.infer<typeof TerminalOutputNotification>
+
+export const TerminalExitedNotification = z.object({
+  terminalId: z.string().min(1).max(128),
+  exitCode: z.number().int().optional(),
+  signal: z.string().optional(),
+})
+export type TerminalExitedNotification = z.infer<typeof TerminalExitedNotification>
+
 export const Methods = {
   'hub.hello': {
     params: z.object({ protocolVersion: z.number().int(), token: z.string().min(8).max(1024), client: ClientInfo }),
@@ -1738,6 +1827,26 @@ export const Methods = {
       updatedRunIds: z.array(z.string()),
     }),
   },
+  'terminal.open': {
+    params: TerminalOpenParams,
+    result: TerminalOpenResult,
+  },
+  'terminal.list': {
+    params: TerminalListParams.optional(),
+    result: TerminalListResult,
+  },
+  'terminal.write': {
+    params: TerminalWriteParams,
+    result: z.object({ ok: z.literal(true) }),
+  },
+  'terminal.resize': {
+    params: TerminalResizeParams,
+    result: z.object({ ok: z.literal(true) }),
+  },
+  'terminal.close': {
+    params: TerminalCloseParams,
+    result: z.object({ ok: z.literal(true) }),
+  },
 } as const
 
 export type MethodName = keyof typeof Methods
@@ -1769,6 +1878,10 @@ export const Notifications = {
   'workspaces.updated': z.object({ workspaces: z.array(Workspace) }),
   /** Host Hub self-update state progressed or completed. Sent to all authenticated clients. */
   'hub.update.changed': z.object({ status: HubUpdateStatus }),
+  /** Raw PTY output chunk for an active terminal session. */
+  'terminal.output': TerminalOutputNotification,
+  /** PTY process terminated for a terminal session. */
+  'terminal.exited': TerminalExitedNotification,
 } as const
 
 export type NotificationName = keyof typeof Notifications

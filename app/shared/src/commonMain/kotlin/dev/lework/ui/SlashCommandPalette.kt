@@ -58,6 +58,7 @@ internal sealed interface LocalSlashAction {
     data object OpenArtifacts : LocalSlashAction
     data object OpenUsage : LocalSlashAction
     data object OpenAutomations : LocalSlashAction
+    data object ToggleTerminal : LocalSlashAction
     data class OpenSearch(val query: String) : LocalSlashAction
     data class RenameSession(val newTitle: String?) : LocalSlashAction
     data class SwitchMode(val mode: SessionMode?) : LocalSlashAction
@@ -242,6 +243,15 @@ internal fun buildAvailableSlashCommands(
         if (includeDesktopOnly) {
             add(
                 ResolvedSlashCommand(
+                    name = "terminal",
+                    description = "打开或收起底部内置终端（默认接续当前会话任务）",
+                    category = SlashCommandCategory.LOCAL,
+                    isLocal = true,
+                    executeImmediatelyOnSelect = true,
+                ),
+            )
+            add(
+                ResolvedSlashCommand(
                     name = "search",
                     description = "全局搜索历史对话内容",
                     inputHint = "关键词",
@@ -319,6 +329,7 @@ internal fun parseLocalSlashAction(
         "artifacts" -> if (hasActiveSession) LocalSlashAction.OpenArtifacts else null
         "usage" -> LocalSlashAction.OpenUsage
         "automations", "auto" -> LocalSlashAction.OpenAutomations
+        "terminal", "term" -> if (isDesktopPlatform()) LocalSlashAction.ToggleTerminal else null
         "search" -> LocalSlashAction.OpenSearch(arg)
         "rename" -> if (hasActiveSession) LocalSlashAction.RenameSession(arg.takeIf { it.isNotEmpty() }) else null
         "mode" -> LocalSlashAction.SwitchMode(parseModeArg(arg))
@@ -377,6 +388,7 @@ internal fun executeLocalSlashAction(
     onOpenArtifacts: () -> Unit,
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
+    onToggleTerminal: () -> Unit = {},
     onOpenSearch: (String) -> Unit,
     onRenameSession: (String?) -> Unit,
     onSelectMode: (SessionMode) -> Unit,
@@ -391,6 +403,7 @@ internal fun executeLocalSlashAction(
         LocalSlashAction.OpenArtifacts -> onOpenArtifacts()
         LocalSlashAction.OpenUsage -> onOpenUsage()
         LocalSlashAction.OpenAutomations -> onOpenAutomations()
+        LocalSlashAction.ToggleTerminal -> onToggleTerminal()
         is LocalSlashAction.OpenSearch -> onOpenSearch(action.query)
         is LocalSlashAction.RenameSession -> onRenameSession(action.newTitle)
         is LocalSlashAction.SwitchMode -> {
