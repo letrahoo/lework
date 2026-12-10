@@ -198,6 +198,12 @@ export function loadOrCreateConfig(
     .filter(Boolean)
 
   const fallbackRoot = process.cwd() !== home ? process.cwd() : path.join(home, 'Projects')
+  const workspaceRoots = resolveStoredWorkspaceRoots(stored.workspaceRoots, {
+    homeDir: home,
+    defaultRoots,
+    fallbackRoot,
+    overrideRoots: overrides.workspaceRoots,
+  })
   const cfg: HubConfig = {
     hubId: overrides.hubId ?? stored.hubId ?? `hub_${crypto.randomBytes(6).toString('hex')}`,
     name: resolveStoredHostName(stored.name, { ...hostNameOpts, overrideName: overrides.name }),
@@ -205,11 +211,8 @@ export function loadOrCreateConfig(
     host: overrides.host ?? stored.host ?? '0.0.0.0',
     port: overrides.port ?? stored.port ?? Number(process.env.LEWORK_PORT ?? 64450),
     token: overrides.token ?? stored.token ?? process.env.LEWORK_TOKEN ?? crypto.randomBytes(24).toString('base64url'),
-    // $HOME is never used as a default root; credential paths are additionally hard-denied in path-guard.
-    workspaceRoots:
-      overrides.workspaceRoots ??
-      stored.workspaceRoots ??
-      (defaultRoots.length > 0 ? defaultRoots : [fallbackRoot]),
+    // $HOME is never used as a default root; legacy [$HOME]-only configs auto-migrate when project roots exist.
+    workspaceRoots,
     ...(normalizeStringArray(overrides.projects ?? stored.projects)
       ? { projects: normalizeStringArray(overrides.projects ?? stored.projects) }
       : {}),
@@ -245,6 +248,44 @@ function normalizeStringArray(raw: unknown): string[] | undefined {
     if (trimmed && !out.includes(trimmed)) out.push(trimmed)
   }
   return out
+}
+
+function isSameDirectoryPath(a: string, b: string): boolean {
+  const normA = path.resolve(a)
+  const normB = path.resolve(b)
+  if (normA === normB) return true
+  try {
+    return fs.realpathSync(normA) === fs.realpathSync(normB)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolves `workspaceRoots` while auto-migrating legacy `["$HOME"]`-only configs
+ * (written by early Hub versions before project container scanning existed) to discovered
+ * project container directories whenever at least one default root exists on disk.
+ */
+export function resolveStoredWorkspaceRoots(
+  storedRoots: string[] | undefined,
+  opts: {
+    homeDir?: string
+    defaultRoots: string[]
+    fallbackRoot: string
+    overrideRoots?: string[]
+  },
+): string[] {
+  if (opts.overrideRoots) return opts.overrideRoots
+  const cleaned = normalizeStringArray(storedRoots)
+  if (cleaned && cleaned.length > 0) {
+    const homeDir = opts.homeDir ?? os.homedir()
+    const isHomeOnly = cleaned.every(entry => entry === '~' || isSameDirectoryPath(entry, homeDir))
+    if (isHomeOnly && opts.defaultRoots.length > 0) {
+      return [...opts.defaultRoots]
+    }
+    return cleaned
+  }
+  return opts.defaultRoots.length > 0 ? [...opts.defaultRoots] : [opts.fallbackRoot]
 }
 
 /**

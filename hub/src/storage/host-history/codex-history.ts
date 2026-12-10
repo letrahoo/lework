@@ -48,7 +48,16 @@ export function scanCodexSessions(
     }
   }
 
-  const rolloutFiles = collectRecentFiles(sessionsDir, f => f.endsWith('.jsonl'), 20)
+  const isNonEmptyJsonl = (filePath: string): boolean => {
+    if (!filePath.endsWith('.jsonl')) return false
+    try {
+      return fs.statSync(filePath).size > 0
+    } catch {
+      return false
+    }
+  }
+
+  const rolloutFiles = collectRecentFiles(sessionsDir, isNonEmptyJsonl, 20)
   for (const f of rolloutFiles) {
     try {
       const idMatch = path.basename(f.path).match(/([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i)
@@ -57,7 +66,9 @@ export function scanCodexSessions(
       const headAndTail = readFirstAndLastLines(f.path, 10, 10)
       const wsCandidates: string[] = []
       let firstCreatedAt: number | undefined
+      let validJsonLines = 0
       const sampleLines = [...headAndTail.first, ...headAndTail.last]
+      if (sampleLines.length === 0) continue
       for (let i = 0; i < sampleLines.length; i++) {
         const l = sampleLines[i]!
         try {
@@ -66,6 +77,7 @@ export function scanCodexSessions(
             timestamp?: string
             payload?: { cwd?: string; writable_roots?: string[] }
           }
+          validJsonLines++
           if (i < headAndTail.first.length && firstCreatedAt === undefined && typeof o.timestamp === 'string') {
             const parsedTs = Date.parse(o.timestamp)
             if (Number.isFinite(parsedTs) && parsedTs > 0) {
@@ -82,6 +94,7 @@ export function scanCodexSessions(
           // ignore
         }
       }
+      if (validJsonLines === 0) continue
       const workspaces = mergeUniqueWorkspaces(wsCandidates)
       const cwd = workspaces[0] ?? homeDir
       let startedCount = 0
