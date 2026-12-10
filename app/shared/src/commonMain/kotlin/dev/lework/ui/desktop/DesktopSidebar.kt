@@ -55,6 +55,7 @@ import dev.lework.store.SidebarGroupingMode
 import dev.lework.store.SidebarSessionItem
 import dev.lework.store.formatHubVersionBadge
 import dev.lework.store.hostScopedKey
+import dev.lework.store.resolveAggregatedTodayTokensHint
 import kotlinx.coroutines.flow.first
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
@@ -63,7 +64,6 @@ import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.ProvideSidebarAnimationPhase
 import dev.lework.ui.RemoveProjectDirectoryDialog
 import dev.lework.ui.formatTokenCompact
-import dev.lework.ui.resolveTodayUsage
 import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
@@ -1584,14 +1584,17 @@ internal fun DesktopSidebar(
                         onOpenSettings()
                     },
                 )
-                val todayTokensHint = state.usageSummary?.let { summary ->
-                    resolveTodayUsage(summary).totals.totalTokens
-                }
+                val todayTokensHint = resolveAggregatedTodayTokensHint(state)
                 LeworkIconActionButton(
                     icon = LeworkChartColumnsIcon,
                     tooltip = "用量与额度",
-                    subtitle = if (todayTokensHint != null && todayTokensHint > 0L) {
-                        "今日已用 ${formatTokenCompact(todayTokensHint)} Token · 查看统计与配额"
+                    subtitle = if (todayTokensHint != null && todayTokensHint.first > 0L) {
+                        val scopePrefix = if (todayTokensHint.second > 1) {
+                            "${todayTokensHint.second} 台主机今日已用"
+                        } else {
+                            "今日已用"
+                        }
+                        "$scopePrefix ${formatTokenCompact(todayTokensHint.first)} Token · 查看统计与配额"
                     } else {
                         "查看今日与历史 Token 消耗及配额"
                     },

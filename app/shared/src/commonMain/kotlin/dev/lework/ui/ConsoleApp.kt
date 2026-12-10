@@ -909,6 +909,7 @@ private fun MobileConsoleApp(
                     state = state,
                     onSelectDays = { days -> store.refreshUsageDashboard(days = days) },
                     onRefresh = { store.refreshUsageDashboard(forceRefresh = true) },
+                    onSelectHostScope = store::selectUsageHostScope,
                 )
             }
         }

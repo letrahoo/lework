@@ -1056,6 +1056,10 @@ class FakeHubTransport : HubTransport {
     var lastUsageSummaryDays: Int? = null
     var lastUsageSummaryForceRefresh: Boolean = false
     var lastUsageQuotaForceRefresh: Boolean = false
+    var customUsageSummaryProvider: ((Int) -> UsageSummaryResult)? = null
+    var customUsageQuota: UsageQuotaResult? = null
+    var customProxyUsage: ProxyUsageResult? = null
+    var failUsageSummary: Boolean = false
 
     override suspend fun fetchUsageSummary(
         days: Int,
@@ -1064,6 +1068,10 @@ class FakeHubTransport : HubTransport {
     ): UsageSummaryResult {
         lastUsageSummaryDays = days
         lastUsageSummaryForceRefresh = forceRefresh
+        if (failUsageSummary) {
+            throw RuntimeException("simulated usage summary failure")
+        }
+        customUsageSummaryProvider?.let { return it(days) }
         val todayTotals = UsageTotals(
             inputTokens = 40_000L,
             outputTokens = 10_000L,
@@ -1229,6 +1237,7 @@ class FakeHubTransport : HubTransport {
 
     override suspend fun fetchUsageQuota(forceRefresh: Boolean): UsageQuotaResult {
         lastUsageQuotaForceRefresh = forceRefresh
+        customUsageQuota?.let { return it }
         return UsageQuotaResult(
             generatedAt = 1_700_000_000_000L,
             windows = listOf(
@@ -1285,7 +1294,7 @@ class FakeHubTransport : HubTransport {
         )
 
     override suspend fun fetchProxyUsage(): ProxyUsageResult =
-        ProxyUsageResult(
+        customProxyUsage ?: ProxyUsageResult(
             endpoint = "http://127.0.0.1:8317",
             reachable = true,
             exposedModels = 6,
