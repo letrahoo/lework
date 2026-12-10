@@ -289,6 +289,53 @@ interface HubTransport {
         sessionId: String,
         mode: GitApplyWorktreeMode? = null,
     ): GitApplyWorktreeResult = throw UnsupportedOperationException("git.applyWorktree not implemented in this transport")
+    suspend fun fetchGitHubPrList(
+        path: String,
+        state: GitHubPrListStateFilter? = null,
+        limit: Int? = null,
+    ): GitHubPrListResult = GitHubPrListResult(available = false, isGitHubRepo = false)
+    suspend fun fetchGitHubPrDetail(
+        path: String,
+        number: Int? = null,
+    ): GitHubPrDetailResult = GitHubPrDetailResult(pr = null)
+    suspend fun fetchGitHubPrDiff(
+        path: String,
+        number: Int,
+        filePath: String? = null,
+    ): GitHubPrDiffResult = throw UnsupportedOperationException("github.prDiff not implemented in this transport")
+    suspend fun fetchGitHubCheckLog(
+        path: String,
+        runId: String,
+        jobId: String? = null,
+    ): GitHubCheckLogResult = throw UnsupportedOperationException("github.checkLog not implemented in this transport")
+    suspend fun rerunGitHubFailedJobs(
+        path: String,
+        runId: String,
+    ): GitHubActionResult = throw UnsupportedOperationException("github.rerunFailed not implemented in this transport")
+    suspend fun submitGitHubPrReview(
+        path: String,
+        number: Int,
+        event: GitHubReviewEvent,
+        body: String? = null,
+        comments: List<GitHubInlineReviewCommentInput>? = null,
+    ): GitHubActionResult = throw UnsupportedOperationException("github.prReviewSubmit not implemented in this transport")
+    suspend fun replyGitHubReviewThread(
+        path: String,
+        threadId: String,
+        body: String,
+    ): GitHubActionResult = throw UnsupportedOperationException("github.prThreadReply not implemented in this transport")
+    suspend fun setGitHubReviewThreadResolved(
+        path: String,
+        threadId: String,
+        resolved: Boolean,
+    ): GitHubActionResult = throw UnsupportedOperationException("github.prThreadResolve not implemented in this transport")
+    suspend fun mergeGitHubPr(
+        path: String,
+        number: Int,
+        method: GitHubMergeMethod? = null,
+        deleteBranch: Boolean? = null,
+        auto: Boolean? = null,
+    ): GitHubActionResult = throw UnsupportedOperationException("github.prMerge not implemented in this transport")
     suspend fun listAutomations(): AutomationListResult = AutomationListResult()
     suspend fun upsertAutomation(input: AutomationInput): AutomationUpsertResult =
         throw UnsupportedOperationException("automation.upsert not implemented in this transport")
@@ -1188,6 +1235,123 @@ class HubRpcClient(
             "git.applyWorktree",
             encodeParams(GitApplyWorktreeParams(sessionId = sessionId, mode = mode)),
             timeoutMs = 35_000L,
+        )
+
+    override suspend fun fetchGitHubPrList(
+        path: String,
+        state: GitHubPrListStateFilter?,
+        limit: Int?,
+    ): GitHubPrListResult =
+        call(
+            "github.prList",
+            encodeParams(GitHubPrListParams(path = path, state = state, limit = limit)),
+            timeoutMs = 25_000L,
+        )
+
+    override suspend fun fetchGitHubPrDetail(
+        path: String,
+        number: Int?,
+    ): GitHubPrDetailResult =
+        call(
+            "github.prDetail",
+            encodeParams(GitHubPrDetailParams(path = path, number = number)),
+            timeoutMs = 25_000L,
+        )
+
+    override suspend fun fetchGitHubPrDiff(
+        path: String,
+        number: Int,
+        filePath: String?,
+    ): GitHubPrDiffResult =
+        call(
+            "github.prDiff",
+            encodeParams(GitHubPrDiffParams(path = path, number = number, filePath = filePath)),
+            timeoutMs = 30_000L,
+        )
+
+    override suspend fun fetchGitHubCheckLog(
+        path: String,
+        runId: String,
+        jobId: String?,
+    ): GitHubCheckLogResult =
+        call(
+            "github.checkLog",
+            encodeParams(GitHubCheckLogParams(path = path, runId = runId, jobId = jobId)),
+            timeoutMs = 30_000L,
+        )
+
+    override suspend fun rerunGitHubFailedJobs(
+        path: String,
+        runId: String,
+    ): GitHubActionResult =
+        call(
+            "github.rerunFailed",
+            encodeParams(GitHubRerunFailedParams(path = path, runId = runId)),
+            timeoutMs = 25_000L,
+        )
+
+    override suspend fun submitGitHubPrReview(
+        path: String,
+        number: Int,
+        event: GitHubReviewEvent,
+        body: String?,
+        comments: List<GitHubInlineReviewCommentInput>?,
+    ): GitHubActionResult =
+        call(
+            "github.prReviewSubmit",
+            encodeParams(
+                GitHubPrReviewSubmitParams(
+                    path = path,
+                    number = number,
+                    event = event,
+                    body = body,
+                    comments = comments,
+                ),
+            ),
+            timeoutMs = 25_000L,
+        )
+
+    override suspend fun replyGitHubReviewThread(
+        path: String,
+        threadId: String,
+        body: String,
+    ): GitHubActionResult =
+        call(
+            "github.prThreadReply",
+            encodeParams(GitHubPrThreadReplyParams(path = path, threadId = threadId, body = body)),
+            timeoutMs = 20_000L,
+        )
+
+    override suspend fun setGitHubReviewThreadResolved(
+        path: String,
+        threadId: String,
+        resolved: Boolean,
+    ): GitHubActionResult =
+        call(
+            "github.prThreadResolve",
+            encodeParams(GitHubPrThreadResolveParams(path = path, threadId = threadId, resolved = resolved)),
+            timeoutMs = 20_000L,
+        )
+
+    override suspend fun mergeGitHubPr(
+        path: String,
+        number: Int,
+        method: GitHubMergeMethod?,
+        deleteBranch: Boolean?,
+        auto: Boolean?,
+    ): GitHubActionResult =
+        call(
+            "github.prMerge",
+            encodeParams(
+                GitHubPrMergeParams(
+                    path = path,
+                    number = number,
+                    method = method,
+                    deleteBranch = deleteBranch,
+                    auto = auto,
+                ),
+            ),
+            timeoutMs = 30_000L,
         )
 
     override suspend fun listAutomations(): AutomationListResult =

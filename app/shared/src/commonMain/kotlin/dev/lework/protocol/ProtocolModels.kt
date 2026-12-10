@@ -1325,6 +1325,281 @@ data class GitApplyWorktreeResult(
 )
 
 @Serializable
+enum class GitHubPrState {
+    @SerialName("open") OPEN,
+    @SerialName("closed") CLOSED,
+    @SerialName("merged") MERGED,
+}
+
+@Serializable
+enum class GitHubPrListStateFilter {
+    @SerialName("open") OPEN,
+    @SerialName("closed") CLOSED,
+    @SerialName("merged") MERGED,
+    @SerialName("all") ALL,
+}
+
+@Serializable
+enum class GitHubReviewDecision {
+    @SerialName("approved") APPROVED,
+    @SerialName("changes_requested") CHANGES_REQUESTED,
+    @SerialName("review_required") REVIEW_REQUIRED,
+    @SerialName("none") NONE,
+}
+
+@Serializable
+enum class GitHubMergeableState {
+    @SerialName("mergeable") MERGEABLE,
+    @SerialName("conflicting") CONFLICTING,
+    @SerialName("unknown") UNKNOWN,
+}
+
+@Serializable
+enum class GitHubCheckBucket {
+    @SerialName("pass") PASS,
+    @SerialName("fail") FAIL,
+    @SerialName("pending") PENDING,
+    @SerialName("skipping") SKIPPING,
+    @SerialName("cancel") CANCEL,
+}
+
+@Serializable
+enum class GitHubMergeMethod {
+    @SerialName("merge") MERGE,
+    @SerialName("squash") SQUASH,
+    @SerialName("rebase") REBASE,
+}
+
+@Serializable
+enum class GitHubReviewEvent {
+    @SerialName("approve") APPROVE,
+    @SerialName("comment") COMMENT,
+    @SerialName("request_changes") REQUEST_CHANGES,
+}
+
+@Serializable
+enum class GitHubDiffSide {
+    @SerialName("LEFT") LEFT,
+    @SerialName("RIGHT") RIGHT,
+}
+
+@Serializable
+data class GitHubCheckSummary(
+    val total: Int = 0,
+    val passed: Int = 0,
+    val failed: Int = 0,
+    val pending: Int = 0,
+    val skipped: Int = 0,
+)
+
+@Serializable
+data class GitHubPrCheckRun(
+    val name: String,
+    val workflow: String? = null,
+    val status: String,
+    val conclusion: String? = null,
+    val bucket: GitHubCheckBucket,
+    val link: String? = null,
+    val startedAt: String? = null,
+    val completedAt: String? = null,
+    val runId: String? = null,
+    val jobId: String? = null,
+)
+
+@Serializable
+data class GitHubPrReview(
+    val id: String,
+    val author: String,
+    val state: String,
+    val body: String = "",
+    val submittedAt: String? = null,
+)
+
+@Serializable
+data class GitHubReviewComment(
+    val id: String,
+    val author: String,
+    val body: String,
+    val createdAt: String,
+    val url: String? = null,
+)
+
+@Serializable
+data class GitHubReviewThread(
+    val id: String,
+    val path: String,
+    val line: Int? = null,
+    val originalLine: Int? = null,
+    val diffSide: GitHubDiffSide? = null,
+    val isResolved: Boolean = false,
+    val isOutdated: Boolean = false,
+    val comments: List<GitHubReviewComment> = emptyList(),
+)
+
+@Serializable
+data class GitHubPrCommit(
+    val oid: String,
+    val messageHeadline: String,
+    val author: String,
+    val committedDate: String,
+)
+
+@Serializable
+data class GitHubPrChangedFile(
+    val path: String,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val status: String? = null,
+)
+
+@Serializable
+data class GitHubPrSummary(
+    val number: Int,
+    val title: String,
+    val state: GitHubPrState,
+    val isDraft: Boolean = false,
+    val url: String,
+    val headRefName: String,
+    val baseRefName: String,
+    val author: String,
+    val updatedAt: String,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val changedFiles: Int = 0,
+    val reviewDecision: GitHubReviewDecision = GitHubReviewDecision.NONE,
+    val mergeable: GitHubMergeableState = GitHubMergeableState.UNKNOWN,
+    val checks: GitHubCheckSummary = GitHubCheckSummary(),
+    val unresolvedThreadCount: Int? = null,
+)
+
+@Serializable
+data class GitHubPrDetail(
+    val summary: GitHubPrSummary,
+    val body: String = "",
+    val files: List<GitHubPrChangedFile> = emptyList(),
+    val checkRuns: List<GitHubPrCheckRun> = emptyList(),
+    val reviews: List<GitHubPrReview> = emptyList(),
+    val reviewThreads: List<GitHubReviewThread> = emptyList(),
+    val commits: List<GitHubPrCommit> = emptyList(),
+    val canMerge: Boolean = false,
+    val viewerLogin: String? = null,
+)
+
+@Serializable
+data class GitHubPrListParams(
+    val path: String,
+    val state: GitHubPrListStateFilter? = null,
+    val limit: Int? = null,
+)
+
+@Serializable
+data class GitHubPrListResult(
+    val available: Boolean,
+    val isGitHubRepo: Boolean,
+    val repoSlug: String? = null,
+    val currentBranch: String? = null,
+    val currentPrNumber: Int? = null,
+    val prs: List<GitHubPrSummary> = emptyList(),
+    val unavailableReason: String? = null,
+)
+
+@Serializable
+data class GitHubPrDetailParams(
+    val path: String,
+    val number: Int? = null,
+)
+
+@Serializable
+data class GitHubPrDetailResult(
+    val pr: GitHubPrDetail? = null,
+    val repoSlug: String? = null,
+    val currentBranch: String? = null,
+)
+
+@Serializable
+data class GitHubPrDiffParams(
+    val path: String,
+    val number: Int,
+    val filePath: String? = null,
+)
+
+@Serializable
+data class GitHubPrDiffResult(
+    val number: Int,
+    val filePath: String? = null,
+    val diff: String,
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class GitHubCheckLogParams(
+    val path: String,
+    val runId: String,
+    val jobId: String? = null,
+)
+
+@Serializable
+data class GitHubCheckLogResult(
+    val runId: String,
+    val jobId: String? = null,
+    val log: String,
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class GitHubRerunFailedParams(
+    val path: String,
+    val runId: String,
+)
+
+@Serializable
+data class GitHubInlineReviewCommentInput(
+    val path: String,
+    val line: Int,
+    val side: GitHubDiffSide? = null,
+    val body: String,
+)
+
+@Serializable
+data class GitHubPrReviewSubmitParams(
+    val path: String,
+    val number: Int,
+    val event: GitHubReviewEvent,
+    val body: String? = null,
+    val comments: List<GitHubInlineReviewCommentInput>? = null,
+)
+
+@Serializable
+data class GitHubPrThreadReplyParams(
+    val path: String,
+    val threadId: String,
+    val body: String,
+)
+
+@Serializable
+data class GitHubPrThreadResolveParams(
+    val path: String,
+    val threadId: String,
+    val resolved: Boolean,
+)
+
+@Serializable
+data class GitHubPrMergeParams(
+    val path: String,
+    val number: Int,
+    val method: GitHubMergeMethod? = null,
+    val deleteBranch: Boolean? = null,
+    val auto: Boolean? = null,
+)
+
+@Serializable
+data class GitHubActionResult(
+    val ok: Boolean,
+    val message: String,
+    val url: String? = null,
+)
+
+@Serializable
 data class StreamEventNotification(
     val event: AgentEvent,
 )

@@ -36,6 +36,8 @@ import dev.lework.platform.copyTextToClipboard
 import dev.lework.platform.detectInstalledExternalApps
 import dev.lework.platform.isDesktopPlatform
 import dev.lework.platform.openPathInExternalApp
+import dev.lework.protocol.GitHubDiffSide
+import dev.lework.protocol.GitHubReviewThread
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.DiffReviewComment
 import dev.lework.store.DiffReviewSide
@@ -519,6 +521,11 @@ internal fun StructuredDiffViewer(
     onSendReviewComments: () -> Unit,
     onFillReviewComments: () -> Unit,
     modifier: Modifier = Modifier,
+    githubReviewThreads: List<GitHubReviewThread> = emptyList(),
+    onSendThreadToAgent: ((GitHubReviewThread) -> Unit)? = null,
+    onToggleThreadResolved: ((threadId: String, resolved: Boolean) -> Unit)? = null,
+    onSubmitCommentsToGitHub: (() -> Unit)? = null,
+    truncatedHint: String = "… 差异内容较长，已展示前 96 KB",
 ) {
     val sections = remember(rawDiff, fallbackFilePath) {
         parseUnifiedDiff(rawDiff, fallbackFilePath)
@@ -635,6 +642,8 @@ internal fun StructuredDiffViewer(
                                                     filePath = section.filePath,
                                                     row = row,
                                                     reviewComments = reviewComments,
+                                                    githubReviewThreads = githubReviewThreads,
+                                                    busy = busy,
                                                     composingAnchor = composingAnchor,
                                                     editingCommentId = editingCommentId,
                                                     onStartComment = { anchor ->
@@ -662,6 +671,8 @@ internal fun StructuredDiffViewer(
                                                         editingCommentId = null
                                                     },
                                                     onDeleteComment = onRemoveComment,
+                                                    onSendThreadToAgent = onSendThreadToAgent,
+                                                    onToggleThreadResolved = onToggleThreadResolved,
                                                 )
                                             }
                                         }
@@ -672,6 +683,8 @@ internal fun StructuredDiffViewer(
                                                     filePath = section.filePath,
                                                     line = diffLine,
                                                     reviewComments = reviewComments,
+                                                    githubReviewThreads = githubReviewThreads,
+                                                    busy = busy,
                                                     composingAnchor = composingAnchor,
                                                     editingCommentId = editingCommentId,
                                                     onStartComment = { anchor ->
@@ -699,6 +712,8 @@ internal fun StructuredDiffViewer(
                                                         editingCommentId = null
                                                     },
                                                     onDeleteComment = onRemoveComment,
+                                                    onSendThreadToAgent = onSendThreadToAgent,
+                                                    onToggleThreadResolved = onToggleThreadResolved,
                                                 )
                                             }
                                         }
@@ -708,7 +723,7 @@ internal fun StructuredDiffViewer(
                             if (truncated) {
                                 item(key = "diff_truncated_footer") {
                                     Text(
-                                        text = "… 差异内容较长，已展示前 96 KB",
+                                        text = truncatedHint,
                                         fontSize = 11.sp,
                                         color = Everforest.CommentGrey,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -729,6 +744,7 @@ internal fun StructuredDiffViewer(
                     onClear = onClearComments,
                     onFillComposer = onFillReviewComments,
                     onSendReview = onSendReviewComments,
+                    onSubmitToGitHub = onSubmitCommentsToGitHub,
                 )
             }
         }
@@ -853,11 +869,27 @@ private fun anchorForLine(filePath: String, line: DiffLine): DiffCommentAnchor? 
     }
 }
 
+private fun matchesGitHubThread(
+    thread: GitHubReviewThread,
+    anchor: DiffCommentAnchor,
+): Boolean {
+    if (thread.path != anchor.filePath) return false
+    val threadLine = thread.line ?: thread.originalLine ?: return false
+    if (threadLine != anchor.lineNumber) return false
+    val threadSide = when (thread.diffSide) {
+        GitHubDiffSide.LEFT -> DiffReviewSide.OLD
+        GitHubDiffSide.RIGHT, null -> DiffReviewSide.NEW
+    }
+    return threadSide == anchor.side
+}
+
 @Composable
 private fun UnifiedDiffLineItem(
     filePath: String,
     line: DiffLine,
     reviewComments: List<DiffReviewComment>,
+    githubReviewThreads: List<GitHubReviewThread> = emptyList(),
+    busy: Boolean = false,
     composingAnchor: DiffCommentAnchor?,
     editingCommentId: String?,
     onStartComment: (DiffCommentAnchor) -> Unit,
@@ -867,6 +899,8 @@ private fun UnifiedDiffLineItem(
     onCancelEdit: () -> Unit,
     onSaveEdit: (String, String) -> Unit,
     onDeleteComment: (String) -> Unit,
+    onSendThreadToAgent: ((GitHubReviewThread) -> Unit)? = null,
+    onToggleThreadResolved: ((threadId: String, resolved: Boolean) -> Unit)? = null,
 ) {
     val anchor = anchorForLine(filePath, line)
     val hoverSource = remember { MutableInteractionSource() }
@@ -1051,6 +1085,23 @@ private fun UnifiedDiffLineItem(
             }
         }
 
+        // Inline GitHub PR review threads anchored on this line
+        val matchingThreads = remember(githubReviewThreads, anchor) {
+            if (anchor == null || githubReviewThreads.isEmpty()) {
+                emptyList()
+            } else {
+                githubReviewThreads.filter { matchesGitHubThread(it, anchor) }
+            }
+        }
+        for (thread in matchingThreads) {
+            InlineGitHubReviewThreadCard(
+                thread = thread,
+                busy = busy,
+                onSendToAgent = onSendThreadToAgent,
+                onToggleResolved = onToggleThreadResolved,
+            )
+        }
+
         // Inline review comments anchored on this line
         for (comment in matchingComments) {
             InlineReviewCommentCard(
@@ -1079,6 +1130,8 @@ private fun SideBySideDiffLineRow(
     filePath: String,
     row: SideBySideDiffRow,
     reviewComments: List<DiffReviewComment>,
+    githubReviewThreads: List<GitHubReviewThread> = emptyList(),
+    busy: Boolean = false,
     composingAnchor: DiffCommentAnchor?,
     editingCommentId: String?,
     onStartComment: (DiffCommentAnchor) -> Unit,
@@ -1088,6 +1141,8 @@ private fun SideBySideDiffLineRow(
     onCancelEdit: () -> Unit,
     onSaveEdit: (String, String) -> Unit,
     onDeleteComment: (String) -> Unit,
+    onSendThreadToAgent: ((GitHubReviewThread) -> Unit)? = null,
+    onToggleThreadResolved: ((threadId: String, resolved: Boolean) -> Unit)? = null,
 ) {
     val leftAnchor = row.left?.takeIf { it.kind == DiffLineKind.DELETED }?.let { anchorForLine(filePath, it) }
     val rightAnchor = row.right?.let { anchorForLine(filePath, it) }
@@ -1131,6 +1186,22 @@ private fun SideBySideDiffLineRow(
                 anchor = rightAnchor,
                 onStartComment = onStartComment,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+
+        val matchingThreads = remember(githubReviewThreads, leftAnchor, rightAnchor) {
+            if (anchors.isEmpty() || githubReviewThreads.isEmpty()) {
+                emptyList()
+            } else {
+                githubReviewThreads.filter { t -> anchors.any { a -> matchesGitHubThread(t, a) } }
+            }
+        }
+        for (thread in matchingThreads) {
+            InlineGitHubReviewThreadCard(
+                thread = thread,
+                busy = busy,
+                onSendToAgent = onSendThreadToAgent,
+                onToggleResolved = onToggleThreadResolved,
             )
         }
 
@@ -1473,6 +1544,111 @@ private fun InlineReviewCommentCard(
 }
 
 @Composable
+private fun InlineGitHubReviewThreadCard(
+    thread: GitHubReviewThread,
+    busy: Boolean,
+    onSendToAgent: ((GitHubReviewThread) -> Unit)?,
+    onToggleResolved: ((threadId: String, resolved: Boolean) -> Unit)?,
+) {
+    Surface(
+        shape = RoundedCornerShape(9.dp),
+        color = Everforest.Bg1,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (thread.isResolved) Everforest.Bg3 else Everforest.Aqua.copy(alpha = 0.55f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .testTag("diff_inline_gh_thread_${thread.id}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forum,
+                        contentDescription = null,
+                        tint = if (thread.isResolved) Everforest.CommentGrey else Everforest.Aqua,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "GitHub 评审讨论 · 第 ${thread.line ?: thread.originalLine ?: "?"} 行",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (thread.isResolved) Everforest.CommentGrey else Everforest.Aqua,
+                    )
+                    if (thread.isResolved) {
+                        Text(
+                            text = "已解决",
+                            fontSize = 10.sp,
+                            color = Everforest.Green,
+                        )
+                    }
+                    if (thread.isOutdated) {
+                        Text(
+                            text = "已过期",
+                            fontSize = 10.sp,
+                            color = Everforest.CommentGrey,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (onSendToAgent != null && !thread.isResolved) {
+                        Text(
+                            text = "交给助手",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Green,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .clickable(enabled = !busy) { onSendToAgent(thread) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (onToggleResolved != null) {
+                        Text(
+                            text = if (thread.isResolved) "重新打开" else "标记已解决",
+                            fontSize = 11.sp,
+                            color = Everforest.Grey2,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .clickable(enabled = !busy) { onToggleResolved(thread.id, !thread.isResolved) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            for (comment in thread.comments) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "@${comment.author}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Everforest.BoldFg,
+                    )
+                    Text(
+                        text = comment.body.trim(),
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.5.sp,
+                        color = Everforest.Fg,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DiffReviewSummaryBar(
     commentCount: Int,
     hasActiveSession: Boolean,
@@ -1480,6 +1656,7 @@ private fun DiffReviewSummaryBar(
     onClear: () -> Unit,
     onFillComposer: () -> Unit,
     onSendReview: () -> Unit,
+    onSubmitToGitHub: (() -> Unit)? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -1522,6 +1699,24 @@ private fun DiffReviewSummaryBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onSubmitToGitHub != null) {
+                    OutlinedButton(
+                        onClick = onSubmitToGitHub,
+                        enabled = !busy,
+                        border = BorderStroke(1.dp, Everforest.Aqua.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.testTag("btn_submit_diff_comments_github"),
+                    ) {
+                        Text(
+                            text = "提交到 GitHub 评审",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Aqua,
+                        )
+                    }
+                }
+
                 OutlinedButton(
                     onClick = onFillComposer,
                     enabled = !busy,

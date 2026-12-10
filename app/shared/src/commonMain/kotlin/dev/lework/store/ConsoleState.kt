@@ -610,6 +610,8 @@ data class ConsoleUiState(
     val automationSupported: Boolean = true,
     // GitHub Release update checker & Desktop one-click DMG installer state
     val appUpdate: AppUpdateState = AppUpdateState(),
+    // GitHub Pull Requests, Reviews, Diff & CI Checks state
+    val githubPr: GitHubPrUiState = GitHubPrUiState(),
 ) {
     /**
      * Strips high-frequency [transcripts] updates so root UI chrome (`DesktopSidebar`, header,

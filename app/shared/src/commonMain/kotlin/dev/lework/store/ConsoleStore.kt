@@ -9001,6 +9001,7 @@ class ConsoleStore(
                         checkpointNotice = "已创建 PR：${res.title}",
                     )
                 }
+                refreshGitHubPrList(workspacePath = wsPath, autoSelectCurrent = false)
                 onSuccess?.invoke()
             }.onFailure { err ->
                 _state.update {
@@ -9997,6 +9998,743 @@ class ConsoleStore(
             } catch (t: Throwable) {
                 _state.update { it.copy(automationError = t.message?.takeIf { it.isNotBlank() } ?: "标记已处理失败") }
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // GitHub Pull Requests, Reviews, Diff & CI Checks Actions
+    // -----------------------------------------------------------------------
+
+    private var lastProbedGitHubScopeKey: String? = null
+    private var nextPrDraftCommentSeq: Int = 1
+
+    private fun resolveGitHubWorkspacePath(explicitPath: String? = null): String =
+        explicitPath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: _state.value.activeSession?.cwd?.trim()?.takeIf { it.isNotEmpty() }
+            ?: _state.value.activeWorkspaces.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: _state.value.selectedWorkspacePath.trim().takeIf { it.isNotEmpty() }
+            ?: _state.value.githubPr.workspacePath.trim()
+
+    fun probeGitHubPrForWorkspace(workspacePath: String? = null, force: Boolean = false) {
+        val currentState = _state.value
+        if (currentState.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath(workspacePath)
+        if (wsPath.isBlank()) {
+            if (currentState.githubPr.probed || currentState.githubPr.available) {
+                lastProbedGitHubScopeKey = null
+                _state.update { it.copy(githubPr = GitHubPrUiState()) }
+            }
+            return
+        }
+        val scopeKey = "${currentState.effectiveActiveHostId.orEmpty()}::$wsPath"
+        if (!force && lastProbedGitHubScopeKey == scopeKey && currentState.githubPr.probed) {
+            return
+        }
+        lastProbedGitHubScopeKey = scopeKey
+        val pathChanged = currentState.githubPr.workspacePath != wsPath
+        val filter = if (pathChanged) GitHubPrListStateFilter.OPEN else currentState.githubPr.stateFilter
+        if (pathChanged) {
+            _state.update {
+                it.copy(
+                    githubPr = GitHubPrUiState(
+                        workspacePath = wsPath,
+                        stateFilter = filter,
+                        listLoading = true,
+                    ),
+                )
+            }
+        }
+        refreshGitHubPrList(workspacePath = wsPath, stateFilter = filter, autoSelectCurrent = false, silent = true)
+    }
+
+    fun refreshGitHubPrList(
+        workspacePath: String? = null,
+        stateFilter: GitHubPrListStateFilter? = null,
+        autoSelectCurrent: Boolean = false,
+        silent: Boolean = false,
+    ) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath(workspacePath)
+        if (wsPath.isBlank()) return
+        val prev = _state.value.githubPr
+        val pathChanged = prev.workspacePath != wsPath
+        val effectiveFilter = stateFilter ?: if (pathChanged) GitHubPrListStateFilter.OPEN else prev.stateFilter
+        lastProbedGitHubScopeKey = "${_state.value.effectiveActiveHostId.orEmpty()}::$wsPath"
+
+        if (!silent) {
+            _state.update { s ->
+                val base = if (pathChanged) GitHubPrUiState(workspacePath = wsPath) else s.githubPr
+                s.copy(
+                    githubPr = base.copy(
+                        workspacePath = wsPath,
+                        stateFilter = effectiveFilter,
+                        listLoading = true,
+                        actionError = null,
+                    ),
+                )
+            }
+        }
+
+        scope.launch {
+            try {
+                val res = rpc.fetchGitHubPrList(path = wsPath, state = effectiveFilter, limit = 30)
+                if (resolveGitHubWorkspacePath(wsPath) != wsPath && _state.value.githubPr.workspacePath.isNotBlank() && _state.value.githubPr.workspacePath != wsPath) {
+                    return@launch
+                }
+                val previouslySelected = if (pathChanged) null else _state.value.githubPr.selectedPrNumber
+                _state.update { s ->
+                    val cur = if (s.githubPr.workspacePath != wsPath) GitHubPrUiState(workspacePath = wsPath) else s.githubPr
+                    s.copy(
+                        githubPr = cur.copy(
+                            workspacePath = wsPath,
+                            probed = true,
+                            available = res.available,
+                            isGitHubRepo = res.isGitHubRepo,
+                            repoSlug = res.repoSlug,
+                            currentBranch = res.currentBranch,
+                            currentPrNumber = res.currentPrNumber,
+                            unavailableReason = res.unavailableReason,
+                            stateFilter = effectiveFilter,
+                            prs = res.prs,
+                            listLoading = false,
+                            actionError = if (silent) cur.actionError else null,
+                        ),
+                    )
+                }
+
+                if (res.available && res.isGitHubRepo) {
+                    val targetDetail = previouslySelected
+                        ?: if (autoSelectCurrent) res.currentPrNumber else null
+                    if (targetDetail != null) {
+                        selectGitHubPr(targetDetail, silent = silent)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val isUnsupported = t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            workspacePath = wsPath,
+                            probed = true,
+                            available = if (isUnsupported) false else s.githubPr.available,
+                            listLoading = false,
+                            unavailableReason = if (isUnsupported) {
+                                "当前 Lework Hub 主机版本较旧，升级 Hub 后即可使用 GitHub 拉取请求功能"
+                            } else {
+                                s.githubPr.unavailableReason
+                            },
+                            actionError = if (silent || isUnsupported) null else (t.message?.takeIf { it.isNotBlank() } ?: "获取 GitHub PR 列表失败"),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setGitHubPrStateFilter(filter: GitHubPrListStateFilter) {
+        _state.update { s ->
+            s.copy(
+                githubPr = s.githubPr.copy(
+                    stateFilter = filter,
+                    selectedPrNumber = null,
+                    selectedPrDetail = null,
+                    activeCheckLogRunId = null,
+                    activeCheckLogJobId = null,
+                    activeCheckLogCheckName = null,
+                    activeCheckLogContent = null,
+                ),
+            )
+        }
+        refreshGitHubPrList(stateFilter = filter, autoSelectCurrent = false)
+    }
+
+    fun selectGitHubPr(number: Int, silent: Boolean = false) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        if (wsPath.isBlank()) return
+        val switchingPr = _state.value.githubPr.selectedPrNumber != number
+        _state.update { s ->
+            val cur = s.githubPr
+            s.copy(
+                githubPr = cur.copy(
+                    selectedPrNumber = number,
+                    selectedPrDetail = if (switchingPr) null else cur.selectedPrDetail,
+                    detailLoading = !silent || cur.selectedPrDetail == null,
+                    diffFilePath = if (switchingPr) null else cur.diffFilePath,
+                    diffContent = if (switchingPr) null else cur.diffContent,
+                    diffTruncated = if (switchingPr) false else cur.diffTruncated,
+                    diffForPrNumber = if (switchingPr) null else cur.diffForPrNumber,
+                    prDraftReviewComments = if (switchingPr) emptyList() else cur.prDraftReviewComments,
+                    activeCheckLogRunId = if (switchingPr) null else cur.activeCheckLogRunId,
+                    activeCheckLogJobId = if (switchingPr) null else cur.activeCheckLogJobId,
+                    activeCheckLogCheckName = if (switchingPr) null else cur.activeCheckLogCheckName,
+                    activeCheckLogContent = if (switchingPr) null else cur.activeCheckLogContent,
+                    actionError = if (silent) cur.actionError else null,
+                ),
+            )
+        }
+
+        scope.launch {
+            try {
+                val res = rpc.fetchGitHubPrDetail(path = wsPath, number = number)
+                val detail = res.pr
+                _state.update { s ->
+                    val cur = s.githubPr
+                    if (cur.selectedPrNumber != number) return@update s
+                    val syncedList = if (detail != null) {
+                        val exists = cur.prs.any { it.number == detail.summary.number }
+                        if (exists) {
+                            cur.prs.map { if (it.number == detail.summary.number) detail.summary else it }
+                        } else {
+                            cur.prs
+                        }
+                    } else {
+                        cur.prs
+                    }
+                    s.copy(
+                        githubPr = cur.copy(
+                            repoSlug = res.repoSlug ?: cur.repoSlug,
+                            currentBranch = res.currentBranch ?: cur.currentBranch,
+                            selectedPrDetail = detail,
+                            prs = syncedList,
+                            detailLoading = false,
+                        ),
+                    )
+                }
+                if (detail != null && _state.value.githubPr.activeSubTab == GitHubPrSubTab.DIFF) {
+                    val curDiff = _state.value.githubPr
+                    if (curDiff.diffForPrNumber != number || curDiff.diffContent == null) {
+                        openGitHubPrDiff(number, curDiff.diffFilePath)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            detailLoading = false,
+                            actionError = if (silent) s.githubPr.actionError else (t.message?.takeIf { it.isNotBlank() } ?: "获取 PR #$number 详情失败"),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun backToGitHubPrList() {
+        _state.update { s ->
+            s.copy(
+                githubPr = s.githubPr.copy(
+                    selectedPrNumber = null,
+                    selectedPrDetail = null,
+                    detailLoading = false,
+                    diffLoading = false,
+                    diffFilePath = null,
+                    diffContent = null,
+                    diffTruncated = false,
+                    diffForPrNumber = null,
+                    activeCheckLogRunId = null,
+                    activeCheckLogJobId = null,
+                    activeCheckLogCheckName = null,
+                    activeCheckLogContent = null,
+                    actionError = null,
+                ),
+            )
+        }
+    }
+
+    fun setGitHubPrSubTab(tab: GitHubPrSubTab) {
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(activeSubTab = tab))
+        }
+        if (tab == GitHubPrSubTab.DIFF) {
+            val gh = _state.value.githubPr
+            val prNum = gh.selectedPrNumber ?: return
+            if (gh.diffForPrNumber != prNum || gh.diffContent == null) {
+                openGitHubPrDiff(prNum, gh.diffFilePath)
+            }
+        }
+    }
+
+    fun openGitHubPrDiff(number: Int, filePath: String? = null) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { s ->
+            s.copy(
+                githubPr = s.githubPr.copy(
+                    activeSubTab = GitHubPrSubTab.DIFF,
+                    diffLoading = true,
+                    diffFilePath = filePath,
+                    actionError = null,
+                ),
+            )
+        }
+        scope.launch {
+            try {
+                val res = rpc.fetchGitHubPrDiff(path = wsPath, number = number, filePath = filePath)
+                _state.update { s ->
+                    if (s.githubPr.selectedPrNumber != number) return@update s
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            diffLoading = false,
+                            diffFilePath = filePath,
+                            diffContent = res.diff,
+                            diffTruncated = res.truncated,
+                            diffForPrNumber = number,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            diffLoading = false,
+                            actionError = t.message?.takeIf { it.isNotBlank() } ?: "获取 PR #$number 差异失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadGitHubCheckLog(runId: String, jobId: String?, checkName: String) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { s ->
+            s.copy(
+                githubPr = s.githubPr.copy(
+                    activeCheckLogRunId = runId,
+                    activeCheckLogJobId = jobId,
+                    activeCheckLogCheckName = checkName,
+                    activeCheckLogContent = null,
+                    activeCheckLogTruncated = false,
+                    checkLogLoading = true,
+                    actionError = null,
+                ),
+            )
+        }
+        scope.launch {
+            try {
+                val res = rpc.fetchGitHubCheckLog(path = wsPath, runId = runId, jobId = jobId)
+                _state.update { s ->
+                    if (s.githubPr.activeCheckLogRunId != runId || s.githubPr.activeCheckLogJobId != jobId) return@update s
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            activeCheckLogContent = res.log,
+                            activeCheckLogTruncated = res.truncated,
+                            checkLogLoading = false,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            checkLogLoading = false,
+                            actionError = t.message?.takeIf { it.isNotBlank() } ?: "读取 CI 日志失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeGitHubCheckLog() {
+        _state.update { s ->
+            s.copy(
+                githubPr = s.githubPr.copy(
+                    activeCheckLogRunId = null,
+                    activeCheckLogJobId = null,
+                    activeCheckLogCheckName = null,
+                    activeCheckLogContent = null,
+                    activeCheckLogTruncated = false,
+                    checkLogLoading = false,
+                ),
+            )
+        }
+    }
+
+    fun rerunGitHubFailedJobs(runId: String) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(actionBusy = true, actionError = null, actionNotice = null))
+        }
+        scope.launch {
+            try {
+                val res = rpc.rerunGitHubFailedJobs(path = wsPath, runId = runId)
+                _state.update { s ->
+                    s.copy(githubPr = s.githubPr.copy(actionBusy = false, actionNotice = res.message))
+                }
+                val selectedNum = _state.value.githubPr.selectedPrNumber
+                if (selectedNum != null) {
+                    delay(1_200L)
+                    selectGitHubPr(selectedNum, silent = true)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            actionBusy = false,
+                            actionError = t.message?.takeIf { it.isNotBlank() } ?: "重新运行失败任务失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitGitHubPrReview(
+        number: Int,
+        event: GitHubReviewEvent,
+        body: String,
+        includeDraftComments: Boolean = false,
+        onSuccess: (() -> Unit)? = null,
+    ) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        if (wsPath.isBlank()) return
+        val draftInputs = if (includeDraftComments) {
+            _state.value.githubPr.prDraftReviewComments.map { it.toGitHubInlineComment() }
+        } else {
+            emptyList()
+        }
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(actionBusy = true, actionError = null, actionNotice = null))
+        }
+        scope.launch {
+            try {
+                val res = rpc.submitGitHubPrReview(
+                    path = wsPath,
+                    number = number,
+                    event = event,
+                    body = body.trim().ifEmpty { null },
+                    comments = draftInputs.takeIf { it.isNotEmpty() },
+                )
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            actionBusy = false,
+                            actionNotice = res.message,
+                            prDraftReviewComments = if (includeDraftComments) emptyList() else s.githubPr.prDraftReviewComments,
+                        ),
+                    )
+                }
+                onSuccess?.invoke()
+                selectGitHubPr(number, silent = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            actionBusy = false,
+                            actionError = t.message?.takeIf { it.isNotBlank() } ?: "提交 PR 评审失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun replyGitHubReviewThread(
+        threadId: String,
+        body: String,
+        onSuccess: (() -> Unit)? = null,
+    ) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        val trimmed = body.trim()
+        if (wsPath.isBlank() || trimmed.isEmpty()) return
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(actionBusy = true, actionError = null, actionNotice = null))
+        }
+        scope.launch {
+            try {
+                val res = rpc.replyGitHubReviewThread(path = wsPath, threadId = threadId, body = trimmed)
+                _state.update { s ->
+                    s.copy(githubPr = s.githubPr.copy(actionBusy = false, actionNotice = res.message))
+                }
+                onSuccess?.invoke()
+                _state.value.githubPr.selectedPrNumber?.let { selectGitHubPr(it, silent = true) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            actionBusy = false,
+                            actionError = t.message?.takeIf { it.isNotBlank() } ?: "回复评审讨论失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleGitHubReviewThreadResolved(threadId: String, resolved: Boolean) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(actionBusy = true, actionError = null, actionNotice = null))
+        }
+        scope.launch {
+            try {
+                val res = rpc.setGitHubReviewThreadResolved(path = wsPath, threadId = threadId, resolved = resolved)
+                _state.update { s ->
+                    val detail = s.githubPr.selectedPrDetail
+                    val patchedDetail = detail?.copy(
+                        reviewThreads = detail.reviewThreads.map { t ->
+                            if (t.id == threadId) t.copy(isResolved = resolved) else t
+                        },
+                    )
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            actionBusy = false,
+                            actionNotice = res.message,
+                            selectedPrDetail = patchedDetail,
+                        ),
+                    )
+                }
+                _state.value.githubPr.selectedPrNumber?.let { selectGitHubPr(it, silent = true) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            actionBusy = false,
+                            actionError = t.message?.takeIf { it.isNotBlank() } ?: "更新讨论状态失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun mergeGitHubPr(
+        number: Int,
+        method: GitHubMergeMethod = GitHubMergeMethod.SQUASH,
+        deleteBranch: Boolean = false,
+        auto: Boolean = false,
+        onSuccess: (() -> Unit)? = null,
+    ) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val wsPath = resolveGitHubWorkspacePath()
+        if (wsPath.isBlank()) return
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(actionBusy = true, actionError = null, actionNotice = null))
+        }
+        scope.launch {
+            try {
+                val res = rpc.mergeGitHubPr(
+                    path = wsPath,
+                    number = number,
+                    method = method,
+                    deleteBranch = deleteBranch,
+                    auto = auto,
+                )
+                _state.update { s ->
+                    s.copy(githubPr = s.githubPr.copy(actionBusy = false, actionNotice = res.message))
+                }
+                onSuccess?.invoke()
+                refreshGitHubPrList(workspacePath = wsPath, autoSelectCurrent = false, silent = true)
+                selectGitHubPr(number, silent = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            actionBusy = false,
+                            actionError = t.message?.takeIf { it.isNotBlank() } ?: "合并 PR #$number 失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun addPrDraftReviewComment(
+        filePath: String,
+        lineNumber: Int,
+        side: DiffReviewSide,
+        codeSnippet: String,
+        comment: String,
+    ) {
+        val clean = comment.trim()
+        if (filePath.isBlank() || clean.isEmpty()) return
+        val entry = DiffReviewComment(
+            id = "pr_rev_${nextPrDraftCommentSeq++}",
+            filePath = filePath,
+            lineNumber = lineNumber,
+            side = side,
+            codeSnippet = codeSnippet,
+            comment = clean,
+        )
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(prDraftReviewComments = s.githubPr.prDraftReviewComments + entry))
+        }
+    }
+
+    fun updatePrDraftReviewComment(commentId: String, comment: String) {
+        val clean = comment.trim()
+        if (clean.isEmpty()) return
+        _state.update { s ->
+            s.copy(
+                githubPr = s.githubPr.copy(
+                    prDraftReviewComments = s.githubPr.prDraftReviewComments.map {
+                        if (it.id == commentId) it.copy(comment = clean) else it
+                    },
+                ),
+            )
+        }
+    }
+
+    fun removePrDraftReviewComment(commentId: String) {
+        _state.update { s ->
+            s.copy(
+                githubPr = s.githubPr.copy(
+                    prDraftReviewComments = s.githubPr.prDraftReviewComments.filterNot { it.id == commentId },
+                ),
+            )
+        }
+    }
+
+    fun clearPrDraftReviewComments() {
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(prDraftReviewComments = emptyList()))
+        }
+    }
+
+    fun sendPrDraftReviewCommentsToAgent(sendImmediately: Boolean): Boolean {
+        val comments = _state.value.githubPr.prDraftReviewComments
+        if (comments.isEmpty()) return false
+        val formatted = formatDiffReviewCommentsPrompt(comments)
+        if (formatted.isBlank()) return false
+        val count = comments.size
+        val hasActiveSession = _state.value.activeSessionId != null
+        return if (sendImmediately && hasActiveSession) {
+            _state.update { s ->
+                s.copy(
+                    githubPr = s.githubPr.copy(
+                        prDraftReviewComments = emptyList(),
+                        actionNotice = "已将 $count 条 PR 批注发送给助手",
+                        actionError = null,
+                    ),
+                )
+            }
+            sendPrompt(formatted)
+            true
+        } else {
+            val existingDraft = _state.value.activeDraftText.trim()
+            val merged = if (existingDraft.isEmpty()) formatted else "$existingDraft\n\n$formatted"
+            updateSessionDraft(merged, merged.length, updateMentions = false)
+            _state.update { s ->
+                s.copy(
+                    githubPr = s.githubPr.copy(
+                        prDraftReviewComments = emptyList(),
+                        actionNotice = "已将 $count 条 PR 批注填入输入框",
+                        actionError = null,
+                    ),
+                )
+            }
+            true
+        }
+    }
+
+    fun sendCiFailureToAgent(
+        checkRun: GitHubPrCheckRun,
+        log: String,
+        sendImmediately: Boolean = true,
+    ): Boolean {
+        val pr = _state.value.githubPr.selectedPrSummary ?: return false
+        val prompt = formatFixCiPrompt(
+            pr = pr,
+            checkName = checkRun.name,
+            workflow = checkRun.workflow,
+            log = log,
+        )
+        val hasActiveSession = _state.value.activeSessionId != null
+        return if (sendImmediately && hasActiveSession) {
+            _state.update { s ->
+                s.copy(
+                    githubPr = s.githubPr.copy(
+                        actionNotice = "已将「${checkRun.name}」失败日志发给助手排查修复",
+                        actionError = null,
+                    ),
+                )
+            }
+            sendPrompt(prompt)
+            true
+        } else {
+            val existingDraft = _state.value.activeDraftText.trim()
+            val merged = if (existingDraft.isEmpty()) prompt else "$existingDraft\n\n$prompt"
+            updateSessionDraft(merged, merged.length, updateMentions = false)
+            _state.update { s ->
+                s.copy(
+                    githubPr = s.githubPr.copy(
+                        actionNotice = "已将「${checkRun.name}」失败日志填入输入框",
+                        actionError = null,
+                    ),
+                )
+            }
+            true
+        }
+    }
+
+    fun sendGitHubReviewThreadsToAgent(
+        threads: List<GitHubReviewThread>,
+        sendImmediately: Boolean = true,
+    ): Boolean {
+        val pr = _state.value.githubPr.selectedPrSummary ?: return false
+        if (threads.isEmpty()) return false
+        val prompt = formatAddressReviewThreadsPrompt(pr = pr, threads = threads)
+        if (prompt.isBlank()) return false
+        val hasActiveSession = _state.value.activeSessionId != null
+        return if (sendImmediately && hasActiveSession) {
+            _state.update { s ->
+                s.copy(
+                    githubPr = s.githubPr.copy(
+                        actionNotice = "已将 ${threads.size} 条评审讨论交给助手处理",
+                        actionError = null,
+                    ),
+                )
+            }
+            sendPrompt(prompt)
+            true
+        } else {
+            val existingDraft = _state.value.activeDraftText.trim()
+            val merged = if (existingDraft.isEmpty()) prompt else "$existingDraft\n\n$prompt"
+            updateSessionDraft(merged, merged.length, updateMentions = false)
+            _state.update { s ->
+                s.copy(
+                    githubPr = s.githubPr.copy(
+                        actionNotice = "已将 ${threads.size} 条评审讨论填入输入框",
+                        actionError = null,
+                    ),
+                )
+            }
+            true
+        }
+    }
+
+    fun clearGitHubPrFeedback() {
+        _state.update { s ->
+            s.copy(githubPr = s.githubPr.copy(actionNotice = null, actionError = null))
         }
     }
 }

@@ -41,11 +41,13 @@ import dev.lework.store.ConsoleUiState
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.ExternalAppOpenerButton
+import dev.lework.ui.GitHubPrStatusPill
 import dev.lework.ui.SidebarUnreadDot
 import dev.lework.ui.isLocalHubHost
 
 internal enum class DesktopInspectorTab {
     DIFF,
+    PULL_REQUESTS,
     FILES,
     ARTIFACTS,
 }
@@ -156,6 +158,7 @@ internal fun DesktopWorkspaceHeader(
     showInspectorToggle: Boolean = true,
     onExpandSidebar: () -> Unit,
     onToggleInspector: () -> Unit,
+    onOpenPullRequests: () -> Unit = {},
     onSelectSession: (String) -> Unit,
     onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
     onNewSession: () -> Unit,
@@ -250,10 +253,13 @@ internal fun DesktopWorkspaceHeader(
                 }
             }
 
+            val showPrPill = state.githubPr.isGitHubReady &&
+                (state.githubPr.currentBranchPr != null || state.githubPr.prs.any { it.state == dev.lework.protocol.GitHubPrState.OPEN })
             val leftReserve: Dp = (if (showExpandSidebarButton) leadingInset + DesktopControlSize + 10.dp else 4.dp) +
                 (if (isDevPreview) 48.dp else 0.dp)
             val rightReserve: Dp = (if (showInspectorToggle) DesktopControlSize + 8.dp else 0.dp) +
                 (if (externalOpenPath.isNotBlank() && isLocalHost) DesktopControlSize + 6.dp else 0.dp) +
+                (if (showPrPill) 128.dp else 0.dp) +
                 4.dp
             val useSymmetricCenter = maxWidth >= 560.dp
             val startPad = if (useSymmetricCenter) maxOf(leftReserve, rightReserve) else leftReserve
@@ -279,12 +285,25 @@ internal fun DesktopWorkspaceHeader(
                 )
             }
 
-            // Right: external app opener (local hosts only) + right inspector drawer toggle
+            // Right: GitHub PR status pill + external app opener (local hosts only) + right inspector drawer toggle
             Row(
                 modifier = Modifier.align(Alignment.CenterEnd),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (showPrPill) {
+                    val curPr = state.githubPr.currentBranchPr
+                    LeworkTooltip(
+                        label = if (curPr != null) "PR #${curPr.number} · ${curPr.title}" else "查看 GitHub 拉取请求",
+                        shortcut = "⇧⌘G",
+                    ) {
+                        GitHubPrStatusPill(
+                            ghState = state.githubPr,
+                            active = activeInspectorTab == DesktopInspectorTab.PULL_REQUESTS,
+                            onClick = onOpenPullRequests,
+                        )
+                    }
+                }
                 if (externalOpenPath.isNotBlank()) {
                     ExternalAppOpenerButton(
                         targetPath = externalOpenPath,
