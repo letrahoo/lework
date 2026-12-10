@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { EngineModelSpec, ReasoningEffort, SessionMode } from '@lework/protocol'
-import { findExecutable } from '../../platform/index.ts'
+import { augmentedPathEnv, findExecutable } from '../../platform/index.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -243,7 +243,8 @@ export async function loadAgyModelsFromCli(): Promise<EngineModelSpec[]> {
   if (!bin) return []
   try {
     const { stdout } = await execFileAsync(bin, ['models'], {
-      timeout: 8_000,
+      env: augmentedPathEnv(),
+      timeout: 12_000,
       maxBuffer: 512 * 1024,
       encoding: 'utf8',
     })

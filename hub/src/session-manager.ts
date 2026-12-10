@@ -172,39 +172,39 @@ export class SessionManager {
   }
 
   async listEngines(): Promise<EngineInfo[]> {
-    const out: EngineInfo[] = []
-    for (const adapter of this.adapters.values()) {
-      const status = await adapter.probe()
-      const externalModels = this.registry?.getExternalModelsForEngine(adapter.id) ?? []
-      const externalKeys = new Set(externalModels.map(m => `${m.providerId}:${m.id}`))
-      const catalog = status.installed
-        ? await this.hostInspector.getModelsForEngine(adapter.id, externalModels, status.authStatus)
-        : []
-      const models = catalog.filter(m =>
-        isExternalProviderId(m.providerId)
-          ? externalKeys.has(`${m.providerId}:${m.id}`)
-          : status.authStatus !== 'required',
-      )
-      const hasExternalRoute = models.some(m => isExternalProviderId(m.providerId))
-      const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id)
-      const slashCommands = status.installed
-        ? discoverEngineSlashCommands(adapter.id, { cwd: this.getWorkspaceRoots()[0] })
-        : []
-      out.push({
-        id: adapter.id,
-        displayName: adapter.displayName,
-        kind: adapter.kind,
-        status: hasExternalRoute ? { ...status, ready: true } : status,
-        capabilities: adapter.capabilities(),
-        models,
-        defaultModel: hostDefaults.defaultModel,
-        defaultMode: hostDefaults.defaultMode,
-        defaultEffort: hostDefaults.defaultEffort,
-        supportedModes: hostDefaults.supportedModes,
-        ...(slashCommands.length > 0 ? { slashCommands } : {}),
-      })
-    }
-    return out
+    return Promise.all(
+      [...this.adapters.values()].map(async adapter => {
+        const status = await adapter.probe()
+        const externalModels = this.registry?.getExternalModelsForEngine(adapter.id) ?? []
+        const externalKeys = new Set(externalModels.map(m => `${m.providerId}:${m.id}`))
+        const catalog = status.installed
+          ? await this.hostInspector.getModelsForEngine(adapter.id, externalModels, status.authStatus)
+          : []
+        const models = catalog.filter(m =>
+          isExternalProviderId(m.providerId)
+            ? externalKeys.has(`${m.providerId}:${m.id}`)
+            : status.authStatus !== 'required',
+        )
+        const hasExternalRoute = models.some(m => isExternalProviderId(m.providerId))
+        const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id)
+        const slashCommands = status.installed
+          ? discoverEngineSlashCommands(adapter.id, { cwd: this.getWorkspaceRoots()[0] })
+          : []
+        return {
+          id: adapter.id,
+          displayName: adapter.displayName,
+          kind: adapter.kind,
+          status: hasExternalRoute ? { ...status, ready: true } : status,
+          capabilities: adapter.capabilities(),
+          models,
+          defaultModel: hostDefaults.defaultModel,
+          defaultMode: hostDefaults.defaultMode,
+          defaultEffort: hostDefaults.defaultEffort,
+          supportedModes: hostDefaults.supportedModes,
+          ...(slashCommands.length > 0 ? { slashCommands } : {}),
+        }
+      }),
+    )
   }
 
   private trackHandleClose(sessionId: string, handle: ManagedSession['handle'] | undefined): void {

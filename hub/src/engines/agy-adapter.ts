@@ -1,6 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Buffer } from 'node:buffer'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import type {
   EngineCapabilities,
   EngineStatus,
@@ -18,11 +21,13 @@ import {
   parseAgyModelString,
   readAgyLocalSettings,
   resolveAgyWireModel,
+  setCachedAgyCatalog,
 } from '../storage/host-history/engine-settings.ts'
 import { isPlanStepToolName, parsePlanEntriesFromRaw } from '../storage/host-history/plan-steps.ts'
 import { buildPromptTextWithAttachments, buildTerminalImagePrompt } from '../storage/attachment-store.ts'
 import { HUB_VERSION } from '../version.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
+import { probeAgyAuth } from './cli-auth-status.ts'
 import { formatEngineTurnError } from './network-error.ts'
 import { discoverEngineSlashCommands, mergeSlashCommands, parseAcpAvailableCommands } from './slash-commands.ts'
 import type {
@@ -38,6 +43,21 @@ export interface AgyAdapterOptions {
   args?: string[]
   /** Explicitly choose `'acp'` or `'stream-json'` (defaults to `'acp'` with automatic fallback). */
   transport?: 'acp' | 'stream-json'
+  /** Cache TTL for verified `'authenticated'` probe results (defaults to 5 minutes). */
+  authCacheTtlMs?: number
+  /** Timeout for `agy models` auth probing (defaults to 12 seconds). */
+  authProbeTimeoutMs?: number
+}
+
+const DEFAULT_AGY_AUTH_CACHE_TTL_MS = 5 * 60_000
+
+function statSignature(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath, { bigint: true })
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+  } catch {
+    return 'missing'
+  }
 }
 
 /**
@@ -52,6 +72,17 @@ export class AgyEngineAdapter implements EngineAdapter {
   readonly id = 'agy'
   readonly displayName = 'Google Antigravity (AGY)'
   readonly kind = 'cli' as const
+
+  private authCache: {
+    fingerprint: string
+    authStatus: 'authenticated'
+    verifiedAt: number
+  } | null = null
+
+  private inFlightAuth: {
+    fingerprint: string
+    promise: Promise<NonNullable<EngineStatus['authStatus']>>
+  } | null = null
 
   constructor(private readonly opts: AgyAdapterOptions = {}) {}
 
@@ -69,18 +100,84 @@ export class AgyEngineAdapter implements EngineAdapter {
     return true
   }
 
+  private buildAuthFingerprint(bin: string): string {
+    const binSig = statSignature(bin)
+    const home = process.env.HOME || os.homedir()
+    const oauthSig = statSignature(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
+    const hasApiKey = process.env.GEMINI_API_KEY?.trim() ? '1' : '0'
+    const adcPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ?? ''
+    const adcSig = adcPath ? statSignature(adcPath) : 'none'
+    return `${bin}|${binSig}|${home}|${oauthSig}|${hasApiKey}|${adcPath}:${adcSig}`
+  }
+
+  private async probeAuthStatus(bin: string): Promise<NonNullable<EngineStatus['authStatus']>> {
+    // Explicit `args` overrides typically invoke a non-CLI test harness (e.g., `node mock.mjs`).
+    if (this.opts.args !== undefined) {
+      return 'unknown'
+    }
+    const fingerprint = this.buildAuthFingerprint(bin)
+    const ttlMs = this.opts.authCacheTtlMs ?? DEFAULT_AGY_AUTH_CACHE_TTL_MS
+    if (
+      this.authCache &&
+      this.authCache.fingerprint === fingerprint &&
+      Date.now() - this.authCache.verifiedAt < ttlMs
+    ) {
+      return this.authCache.authStatus
+    }
+    if (this.inFlightAuth && this.inFlightAuth.fingerprint === fingerprint) {
+      return this.inFlightAuth.promise
+    }
+    const promise = probeAgyAuth(bin, { timeoutMs: this.opts.authProbeTimeoutMs })
+      .then(result => {
+        if (!this.opts.binary) {
+          if (result.authStatus === 'authenticated' && result.models.length > 0) {
+            setCachedAgyCatalog(result.models)
+          } else if (result.authStatus === 'required') {
+            setCachedAgyCatalog(null)
+          }
+        }
+        if (result.authStatus === 'authenticated') {
+          this.authCache = {
+            fingerprint,
+            authStatus: 'authenticated',
+            verifiedAt: Date.now(),
+          }
+        } else {
+          this.authCache = null
+        }
+        return result.authStatus
+      })
+      .finally(() => {
+        if (this.inFlightAuth?.promise === promise) {
+          this.inFlightAuth = null
+        }
+      })
+    this.inFlightAuth = { fingerprint, promise }
+    return promise
+  }
+
   async probe(): Promise<EngineStatus> {
     const bin = this.resolveBinary()
-    const version = bin ? probeCommandVersion(bin, ['--version']) : undefined
-    const installed = Boolean(bin)
+    if (!bin) {
+      this.authCache = null
+      this.inFlightAuth = null
+      if (!this.opts.binary) setCachedAgyCatalog(null)
+      return {
+        installed: false,
+        ready: false,
+        authStatus: undefined,
+        version: undefined,
+        detail: 'Missing agy CLI in PATH',
+      }
+    }
+    const version = probeCommandVersion(bin, ['--version'])
+    const authStatus = await this.probeAuthStatus(bin)
     return {
-      installed,
-      ready: false,
-      authStatus: installed ? 'unknown' : undefined,
+      installed: true,
+      ready: authStatus === 'authenticated',
+      authStatus,
       version,
-      detail: installed
-        ? `${bin} (${this.shouldUseAcp() ? 'ACP' : 'stream-json'} · 仅官方订阅登录)`
-        : 'Missing agy CLI in PATH',
+      detail: `${bin} (${this.shouldUseAcp() ? 'ACP' : 'stream-json'} · 仅官方订阅登录)`,
     }
   }
 
