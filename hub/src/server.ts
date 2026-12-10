@@ -601,9 +601,6 @@ export class HubServer {
       addDir(proj, true)
     }
 
-    // 2. Discover workspaces from configured workspaceRoots (backward-compatible).
-    addDir(process.cwd(), false)
-
     const home = this.browseHomeDir ?? os.homedir()
     let realHome = home
     try {
@@ -619,7 +616,14 @@ export class HubServer {
         return false
       }
     }
+
+    // 2. Discover workspaces from configured workspaceRoots (backward-compatible).
+    if (!isHomeRoot(process.cwd())) {
+      addDir(process.cwd(), false)
+    }
+
     const projectParentDirs = this.config.workspaceRoots.filter(r => !isHomeRoot(r))
+    const expandedParentRoots = new Set<string>()
 
     for (const parent of projectParentDirs) {
       // If a legacy workspaceRoot is already a Git repository itself, emit it directly without
@@ -628,20 +632,28 @@ export class HubServer {
         addDir(parent, false)
         continue
       }
+      let addedChildCount = 0
       try {
         const entries = fs.readdirSync(parent, { withFileTypes: true })
         for (const e of entries.slice(0, 40)) {
           if (e.name.startsWith('.')) continue
           if (e.isDirectory() || e.isSymbolicLink()) {
+            const before = seen.size
             addDir(path.join(parent, e.name), false)
+            if (seen.size > before) addedChildCount++
           }
         }
       } catch {
         // ignore
       }
+      if (addedChildCount > 0) {
+        expandedParentRoots.add(parent)
+      }
     }
 
     for (const root of this.config.workspaceRoots) {
+      if (isHomeRoot(root)) continue
+      if (expandedParentRoots.has(root)) continue
       addDir(root, false)
     }
     return [...pinnedOut, ...discoveredOut.slice(0, 35)]
