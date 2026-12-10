@@ -372,7 +372,7 @@ internal fun EngineGlyphIcon(
             Icon(
                 imageVector = OfficialOpenAiCodexIcon,
                 contentDescription = null,
-                tint = tintOverride ?: OpenAiBrandLight,
+                tint = tintOverride ?: if (Everforest.isLight) Everforest.BoldFg else OpenAiBrandLight,
                 modifier = modifier.size(size),
             )
         }
@@ -417,7 +417,7 @@ internal fun EngineGlyphIcon(
             Icon(
                 imageVector = OfficialCursorIcon,
                 contentDescription = null,
-                tint = tintOverride ?: CursorBrandLight,
+                tint = tintOverride ?: if (Everforest.isLight) Everforest.BoldFg else CursorBrandLight,
                 modifier = modifier.size(size),
             )
         }

@@ -835,7 +835,8 @@ internal fun ClaudeCliToolCallRow(
                                         parsed.category == CliToolCategory.EDIT &&
                                         (headerText.startsWith("--- ") || headerText.startsWith("*** ") || headerText.contains("\n@@ "))
                                     ) {
-                                        val diffStyled = remember(headerText) {
+                                        val palette = Everforest.activePalette
+                                        val diffStyled = remember(headerText, palette) {
                                             highlightEverforestCode(headerText, "diff")
                                         }
                                         Text(
@@ -872,7 +873,8 @@ internal fun ClaudeCliToolCallRow(
                                     .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                             ) {
-                                val outputStyled = remember(out, item.status) {
+                                val palette = Everforest.activePalette
+                                val outputStyled = remember(out, item.status, palette) {
                                     if (item.status == ToolStatus.FAILED) {
                                         buildAnnotatedString {
                                             withStyle(SpanStyle(color = Everforest.Red)) { append(out) }

@@ -16,6 +16,7 @@ import dev.lework.transport.HubTransport
 import dev.lework.transport.HubTrustException
 import dev.lework.transport.RpcCallException
 import dev.lework.transport.SharedHubHttpClients
+import dev.lework.ui.ConsoleThemeMode
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +98,7 @@ class ConsoleStore(
             } else {
                 SidebarGroupingMode.TIME
             },
+            themeMode = ConsoleThemeMode.fromWire(initialPrefs.themeMode),
             collapsedProjectGroupKeys = initialPrefs.collapsedProjectGroupKeys.toSet(),
             selectedWorkspacePath = initialPrefs.workspacePath,
             currentBrowsePath = initialPrefs.workspacePath,
@@ -2187,6 +2189,7 @@ class ConsoleStore(
                 collapsedProjectGroupKeys = st.collapsedProjectGroupKeys.sorted(),
                 unreadSessionKeys = st.unreadSessionKeys.take(MAX_PERSISTED_UNREAD_KEYS),
                 trackedActiveSessionKeys = trackedActiveSessionKeys.take(MAX_PERSISTED_UNREAD_KEYS),
+                themeMode = st.themeMode.wireId,
             ),
         )
     }
@@ -4716,6 +4719,20 @@ class ConsoleStore(
 
     fun togglePinnedSectionCollapsed() {
         _state.update { it.copy(pinnedSectionCollapsed = !it.pinnedSectionCollapsed) }
+    }
+
+    fun setThemeMode(mode: ConsoleThemeMode) {
+        if (_state.value.themeMode == mode) return
+        var nextState: ConsoleUiState? = null
+        _state.update {
+            val updated = it.copy(themeMode = mode)
+            nextState = updated
+            updated
+        }
+        nextState?.let {
+            _chromeState.value = it.withoutTranscriptsForChrome()
+            persistCurrentPrefs(it)
+        }
     }
 
     fun setSidebarGroupingMode(mode: SidebarGroupingMode) {

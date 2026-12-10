@@ -600,7 +600,8 @@ private fun ApprovalCommandPreview(
         }
         return
     }
-    val highlightedCmd = remember(cmdPreview) { highlightEverforestCode(cmdPreview, "zsh") }
+    val palette = Everforest.activePalette
+    val highlightedCmd = remember(cmdPreview, palette) { highlightEverforestCode(cmdPreview, "zsh") }
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = Everforest.BgDim,

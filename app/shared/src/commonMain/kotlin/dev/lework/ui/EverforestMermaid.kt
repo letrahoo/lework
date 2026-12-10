@@ -2416,7 +2416,8 @@ private fun MermaidSourceCodeView(
     code: String,
     selectionNodeKey: String? = null,
 ) {
-    val highlighted = remember(code) { highlightMermaidSource(code) }
+    val palette = Everforest.activePalette
+    val highlighted = remember(code, palette) { highlightMermaidSource(code) }
     val layoutState = remember(selectionNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
     Box(
         modifier = Modifier

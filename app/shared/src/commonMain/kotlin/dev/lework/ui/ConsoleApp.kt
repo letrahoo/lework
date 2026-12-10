@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
@@ -69,30 +68,28 @@ fun ConsoleApp(
         }
     }
 
-    MaterialTheme(colorScheme = EverforestColorScheme) {
-        CompositionLocalProvider(LocalTextSelectionColors provides EverforestTextSelectionColors) {
-            ProvideEverforestContextMenu {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = Everforest.Bg0,
-                ) {
-                    if (isDesktop) {
-                        DesktopConsoleApp(
-                            store = store,
-                            state = state,
-                            openSettingsSignal = openSettingsSignal,
-                            toggleSidebarSignal = toggleSidebarSignal,
-                            toggleTerminalSignal = toggleTerminalSignal,
-                            openGlobalSearchSignal = openGlobalSearchSignal,
-                            openInSessionFindSignal = openInSessionFindSignal,
-                            registerGlobalCliSignal = registerGlobalCliSignal,
-                        )
-                    } else {
-                        MobileConsoleApp(
-                            store = store,
-                            state = state,
-                        )
-                    }
+    ProvideConsoleTheme(mode = state.themeMode) {
+        ProvideEverforestContextMenu {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Everforest.Bg0,
+            ) {
+                if (isDesktop) {
+                    DesktopConsoleApp(
+                        store = store,
+                        state = state,
+                        openSettingsSignal = openSettingsSignal,
+                        toggleSidebarSignal = toggleSidebarSignal,
+                        toggleTerminalSignal = toggleTerminalSignal,
+                        openGlobalSearchSignal = openGlobalSearchSignal,
+                        openInSessionFindSignal = openInSessionFindSignal,
+                        registerGlobalCliSignal = registerGlobalCliSignal,
+                    )
+                } else {
+                    MobileConsoleApp(
+                        store = store,
+                        state = state,
+                    )
                 }
             }
         }
@@ -338,6 +335,7 @@ private fun MobileConsoleApp(
                             onToggleHubAutoUpdate = { enabled ->
                                 store.configureHubAutoUpdate(enabled = enabled)
                             },
+                            onSelectThemeMode = store::setThemeMode,
                             isDrawerVisible = drawerState.targetValue == DrawerValue.Open,
                         )
                     } else {

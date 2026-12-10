@@ -43,6 +43,7 @@ import dev.lework.store.buildChannelLabelZh
 import dev.lework.store.evaluateHubCapabilityHint
 import dev.lework.store.formatClientDiagnosticReport
 import dev.lework.store.formatHubVersionBadge
+import dev.lework.ui.ConsoleThemeMode
 import dev.lework.ui.DesktopAppUpdateSection
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
@@ -50,6 +51,7 @@ import dev.lework.ui.HubSelfUpdateCard
 import dev.lework.ui.HubUpdateInlineBadge
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.RenameHostDialog
+import dev.lework.ui.ThemeModeSelector
 import dev.lework.ui.connectionChannelLabel
 import dev.lework.ui.dialogEscapeDismiss
 import dev.lework.ui.shortEngineLabel
@@ -75,6 +77,7 @@ internal fun DesktopSettingsDialog(
     onApplyHubUpdate: (mode: HubUpdateApplyMode, forceWhenBusy: Boolean) -> Unit = { _, _ -> },
     onCancelHubUpdate: () -> Unit = {},
     onToggleHubAutoUpdate: (enabled: Boolean) -> Unit = {},
+    onSelectThemeMode: (ConsoleThemeMode) -> Unit = {},
     autoInstallGlobalCliNonce: Int = 0,
     onLogout: () -> Unit,
 ) {
@@ -656,6 +659,40 @@ internal fun DesktopSettingsDialog(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // Section: Appearance & High-Contrast Themes
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Everforest.Bg0,
+                        border = BorderStroke(1.dp, Everforest.Bg2),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_appearance_section"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "界面外观",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Everforest.Fg,
+                                )
+                                Text(
+                                    text = "切换经典暖调终端色或 WCAG 高对比度深浅主题，立即应用于全部工作区与代码视图",
+                                    fontSize = 11.5.sp,
+                                    color = Everforest.CommentGrey,
+                                )
+                            }
+                            ThemeModeSelector(
+                                selectedMode = state.themeMode,
+                                onSelectMode = onSelectThemeMode,
+                                compact = false,
+                            )
                         }
                     }
 
