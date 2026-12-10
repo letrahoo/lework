@@ -298,6 +298,16 @@ describe('GitHubService RPC operations', () => {
       if (args[0] === 'api' && args[1] === '--method') {
         return { status: 0, stdout: '{}', stderr: '' }
       }
+      if (args[0] === 'api' && args[1]?.includes('/actions/jobs/')) {
+        if (args.includes('--allow-escape-sequences')) {
+          return { status: 0, stdout: '\u001B[31mAssertionError: expected 1 to be 2\u001B[0m\n', stderr: '' }
+        }
+        return {
+          status: 0,
+          stdout: 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n',
+          stderr: '',
+        }
+      }
       if (args[0] === 'run' && args[1] === 'view') {
         return { status: 0, stdout: '\u001B[31mAssertionError: expected 1 to be 2\u001B[0m\n', stderr: '' }
       }

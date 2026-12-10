@@ -976,27 +976,58 @@ export class GitHubService {
     const runId = assertSafeNumericId(opts.runId, 'Run ID')
     const jobId = opts.jobId ? assertSafeNumericId(opts.jobId, 'Job ID') : undefined
 
-    const baseArgs = ['run', 'view', runId, ...(jobId ? ['--job', jobId] : [])]
-    let res = await this.runner(ghBin, [...baseArgs, '--log-failed'], {
-      cwd: ctx.gitCwd,
-      timeoutMs: 25_000,
-      env: ghEnv(),
-    })
+    let res: CommandExecResult | null = null
 
-    if (res.status !== 0 || !res.stdout.trim()) {
-      const fallbackRes = await this.runner(ghBin, [...baseArgs, '--log'], {
+    // Prefer direct Actions Job Logs API when jobId is available: works immediately even while
+    // sibling jobs in the same workflow run are still IN_PROGRESS (unlike `gh run view --log-failed`).
+    if (jobId) {
+      const { owner, repo } = splitRepoSlug(ctx.repoSlug)
+      const endpoint = `repos/${owner}/${repo}/actions/jobs/${jobId}/logs`
+      let apiRes = await this.runner(ghBin, ['api', endpoint], {
         cwd: ctx.gitCwd,
         timeoutMs: 25_000,
         env: ghEnv(),
       })
-      if (fallbackRes.status === 0 && fallbackRes.stdout.trim()) {
-        res = fallbackRes
-      } else if (res.status !== 0) {
-        throw new HubRpcError(
-          ErrorCode.Internal,
-          `获取 CI 日志失败: ${firstErrorLine(res, 'gh run view failed')}`,
-        )
+      if (
+        apiRes.status === 0 &&
+        apiRes.stdout.includes('--allow-escape-sequences') &&
+        apiRes.stdout.length < 240
+      ) {
+        apiRes = await this.runner(ghBin, ['api', endpoint, '--allow-escape-sequences'], {
+          cwd: ctx.gitCwd,
+          timeoutMs: 25_000,
+          env: ghEnv(),
+        })
       }
+      if (apiRes.status === 0 && apiRes.stdout.trim()) {
+        res = apiRes
+      }
+    }
+
+    if (!res) {
+      // Avoid passing both runId and --job simultaneously (`gh run view` rejects or warns on both)
+      const baseArgs = jobId ? ['run', 'view', '--job', jobId] : ['run', 'view', runId]
+      let viewRes = await this.runner(ghBin, [...baseArgs, '--log-failed'], {
+        cwd: ctx.gitCwd,
+        timeoutMs: 25_000,
+        env: ghEnv(),
+      })
+      if (viewRes.status !== 0 || !viewRes.stdout.trim()) {
+        const fallbackRes = await this.runner(ghBin, [...baseArgs, '--log'], {
+          cwd: ctx.gitCwd,
+          timeoutMs: 25_000,
+          env: ghEnv(),
+        })
+        if (fallbackRes.status === 0 && fallbackRes.stdout.trim()) {
+          viewRes = fallbackRes
+        } else if (viewRes.status !== 0) {
+          throw new HubRpcError(
+            ErrorCode.Internal,
+            `获取 CI 日志失败: ${firstErrorLine(viewRes, 'gh run view failed')}`,
+          )
+        }
+      }
+      res = viewRes
     }
 
     const cleaned = stripAnsiCodes(res.stdout).trim()

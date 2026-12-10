@@ -10111,8 +10111,8 @@ class ConsoleStore(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (t: Throwable) {
-                val isUnsupported = t is RpcCallException && t.code == ErrorCode.METHOD_NOT_FOUND
+            } catch (rpcErr: RpcCallException) {
+                val isUnsupported = rpcErr.code == ErrorCode.METHOD_NOT_FOUND
                 _state.update { s ->
                     s.copy(
                         githubPr = s.githubPr.copy(
@@ -10125,7 +10125,18 @@ class ConsoleStore(
                             } else {
                                 s.githubPr.unavailableReason
                             },
-                            actionError = if (silent || isUnsupported) null else (t.message?.takeIf { it.isNotBlank() } ?: "获取 GitHub PR 列表失败"),
+                            actionError = if (silent || isUnsupported) null else (rpcErr.message?.takeIf { it.isNotBlank() } ?: "获取 GitHub PR 列表失败"),
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        githubPr = s.githubPr.copy(
+                            workspacePath = wsPath,
+                            probed = true,
+                            listLoading = false,
+                            actionError = if (silent) null else (t.message?.takeIf { it.isNotBlank() } ?: "获取 GitHub PR 列表失败"),
                         ),
                     )
                 }
