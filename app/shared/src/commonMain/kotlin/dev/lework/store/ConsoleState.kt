@@ -616,6 +616,7 @@ data class ConsoleUiState(
     // In-app Local File Link Preview Stack (Markdown, Code with line anchors, HTML dashboards)
     val filePreviewStack: List<LinkedFilePreviewEntry> = emptyList(),
     // Scheduled Automations & Smart Triage Inbox
+    val automationHostScopeId: String? = null,
     val automations: List<AutomationDefinition> = emptyList(),
     val automationRuns: List<AutomationRun> = emptyList(),
     val automationInboxCount: Int = 0,
@@ -679,12 +680,44 @@ data class ConsoleUiState(
         } else {
             providers
         }
+        val syncedAutomations = if (this@ConsoleUiState.automations.isNotEmpty() || automations.isEmpty()) {
+            this@ConsoleUiState.automations
+        } else {
+            automations
+        }
+        val syncedAutomationRuns = if (this@ConsoleUiState.automationRuns.isNotEmpty() || automationRuns.isEmpty()) {
+            this@ConsoleUiState.automationRuns
+        } else {
+            automationRuns
+        }
+        val syncedAutomationInboxCount = if (this@ConsoleUiState.automationInboxCount > 0 || automationInboxCount == 0) {
+            this@ConsoleUiState.automationInboxCount
+        } else {
+            automationInboxCount
+        }
+        val syncedAutomationRunningCount = if (this@ConsoleUiState.automationRunningCount > 0 || automationRunningCount == 0) {
+            this@ConsoleUiState.automationRunningCount
+        } else {
+            automationRunningCount
+        }
+        val syncedAutomationHostTimezone = if (this@ConsoleUiState.automationHostTimezone != "UTC" || automationHostTimezone == "UTC") {
+            this@ConsoleUiState.automationHostTimezone
+        } else {
+            automationHostTimezone
+        }
+        val syncedAutomationSupported = automationSupported && this@ConsoleUiState.automationSupported
         return copy(
             displayName = activeHostDisplayName,
             sessions = syncedSessions,
             workspaces = syncedWorkspaces,
             engines = syncedEngines,
             providers = syncedProviders,
+            automations = syncedAutomations,
+            automationRuns = syncedAutomationRuns,
+            automationInboxCount = syncedAutomationInboxCount,
+            automationRunningCount = syncedAutomationRunningCount,
+            automationHostTimezone = syncedAutomationHostTimezone,
+            automationSupported = syncedAutomationSupported,
             protocolVersion = this@ConsoleUiState.hubProtocolVersion,
             capabilities = if (this@ConsoleUiState.hubCapabilities.isNotEmpty()) this@ConsoleUiState.hubCapabilities else capabilities,
             connectedClients = if (this@ConsoleUiState.connectedClients.isNotEmpty() || connectedClients.isEmpty()) {

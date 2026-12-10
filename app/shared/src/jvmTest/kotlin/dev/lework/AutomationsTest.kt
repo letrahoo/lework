@@ -302,17 +302,17 @@ class AutomationsTest {
                 Box(modifier = Modifier.size(720.dp, 640.dp)) {
                     AutomationsSheet(
                         state = state,
-                        onRefresh = {},
-                        onUpsertAutomation = { input, onDone ->
+                        onRefresh = { _ -> },
+                        onUpsertAutomation = { _, input, onDone ->
                             createdInput = input
                             onDone()
                         },
-                        onDeleteAutomation = { id -> deletedId = id },
-                        onToggleAutomation = { _, _ -> },
-                        onRunNow = {},
-                        onCancelRun = {},
-                        onMarkRunReviewed = { _, all -> if (all) markedAll = true },
-                        onOpenRunSession = { sid -> openedSessionId = sid },
+                        onDeleteAutomation = { _, id -> deletedId = id },
+                        onToggleAutomation = { _, _, _ -> },
+                        onRunNow = { _, _ -> },
+                        onCancelRun = { _, _ -> },
+                        onMarkRunReviewed = { _, _, all -> if (all) markedAll = true },
+                        onOpenRunSession = { _, sid -> openedSessionId = sid },
                         onClearError = {},
                     )
                 }

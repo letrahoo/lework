@@ -93,6 +93,9 @@ import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSString
+import platform.Foundation.NSTimeZone
+import platform.Foundation.localTimeZone
+import platform.Foundation.timeZoneWithName
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSURLSession
@@ -568,6 +571,17 @@ actual fun localDateTimeParts(epochMs: Long): LocalDateTimeParts {
         minute = comps.minute.toInt(),
         second = comps.second.toInt(),
     )
+}
+
+actual fun localTimezoneId(): String =
+    NSTimeZone.localTimeZone.name.ifBlank { "UTC" }
+
+actual fun timezoneOffsetMinutes(timezoneId: String, epochMs: Long): Int? {
+    val clean = timezoneId.trim()
+    if (clean.isEmpty()) return null
+    val tz = NSTimeZone.timeZoneWithName(clean) ?: return null
+    val date = NSDate.dateWithTimeIntervalSince1970(epochMs.toDouble() / 1000.0)
+    return (tz.secondsFromGMTForDate(date) / 60L).toInt()
 }
 
 actual fun observeAppForeground(): StateFlow<Boolean> {

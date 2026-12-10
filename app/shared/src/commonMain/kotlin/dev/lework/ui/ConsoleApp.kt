@@ -959,16 +959,31 @@ private fun MobileConsoleApp(
             ) {
                 AutomationsSheet(
                     state = state,
-                    onRefresh = { store.refreshAutomations() },
-                    onUpsertAutomation = store::upsertAutomation,
-                    onDeleteAutomation = store::deleteAutomation,
-                    onToggleAutomation = store::toggleAutomation,
-                    onRunNow = store::runAutomationNow,
-                    onCancelRun = store::cancelAutomationRun,
-                    onMarkRunReviewed = { runId, all -> store.markAutomationRunReviewed(runId, all) },
-                    onOpenRunSession = { sid ->
+                    onSelectHostScope = store::selectAutomationHostScope,
+                    onRefresh = { hostId -> store.refreshAutomations(hostId = hostId) },
+                    onUpsertAutomation = { hostId, input, onDone ->
+                        store.upsertAutomation(input = input, hostId = hostId, onSuccess = onDone)
+                    },
+                    onMigrateAutomation = { srcHostId, srcId, dstHostId, input, delSrc, onDone ->
+                        store.migrateAutomationToHost(
+                            sourceHostId = srcHostId,
+                            sourceAutomationId = srcId,
+                            targetHostId = dstHostId,
+                            input = input,
+                            deleteSourceAfterSuccess = delSrc,
+                            onSuccess = onDone,
+                        )
+                    },
+                    onDeleteAutomation = { hostId, id -> store.deleteAutomation(id, hostId = hostId) },
+                    onToggleAutomation = { hostId, id, enabled -> store.toggleAutomation(id, enabled, hostId = hostId) },
+                    onRunNow = { hostId, id -> store.runAutomationNow(id, hostId = hostId) },
+                    onCancelRun = { hostId, runId -> store.cancelAutomationRun(runId, hostId = hostId) },
+                    onMarkRunReviewed = { hostId, runId, all ->
+                        store.markAutomationRunReviewed(runId = runId, all = all, hostId = hostId)
+                    },
+                    onOpenRunSession = { hostId, sid ->
                         showAutomationsSheet = false
-                        store.selectSession(sid)
+                        store.selectSession(sid, hostId = hostId)
                     },
                     onClearError = store::clearAutomationError,
                 )

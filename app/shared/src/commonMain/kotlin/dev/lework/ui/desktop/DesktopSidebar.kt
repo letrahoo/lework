@@ -58,6 +58,7 @@ import dev.lework.store.SidebarGroupingMode
 import dev.lework.store.SidebarSessionItem
 import dev.lework.store.formatHubVersionBadge
 import dev.lework.store.hostScopedKey
+import dev.lework.store.resolveAggregatedAutomationBadges
 import dev.lework.store.resolveAggregatedTodayTokensHint
 import kotlinx.coroutines.flow.first
 import dev.lework.ui.EngineGlyphIcon
@@ -1648,17 +1649,29 @@ internal fun DesktopSidebar(
                             onOpenUsage()
                         },
                     )
+                    val automationBadges = remember(
+                        state.connectedHosts,
+                        state.automations,
+                        state.automationInboxCount,
+                        state.automationRunningCount,
+                    ) {
+                        resolveAggregatedAutomationBadges(state)
+                    }
                     LeworkIconActionButton(
                         icon = Icons.Rounded.Schedule,
                         tooltip = when {
-                            state.automationInboxCount > 0 -> "定时任务（${state.automationInboxCount} 条待查看）"
-                            state.automationRunningCount > 0 -> "定时任务（${state.automationRunningCount} 个运行中）"
+                            automationBadges.totalInboxCount > 0 -> "定时任务（${automationBadges.totalInboxCount} 条待查看）"
+                            automationBadges.totalRunningCount > 0 -> "定时任务（${automationBadges.totalRunningCount} 个运行中）"
                             else -> "定时任务"
                         },
                         shortcut = "⇧⌘T",
-                        subtitle = "${state.automations.count { it.enabled }} 个已启用 · 后台定时调度与降噪收件箱",
-                        showBadgeDot = state.automationInboxCount > 0 || state.automationRunningCount > 0,
-                        badgeColor = if (state.automationInboxCount > 0) Everforest.BoldGold else Everforest.Green,
+                        subtitle = if (automationBadges.hostCount > 1) {
+                            "${automationBadges.totalEnabledCount} 个已启用（${automationBadges.hostCount} 台主机）· 后台定时调度与降噪收件箱"
+                        } else {
+                            "${automationBadges.totalEnabledCount} 个已启用 · 后台定时调度与降噪收件箱"
+                        },
+                        showBadgeDot = automationBadges.totalInboxCount > 0 || automationBadges.totalRunningCount > 0,
+                        badgeColor = if (automationBadges.totalInboxCount > 0) Everforest.BoldGold else Everforest.Green,
                         size = DesktopControlSize,
                         iconSize = 17.dp,
                         testTag = "drawer_btn_automations",

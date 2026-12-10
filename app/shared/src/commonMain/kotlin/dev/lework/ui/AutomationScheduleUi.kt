@@ -3,7 +3,10 @@ package dev.lework.ui
 import androidx.compose.ui.graphics.Color
 import dev.lework.platform.epochMillis
 import dev.lework.platform.localDateTimeParts
+import dev.lework.platform.localTimezoneId
+import dev.lework.platform.timezoneOffsetMinutes
 import dev.lework.protocol.*
+import dev.lework.store.isSameTimezoneId
 
 internal enum class AutomationSchedulePreset(val label: String) {
     DAILY("每天"),
@@ -375,5 +378,240 @@ internal fun computeOnceQuickTimestamp(option: String, nowMs: Long = epochMillis
             nowMs + deltaMin.toLong() * 60_000L
         }
         else -> nowMs + 30L * 60_000L
+    }
+}
+
+internal data class ConvertedWallTime(
+    val hour: Int,
+    val minute: Int,
+    /** -1 = previous day, 0 = same day, +1 = next day */
+    val dayDelta: Int,
+    val weekdays: Set<Int>?,
+)
+
+/**
+ * Converts a recurring wall-clock hour/minute (and optional day-of-week set) from [fromTimezone]
+ * into [toTimezone] using their current UTC offsets at [nowMs].
+ */
+internal fun convertTimeAcrossTimezones(
+    hour: Int,
+    minute: Int,
+    weekdays: Set<Int>?,
+    fromTimezone: String,
+    toTimezone: String,
+    nowMs: Long = epochMillis(),
+): ConvertedWallTime? {
+    val fromOff = timezoneOffsetMinutes(fromTimezone, nowMs) ?: return null
+    val toOff = timezoneOffsetMinutes(toTimezone, nowMs) ?: return null
+    val deltaMin = toOff - fromOff
+    var rem = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59) + deltaMin
+    var dayDelta = 0
+    while (rem < 0) {
+        rem += 1440
+        dayDelta -= 1
+    }
+    while (rem >= 1440) {
+        rem -= 1440
+        dayDelta += 1
+    }
+    val shiftedWeekdays = weekdays?.map { dow -> ((dow + dayDelta) % 7 + 7) % 7 }?.toSet()
+    return ConvertedWallTime(
+        hour = rem / 60,
+        minute = rem % 60,
+        dayDelta = dayDelta,
+        weekdays = shiftedWeekdays,
+    )
+}
+
+/**
+ * Formats an automation schedule anchored to the user's current local timezone.
+ * When a recurring schedule was defined in another timezone with a different UTC offset,
+ * converts simple wall-clock schedules to the user's current local time and notes the source timezone.
+ */
+internal fun describeAutomationScheduleForClientZh(
+    schedule: AutomationSchedule,
+    fallbackHostTimezone: String,
+    clientTimezone: String = localTimezoneId(),
+    nowMs: Long = epochMillis(),
+): String {
+    if (schedule.kind == AutomationScheduleKind.ONCE) {
+        return describeAutomationScheduleZh(schedule)
+    }
+    val sourceTz = schedule.timezone?.trim()?.takeIf { it.isNotEmpty() }
+        ?: fallbackHostTimezone.trim().takeIf { it.isNotEmpty() }
+        ?: clientTimezone
+    if (isSameTimezoneId(sourceTz, clientTimezone)) {
+        return describeAutomationScheduleZh(schedule)
+    }
+    val sourceOff = timezoneOffsetMinutes(sourceTz, nowMs)
+    val clientOff = timezoneOffsetMinutes(clientTimezone, nowMs)
+    if (sourceOff != null && clientOff != null && sourceOff == clientOff) {
+        return describeAutomationScheduleZh(schedule)
+    }
+
+    val draft = parseScheduleToDraft(schedule, nowMs)
+    if (draft.preset == AutomationSchedulePreset.DAILY ||
+        draft.preset == AutomationSchedulePreset.WEEKDAYS ||
+        draft.preset == AutomationSchedulePreset.WEEKLY
+    ) {
+        val sourceDays = when (draft.preset) {
+            AutomationSchedulePreset.WEEKDAYS -> setOf(1, 2, 3, 4, 5)
+            AutomationSchedulePreset.WEEKLY -> draft.weekdays
+            else -> null
+        }
+        val converted = convertTimeAcrossTimezones(
+            hour = draft.hour,
+            minute = draft.minute,
+            weekdays = sourceDays,
+            fromTimezone = sourceTz,
+            toTimezone = clientTimezone,
+            nowMs = nowMs,
+        )
+        if (converted != null) {
+            val localHhmm = "${padTwo(converted.hour)}:${padTwo(converted.minute)}"
+            val origHhmm = "${padTwo(draft.hour)}:${padTwo(draft.minute)}"
+            val convertedLabel = when {
+                sourceDays == null -> "每天 $localHhmm"
+                converted.weekdays == setOf(1, 2, 3, 4, 5) -> "每个工作日 $localHhmm"
+                converted.weekdays == setOf(0, 6) -> "每周末 $localHhmm"
+                !converted.weekdays.isNullOrEmpty() -> {
+                    val orderedDays = listOf(1, 2, 3, 4, 5, 6, 0).filter { it in converted.weekdays }
+                    "每${orderedDays.joinToString("、") { weekdayShortLabel(it) }} $localHhmm"
+                }
+                else -> "每天 $localHhmm"
+            }
+            return "$convertedLabel（原设 $sourceTz $origHhmm）"
+        }
+    }
+    return "${describeAutomationScheduleZh(schedule)}（$sourceTz）"
+}
+
+/**
+ * Prepares an editable [AutomationScheduleDraft] anchored to the user's current local timezone
+ * when possible (preserving the exact trigger instant), returning `(draft, effectiveTimezone)`.
+ */
+internal fun parseScheduleToClientDraft(
+    schedule: AutomationSchedule,
+    fallbackHostTimezone: String,
+    clientTimezone: String = localTimezoneId(),
+    nowMs: Long = epochMillis(),
+): Pair<AutomationScheduleDraft, String> {
+    val cleanClientTz = clientTimezone.trim().ifEmpty { "UTC" }
+    val rawDraft = parseScheduleToDraft(schedule, nowMs)
+    if (schedule.kind == AutomationScheduleKind.ONCE) {
+        return rawDraft to cleanClientTz
+    }
+    val sourceTz = schedule.timezone?.trim()?.takeIf { it.isNotEmpty() }
+        ?: fallbackHostTimezone.trim().takeIf { it.isNotEmpty() }
+        ?: cleanClientTz
+    if (isSameTimezoneId(sourceTz, cleanClientTz)) {
+        return rawDraft to cleanClientTz
+    }
+    val sourceOff = timezoneOffsetMinutes(sourceTz, nowMs)
+    val clientOff = timezoneOffsetMinutes(cleanClientTz, nowMs)
+    if (sourceOff != null && clientOff != null && sourceOff == clientOff) {
+        return rawDraft to cleanClientTz
+    }
+
+    if (rawDraft.preset == AutomationSchedulePreset.DAILY ||
+        rawDraft.preset == AutomationSchedulePreset.WEEKDAYS ||
+        rawDraft.preset == AutomationSchedulePreset.WEEKLY
+    ) {
+        val sourceDays = when (rawDraft.preset) {
+            AutomationSchedulePreset.WEEKDAYS -> setOf(1, 2, 3, 4, 5)
+            AutomationSchedulePreset.WEEKLY -> rawDraft.weekdays
+            else -> null
+        }
+        val converted = convertTimeAcrossTimezones(
+            hour = rawDraft.hour,
+            minute = rawDraft.minute,
+            weekdays = sourceDays,
+            fromTimezone = sourceTz,
+            toTimezone = cleanClientTz,
+            nowMs = nowMs,
+        )
+        if (converted != null) {
+            val nextPreset = when {
+                rawDraft.preset == AutomationSchedulePreset.DAILY -> AutomationSchedulePreset.DAILY
+                converted.weekdays == setOf(1, 2, 3, 4, 5) -> AutomationSchedulePreset.WEEKDAYS
+                else -> AutomationSchedulePreset.WEEKLY
+            }
+            val nextDays = converted.weekdays ?: rawDraft.weekdays
+            return rawDraft.copy(
+                preset = nextPreset,
+                hour = converted.hour,
+                minute = converted.minute,
+                weekdays = nextDays,
+            ) to cleanClientTz
+        }
+    }
+    // Keep original timezone for complex/custom crons so editing prompt never shifts execution silently.
+    return rawDraft to sourceTz
+}
+
+/**
+ * Generates a concise target-host timezone conversion preview for the Automation Editor when the
+ * target Lework Hub host runs in a different timezone offset than [scheduleTimezone].
+ */
+internal fun formatHostTimezoneConversionHintZh(
+    draft: AutomationScheduleDraft,
+    scheduleTimezone: String,
+    hostDisplayName: String,
+    hostTimezone: String,
+    nowMs: Long = epochMillis(),
+): String? {
+    val cleanSchedTz = scheduleTimezone.trim()
+    val cleanHostTz = hostTimezone.trim()
+    if (cleanSchedTz.isEmpty() || cleanHostTz.isEmpty()) return null
+    if (isSameTimezoneId(cleanSchedTz, cleanHostTz)) return null
+
+    val sampleMs = if (draft.preset == AutomationSchedulePreset.ONCE && draft.onceRunAtMs > 0L) {
+        draft.onceRunAtMs
+    } else {
+        nowMs
+    }
+    val schedOff = timezoneOffsetMinutes(cleanSchedTz, sampleMs)
+    val hostOff = timezoneOffsetMinutes(cleanHostTz, sampleMs)
+    if (schedOff != null && hostOff != null && schedOff == hostOff) return null
+
+    return when (draft.preset) {
+        AutomationSchedulePreset.DAILY,
+        AutomationSchedulePreset.WEEKDAYS,
+        AutomationSchedulePreset.WEEKLY,
+        -> {
+            val converted = convertTimeAcrossTimezones(
+                hour = draft.hour,
+                minute = draft.minute,
+                weekdays = null,
+                fromTimezone = cleanSchedTz,
+                toTimezone = cleanHostTz,
+                nowMs = nowMs,
+            )
+            if (converted != null) {
+                val dayPrefix = when {
+                    converted.dayDelta < 0 -> "前一日 "
+                    converted.dayDelta > 0 -> "次日 "
+                    else -> ""
+                }
+                val hhmm = "${padTwo(converted.hour)}:${padTwo(converted.minute)}"
+                "主机「$hostDisplayName」时区为 $cleanHostTz，将自动换算为该机 ${dayPrefix}$hhmm 执行"
+            } else {
+                "主机「$hostDisplayName」时区为 $cleanHostTz，将按 $cleanSchedTz 自动换算触发时间"
+            }
+        }
+        AutomationSchedulePreset.ONCE -> {
+            val targetMs = draft.onceRunAtMs.takeIf { it > 0L } ?: (nowMs + 30 * 60_000L)
+            val clientOff = timezoneOffsetMinutes(localTimezoneId(), targetMs)
+            if (clientOff != null && hostOff != null) {
+                val shifted = localDateTimeParts(targetMs + (hostOff - clientOff).toLong() * 60_000L)
+                val formatted = "${padTwo(shifted.month)}-${padTwo(shifted.day)} ${padTwo(shifted.hour)}:${padTwo(shifted.minute)}"
+                "主机「$hostDisplayName」时区为 $cleanHostTz，将自动换算为该机 $formatted 执行"
+            } else {
+                "主机「$hostDisplayName」时区为 $cleanHostTz，将按该时间点自动换算执行"
+            }
+        }
+        AutomationSchedulePreset.HOURLY,
+        AutomationSchedulePreset.CUSTOM,
+        -> "主机「$hostDisplayName」时区为 $cleanHostTz，将按 $cleanSchedTz 自动换算触发时间"
     }
 }
