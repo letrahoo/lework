@@ -616,6 +616,10 @@ class ConsoleStore(
                     handleHostHubUpdateChanged(hubId, status)
                 }
 
+                override fun onHostBrowserUpdated(hubId: String, state: BrowserStateResult) {
+                    handleHostBrowserUpdated(hubId, state)
+                }
+
                 override fun onHostDisconnected(hubId: String, reason: String) {
                     handleHostDisconnected(hubId, reason)
                 }
@@ -1471,6 +1475,7 @@ class ConsoleStore(
             viewerRole = state.viewerRole,
             portals = state.portals,
             quickActions = state.quickActions,
+            browserState = state.browserState ?: existing?.browserState,
             lastConnectedAtMs = existing?.lastConnectedAtMs ?: epochMillis(),
             lastActivityAtMs = epochMillis(),
         )
@@ -1557,6 +1562,10 @@ class ConsoleStore(
                 slaves = freshTarget.slaves,
                 engines = uiEngines,
                 providers = freshTarget.providers,
+                browserState = freshTarget.browserState,
+                browserBusy = false,
+                browserActionError = null,
+                browserActionNotice = null,
                 workspaces = freshTarget.workspaces,
                 sessions = freshTarget.sessions,
                 activeSessionId = targetSessionId,
@@ -1841,6 +1850,7 @@ class ConsoleStore(
                 viewerRole = resolvedViewerRole,
                 portals = status.portals,
                 quickActions = status.quickActions,
+                browserState = status.browser,
                 lastConnectedAtMs = connectedNow,
                 lastActivityAtMs = connectedNow,
             )
@@ -4281,6 +4291,7 @@ class ConsoleStore(
                 viewerRole = resolvedViewerRole,
                 portals = status.portals,
                 quickActions = status.quickActions,
+                browserState = status.browser,
                 lastConnectedAtMs = connectedNow,
                 lastActivityAtMs = connectedNow,
             )
@@ -4345,6 +4356,10 @@ class ConsoleStore(
                     providerDraftProbeResult = null,
                     providerActionError = null,
                     providerActionNotice = null,
+                    browserState = status.browser,
+                    browserBusy = false,
+                    browserActionError = null,
+                    browserActionNotice = null,
                     workspaces = workspaces,
                     selectedEngineId = chosenEngineId,
                     selectedProviderId = chosenModel?.providerId,
@@ -5593,6 +5608,175 @@ class ConsoleStore(
                     it.copy(
                         providersBusy = false,
                         providerActionError = t.message ?: "移除模型服务失败",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleHostBrowserUpdated(hubId: String, browserState: BrowserStateResult) {
+        _state.update { s ->
+            val updatedHosts = s.connectedHosts[hubId]?.let { entry ->
+                s.connectedHosts + (hubId to entry.copy(browserState = browserState))
+            } ?: s.connectedHosts
+            val isActive = s.effectiveActiveHostId == hubId || s.hub?.id == hubId
+            s.copy(
+                connectedHosts = updatedHosts,
+                browserState = if (isActive) browserState else s.browserState,
+            )
+        }
+    }
+
+    private fun applyActiveHostBrowserState(
+        browserState: BrowserStateResult,
+        notice: String? = null,
+    ) {
+        _state.update { s ->
+            val activeId = s.effectiveActiveHostId ?: s.hub?.id
+            val updatedHosts = activeId?.let { id ->
+                s.connectedHosts[id]?.let { entry ->
+                    s.connectedHosts + (id to entry.copy(browserState = browserState))
+                }
+            } ?: s.connectedHosts
+            s.copy(
+                connectedHosts = updatedHosts,
+                browserState = browserState,
+                browserBusy = false,
+                browserActionError = null,
+                browserActionNotice = notice,
+            )
+        }
+    }
+
+    fun clearBrowserFeedback() {
+        _state.update {
+            it.copy(
+                browserActionError = null,
+                browserActionNotice = null,
+            )
+        }
+    }
+
+    fun refreshBrowserProviders(forceRefresh: Boolean = true) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        _state.update {
+            it.copy(
+                browserBusy = true,
+                browserActionError = null,
+                browserActionNotice = null,
+            )
+        }
+        scope.launch {
+            try {
+                val next = rpc.listBrowser(forceRefresh = forceRefresh)
+                val readyCount = next.providers.count { it.ready }
+                val notice = if (readyCount > 0) {
+                    "已检测到 $readyCount 个可用浏览器工具"
+                } else {
+                    "主机暂未检测到已安装的浏览器工具，可安装 Ego Lite / Browser-Use 或添加自定义 MCP 工具"
+                }
+                applyActiveHostBrowserState(next, notice = notice)
+            } catch (ce: CancellationException) {
+                if (!isActive) throw ce
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        browserBusy = false,
+                        browserActionError = t.message ?: "检测浏览器工具失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectBrowserProvider(enabled: Boolean, providerId: String? = null) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        _state.update {
+            it.copy(
+                browserBusy = true,
+                browserActionError = null,
+                browserActionNotice = null,
+            )
+        }
+        scope.launch {
+            try {
+                val next = rpc.selectBrowser(enabled = enabled, providerId = providerId)
+                val activeName = next.providers.firstOrNull { it.id == next.activeProviderId }?.name
+                val notice = when {
+                    !next.enabled -> "已关闭浏览器能力（新会话不再注入浏览器工具）"
+                    activeName != null -> "已启用浏览器能力：$activeName（对已开启会话即时生效）"
+                    else -> "已更新浏览器能力设置"
+                }
+                applyActiveHostBrowserState(next, notice = notice)
+            } catch (ce: CancellationException) {
+                if (!isActive) throw ce
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        browserBusy = false,
+                        browserActionError = t.message ?: "切换浏览器工具失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun upsertCustomBrowserProvider(
+        input: BrowserCustomProviderInput,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        _state.update {
+            it.copy(
+                browserBusy = true,
+                browserActionError = null,
+                browserActionNotice = null,
+            )
+        }
+        scope.launch {
+            try {
+                val res = rpc.upsertCustomBrowser(input)
+                val notice = if (res.provider.ready) {
+                    "已保存浏览器工具「${res.provider.name}」并检测可用"
+                } else {
+                    "已保存「${res.provider.name}」，但当前探测不可用：${res.provider.error ?: res.provider.detail ?: "请检查配置"}"
+                }
+                applyActiveHostBrowserState(res.state, notice = notice)
+                onSuccess()
+            } catch (ce: CancellationException) {
+                if (!isActive) throw ce
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        browserBusy = false,
+                        browserActionError = t.message ?: "保存自定义浏览器工具失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeCustomBrowserProvider(providerId: String) {
+        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        val name = _state.value.activeBrowserState?.providers?.firstOrNull { it.id == providerId }?.name ?: providerId
+        _state.update {
+            it.copy(
+                browserBusy = true,
+                browserActionError = null,
+                browserActionNotice = null,
+            )
+        }
+        scope.launch {
+            try {
+                val next = rpc.removeCustomBrowser(providerId)
+                applyActiveHostBrowserState(next, notice = "已移除自定义浏览器工具「$name」")
+            } catch (ce: CancellationException) {
+                if (!isActive) throw ce
+            } catch (t: Throwable) {
+                _state.update {
+                    it.copy(
+                        browserBusy = false,
+                        browserActionError = t.message ?: "移除自定义浏览器工具失败",
                     )
                 }
             }

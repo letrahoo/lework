@@ -119,6 +119,17 @@ import {
   PortalListResult,
   QuickActionInvokeParams,
   QuickActionInvokeResult,
+  BROWSER_CAPABILITY,
+  BrowserProviderKind,
+  BrowserCustomProviderKind,
+  BrowserProviderInfo,
+  BrowserCustomProviderInput,
+  BrowserStateResult,
+  BrowserListParams,
+  BrowserSelectParams,
+  BrowserUpsertCustomParams,
+  BrowserUpsertCustomResult,
+  BrowserRemoveCustomParams,
   RpcRequest,
   RpcResponse,
   RpcNotification,
@@ -251,6 +262,16 @@ const bundle = {
     TerminalCloseParams: z.toJSONSchema(TerminalCloseParams),
     TerminalOutputNotification: z.toJSONSchema(TerminalOutputNotification),
     TerminalExitedNotification: z.toJSONSchema(TerminalExitedNotification),
+    BrowserProviderKind: z.toJSONSchema(BrowserProviderKind),
+    BrowserCustomProviderKind: z.toJSONSchema(BrowserCustomProviderKind),
+    BrowserProviderInfo: z.toJSONSchema(BrowserProviderInfo),
+    BrowserCustomProviderInput: z.toJSONSchema(BrowserCustomProviderInput),
+    BrowserStateResult: z.toJSONSchema(BrowserStateResult),
+    BrowserListParams: z.toJSONSchema(BrowserListParams),
+    BrowserSelectParams: z.toJSONSchema(BrowserSelectParams),
+    BrowserUpsertCustomParams: z.toJSONSchema(BrowserUpsertCustomParams),
+    BrowserUpsertCustomResult: z.toJSONSchema(BrowserUpsertCustomResult),
+    BrowserRemoveCustomParams: z.toJSONSchema(BrowserRemoveCustomParams),
     AgentEvent: z.toJSONSchema(AgentEvent),
     RpcRequest: z.toJSONSchema(RpcRequest),
     RpcResponse: z.toJSONSchema(RpcResponse),
@@ -753,6 +774,7 @@ enum class ArtifactSource {
     @SerialName("claude_artifact") CLAUDE_ARTIFACT,
     @SerialName("codex_plan") CODEX_PLAN,
     @SerialName("session_plan") SESSION_PLAN,
+    @SerialName("browser_capture") BROWSER_CAPTURE,
     @SerialName("other") OTHER,
 }
 
@@ -1014,6 +1036,7 @@ data class HubStatusResult(
     val viewerRole: ViewerRole? = null,
     val portals: List<PortalItem> = emptyList(),
     val quickActions: List<QuickActionSpec> = emptyList(),
+    val browser: BrowserStateResult? = null,
 )
 
 @Serializable
@@ -2516,6 +2539,92 @@ data class QuickActionInvokeResult(
     val ok: Boolean,
     val message: String,
     val url: String? = null,
+)
+
+const val BROWSER_CAPABILITY: String = "${BROWSER_CAPABILITY}"
+
+@Serializable
+enum class BrowserProviderKind {
+    @SerialName("ego") EGO,
+    @SerialName("browser_use") BROWSER_USE,
+    @SerialName("agent_browser") AGENT_BROWSER,
+    @SerialName("pinchtab") PINCHTAB,
+    @SerialName("mcp_stdio") MCP_STDIO,
+    @SerialName("mcp_http") MCP_HTTP,
+}
+
+@Serializable
+enum class BrowserCustomProviderKind {
+    @SerialName("mcp_stdio") MCP_STDIO,
+    @SerialName("mcp_http") MCP_HTTP,
+}
+
+@Serializable
+data class BrowserProviderInfo(
+    val id: String,
+    val name: String,
+    val kind: BrowserProviderKind,
+    val builtIn: Boolean = false,
+    val installed: Boolean = false,
+    val ready: Boolean = false,
+    val version: String? = null,
+    val binaryPath: String? = null,
+    val command: String? = null,
+    val args: List<String> = emptyList(),
+    val url: String? = null,
+    val hasAuthToken: Boolean = false,
+    val description: String = "",
+    val installHint: String? = null,
+    val detail: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class BrowserCustomProviderInput(
+    val id: String? = null,
+    val name: String,
+    val kind: BrowserCustomProviderKind,
+    val command: String? = null,
+    val args: List<String> = emptyList(),
+    val url: String? = null,
+    val authToken: String? = null,
+    val clearAuthToken: Boolean? = null,
+    val description: String? = null,
+)
+
+@Serializable
+data class BrowserStateResult(
+    val enabled: Boolean = false,
+    val activeProviderId: String? = null,
+    val mcpEndpointReady: Boolean = false,
+    val providers: List<BrowserProviderInfo> = emptyList(),
+)
+
+@Serializable
+data class BrowserListParams(
+    val forceRefresh: Boolean? = null,
+)
+
+@Serializable
+data class BrowserSelectParams(
+    val enabled: Boolean,
+    val providerId: String? = null,
+)
+
+@Serializable
+data class BrowserUpsertCustomParams(
+    val provider: BrowserCustomProviderInput,
+)
+
+@Serializable
+data class BrowserUpsertCustomResult(
+    val provider: BrowserProviderInfo,
+    val state: BrowserStateResult,
+)
+
+@Serializable
+data class BrowserRemoveCustomParams(
+    val providerId: String,
 )
 `
 

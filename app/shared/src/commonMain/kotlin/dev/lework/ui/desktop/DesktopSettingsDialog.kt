@@ -35,6 +35,7 @@ import dev.lework.platform.inspectGlobalCliStatus
 import dev.lework.platform.installGlobalCliCommand
 import dev.lework.platform.runtimeLogFilePath
 import dev.lework.platform.uninstallGlobalCliCommand
+import dev.lework.protocol.BrowserCustomProviderInput
 import dev.lework.protocol.HubUpdateApplyMode
 import dev.lework.protocol.ProviderConfigInput
 import dev.lework.store.ConsoleUiState
@@ -43,6 +44,7 @@ import dev.lework.store.buildChannelLabelZh
 import dev.lework.store.evaluateHubCapabilityHint
 import dev.lework.store.formatClientDiagnosticReport
 import dev.lework.store.formatHubVersionBadge
+import dev.lework.ui.BrowserSettingsSection
 import dev.lework.ui.ConsoleThemeMode
 import dev.lework.ui.DesktopAppUpdateSection
 import dev.lework.ui.EngineGlyphIcon
@@ -71,6 +73,11 @@ internal fun DesktopSettingsDialog(
     onUpsertProvider: (ProviderConfigInput, onSuccess: () -> Unit) -> Unit = { _, _ -> },
     onRemoveProvider: (providerId: String) -> Unit = {},
     onClearProviderFeedback: () -> Unit = {},
+    onRefreshBrowser: () -> Unit = {},
+    onSelectBrowser: (enabled: Boolean, providerId: String?) -> Unit = { _, _ -> },
+    onUpsertCustomBrowser: (BrowserCustomProviderInput, onSuccess: () -> Unit) -> Unit = { _, _ -> },
+    onRemoveCustomBrowser: (providerId: String) -> Unit = {},
+    onClearBrowserFeedback: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onOpenAppUpdateDialog: () -> Unit = {},
     onCheckHubUpdate: () -> Unit = {},
@@ -448,6 +455,16 @@ internal fun DesktopSettingsDialog(
                         onUpsertProvider = onUpsertProvider,
                         onRemoveProvider = onRemoveProvider,
                         onClearFeedback = onClearProviderFeedback,
+                    )
+
+                    // Section 2.5: Pluggable Host Browser Capability (Ego Lite / Browser-Use / Custom MCP)
+                    BrowserSettingsSection(
+                        state = state,
+                        onRefresh = onRefreshBrowser,
+                        onSelect = onSelectBrowser,
+                        onUpsertCustom = onUpsertCustomBrowser,
+                        onRemoveCustom = onRemoveCustomBrowser,
+                        onClearFeedback = onClearBrowserFeedback,
                     )
 
                     // Section 3: Paired Lework Hub Hosts

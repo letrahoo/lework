@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { HubRole } from '@lework/protocol'
+import type { HubBrowserConfig } from './browser/types.ts'
 import type { NotificationConfig } from './notifications/notifier.ts'
 import { defaultDataDir, detectPlatform } from './platform/index.ts'
 
@@ -154,6 +155,8 @@ export interface HubConfig {
   tsnetControlUrl?: string
   /** Optional pluggable offline push / webhook notification configuration. */
   notifications?: NotificationConfig
+  /** Optional pluggable browser capability & custom MCP providers configuration. */
+  browser?: HubBrowserConfig
   cpaEndpoint: string
   cpaManagementKey?: string
   /** Trusted local filesystem plugin entry paths (loaded only from local disk config, never remote RPC). */
@@ -224,6 +227,7 @@ export function loadOrCreateConfig(
     tsnetEnabled: overrides.tsnetEnabled ?? stored.tsnetEnabled,
     tsnetControlUrl: overrides.tsnetControlUrl ?? stored.tsnetControlUrl ?? (process.env.LEWORK_TSNET_CONTROL_URL?.trim() || undefined),
     notifications: overrides.notifications ?? stored.notifications,
+    browser: overrides.browser ?? stored.browser,
     cpaEndpoint: overrides.cpaEndpoint ?? stored.cpaEndpoint ?? 'http://127.0.0.1:8317',
     cpaManagementKey:
       overrides.cpaManagementKey ??

@@ -471,6 +471,7 @@ export const ArtifactSource = z.enum([
   'claude_artifact',
   'codex_plan',
   'session_plan',
+  'browser_capture',
   'other',
 ])
 export type ArtifactSource = z.infer<typeof ArtifactSource>
@@ -1443,6 +1444,93 @@ export const TerminalExitedNotification = z.object({
 })
 export type TerminalExitedNotification = z.infer<typeof TerminalExitedNotification>
 
+// ---------------------------------------------------------------------------
+// Pluggable Browser Capability & Unified MCP Gateway models
+// ---------------------------------------------------------------------------
+
+export const BROWSER_CAPABILITY = 'browser.v1'
+
+export const BrowserProviderKind = z.enum([
+  'ego',
+  'browser_use',
+  'agent_browser',
+  'pinchtab',
+  'mcp_stdio',
+  'mcp_http',
+])
+export type BrowserProviderKind = z.infer<typeof BrowserProviderKind>
+
+export const BrowserCustomProviderKind = z.enum(['mcp_stdio', 'mcp_http'])
+export type BrowserCustomProviderKind = z.infer<typeof BrowserCustomProviderKind>
+
+export const BrowserProviderInfo = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(80),
+  kind: BrowserProviderKind,
+  builtIn: z.boolean(),
+  installed: z.boolean(),
+  ready: z.boolean(),
+  version: z.string().max(128).optional(),
+  binaryPath: z.string().max(1024).optional(),
+  command: z.string().max(512).optional(),
+  args: z.array(z.string().max(512)).max(32).optional(),
+  url: z.string().max(1024).optional(),
+  hasAuthToken: z.boolean().optional(),
+  description: z.string().max(400),
+  installHint: z.string().max(300).optional(),
+  detail: z.string().max(500).optional(),
+  error: z.string().max(500).optional(),
+})
+export type BrowserProviderInfo = z.infer<typeof BrowserProviderInfo>
+
+export const BrowserCustomProviderInput = z.object({
+  id: z.string().min(1).max(64).optional(),
+  name: z.string().min(1).max(64),
+  kind: BrowserCustomProviderKind,
+  command: z.string().max(512).optional(),
+  args: z.array(z.string().max(512)).max(32).optional(),
+  url: z.string().max(1024).optional(),
+  authToken: z.string().max(512).optional(),
+  clearAuthToken: z.boolean().optional(),
+  description: z.string().max(300).optional(),
+})
+export type BrowserCustomProviderInput = z.infer<typeof BrowserCustomProviderInput>
+
+export const BrowserStateResult = z.object({
+  enabled: z.boolean(),
+  activeProviderId: z.string().max(64).optional(),
+  mcpEndpointReady: z.boolean(),
+  providers: z.array(BrowserProviderInfo),
+})
+export type BrowserStateResult = z.infer<typeof BrowserStateResult>
+
+export const BrowserListParams = z.object({
+  forceRefresh: z.boolean().optional(),
+})
+export type BrowserListParams = z.infer<typeof BrowserListParams>
+
+export const BrowserSelectParams = z.object({
+  enabled: z.boolean(),
+  providerId: z.string().min(1).max(64).optional(),
+})
+export type BrowserSelectParams = z.infer<typeof BrowserSelectParams>
+
+export const BrowserUpsertCustomParams = z.object({
+  provider: BrowserCustomProviderInput,
+})
+export type BrowserUpsertCustomParams = z.infer<typeof BrowserUpsertCustomParams>
+
+export const BrowserUpsertCustomResult = z.object({
+  provider: BrowserProviderInfo,
+  state: BrowserStateResult,
+})
+export type BrowserUpsertCustomResult = z.infer<typeof BrowserUpsertCustomResult>
+
+export const BrowserRemoveCustomParams = z.object({
+  providerId: z.string().min(1).max(64),
+})
+export type BrowserRemoveCustomParams = z.infer<typeof BrowserRemoveCustomParams>
+
 export const Methods = {
   'hub.hello': {
     params: z.object({ protocolVersion: z.number().int(), token: z.string().min(8).max(1024), client: ClientInfo }),
@@ -1473,6 +1561,7 @@ export const Methods = {
       viewerRole: ViewerRole.optional(),
       portals: z.array(PortalItem).optional(),
       quickActions: z.array(QuickActionSpec).optional(),
+      browser: BrowserStateResult.optional(),
     }),
   },
   'portal.list': {
@@ -1978,6 +2067,22 @@ export const Methods = {
     params: TerminalCloseParams,
     result: z.object({ ok: z.literal(true) }),
   },
+  'browser.list': {
+    params: BrowserListParams.optional(),
+    result: BrowserStateResult,
+  },
+  'browser.select': {
+    params: BrowserSelectParams,
+    result: BrowserStateResult,
+  },
+  'browser.upsertCustom': {
+    params: BrowserUpsertCustomParams,
+    result: BrowserUpsertCustomResult,
+  },
+  'browser.removeCustom': {
+    params: BrowserRemoveCustomParams,
+    result: BrowserStateResult,
+  },
 } as const
 
 export type MethodName = keyof typeof Methods
@@ -2013,6 +2118,8 @@ export const Notifications = {
   'terminal.output': TerminalOutputNotification,
   /** PTY process terminated for a terminal session. */
   'terminal.exited': TerminalExitedNotification,
+  /** Host browser providers or active selection changed. Sent to all authenticated clients. */
+  'browser.updated': BrowserStateResult,
 } as const
 
 export type NotificationName = keyof typeof Notifications

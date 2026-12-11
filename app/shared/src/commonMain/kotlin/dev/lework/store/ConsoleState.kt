@@ -466,6 +466,10 @@ data class ConsoleUiState(
     val providerDraftProbeResult: ProviderInfo? = null,
     val providerActionError: String? = null,
     val providerActionNotice: String? = null,
+    val browserState: BrowserStateResult? = null,
+    val browserBusy: Boolean = false,
+    val browserActionError: String? = null,
+    val browserActionNotice: String? = null,
     val workspaces: List<Workspace> = emptyList(),
     val hostDirBrowserOpen: Boolean = false,
     val hostDirBrowserSelectAfterAdd: Boolean = false,
@@ -852,6 +856,18 @@ data class ConsoleUiState(
 
     val activeHubSupportsSelfUpdate: Boolean
         get() = HUB_SELF_UPDATE_CAPABILITY in hubCapabilities
+
+    val activeHubSupportsBrowser: Boolean
+        get() = viewerRole == ViewerRole.OWNER && (BROWSER_CAPABILITY in hubCapabilities || activeBrowserState != null)
+
+    val activeBrowserState: BrowserStateResult?
+        get() {
+            val hostId = effectiveActiveHostId
+            return hostId?.let { connectedHosts[it]?.browserState } ?: browserState
+        }
+
+    val hasReadyBrowserProvider: Boolean
+        get() = activeBrowserState?.providers?.any { it.ready } == true
 
     val activeHubUpdateState: HostHubUpdateUiState
         get() {

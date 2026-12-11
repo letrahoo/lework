@@ -11,6 +11,10 @@ import type {
   SlashCommandInfo,
   ViewerRole,
 } from '@lework/protocol'
+import type {
+  BrowserDirectToolBridge,
+  BrowserMcpConnectionInfo,
+} from '../browser/types.ts'
 
 export type EmitAgentEvent = (body: AgentEventBody) => void
 
@@ -40,6 +44,10 @@ export interface EngineSessionInit {
   mode?: SessionMode
   resumeNativeId?: string
   env?: NodeJS.ProcessEnv
+  /** Optional Hub-hosted loopback Streamable HTTP MCP gateway for pluggable browser tools. */
+  browserMcp?: BrowserMcpConnectionInfo
+  /** Optional in-process browser tool bridge for embedded engines (e.g. Pi Engine). */
+  browserBridge?: BrowserDirectToolBridge
   emit: EmitAgentEvent
   onModelsChanged?: (currentModel: string | undefined, models: ModelOption[]) => void
   onNativeSessionLinked?: (nativeId: string) => void

@@ -7,6 +7,7 @@ import path from 'node:path'
 import { WebSocketServer, WebSocket } from 'ws'
 import { z } from 'zod'
 import {
+  BROWSER_CAPABILITY,
   ErrorCode,
   HUB_PLUGINS_CAPABILITY,
   HUB_SELF_UPDATE_CAPABILITY,
@@ -19,6 +20,9 @@ import {
   type AutomationDefinition,
   type AutomationInput,
   type AutomationRun,
+  type BrowserCustomProviderInput,
+  type BrowserSelectParams,
+  type BrowserStateResult,
   type ConnectedClientInfo,
   type GitApplyWorktreeMode,
   type GitHubInlineReviewCommentInput,
@@ -50,6 +54,7 @@ import { DeviceFlowAuth } from './auth/device-flow-auth.ts'
 import { PairingTicketManager } from './auth/pair-manager.ts'
 import { TsnetManager } from './auth/tsnet-manager.ts'
 import { NotificationDispatcher } from './notifications/notifier.ts'
+import { BrowserManager } from './browser/index.ts'
 import { AgyEngineAdapter } from './engines/agy-adapter.ts'
 import { ClaudeCodeAdapter } from './engines/claude-adapter.ts'
 import { CodexEngineAdapter } from './engines/codex-adapter.ts'
@@ -139,6 +144,7 @@ const UPDATE_FENCE_BYPASS_METHODS = new Set<MethodName>([
   'automation.runs',
   'terminal.list',
   'terminal.close',
+  'browser.list',
 ])
 
 interface ClientConn {
@@ -203,6 +209,10 @@ export interface HubServerOptions {
   terminalOptions?: TerminalManagerOptions
   /** Optional in-memory trusted Hub plugins (used in tests alongside `config.plugins` file paths). */
   plugins?: LeworkHubPlugin[]
+  /** Optional custom BrowserManager (used in tests). */
+  browserManager?: BrowserManager
+  /** Optional isolated directory for browser capture artifacts (used in tests). */
+  browserDataDir?: string
 }
 
 const HELLO_DEADLINE_MS = 10_000
@@ -241,6 +251,7 @@ export class HubServer {
   private readonly pluginRegistry = new PluginRegistry()
   private readonly inlinePlugins: LeworkHubPlugin[]
   private pluginsLoadedPromise: Promise<void> | null = null
+  private readonly browserManager: BrowserManager
   private readonly config: HubConfig
   private bonjour: BonjourAdvertiser | null = null
   private wsHeartbeatTimer: NodeJS.Timeout | null = null
@@ -374,6 +385,25 @@ export class HubServer {
     this.sessionManager.setTerminalOccupancyChecker(sid =>
       this.terminalManager.hasRunningEngineTerminalForSession(sid),
     )
+
+    this.browserManager =
+      opts.browserManager ??
+      new BrowserManager({
+        initialConfig: this.config.browser,
+        dataDir: opts.browserDataDir,
+        onPersistConfig: nextBrowser => {
+          this.config.browser = nextBrowser
+          if (this.configFilePath === null) return
+          try {
+            persistConfigPatch({ browser: nextBrowser }, this.configFilePath)
+          } catch {
+            // ignore if read-only in test env
+          }
+        },
+        onStateChanged: state => this.broadcastBrowserUpdated(state),
+        onArtifactCaptured: sid => this.sessionManager.notifyBrowserArtifactCaptured(sid),
+      })
+    this.sessionManager.setBrowserManager(this.browserManager, opts.browserDataDir)
 
     // TLS terminates here (end-to-end): relays / SSH tunnels only forward ciphertext.
     this.httpServer = https.createServer(
@@ -510,6 +540,7 @@ export class HubServer {
     await this.tsnetManager.startIfConfigured(port)
     this.automationManager.start()
     this.updateManager.start()
+    await this.browserManager.start()
     if (!this.wsHeartbeatTimer) {
       this.wsHeartbeatTimer = setInterval(() => {
         for (const c of this.clients) {
@@ -560,6 +591,7 @@ export class HubServer {
     this.terminalManager.closeAll()
     await this.sessionManager.closeAll()
     await this.pluginRegistry.stopAll()
+    await this.browserManager.stop()
     await new Promise<void>(resolve => {
       this.wss.close(() => {
         this.httpServer.close(() => resolve())
@@ -602,6 +634,7 @@ export class HubServer {
     const brand = this.pluginRegistry.getBrand()
     const portals = await this.pluginRegistry.listPortals({ viewerRole, refreshHealth: false })
     const quickActions = this.pluginRegistry.listQuickActions(viewerRole)
+    const browser = viewerRole === 'owner' ? await this.browserManager.getState() : undefined
     return {
       hub,
       slaves,
@@ -613,6 +646,7 @@ export class HubServer {
       viewerRole,
       ...(portals.length > 0 ? { portals } : {}),
       ...(quickActions.length > 0 ? { quickActions } : {}),
+      ...(browser ? { browser } : {}),
     }
   }
 
@@ -1374,6 +1408,7 @@ export class HubServer {
             HUB_SELF_UPDATE_CAPABILITY,
             TERMINAL_CAPABILITY,
             HUB_PLUGINS_CAPABILITY,
+            ...(conn.viewerRole === 'owner' ? [BROWSER_CAPABILITY] : []),
           ],
         }
       }
@@ -2047,6 +2082,34 @@ export class HubServer {
         }
         return { ok: true as const }
       }
+      case 'browser.list': {
+        if (conn.viewerRole !== 'owner') {
+          throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权访问浏览器配置')
+        }
+        const p = (params ?? {}) as { forceRefresh?: boolean }
+        return await this.browserManager.getState({ forceRefresh: p.forceRefresh })
+      }
+      case 'browser.select': {
+        if (conn.viewerRole !== 'owner') {
+          throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权修改浏览器配置')
+        }
+        const p = params as BrowserSelectParams
+        return await this.browserManager.select(p)
+      }
+      case 'browser.upsertCustom': {
+        if (conn.viewerRole !== 'owner') {
+          throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权修改浏览器配置')
+        }
+        const p = params as { provider: BrowserCustomProviderInput }
+        return await this.browserManager.upsertCustomProvider(p.provider)
+      }
+      case 'browser.removeCustom': {
+        if (conn.viewerRole !== 'owner') {
+          throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权修改浏览器配置')
+        }
+        const p = params as { providerId: string }
+        return await this.browserManager.removeCustomProvider(p.providerId)
+      }
     }
   }
 
@@ -2151,6 +2214,19 @@ export class HubServer {
     }
     for (const c of this.clients) {
       if (c.authenticated) {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastBrowserUpdated(state: BrowserStateResult): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'browser.updated',
+      params: state,
+    }
+    for (const c of this.clients) {
+      if (c.authenticated && c.viewerRole === 'owner') {
         this.sendJson(c.ws, msg)
       }
     }

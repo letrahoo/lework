@@ -199,6 +199,20 @@ class ClaudeAcpSession implements EngineSession {
     let upstreamId: string | null = null
     const resumeTarget = this.lastNativeSessionId ?? this.init.resumeNativeId
 
+    const mcpServers = this.init.browserMcp
+      ? [
+          {
+            type: 'http',
+            name: this.init.browserMcp.serverName,
+            url: this.init.browserMcp.url,
+            headers: [
+              { name: 'Authorization', value: `Bearer ${this.init.browserMcp.token}` },
+              { name: 'X-Lework-Session-Id', value: this.sessionId },
+            ],
+          },
+        ]
+      : []
+
     if (resumeTarget) {
       try {
         created = (await rpc.request(
@@ -206,7 +220,7 @@ class ClaudeAcpSession implements EngineSession {
           {
             sessionId: resumeTarget,
             cwd: this.cwd,
-            mcpServers: [],
+            mcpServers,
           },
           30_000,
         )) as Record<string, unknown> | null
@@ -223,7 +237,7 @@ class ClaudeAcpSession implements EngineSession {
         'session/new',
         {
           cwd: this.cwd,
-          mcpServers: [],
+          mcpServers,
         },
         30_000,
       )) as Record<string, unknown> | null

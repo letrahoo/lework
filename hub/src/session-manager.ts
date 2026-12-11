@@ -36,6 +36,7 @@ import type {
   StagedPromptImage,
   TurnExecutionContext,
 } from './engines/types.ts'
+import type { BrowserManager } from './browser/manager.ts'
 import { formatEngineTurnError } from './engines/network-error.ts'
 import { discoverEngineSlashCommands } from './engines/slash-commands.ts'
 import { defaultDataDir, SleepInhibitor } from './platform/index.ts'
@@ -149,6 +150,8 @@ export class SessionManager {
   private claudeCliTitleBackoffUntil = 0
   private closedAll = false
   private terminalOccupancyChecker?: (sessionId: string) => boolean
+  private browserManager?: BrowserManager
+  private browserDataDir?: string
 
   private readonly workspaceRootsProvider: () => string[]
 
@@ -211,6 +214,38 @@ export class SessionManager {
 
   registerAdapter(adapter: EngineAdapter): void {
     this.adapters.set(adapter.id, adapter)
+  }
+
+  setBrowserManager(manager: BrowserManager, dataDir?: string): void {
+    this.browserManager = manager
+    this.browserDataDir = dataDir
+  }
+
+  private async resolveBrowserSessionBinding(sessionId: string) {
+    if (!this.browserManager) return {}
+    const [browserMcp, browserBridge] = await Promise.all([
+      this.browserManager.getSessionMcpConfig(sessionId).catch(() => null),
+      this.browserManager.getDirectToolBridge(sessionId).catch(() => null),
+    ])
+    return {
+      ...(browserMcp ? { browserMcp } : {}),
+      ...(browserBridge ? { browserBridge } : {}),
+    }
+  }
+
+  notifyBrowserArtifactCaptured(sessionId: string): void {
+    const managed = this.sessions.get(sessionId)
+    if (!managed || managed.closed) return
+    try {
+      const count = this.listArtifacts(sessionId).length
+      if (managed.meta.artifactCount !== count) {
+        managed.meta.artifactCount = count > 0 ? count : undefined
+        managed.meta = this.decorateManagedMeta(managed)
+        this.callbacks.onSessionUpdated(managed.meta)
+      }
+    } catch {
+      // ignore if session was closed concurrently
+    }
   }
 
   canViewerAccessSession(sessionId: string, viewerRole: ViewerRole = 'owner'): boolean {
@@ -587,6 +622,7 @@ export class SessionManager {
     this.sessions.set(sessionId, managed)
 
     try {
+      const browserBinding = await this.resolveBrowserSessionBinding(sessionId)
       const handle = await adapter.openSession({
         sessionId,
         cwd: realCwd,
@@ -596,6 +632,7 @@ export class SessionManager {
         mode: params.mode,
         resumeNativeId: params.resumeNativeId,
         env: extraEnv,
+        ...browserBinding,
         emit: body => this.appendEvent(managed, body),
         onModelsChanged: (currentModel, models) => {
           if (managed.closed) return
@@ -1068,8 +1105,10 @@ export class SessionManager {
       this.tasks.set(id, current)
       this.callbacks.onSessionUpdated(next.meta)
     }
+    const browserBinding = await this.resolveBrowserSessionBinding(id)
     const handle = await adapter.openSession({
       sessionId: id, cwd, providerId, modelId: model, mode: meta.mode, reasoningEffort: meta.reasoningEffort, env,
+      ...browserBinding,
       emit: body => {
         if (next.closed) return
         if (committed) this.appendEvent(next, body)
@@ -1130,6 +1169,7 @@ export class SessionManager {
     const prevHandle = managed.handle
     await prevHandle?.close().catch(() => undefined)
     try {
+      const browserBinding = await this.resolveBrowserSessionBinding(sessionId)
       const freshHandle = await adapter.openSession({
         sessionId,
         cwd: managed.meta.cwd,
@@ -1139,6 +1179,7 @@ export class SessionManager {
         mode: managed.meta.mode,
         resumeNativeId: managed.nativeId,
         env: managed.extraEnv,
+        ...browserBinding,
         emit: body => this.appendEvent(managed, body),
         onModelsChanged: (currentModel, models) => {
           if (managed.closed) return
@@ -2685,10 +2726,11 @@ export class SessionManager {
   }
 
   private buildArtifactContext(sessionId: string): ArtifactSessionContext {
+    const dataDirOpt = this.browserDataDir ? { dataDir: this.browserDataDir } : {}
     const managed = this.sessions.get(sessionId)
     const saved = this.tasks.get(sessionId)
     if (saved) return { sessionId, engineId: saved.meta.engineId, nativeId: managed?.nativeId,
-      homeDir: this.hostInspector.getHomeDir(), events: this.history.events(sessionId) }
+      homeDir: this.hostInspector.getHomeDir(), ...dataDirOpt, events: this.history.events(sessionId) }
     if (managed) {
       const nativeId =
         managed.nativeId ??
@@ -2698,6 +2740,7 @@ export class SessionManager {
         engineId: managed.meta.engineId,
         nativeId,
         homeDir: this.hostInspector.getHomeDir(),
+        ...dataDirOpt,
         events: managed.events,
       }
     }
@@ -2712,6 +2755,7 @@ export class SessionManager {
         engineId: hostEntry.meta.engineId,
         nativeId: hostEntry.nativeId,
         homeDir: this.hostInspector.getHomeDir(),
+        ...dataDirOpt,
         events: loaded?.events ?? [],
       }
     }

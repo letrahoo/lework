@@ -2671,6 +2671,7 @@
         "claude_artifact",
         "codex_plan",
         "session_plan",
+        "browser_capture",
         "other"
       ]
     },
@@ -2726,6 +2727,7 @@
             "claude_artifact",
             "codex_plan",
             "session_plan",
+            "browser_capture",
             "other"
           ]
         },
@@ -2799,6 +2801,7 @@
                 "claude_artifact",
                 "codex_plan",
                 "session_plan",
+                "browser_capture",
                 "other"
               ]
             },
@@ -6739,6 +6742,601 @@
       ],
       "additionalProperties": false
     },
+    "BrowserProviderKind": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "ego",
+        "browser_use",
+        "agent_browser",
+        "pinchtab",
+        "mcp_stdio",
+        "mcp_http"
+      ]
+    },
+    "BrowserCustomProviderKind": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "mcp_stdio",
+        "mcp_http"
+      ]
+    },
+    "BrowserProviderInfo": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "ego",
+            "browser_use",
+            "agent_browser",
+            "pinchtab",
+            "mcp_stdio",
+            "mcp_http"
+          ]
+        },
+        "builtIn": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "binaryPath": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "args": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "hasAuthToken": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "installHint": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "builtIn",
+        "installed",
+        "ready",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserCustomProviderInput": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "mcp_stdio",
+            "mcp_http"
+          ]
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "args": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "authToken": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "clearAuthToken": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserStateResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "activeProviderId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "mcpEndpointReady": {
+          "type": "boolean"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ego",
+                  "browser_use",
+                  "agent_browser",
+                  "pinchtab",
+                  "mcp_stdio",
+                  "mcp_http"
+                ]
+              },
+              "builtIn": {
+                "type": "boolean"
+              },
+              "installed": {
+                "type": "boolean"
+              },
+              "ready": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "binaryPath": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "command": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "args": {
+                "maxItems": 32,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 512
+                }
+              },
+              "url": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "hasAuthToken": {
+                "type": "boolean"
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 400
+              },
+              "installHint": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "error": {
+                "type": "string",
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "kind",
+              "builtIn",
+              "installed",
+              "ready",
+              "description"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "mcpEndpointReady",
+        "providers"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserListParams": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "forceRefresh": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BrowserSelectParams": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "providerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserUpsertCustomParams": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "mcp_stdio",
+                "mcp_http"
+              ]
+            },
+            "command": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "args": {
+              "maxItems": 32,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 512
+              }
+            },
+            "url": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "authToken": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "clearAuthToken": {
+              "type": "boolean"
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "required": [
+            "name",
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserUpsertCustomResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "ego",
+                "browser_use",
+                "agent_browser",
+                "pinchtab",
+                "mcp_stdio",
+                "mcp_http"
+              ]
+            },
+            "builtIn": {
+              "type": "boolean"
+            },
+            "installed": {
+              "type": "boolean"
+            },
+            "ready": {
+              "type": "boolean"
+            },
+            "version": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "binaryPath": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "command": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "args": {
+              "maxItems": 32,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 512
+              }
+            },
+            "url": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "hasAuthToken": {
+              "type": "boolean"
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 400
+            },
+            "installHint": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "detail": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "error": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "kind",
+            "builtIn",
+            "installed",
+            "ready",
+            "description"
+          ],
+          "additionalProperties": false
+        },
+        "state": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "activeProviderId": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "mcpEndpointReady": {
+              "type": "boolean"
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ego",
+                      "browser_use",
+                      "agent_browser",
+                      "pinchtab",
+                      "mcp_stdio",
+                      "mcp_http"
+                    ]
+                  },
+                  "builtIn": {
+                    "type": "boolean"
+                  },
+                  "installed": {
+                    "type": "boolean"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "binaryPath": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "command": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "args": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "hasAuthToken": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "installHint": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "detail": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "error": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "kind",
+                  "builtIn",
+                  "installed",
+                  "ready",
+                  "description"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "enabled",
+            "mcpEndpointReady",
+            "providers"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "provider",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserRemoveCustomParams": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "providerId"
+      ],
+      "additionalProperties": false
+    },
     "AgentEvent": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "oneOf": [
@@ -8435,6 +9033,118 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "browser": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "activeProviderId": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "mcpEndpointReady": {
+                  "type": "boolean"
+                },
+                "providers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ego",
+                          "browser_use",
+                          "agent_browser",
+                          "pinchtab",
+                          "mcp_stdio",
+                          "mcp_http"
+                        ]
+                      },
+                      "builtIn": {
+                        "type": "boolean"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "ready": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": "string",
+                        "maxLength": 128
+                      },
+                      "binaryPath": {
+                        "type": "string",
+                        "maxLength": 1024
+                      },
+                      "command": {
+                        "type": "string",
+                        "maxLength": 512
+                      },
+                      "args": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 512
+                        }
+                      },
+                      "url": {
+                        "type": "string",
+                        "maxLength": 1024
+                      },
+                      "hasAuthToken": {
+                        "type": "boolean"
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 400
+                      },
+                      "installHint": {
+                        "type": "string",
+                        "maxLength": 300
+                      },
+                      "detail": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "error": {
+                        "type": "string",
+                        "maxLength": 500
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "kind",
+                      "builtIn",
+                      "installed",
+                      "ready",
+                      "description"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "enabled",
+                "mcpEndpointReady",
+                "providers"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -15521,6 +16231,7 @@
                       "claude_artifact",
                       "codex_plan",
                       "session_plan",
+                      "browser_capture",
                       "other"
                     ]
                   },
@@ -15625,6 +16336,7 @@
                     "claude_artifact",
                     "codex_plan",
                     "session_plan",
+                    "browser_capture",
                     "other"
                   ]
                 },
@@ -21919,6 +22631,671 @@
           ],
           "additionalProperties": false
         }
+      },
+      "browser.list": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "forceRefresh": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "activeProviderId": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "mcpEndpointReady": {
+              "type": "boolean"
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ego",
+                      "browser_use",
+                      "agent_browser",
+                      "pinchtab",
+                      "mcp_stdio",
+                      "mcp_http"
+                    ]
+                  },
+                  "builtIn": {
+                    "type": "boolean"
+                  },
+                  "installed": {
+                    "type": "boolean"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "binaryPath": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "command": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "args": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "hasAuthToken": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "installHint": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "detail": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "error": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "kind",
+                  "builtIn",
+                  "installed",
+                  "ready",
+                  "description"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "enabled",
+            "mcpEndpointReady",
+            "providers"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "browser.select": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "providerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "enabled"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "activeProviderId": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "mcpEndpointReady": {
+              "type": "boolean"
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ego",
+                      "browser_use",
+                      "agent_browser",
+                      "pinchtab",
+                      "mcp_stdio",
+                      "mcp_http"
+                    ]
+                  },
+                  "builtIn": {
+                    "type": "boolean"
+                  },
+                  "installed": {
+                    "type": "boolean"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "binaryPath": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "command": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "args": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "hasAuthToken": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "installHint": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "detail": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "error": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "kind",
+                  "builtIn",
+                  "installed",
+                  "ready",
+                  "description"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "enabled",
+            "mcpEndpointReady",
+            "providers"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "browser.upsertCustom": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "mcp_stdio",
+                    "mcp_http"
+                  ]
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "args": {
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  }
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "authToken": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "clearAuthToken": {
+                  "type": "boolean"
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "name",
+                "kind"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "provider"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ego",
+                    "browser_use",
+                    "agent_browser",
+                    "pinchtab",
+                    "mcp_stdio",
+                    "mcp_http"
+                  ]
+                },
+                "builtIn": {
+                  "type": "boolean"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "binaryPath": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "args": {
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  }
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "hasAuthToken": {
+                  "type": "boolean"
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 400
+                },
+                "installHint": {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                "detail": {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "error": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "kind",
+                "builtIn",
+                "installed",
+                "ready",
+                "description"
+              ],
+              "additionalProperties": false
+            },
+            "state": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "activeProviderId": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "mcpEndpointReady": {
+                  "type": "boolean"
+                },
+                "providers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "ego",
+                          "browser_use",
+                          "agent_browser",
+                          "pinchtab",
+                          "mcp_stdio",
+                          "mcp_http"
+                        ]
+                      },
+                      "builtIn": {
+                        "type": "boolean"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "ready": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": "string",
+                        "maxLength": 128
+                      },
+                      "binaryPath": {
+                        "type": "string",
+                        "maxLength": 1024
+                      },
+                      "command": {
+                        "type": "string",
+                        "maxLength": 512
+                      },
+                      "args": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 512
+                        }
+                      },
+                      "url": {
+                        "type": "string",
+                        "maxLength": 1024
+                      },
+                      "hasAuthToken": {
+                        "type": "boolean"
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 400
+                      },
+                      "installHint": {
+                        "type": "string",
+                        "maxLength": 300
+                      },
+                      "detail": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "error": {
+                        "type": "string",
+                        "maxLength": 500
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "kind",
+                      "builtIn",
+                      "installed",
+                      "ready",
+                      "description"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "enabled",
+                "mcpEndpointReady",
+                "providers"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "provider",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "browser.removeCustom": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "providerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "providerId"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "activeProviderId": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "mcpEndpointReady": {
+              "type": "boolean"
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "ego",
+                      "browser_use",
+                      "agent_browser",
+                      "pinchtab",
+                      "mcp_stdio",
+                      "mcp_http"
+                    ]
+                  },
+                  "builtIn": {
+                    "type": "boolean"
+                  },
+                  "installed": {
+                    "type": "boolean"
+                  },
+                  "ready": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "binaryPath": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "command": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "args": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 512
+                    }
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 1024
+                  },
+                  "hasAuthToken": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 400
+                  },
+                  "installHint": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "detail": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "error": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "kind",
+                  "builtIn",
+                  "installed",
+                  "ready",
+                  "description"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "enabled",
+            "mcpEndpointReady",
+            "providers"
+          ],
+          "additionalProperties": false
+        }
       }
     },
     "notifications": {
@@ -23484,6 +24861,119 @@
         },
         "required": [
           "terminalId"
+        ],
+        "additionalProperties": false
+      },
+      "browser.updated": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "activeProviderId": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "mcpEndpointReady": {
+            "type": "boolean"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ego",
+                    "browser_use",
+                    "agent_browser",
+                    "pinchtab",
+                    "mcp_stdio",
+                    "mcp_http"
+                  ]
+                },
+                "builtIn": {
+                  "type": "boolean"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "binaryPath": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "command": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "args": {
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 512
+                  }
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "hasAuthToken": {
+                  "type": "boolean"
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 400
+                },
+                "installHint": {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                "detail": {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "error": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "kind",
+                "builtIn",
+                "installed",
+                "ready",
+                "description"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "enabled",
+          "mcpEndpointReady",
+          "providers"
         ],
         "additionalProperties": false
       }

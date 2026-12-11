@@ -518,6 +518,25 @@ class AgyAcpSession implements EngineSession {
           ? (initRes.agentCapabilities as Record<string, unknown>)
           : null
       const supportsLoadSession = agentCaps?.loadSession === true
+      const mcpCaps =
+        agentCaps?.mcpCapabilities && typeof agentCaps.mcpCapabilities === 'object'
+          ? (agentCaps.mcpCapabilities as Record<string, unknown>)
+          : undefined
+      const supportsHttpMcp = mcpCaps?.http !== false
+      const mcpServers =
+        this.init.browserMcp && supportsHttpMcp
+          ? [
+              {
+                type: 'http',
+                name: this.init.browserMcp.serverName,
+                url: this.init.browserMcp.url,
+                headers: [
+                  { name: 'Authorization', value: `Bearer ${this.init.browserMcp.token}` },
+                  { name: 'X-Lework-Session-Id', value: this.sessionId },
+                ],
+              },
+            ]
+          : []
 
       let created: Record<string, unknown> | null = null
       let upstreamId: string | null = null
@@ -531,7 +550,7 @@ class AgyAcpSession implements EngineSession {
             {
               sessionId: resumeTarget,
               cwd: this.cwd,
-              mcpServers: [],
+              mcpServers,
             },
             30_000,
           )) as Record<string, unknown> | null
@@ -549,7 +568,7 @@ class AgyAcpSession implements EngineSession {
               {
                 sessionId: resumeTarget,
                 cwd: this.cwd,
-                mcpServers: [],
+                mcpServers,
               },
               30_000,
             )) as Record<string, unknown> | null
@@ -572,7 +591,7 @@ class AgyAcpSession implements EngineSession {
           'session/new',
           {
             cwd: this.cwd,
-            mcpServers: [],
+            mcpServers,
           },
           30_000,
         )) as Record<string, unknown> | null

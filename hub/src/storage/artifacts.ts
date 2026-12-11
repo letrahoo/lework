@@ -8,6 +8,11 @@ import {
   type ArtifactKind,
   type ArtifactSource,
 } from '@lework/protocol'
+import {
+  listBrowserCaptureArtifacts,
+  readBrowserCaptureArtifact,
+} from '../browser/artifacts.ts'
+import { defaultDataDir } from '../platform/index.ts'
 import { HubRpcError } from '../security/path-guard.ts'
 
 const MAX_TEXT_ARTIFACT_BYTES = 128 * 1024
@@ -48,6 +53,7 @@ export interface ArtifactSessionContext {
   engineId: string
   nativeId?: string
   homeDir: string
+  dataDir?: string
   events: AgentEvent[]
 }
 
@@ -509,6 +515,9 @@ export function listSessionArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[
   const byId = new Map<string, ArtifactInfo>()
   for (const a of collectAgyBrainArtifacts(ctx)) byId.set(a.id, a)
   for (const a of collectClaudePlanFiles(ctx)) byId.set(a.id, a)
+  for (const a of listBrowserCaptureArtifacts(ctx.dataDir ?? defaultDataDir(), ctx.sessionId)) {
+    byId.set(a.id, a)
+  }
   for (const v of collectVirtualArtifacts(ctx)) {
     // Avoid duplicating a virtual `session_plan` if AGY already has a native `task_list` artifact
     if (
@@ -635,6 +644,10 @@ export function readSessionArtifact(
       isBase64: false,
       truncated,
     }
+  }
+
+  if (artifactId.startsWith('browser_capture:')) {
+    return readBrowserCaptureArtifact(ctx.dataDir ?? defaultDataDir(), ctx.sessionId, artifactId)
   }
 
   if (artifactId.startsWith('virtual:')) {

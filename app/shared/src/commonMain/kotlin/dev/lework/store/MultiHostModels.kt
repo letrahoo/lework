@@ -4,6 +4,7 @@ import dev.lework.platform.MobileTsnetStatus
 import dev.lework.protocol.AgentEvent
 import dev.lework.protocol.AutomationDefinition
 import dev.lework.protocol.AutomationRun
+import dev.lework.protocol.BrowserStateResult
 import dev.lework.protocol.ConnectedClientInfo
 import dev.lework.protocol.EngineInfo
 import dev.lework.protocol.HubBrand
@@ -67,6 +68,7 @@ data class HostConnectionState(
     val viewerRole: ViewerRole = ViewerRole.OWNER,
     val portals: List<PortalItem> = emptyList(),
     val quickActions: List<QuickActionSpec> = emptyList(),
+    val browserState: BrowserStateResult? = null,
     val lastConnectedAtMs: Long = 0L,
     val lastActivityAtMs: Long = 0L,
 ) {
