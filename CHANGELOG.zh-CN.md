@@ -12,6 +12,42 @@
 
 ---
 
+## [v0.10.19] - 2026-12-11
+
+### 新增
+- **add pluggable browser providers and unified Hub Streamable HTTP MCP bridge**（[#121](https://github.com/letrahoo/lework/pull/121)）
+
+---
+
+## [v0.10.18] - 2026-12-10
+
+### 新增
+- **multi-host scheduled automations, target host routing & local-time timezone conversion**（[#124](https://github.com/letrahoo/lework/pull/124)）
+
+---
+
+## [v0.10.17] - 2026-12-10
+
+### 新增
+- **support moving sessions across project directories**（[#122](https://github.com/letrahoo/lework/pull/122)）
+
+---
+
+## [v0.10.16] - 2026-12-10
+
+### 新增
+- **Hub plugin architecture, role-bound pairing RBAC & capability-driven UI (LEV-54, LEV-55)**（[#120](https://github.com/letrahoo/lework/pull/120)）
+- **semantic theme decoupling & WCAG AAA high-contrast dark/light themes (LEV-53)**（[#119](https://github.com/letrahoo/lework/pull/119)）
+
+---
+
+## [v0.10.15] - 2026-12-10
+
+### 修复
+- **skip empty Codex rollouts, auto-migrate legacy home workspaceRoots, and omit container parents**（[#118](https://github.com/letrahoo/lework/pull/118)）
+
+---
+
 ## [v0.10.14] - 2026-12-10
 
 ### 修复
@@ -726,7 +762,12 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.14...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.19...HEAD
+[v0.10.19]: https://github.com/letrahoo/lework/compare/v0.10.18...v0.10.19
+[v0.10.18]: https://github.com/letrahoo/lework/compare/v0.10.17...v0.10.18
+[v0.10.17]: https://github.com/letrahoo/lework/compare/v0.10.16...v0.10.17
+[v0.10.16]: https://github.com/letrahoo/lework/compare/v0.10.15...v0.10.16
+[v0.10.15]: https://github.com/letrahoo/lework/compare/v0.10.14...v0.10.15
 [v0.10.14]: https://github.com/letrahoo/lework/compare/v0.10.13...v0.10.14
 [v0.10.13]: https://github.com/letrahoo/lework/compare/v0.10.12...v0.10.13
 [v0.10.12]: https://github.com/letrahoo/lework/compare/v0.10.11...v0.10.12
