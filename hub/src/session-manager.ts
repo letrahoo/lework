@@ -1475,6 +1475,16 @@ export class SessionManager {
     return undefined
   }
 
+  getSessionNativeId(sessionId: string): string | undefined {
+    const managed = this.sessions.get(sessionId)
+    if (managed?.nativeId?.trim()) return managed.nativeId.trim()
+    const hostMatch = sessionId.match(/^host:[^:]+:(.+)$/)
+    if (hostMatch?.[1]?.trim()) return hostMatch[1].trim()
+    const persisted = this.metaStore.get(sessionId)?.nativeId?.trim()
+    if (persisted) return persisted
+    return undefined
+  }
+
   /**
    * Sweeps attachment files ONLY for archived sessions (`archived === true`) whose archive age
    * exceeds 7 days (default). Active conversations are NEVER cleaned!

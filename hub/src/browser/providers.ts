@@ -184,7 +184,7 @@ const EGO_TOOLS: BrowserToolDef[] = [
   {
     name: 'browser_run_script',
     description:
-      'Execute a multi-step JavaScript automation script inside an isolated Ego Lite background Task Space (`ego-browser nodejs`). Pre-bound helpers include useOrCreateTaskSpace, openOrReuseTab, snapshotText, click, fill, wait, capture, cliLog, cdp, and js.',
+      'Execute a multi-step JavaScript automation script inside an isolated Ego Lite background Task Space (`ego-browser nodejs`). Pre-bound helpers include taskSpace, page.goto, page.snapshot, page.screenshot, page.click, page.fill, page.evaluate, page.waitForLoadState, task.finish, cliLog, cdp, and js (plus legacy useOrCreateTaskSpace, openOrReuseTab, captureScreenshot).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -239,6 +239,14 @@ const EGO_TOOLS: BrowserToolDef[] = [
         taskName: {
           type: 'string',
           description: 'Optional Ego Task Space name to reuse.',
+        },
+        fullPage: {
+          type: 'boolean',
+          description: 'Capture the full scrollable page instead of only the current viewport (default false).',
+        },
+        keepOpen: {
+          type: 'boolean',
+          description: 'Keep the Task Space alive after completion for follow-up actions (default true).',
         },
       },
     },
@@ -351,11 +359,25 @@ export class EgoBrowserProvider implements BrowserProviderAdapter {
           : `Lework ${ctx?.sessionId?.slice(0, 12) ?? 'Task'}`
       const keepOpen = args.keepOpen !== false
       const script = [
-        `const task = await useOrCreateTaskSpace(${JSON.stringify(taskName)});`,
-        `await openOrReuseTab(${JSON.stringify(url)}, { wait: true });`,
-        `const snap = await snapshotText();`,
-        `cliLog(typeof snap === 'string' ? snap : JSON.stringify(snap));`,
-        `if (typeof completeTaskSpace === 'function') await completeTaskSpace(task.id, { keep: ${keepOpen ? 'true' : 'false'} });`,
+        `if (typeof taskSpace === 'function') {`,
+        `  const task = await taskSpace(${JSON.stringify(taskName)});`,
+        `  try {`,
+        `    const pages = await task.pages();`,
+        `    const page = pages[pages.length - 1] || task.page('p1');`,
+        `    await page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 30000 });`,
+        `    try { await page.waitForLoadState('networkidle', { timeout: 5000, idleMs: 500 }); } catch {}`,
+        `    const snap = await page.snapshot({ scope: 'only_within_viewport' });`,
+        `    cliLog(typeof snap === 'string' ? snap : JSON.stringify(snap));`,
+        `  } finally {`,
+        `    if (${keepOpen ? 'false' : 'true'}) await task.finish({ keep: [] });`,
+        `  }`,
+        `} else {`,
+        `  const task = await useOrCreateTaskSpace(${JSON.stringify(taskName)});`,
+        `  await openOrReuseTab(${JSON.stringify(url)}, { wait: true });`,
+        `  const snap = await snapshotText();`,
+        `  cliLog(typeof snap === 'string' ? snap : JSON.stringify(snap));`,
+        `  if (${keepOpen ? 'false' : 'true'} && typeof completeTaskSpace === 'function') await completeTaskSpace(task.id, { keep: false });`,
+        `}`,
       ].join('\n')
       const res = await runProcessWithStdin(bin, ['nodejs'], script, timeoutMs, ctx?.signal)
       const combined = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n')
@@ -374,13 +396,35 @@ export class EgoBrowserProvider implements BrowserProviderAdapter {
         typeof args.taskName === 'string' && args.taskName.trim()
           ? args.taskName.trim().slice(0, 80)
           : `Lework ${ctx?.sessionId?.slice(0, 12) ?? 'Task'}`
+      const fullPage = args.fullPage === true
+      const keepOpen = args.keepOpen !== false
       const tmpPath = path.join(os.tmpdir(), `lework-ego-shot-${crypto.randomBytes(6).toString('hex')}.png`)
       const script = [
-        `const task = await useOrCreateTaskSpace(${JSON.stringify(taskName)});`,
-        ...(url ? [`await openOrReuseTab(${JSON.stringify(url)}, { wait: true });`] : []),
-        `const captured = await capture({ path: ${JSON.stringify(tmpPath)} });`,
-        `if (typeof captured === 'string' && captured.length > 0) cliLog(captured);`,
-        `if (typeof completeTaskSpace === 'function') await completeTaskSpace(task.id, { keep: true });`,
+        `if (typeof taskSpace === 'function') {`,
+        `  const task = await taskSpace(${JSON.stringify(taskName)});`,
+        `  try {`,
+        `    const pages = await task.pages();`,
+        `    const page = pages[pages.length - 1] || task.page('p1');`,
+        ...(url
+          ? [
+              `    await page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 30000 });`,
+              `    try { await page.waitForLoadState('networkidle', { timeout: 5000, idleMs: 500 }); } catch {}`,
+            ]
+          : []),
+        `    const captured = await page.screenshot({ path: ${JSON.stringify(tmpPath)}${fullPage ? ', fullPage: true' : ''} });`,
+        `    if (typeof captured === 'string' && captured.length > 0) cliLog(captured);`,
+        `  } finally {`,
+        `    if (${keepOpen ? 'false' : 'true'}) await task.finish({ keep: [] });`,
+        `  }`,
+        `} else {`,
+        `  const task = await useOrCreateTaskSpace(${JSON.stringify(taskName)});`,
+        ...(url ? [`  await openOrReuseTab(${JSON.stringify(url)}, { wait: true });`] : []),
+        `  const shotFn = typeof captureScreenshot === 'function' ? captureScreenshot : (typeof capture === 'function' ? capture : null);`,
+        `  if (!shotFn) throw new Error('Ego Lite runtime does not expose page.screenshot or captureScreenshot');`,
+        `  const captured = await shotFn({ path: ${JSON.stringify(tmpPath)}${fullPage ? ', fullPage: true' : ''} });`,
+        `  if (typeof captured === 'string' && captured.length > 0) cliLog(captured);`,
+        `  if (${keepOpen ? 'false' : 'true'} && typeof completeTaskSpace === 'function') await completeTaskSpace(task.id, { keep: false });`,
+        `}`,
       ].join('\n')
       try {
         const res = await runProcessWithStdin(bin, ['nodejs'], script, timeoutMs, ctx?.signal)

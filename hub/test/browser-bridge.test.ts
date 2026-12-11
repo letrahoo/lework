@@ -38,35 +38,153 @@ function writeExecutableScript(dir: string, name: string, source: string): strin
 }
 
 function createMockEgoBinary(dir: string): string {
+  const statePath = path.join(dir, 'ego-spaces-state.json')
   return writeExecutableScript(
     dir,
     'ego-browser',
     `#!/usr/bin/env node
 const fs = require('node:fs');
+const vm = require('node:vm');
+const statePath = ${JSON.stringify(statePath)};
 const args = process.argv.slice(2);
 if (args.includes('--version')) {
-  console.log('ego-browser 0.5.1');
+  console.log('ego-browser 0.6.4');
+  process.exit(0);
+}
+function loadState() {
+  try { return JSON.parse(fs.readFileSync(statePath, 'utf8')); }
+  catch { return { nextId: 1, spaces: {} }; }
+}
+function saveState(st) {
+  fs.writeFileSync(statePath, JSON.stringify(st), 'utf8');
+}
+if (args[0] === 'nodejs') {
+  let script = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', c => { script += c; });
+  process.stdin.on('end', async () => {
+    const cliLog = (...parts) => console.log(parts.map(p => (typeof p === 'string' ? p : JSON.stringify(p))).join(' '));
+    const taskSpace = async (name) => {
+      const st = loadState();
+      let rec = st.spaces[name];
+      if (rec) {
+        if (rec.ownership !== 'agent') {
+          throw new Error(\`taskSpace: A task space named "\${name}" already exists and belongs to the user (id \${rec.id}).\`);
+        }
+      } else {
+        rec = { id: st.nextId++, name, ownership: 'agent', url: 'about:blank', fullPageShots: 0 };
+        st.spaces[name] = rec;
+        saveState(st);
+      }
+      const makePage = (label) => ({
+        label,
+        goto: async (u) => {
+          const cur = loadState();
+          cur.spaces[name].url = u;
+          saveState(cur);
+        },
+        waitForLoadState: async () => {},
+        snapshot: async () => {
+          const cur = loadState();
+          return 'SNAPSHOT:' + cur.spaces[name].url + ' [heading "Lework Test Page"] [button @1 "Continue"]';
+        },
+        screenshot: async (opts = {}) => {
+          const cur = loadState();
+          if (opts.fullPage) cur.spaces[name].fullPageShots = (cur.spaces[name].fullPageShots || 0) + 1;
+          saveState(cur);
+          if (opts.path) {
+            fs.writeFileSync(opts.path, Buffer.from(${JSON.stringify(TINY_PNG_BASE64)}, 'base64'));
+            return opts.path;
+          }
+          return ${JSON.stringify(TINY_PNG_BASE64)};
+        },
+      });
+      return {
+        spaceId: rec.id,
+        name,
+        ownership: rec.ownership,
+        pages: async () => [makePage('p1')],
+        page: (label) => makePage(label),
+        finish: async ({ keep } = {}) => {
+          const cur = loadState();
+          if (Array.isArray(keep) && keep.length === 0) {
+            delete cur.spaces[name];
+          } else if (cur.spaces[name]) {
+            // Mirrors real Ego Lite: finishing while retaining pages transfers space back to user ownership
+            cur.spaces[name].ownership = 'user';
+          }
+          saveState(cur);
+          return { closed: Array.isArray(keep) && keep.length === 0 ? ['p1'] : [], retained: [] };
+        },
+      };
+    };
+    try {
+      const fn = vm.runInNewContext('(async () => {\\n' + script + '\\n})', {
+        taskSpace,
+        cliLog,
+        console,
+      });
+      await fn();
+      process.exit(0);
+    } catch (err) {
+      console.error(err && err.stack ? err.stack : String(err));
+      process.exit(1);
+    }
+  });
+} else {
+  process.exit(1);
+}
+`,
+  )
+}
+
+function createLegacyMockEgoBinary(dir: string): string {
+  return writeExecutableScript(
+    dir,
+    'ego-browser-legacy',
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const vm = require('node:vm');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('ego-browser 0.5.0');
   process.exit(0);
 }
 if (args[0] === 'nodejs') {
   let script = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', c => { script += c; });
-  process.stdin.on('end', () => {
-    const pathMatch = script.match(/capture\\(\\{\\s*path:\\s*"([^"]+)"/);
-    if (pathMatch) {
-      const target = pathMatch[1];
-      fs.writeFileSync(target, Buffer.from(${JSON.stringify(TINY_PNG_BASE64)}, 'base64'));
-      console.log('captured-ok');
+  process.stdin.on('end', async () => {
+    let lastUrl = 'about:blank';
+    const cliLog = (...parts) => console.log(parts.map(p => (typeof p === 'string' ? p : JSON.stringify(p))).join(' '));
+    const useOrCreateTaskSpace = async (name) => ({ id: 1, name });
+    const openOrReuseTab = async (u) => { lastUrl = u; };
+    const snapshotText = async () => 'LEGACY_SNAPSHOT:' + lastUrl;
+    const captureScreenshot = async (opts = {}) => {
+      if (opts.path) {
+        fs.writeFileSync(opts.path, Buffer.from(${JSON.stringify(TINY_PNG_BASE64)}, 'base64'));
+        return opts.path;
+      }
+      return ${JSON.stringify(TINY_PNG_BASE64)};
+    };
+    const completeTaskSpace = async () => {};
+    try {
+      // Intentionally omits \`capture\` to verify fallback uses \`captureScreenshot\`
+      const fn = vm.runInNewContext('(async () => {\\n' + script + '\\n})', {
+        useOrCreateTaskSpace,
+        openOrReuseTab,
+        snapshotText,
+        captureScreenshot,
+        completeTaskSpace,
+        cliLog,
+        console,
+      });
+      await fn();
       process.exit(0);
+    } catch (err) {
+      console.error(err && err.stack ? err.stack : String(err));
+      process.exit(1);
     }
-    const urlMatch = script.match(/openOrReuseTab\\("([^"]+)"/);
-    if (urlMatch) {
-      console.log('SNAPSHOT:' + urlMatch[1] + ' [heading "Lework Test Page"] [button @1 "Continue"]');
-      process.exit(0);
-    }
-    console.log('SCRIPT_OK:' + script.trim());
-    process.exit(0);
   });
 } else {
   process.exit(1);
@@ -292,7 +410,7 @@ describe('Pluggable Browser Capability & Unified Streamable HTTP MCP Gateway', (
     const initial = await mgr.getState()
     expect(initial.enabled).toBe(true)
     expect(initial.activeProviderId).toBe('ego')
-    expect(initial.providers.find(p => p.id === 'ego')?.version).toBe('0.5.1')
+    expect(initial.providers.find(p => p.id === 'ego')?.version).toBe('0.6.4')
     expect(initial.providers.find(p => p.id === 'browser_use')?.ready).toBe(true)
 
     const sessionId = 'sess_browser_e2e'
@@ -684,5 +802,84 @@ describe('Pluggable Browser Capability & Unified Streamable HTTP MCP Gateway', (
       arts[0]!.id,
     )
     expect(artContent.content).toBe(TINY_PNG_BASE64)
+  })
+
+  it('reuses Ego Lite Task Space across snapshot -> screenshot without losing ownership and falls back to legacy captureScreenshot', async () => {
+    const tmp = createTempDir('lework-ego-reuse-')
+    cleanups.push(() => fs.rmSync(tmp, { recursive: true, force: true }))
+    const mockEgo = createMockEgoBinary(tmp)
+    const statePath = path.join(tmp, 'ego-spaces-state.json')
+
+    const mgr = new BrowserManager({
+      dataDir: tmp,
+      builtInOverrides: {
+        egoBinary: mockEgo,
+        egoAppInstalled: true,
+        browserUseBinary: null,
+        agentBrowserBinary: null,
+        pinchtabBinary: null,
+      },
+      initialConfig: { enabled: true, activeProviderId: 'ego' },
+    })
+    cleanups.push(() => mgr.stop())
+
+    // Step 1: open_and_snapshot with keepOpen=true (default) must NOT hand ownership back to user
+    const snapRes = await mgr.callActiveTool(
+      'browser_open_and_snapshot',
+      { url: 'https://cloud.example.internal/workflow/123', taskName: 'shared-wf' },
+      { sessionId: 'sess_reuse_1' },
+    )
+    expect(snapRes.isError).not.toBe(true)
+    const snapFirst = snapRes.content[0]
+    expect(snapFirst?.type === 'text' ? snapFirst.text : '').toContain(
+      'SNAPSHOT:https://cloud.example.internal/workflow/123',
+    )
+
+    // Step 2: follow-up browser_screenshot on the SAME taskName (no url) reuses the active page cleanly
+    const shotRes = await mgr.callActiveTool(
+      'browser_screenshot',
+      { taskName: 'shared-wf', fullPage: true, keepOpen: false },
+      { sessionId: 'sess_reuse_1' },
+    )
+    expect(shotRes.isError).not.toBe(true)
+    expect(shotRes.content.some(b => b.type === 'image' && b.data === TINY_PNG_BASE64)).toBe(true)
+
+    // keepOpen=false closed and removed the temporary task space cleanly
+    const stateAfter = JSON.parse(fs.readFileSync(statePath, 'utf8')) as { spaces: Record<string, unknown> }
+    expect(stateAfter.spaces['shared-wf']).toBeUndefined()
+
+    // Legacy Ego Lite runtime (no taskSpace, no capture — only captureScreenshot) also works end-to-end
+    const legacyBin = createLegacyMockEgoBinary(tmp)
+    const legacyMgr = new BrowserManager({
+      dataDir: tmp,
+      builtInOverrides: {
+        egoBinary: legacyBin,
+        egoAppInstalled: true,
+        browserUseBinary: null,
+        agentBrowserBinary: null,
+        pinchtabBinary: null,
+      },
+      initialConfig: { enabled: true, activeProviderId: 'ego' },
+    })
+    cleanups.push(() => legacyMgr.stop())
+
+    const legacySnap = await legacyMgr.callActiveTool(
+      'browser_open_and_snapshot',
+      { url: 'https://legacy.example.internal', taskName: 'legacy-wf' },
+      { sessionId: 'sess_legacy_1' },
+    )
+    expect(legacySnap.isError).not.toBe(true)
+    const legacyFirst = legacySnap.content[0]
+    expect(legacyFirst?.type === 'text' ? legacyFirst.text : '').toContain(
+      'LEGACY_SNAPSHOT:https://legacy.example.internal/',
+    )
+
+    const legacyShot = await legacyMgr.callActiveTool(
+      'browser_screenshot',
+      { url: 'https://legacy.example.internal', taskName: 'legacy-wf' },
+      { sessionId: 'sess_legacy_1' },
+    )
+    expect(legacyShot.isError).not.toBe(true)
+    expect(legacyShot.content.some(b => b.type === 'image' && b.data === TINY_PNG_BASE64)).toBe(true)
   })
 })

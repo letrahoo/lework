@@ -303,7 +303,12 @@ export class HubServer {
     const sessionSnapshotProvider = (sessionId: string) => {
       try {
         const snap = this.sessionManager.subscribeSnapshot(sessionId, -1)
-        return { session: snap.session, events: snap.events }
+        const nativeId = this.sessionManager.getSessionNativeId(sessionId)
+        return {
+          session: snap.session,
+          events: snap.events,
+          ...(nativeId ? { nativeId } : {}),
+        }
       } catch {
         return null
       }
