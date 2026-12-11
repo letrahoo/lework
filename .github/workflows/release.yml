@@ -554,6 +554,7 @@ jobs:
             security import "$IOS_P12" -P "$IOS_DIST_CERT_PW" -A -t cert -f pkcs12 -k "$SIGN_KEYCHAIN"
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
             security list-keychains -d user -s "$SIGN_KEYCHAIN" login.keychain-db
+            export LEWORK_IOS_KEYCHAIN="$SIGN_KEYCHAIN"
           fi
 
           printf '%s' "$APPLE_API_KEY_B64" | tr -d '\r\n ' | base64 --decode > "$API_KEY_FILE"
