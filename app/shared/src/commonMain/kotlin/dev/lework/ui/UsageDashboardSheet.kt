@@ -921,6 +921,8 @@ private fun TodayHourlyUsageCard(
                         fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
                         color = Everforest.BoldGold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -1003,6 +1005,8 @@ private fun TodayHourlyUsageCard(
                             fontSize = 9.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = Everforest.Grey0,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1023,7 +1027,9 @@ private fun TodayHourlyUsageCard(
                             fontSize = 10.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = if (isPeak) Everforest.BoldGold else Everforest.CommentGrey,
-                            modifier = Modifier.width(72.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.widthIn(min = 84.dp),
                         )
                         Box(
                             modifier = Modifier
@@ -1051,6 +1057,8 @@ private fun TodayHourlyUsageCard(
                             fontSize = 10.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = if (isPeak) Everforest.BoldFg else Everforest.Grey2,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1447,7 +1455,9 @@ private fun DailyUsageBarsCard(
                         fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
                         fontFamily = if (isToday) FontFamily.Default else FontFamily.Monospace,
                         color = if (isToday) Everforest.BoldGold else Everforest.CommentGrey,
-                        modifier = Modifier.width(42.dp),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 48.dp),
                     )
                     Box(
                         modifier = Modifier
@@ -1480,6 +1490,8 @@ private fun DailyUsageBarsCard(
                         fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
                         color = if (isToday) Everforest.BoldFg else Everforest.Grey2,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
