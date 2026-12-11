@@ -2133,6 +2133,8 @@ data class PortalItem(
     val health: PortalHealthState? = null,
     val statusDetail: String? = null,
     val roles: List<ViewerRole> = emptyList(),
+    val companionHosts: List<String> = emptyList(),
+    val tailnetDialHost: String? = null,
 )
 
 @Serializable

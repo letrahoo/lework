@@ -34,11 +34,13 @@ import dev.lework.platform.AndroidPlatformRuntime
 import dev.lework.platform.AndroidReleaseUpdater
 import dev.lework.platform.FilePickOutcome
 import dev.lework.platform.ImagePickSource
+import dev.lework.platform.InAppPortalRequest
 import dev.lework.platform.MAX_ATTACHED_FILES
 import dev.lework.platform.MAX_ATTACHED_FILE_BYTES
 import dev.lework.platform.PickedFilePayload
 import dev.lework.platform.PickedImagePayload
 import dev.lework.platform.inferMimeTypeFromFileName
+import dev.lework.platform.openExternalUrl
 import dev.lework.ui.ConsoleApp
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -46,6 +48,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity(), AndroidNativeDelegate {
     private var showQrScanner by mutableStateOf(false)
+    private var activePortalRequest by mutableStateOf<InAppPortalRequest?>(null)
     private var qrCallback: ((String?) -> Unit)? = null
     private var multiImageCallback: ((List<PickedImagePayload>) -> Unit)? = null
     private var pendingMaxImages: Int = 4
@@ -199,6 +202,13 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
                             qrCallback = null
                             cb?.invoke(null)
                         },
+                    )
+                }
+                activePortalRequest?.let { portalReq ->
+                    PortalWebViewOverlay(
+                        request = portalReq,
+                        onDismiss = { activePortalRequest = null },
+                        onOpenExternal = { externalUrl -> openExternalUrl(externalUrl) },
                     )
                 }
             }
@@ -399,6 +409,16 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
                 onResult(true)
             }
         }
+    }
+
+    override fun presentPortalWebView(
+        request: InAppPortalRequest,
+        onError: (String) -> Unit,
+    ): Boolean {
+        runOnUiThread {
+            activePortalRequest = request
+        }
+        return true
     }
 
     private fun maybeResumePendingUpdateInstall() {

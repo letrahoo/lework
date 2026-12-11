@@ -155,6 +155,14 @@ interface IosNativeDelegate {
     fun presentQrScanner(reqId: Long)
     fun presentImagePicker(reqId: Long, useCamera: Boolean, maxCount: Int)
     fun presentFilePicker(reqId: Long, maxCount: Int)
+    fun presentPortalWebView(
+        portalId: String,
+        title: String,
+        url: String,
+        useTailnetProxy: Boolean,
+        proxyRulesJson: String,
+        reqId: Long,
+    )
 }
 
 /**
@@ -171,6 +179,7 @@ object IosNativeBridge {
     private val pendingQr = mutableMapOf<Long, (String?) -> Unit>()
     private val pendingImages = mutableMapOf<Long, (List<PickedImagePayload>) -> Unit>()
     private val pendingFiles = mutableMapOf<Long, (FilePickOutcome) -> Unit>()
+    private val pendingPortalErrors = mutableMapOf<Long, (String) -> Unit>()
 
     internal val incomingUriFlow = MutableStateFlow<String?>(null)
     internal val networkEpochFlow = MutableStateFlow(0L)
@@ -219,6 +228,23 @@ object IosNativeBridge {
         val id = nextReqId++
         pendingFiles[id] = cb
         return id
+    }
+
+    internal fun allocPortalErrorCallback(cb: (String) -> Unit): Long {
+        val id = nextReqId++
+        pendingPortalErrors[id] = cb
+        return id
+    }
+
+    fun reportPortalError(reqId: Long, message: String) {
+        val cb = pendingPortalErrors.remove(reqId) ?: return
+        dispatch_async(dispatch_get_main_queue()) {
+            cb.invoke(message)
+        }
+    }
+
+    fun clearPortalErrorCallback(reqId: Long) {
+        pendingPortalErrors.remove(reqId)
     }
 
     fun completeTsnetRequest(reqId: Long, json: String) {
@@ -1596,4 +1622,29 @@ actual fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit) {
             onResult(success)
         }
     }
+}
+
+actual fun supportsInAppPortalBrowser(): Boolean =
+    IosNativeBridge.delegate != null
+
+actual fun openPortalInApp(
+    request: InAppPortalRequest,
+    onError: (String) -> Unit,
+): Boolean {
+    val delegate = IosNativeBridge.delegate ?: return false
+    logRuntimeEvent("PORTAL_WEBVIEW", "open id=${request.portalId} tailnet=${request.useTailnetProxy} rules=${request.proxyRules.size}")
+    val rulesJson = ProtocolJson.encodeToString(
+        ListSerializer(PortalProxyRulePayload.serializer()),
+        request.proxyRules,
+    )
+    val reqId = IosNativeBridge.allocPortalErrorCallback(onError)
+    delegate.presentPortalWebView(
+        portalId = request.portalId,
+        title = request.title,
+        url = request.url,
+        useTailnetProxy = request.useTailnetProxy,
+        proxyRulesJson = rulesJson,
+        reqId = reqId,
+    )
+    return true
 }

@@ -256,6 +256,8 @@ export const PortalItem = z.object({
   health: PortalHealthState.optional(),
   statusDetail: z.string().max(160).optional(),
   roles: z.array(ViewerRole).max(8).optional(),
+  companionHosts: z.array(z.string().min(1).max(253)).max(8).optional(),
+  tailnetDialHost: z.string().min(1).max(253).optional(),
 })
 export type PortalItem = z.infer<typeof PortalItem>
 

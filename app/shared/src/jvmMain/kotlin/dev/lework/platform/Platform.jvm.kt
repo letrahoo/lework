@@ -106,6 +106,10 @@ object JvmPlatformTestHooks {
     )? = null
     var nextBiometricResult: Boolean = true
     val biometricAuthRequests = mutableListOf<String>()
+    var inAppPortalBrowserSupported: Boolean = false
+    val openedInAppPortals = mutableListOf<InAppPortalRequest>()
+    var nextInAppPortalLaunchSucceeds: Boolean = true
+    var nextInAppPortalError: String? = null
 
     fun recordRuntimeLog(line: String) {
         synchronized(runtimeLogs) {
@@ -203,6 +207,10 @@ object JvmPlatformTestHooks {
         onInstallAndroidUpdate = null
         nextBiometricResult = true
         biometricAuthRequests.clear()
+        inAppPortalBrowserSupported = false
+        openedInAppPortals.clear()
+        nextInAppPortalLaunchSucceeds = true
+        nextInAppPortalError = null
     }
 }
 
@@ -772,4 +780,20 @@ actual fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit) {
         JvmPlatformTestHooks.biometricAuthRequests.add(reason)
         onResult(JvmPlatformTestHooks.nextBiometricResult)
     }
+}
+
+actual fun supportsInAppPortalBrowser(): Boolean =
+    if (JvmDesktopRuntime.isEnabled) false else JvmPlatformTestHooks.inAppPortalBrowserSupported
+
+actual fun openPortalInApp(
+    request: InAppPortalRequest,
+    onError: (String) -> Unit,
+): Boolean {
+    if (JvmDesktopRuntime.isEnabled) return false
+    JvmPlatformTestHooks.openedInAppPortals.add(request)
+    JvmPlatformTestHooks.nextInAppPortalError?.let { err ->
+        onError(err)
+        return true
+    }
+    return JvmPlatformTestHooks.nextInAppPortalLaunchSucceeds
 }

@@ -372,3 +372,26 @@ expect suspend fun installAndroidApkUpdate(
 
 // Biometric / device-owner authentication gate for sensitive plugin portal items
 expect fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit)
+
+@Serializable
+data class PortalProxyRulePayload(
+    val host: String,
+    val port: Int = 443,
+    val dialHost: String? = null,
+)
+
+@Serializable
+data class InAppPortalRequest(
+    val portalId: String,
+    val title: String,
+    val url: String,
+    val useTailnetProxy: Boolean = false,
+    val proxyRules: List<PortalProxyRulePayload> = emptyList(),
+)
+
+// Mobile in-app portal browser (backed by embedded tsnet CONNECT proxy on Android & iOS)
+expect fun supportsInAppPortalBrowser(): Boolean
+expect fun openPortalInApp(
+    request: InAppPortalRequest,
+    onError: (String) -> Unit,
+): Boolean

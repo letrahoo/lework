@@ -12178,15 +12178,72 @@ class ConsoleStore(
             showPromptNotice("该应用入口地址不受信任，已阻止打开")
             return
         }
+        val launch = {
+            launchVerifiedPortalItem(item, url)
+        }
         if (item.requireBiometric) {
             requestBiometricAuth("打开「${item.title}」前请验证身份") { passed ->
                 if (passed) {
-                    openExternalUrl(url)
+                    launch()
                 } else {
                     showPromptNotice("未通过身份验证，已取消打开「${item.title}」")
                 }
             }
         } else {
+            launch()
+        }
+    }
+
+    private fun launchVerifiedPortalItem(item: PortalItem, url: String) {
+        val useInApp = supportsInAppPortalBrowser() && item.channel != PortalChannel.CUSTOMTAB
+        if (!useInApp) {
+            openExternalUrl(url)
+            return
+        }
+        val stateSnap = _state.value
+        val isTailnet = item.channel == PortalChannel.TAILNET
+        if (isTailnet && stateSnap.tsnetStatus.backendState != "Running") {
+            val tsEnabled = loadSavedTsnetEnabled()
+            if (stateSnap.tsnetStatus.available && tsEnabled) {
+                scope.launch {
+                    val refreshed = runCatching {
+                        startMobileTsnet(loadSavedTsnetControlUrl())
+                    }.getOrElse { _state.value.tsnetStatus }
+                    _state.update { it.copy(tsnetStatus = refreshed) }
+                    if (refreshed.backendState == "Running") {
+                        dispatchInAppPortal(item, url)
+                    } else {
+                        val hint = if (refreshed.backendState == "Starting") {
+                            "内嵌 Tailscale 正在连接，请稍候再打开「${item.title}」"
+                        } else {
+                            "请先连接内嵌 Tailscale 网络，再免 VPN 打开「${item.title}」"
+                        }
+                        showPromptNotice(hint)
+                    }
+                }
+                return
+            }
+            openExternalUrl(url)
+            return
+        }
+        dispatchInAppPortal(item, url)
+    }
+
+    private fun dispatchInAppPortal(item: PortalItem, url: String) {
+        val request = buildInAppPortalRequest(
+            item = item,
+            siblingPortals = _state.value.portals,
+        )
+        if (request == null) {
+            openExternalUrl(url)
+            return
+        }
+        val launched = openPortalInApp(request) { errMsg ->
+            val clean = errMsg.trim().takeIf { it.isNotEmpty() }
+                ?: "无法在应用内打开「${item.title}」"
+            showPromptNotice(clean)
+        }
+        if (!launched) {
             openExternalUrl(url)
         }
     }
