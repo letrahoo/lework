@@ -171,6 +171,48 @@ func LeworkTsnetNotifyLinkChange() *C.char {
 	return toCStringJson(mgr.NotifyNetworkChange(ctx, "", ""))
 }
 
+//export LeworkTsnetConfigurePortalProxy
+func LeworkTsnetConfigurePortalProxy(configJson *C.char) *C.char {
+	bridgeMu.Lock()
+	mgr := bridgeMgr
+	bridgeMu.Unlock()
+	if mgr == nil {
+		return toCStringJson(mesh.PortalProxyInfo{
+			Available: true,
+			Running:   false,
+			Error:     "tsnet not started",
+		})
+	}
+	var cfg mesh.PortalProxyConfig
+	if configJson != nil {
+		raw := C.GoString(configJson)
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+				return toCStringJson(mesh.PortalProxyInfo{
+					Available: true,
+					Running:   false,
+					Error:     "invalid portal proxy config: " + err.Error(),
+				})
+			}
+		}
+	}
+	return toCStringJson(mgr.ConfigurePortalProxy(cfg))
+}
+
+//export LeworkTsnetPortalProxyStatus
+func LeworkTsnetPortalProxyStatus() *C.char {
+	bridgeMu.Lock()
+	mgr := bridgeMgr
+	bridgeMu.Unlock()
+	if mgr == nil {
+		return toCStringJson(mesh.PortalProxyInfo{
+			Available: true,
+			Running:   false,
+		})
+	}
+	return toCStringJson(mgr.PortalProxyStatus())
+}
+
 //export LeworkTsnetFreeString
 func LeworkTsnetFreeString(ptr *C.char) {
 	if ptr != nil {

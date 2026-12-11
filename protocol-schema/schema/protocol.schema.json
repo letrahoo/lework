@@ -581,6 +581,20 @@
               "viewer"
             ]
           }
+        },
+        "companionHosts": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          }
+        },
+        "tailnetDialHost": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
         }
       },
       "required": [
@@ -874,6 +888,20 @@
                     "viewer"
                   ]
                 }
+              },
+              "companionHosts": {
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253
+                }
+              },
+              "tailnetDialHost": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 253
               }
             },
             "required": [
@@ -8910,6 +8938,20 @@
                         "viewer"
                       ]
                     }
+                  },
+                  "companionHosts": {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253
+                    }
+                  },
+                  "tailnetDialHost": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
                   }
                 },
                 "required": [
@@ -9235,6 +9277,20 @@
                         "viewer"
                       ]
                     }
+                  },
+                  "companionHosts": {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 253
+                    }
+                  },
+                  "tailnetDialHost": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
                   }
                 },
                 "required": [

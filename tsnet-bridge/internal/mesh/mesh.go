@@ -432,6 +432,9 @@ type Manager struct {
 	forwardMu  sync.Mutex
 	forwarders map[string]*localForwarder
 
+	portalMu    sync.Mutex
+	portalProxy *portalProxyState
+
 	backupMu       sync.Mutex
 	lastBackupHash [32]byte
 	loggedOut      bool
@@ -513,6 +516,7 @@ func (m *Manager) closeLocked() error {
 		delete(m.forwarders, k)
 	}
 	m.forwardMu.Unlock()
+	m.closePortalProxy()
 	if m.backend != nil {
 		err := m.backend.Close()
 		m.backend = nil
@@ -975,6 +979,24 @@ func (m *Manager) ServeControlHTTP(secret string) (int, *http.Server, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		_ = json.NewEncoder(w).Encode(m.NotifyNetworkChange(ctx, body.DNS, body.Interfaces))
+	}))
+
+	mux.HandleFunc("/v1/portal-proxy/status", auth(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(m.PortalProxyStatus())
+	}))
+
+	mux.HandleFunc("/v1/portal-proxy/configure", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body PortalProxyConfig
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(PortalProxyInfo{Error: "invalid portal proxy config"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(m.ConfigurePortalProxy(body))
 	}))
 
 	srv := &http.Server{Handler: mux}

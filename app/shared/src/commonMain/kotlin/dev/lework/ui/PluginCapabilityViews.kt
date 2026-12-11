@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lework.platform.supportsInAppPortalBrowser
 import dev.lework.protocol.*
 
 @Composable
@@ -492,10 +493,11 @@ internal fun SidebarPluginPortalSection(
                                         modifier = Modifier.size(13.dp),
                                     )
                                 }
+                                val opensInApp = supportsInAppPortalBrowser() && item.channel != PortalChannel.CUSTOMTAB
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "打开 ${item.title}",
-                                    tint = Everforest.Grey1,
+                                    imageVector = if (opensInApp) Icons.Rounded.Language else Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = if (opensInApp) "在应用内打开 ${item.title}" else "打开 ${item.title}",
+                                    tint = if (opensInApp && item.channel == PortalChannel.TAILNET) Everforest.Aqua else Everforest.Grey1,
                                     modifier = Modifier.size(13.dp),
                                 )
                             }

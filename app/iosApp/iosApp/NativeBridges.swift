@@ -12,6 +12,7 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
     @Published var isShowingPhotoPicker: Bool = false
     @Published var isShowingCameraCapture: Bool = false
     @Published var isShowingDocumentPicker: Bool = false
+    @Published var activePortalPresentation: PortalBrowserPresentation?
     @Published var photoSelectionLimit: Int = 4
     @Published var fileSelectionLimit: Int = 4
     private var activeQrReqId: Int64?
@@ -211,6 +212,93 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
             }
         }
     }
+
+    func presentPortalWebView(
+        portalId: String,
+        title: String,
+        url: String,
+        useTailnetProxy: Bool,
+        proxyRulesJson: String,
+        reqId: Int64
+    ) {
+        guard !useTailnetProxy else {
+            if #unavailable(iOS 17.0) {
+                IosNativeBridge.shared.reportPortalError(
+                    reqId: reqId,
+                    message: "应用内免 VPN 访问内网网页需要 iOS 17 及以上系统，请升级系统或使用系统 Tailscale 打开"
+                )
+                return
+            }
+            tsnetQueue.async { [weak self] in
+                guard let self else { return }
+                let trimmedRules = proxyRulesJson.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rulesArrayLiteral = trimmedRules.isEmpty ? "[]" : trimmedRules
+                let configPayload = "{\"rules\":\(rulesArrayLiteral),\"allowPublicPassthrough\":true}"
+                let cConfig = strdup(configPayload)
+                defer { free(cConfig) }
+                let rawJson = self.consumeGoCString(LeworkTsnetConfigurePortalProxy(cConfig))
+                guard let data = rawJson.data(using: .utf8),
+                      let info = try? JSONDecoder().decode(IosPortalProxyInfo.self, from: data),
+                      info.running,
+                      info.port > 0,
+                      let username = info.username, !username.isEmpty,
+                      let password = info.password, !password.isEmpty
+                else {
+                    let parsedErr = rawJson.data(using: .utf8)
+                        .flatMap { try? JSONDecoder().decode(IosPortalProxyInfo.self, from: $0) }?
+                        .error
+                    let msg = (parsedErr?.isEmpty == false ? parsedErr! : nil)
+                        ?? "本地内网代理未就绪，请先确认内嵌 Tailscale 已连接"
+                    IosNativeBridge.shared.reportPortalError(reqId: reqId, message: msg)
+                    return
+                }
+                let presentation = PortalBrowserPresentation(
+                    portalId: portalId,
+                    title: title,
+                    url: url,
+                    useTailnetProxy: true,
+                    proxyPort: info.port,
+                    proxyUsername: username,
+                    proxyPassword: password
+                )
+                DispatchQueue.main.async {
+                    IosNativeBridge.shared.clearPortalErrorCallback(reqId: reqId)
+                    self.activePortalPresentation = presentation
+                }
+            }
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            IosNativeBridge.shared.clearPortalErrorCallback(reqId: reqId)
+            self.activePortalPresentation = PortalBrowserPresentation(
+                portalId: portalId,
+                title: title,
+                url: url,
+                useTailnetProxy: false,
+                proxyPort: nil,
+                proxyUsername: nil,
+                proxyPassword: nil
+            )
+        }
+    }
+
+    func dismissPortalBrowser() {
+        DispatchQueue.main.async { [weak self] in
+            self?.activePortalPresentation = nil
+        }
+    }
+}
+
+private struct IosPortalProxyInfo: Decodable {
+    let available: Bool?
+    let running: Bool
+    let host: String?
+    let port: Int
+    let username: String?
+    let password: String?
+    let error: String?
 }
 
 private enum IosImageEncoder {

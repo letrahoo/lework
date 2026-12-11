@@ -65,6 +65,11 @@ struct ContentView: View {
                     .ignoresSafeArea()
                 }
             )
+            .fullScreenCover(item: $bridge.activePortalPresentation) { presentation in
+                PortalWebViewSheet(presentation: presentation) {
+                    bridge.dismissPortalBrowser()
+                }
+            }
             .onOpenURL { url in
                 IosNativeBridge.shared.handleIncomingUrl(url: url.absoluteString)
             }

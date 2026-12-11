@@ -65,6 +65,19 @@ data class AndroidApkInstallLaunchResult(
     val detail: String? = null,
 )
 
+@Serializable
+data class AndroidPortalProxyInfo(
+    val available: Boolean = false,
+    val running: Boolean = false,
+    val host: String? = null,
+    val port: Int = 0,
+    val username: String? = null,
+    val password: String? = null,
+    val ruleCount: Int = 0,
+    val allowPublicPassthrough: Boolean = false,
+    val error: String? = null,
+)
+
 interface AndroidNativeDelegate {
     fun presentQrScanner(onResult: (String?) -> Unit)
     fun presentImagePicker(onResult: (PickedImagePayload?) -> Unit)
@@ -96,6 +109,10 @@ interface AndroidNativeDelegate {
     fun authenticateBiometric(reason: String, onResult: (Boolean) -> Unit) {
         onResult(true)
     }
+    fun presentPortalWebView(
+        request: InAppPortalRequest,
+        onError: (String) -> Unit,
+    ): Boolean = false
 }
 
 object AndroidPlatformRuntime {
@@ -214,6 +231,11 @@ object AndroidPlatformRuntime {
             incomingUriFlow.value = trimmed
         }
     }
+
+    suspend fun configurePortalProxy(
+        rules: List<PortalProxyRulePayload>,
+        allowPublicPassthrough: Boolean = false,
+    ): AndroidPortalProxyInfo = AndroidTsnetDaemon.configurePortalProxy(rules, allowPublicPassthrough)
 
     fun startNsdDiscovery() {
         val ctx = appContext ?: return
@@ -610,6 +632,58 @@ private object AndroidTsnetDaemon {
             callControl("/v1/configure", "POST", body)
         }
         return callControl(nextPath, if (nextPath == "/v1/status") "GET" else "POST", if (nextPath == "/v1/status") null else "{}")
+    }
+
+    @Serializable
+    private data class PortalProxyConfigurePayload(
+        val rules: List<PortalProxyRulePayload>,
+        val allowPublicPassthrough: Boolean = false,
+    )
+
+    suspend fun configurePortalProxy(
+        rules: List<PortalProxyRulePayload>,
+        allowPublicPassthrough: Boolean = false,
+    ): AndroidPortalProxyInfo {
+        val avail = isAvailable()
+        if (!avail) {
+            return AndroidPortalProxyInfo(available = false, running = false, error = "当前版本未内置 Tailscale 桥接")
+        }
+        if (proc?.isAlive != true || controlPort <= 0 || secret.isEmpty()) {
+            return AndroidPortalProxyInfo(available = true, running = false, error = "内嵌 Tailscale 服务尚未运行")
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val body = ProtocolJson.encodeToString(
+                    PortalProxyConfigurePayload.serializer(),
+                    PortalProxyConfigurePayload(
+                        rules = rules,
+                        allowPublicPassthrough = allowPublicPassthrough,
+                    ),
+                )
+                val conn = (URL("http://127.0.0.1:$controlPort/v1/portal-proxy/configure").openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5_000
+                    readTimeout = 8_000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $secret")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(body.encodeToByteArray()) }
+                val stream = if (conn.responseCode in 200..299) {
+                    conn.inputStream
+                } else {
+                    conn.errorStream ?: conn.inputStream
+                }
+                val raw = stream.bufferedReader().use { it.readText() }
+                ProtocolJson.decodeFromString(AndroidPortalProxyInfo.serializer(), raw)
+            }.getOrElse { err ->
+                AndroidPortalProxyInfo(
+                    available = true,
+                    running = false,
+                    error = err.message ?: "启动本地门户代理失败",
+                )
+            }
+        }
     }
 
     suspend fun notifyNetworkChanged() {
@@ -1270,4 +1344,16 @@ actual fun requestBiometricAuth(reason: String, onResult: (Boolean) -> Unit) {
     } else {
         onResult(true)
     }
+}
+
+actual fun supportsInAppPortalBrowser(): Boolean =
+    AndroidPlatformRuntime.nativeDelegate != null
+
+actual fun openPortalInApp(
+    request: InAppPortalRequest,
+    onError: (String) -> Unit,
+): Boolean {
+    val delegate = AndroidPlatformRuntime.nativeDelegate ?: return false
+    logRuntimeEvent("PORTAL_WEBVIEW", "open id=${request.portalId} tailnet=${request.useTailnetProxy} rules=${request.proxyRules.size}")
+    return delegate.presentPortalWebView(request, onError)
 }
