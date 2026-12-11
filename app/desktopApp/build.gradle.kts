@@ -269,6 +269,7 @@ compose.desktop {
                 buildList {
                     add("-Dapple.awt.application.name=$desktopPackageName")
                     add("-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua")
+                    add("-Djava.net.useSystemProxies=true")
                     add("-Dlework.app.version=$leworkVersion")
                     add("-Dlework.build.channel=$leworkBuildChannel")
                     if (isDevDesktopVariant) {

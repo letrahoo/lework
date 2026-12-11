@@ -16,6 +16,7 @@ internal const val LEWORK_RELEASES_LATEST_WEB_URL = "https://github.com/$LEWORK_
 private val SEMVER_REGEX = Regex("""(?<![0-9.])v?(\d+)\.(\d+)\.(\d+)(?![0-9.])""")
 private val RELEASE_TAG_URL_REGEX = Regex("""/releases/tag/(v?\d+\.\d+\.\d+)(?:[/?#]|$)""")
 private val SHA256_HEX_REGEX = Regex("""^[0-9a-f]{64}$""")
+private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
 private val TRUSTED_GITHUB_HOSTS = setOf(
     "github.com",
     "api.github.com",
@@ -161,6 +162,128 @@ internal fun formatReleaseSizeMb(sizeBytes: Long): String? {
     if (sizeBytes <= 0L) return null
     val tenths = ((sizeBytes * 10L) / (1024L * 1024L)).coerceAtLeast(1L)
     return "${tenths / 10L}.${tenths % 10L} MB"
+}
+
+internal fun formatTransferMegabytesValue(bytes: Long): String {
+    if (bytes <= 0L) return "0.0"
+    val tenths = ((bytes * 10L) / (1024L * 1024L)).coerceAtLeast(1L)
+    return "${tenths / 10L}.${tenths % 10L}"
+}
+
+internal fun formatTransferSpeed(bytesPerSecond: Long): String? {
+    if (bytesPerSecond <= 0L) return null
+    return if (bytesPerSecond < 1024L * 1024L) {
+        val kb = (bytesPerSecond / 1024L).coerceAtLeast(1L)
+        "$kb KB/s"
+    } else {
+        val tenths = ((bytesPerSecond * 10L + 512L * 1024L) / (1024L * 1024L)).coerceAtLeast(10L)
+        "${tenths / 10L}.${tenths % 10L} MB/s"
+    }
+}
+
+internal fun formatDownloadProgressLabel(
+    fileName: String,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    bytesPerSecond: Long = 0L,
+): String {
+    val speedSuffix = formatTransferSpeed(bytesPerSecond)?.let { " · $it" }.orEmpty()
+    return if (totalBytes > 0L) {
+        val clamped = downloadedBytes.coerceIn(0L, totalBytes)
+        val pct = ((clamped * 100L) / totalBytes).toInt().coerceIn(0, 100)
+        "正在下载 $fileName ($pct% · ${formatTransferMegabytesValue(clamped)} / ${formatTransferMegabytesValue(totalBytes)} MB$speedSuffix)…"
+    } else {
+        "正在下载 $fileName (${formatTransferMegabytesValue(downloadedBytes.coerceAtLeast(0L))} MB$speedSuffix)…"
+    }
+}
+
+internal data class ReleaseByteChunk(
+    val index: Int,
+    val start: Long,
+    val endInclusive: Long,
+) {
+    val length: Long
+        get() = endInclusive - start + 1L
+}
+
+internal data class ContentRangeBounds(
+    val start: Long,
+    val endInclusive: Long,
+    val totalLength: Long?,
+)
+
+internal fun planReleaseDownloadChunks(
+    totalBytes: Long,
+    chunkSizeBytes: Long,
+): List<ReleaseByteChunk> {
+    if (totalBytes <= 0L || chunkSizeBytes <= 0L) return emptyList()
+    val chunks = ArrayList<ReleaseByteChunk>()
+    var offset = 0L
+    var idx = 0
+    while (offset < totalBytes) {
+        val end = minOf(offset + chunkSizeBytes - 1L, totalBytes - 1L)
+        chunks.add(ReleaseByteChunk(index = idx, start = offset, endInclusive = end))
+        offset = end + 1L
+        idx += 1
+    }
+    return chunks
+}
+
+internal fun parseContentRangeBounds(rawHeader: String?): ContentRangeBounds? {
+    val clean = rawHeader?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val match = CONTENT_RANGE_REGEX.matchEntire(clean) ?: return null
+    val start = match.groupValues[1].toLongOrNull() ?: return null
+    val end = match.groupValues[2].toLongOrNull() ?: return null
+    if (end < start) return null
+    val totalRaw = match.groupValues[3]
+    val total = if (totalRaw == "*") null else totalRaw.toLongOrNull()
+    if (total != null && end >= total) return null
+    return ContentRangeBounds(start = start, endInclusive = end, totalLength = total)
+}
+
+/**
+ * Pure-Kotlin sliding-window throughput estimator (caller provides monotonic milliseconds and
+ * synchronization). Records only freshly transferred bytes so resumed cache bytes never skew speed.
+ */
+internal class TransferRateEstimator(
+    private val windowMs: Long = 3_000L,
+    private val minElapsedMs: Long = 250L,
+) {
+    private data class Sample(val timestampMs: Long, val deltaBytes: Long)
+
+    private val samples = ArrayDeque<Sample>()
+    private var windowBytes = 0L
+    private var startedAtMs = -1L
+
+    fun record(deltaBytes: Long, nowMs: Long): Long {
+        if (startedAtMs < 0L) {
+            startedAtMs = nowMs
+        }
+        if (deltaBytes > 0L) {
+            samples.addLast(Sample(timestampMs = nowMs, deltaBytes = deltaBytes))
+            windowBytes += deltaBytes
+        }
+        prune(nowMs)
+        return currentBytesPerSecond(nowMs)
+    }
+
+    fun currentBytesPerSecond(nowMs: Long): Long {
+        prune(nowMs)
+        if (windowBytes <= 0L || startedAtMs < 0L) return 0L
+        val spanMs = (nowMs - startedAtMs).coerceIn(minElapsedMs, windowMs)
+        return (windowBytes * 1_000L) / spanMs
+    }
+
+    private fun prune(nowMs: Long) {
+        val cutoff = nowMs - windowMs
+        while (samples.isNotEmpty() && samples.first().timestampMs < cutoff) {
+            windowBytes -= samples.removeFirst().deltaBytes
+        }
+        if (windowBytes < 0L) {
+            windowBytes = 0L
+        }
+    }
 }
 
 internal fun parseGitHubLatestReleaseJson(jsonBody: String): AppReleaseInfo? {

@@ -4,12 +4,17 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import dev.lework.store.TransferRateEstimator
+import dev.lework.store.formatDownloadProgressLabel
+import dev.lework.store.formatTransferMegabytesValue
 import dev.lework.store.isTrustedGitHubReleaseUrl
 import dev.lework.store.normalizeSha256Digest
+import dev.lework.store.parseContentRangeBounds
 import dev.lework.store.resolveApkCandidateFromSha256Sums
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -19,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -48,11 +54,7 @@ internal fun rewriteReleaseAssetDownloadUrl(
     return candidate.takeIf { isTrustedGitHubReleaseUrl(it) }
 }
 
-internal fun formatTransferMegabytes(bytes: Long): String {
-    if (bytes <= 0L) return "0.0"
-    val tenths = ((bytes * 10L) / (1024L * 1024L)).coerceAtLeast(1L)
-    return "${tenths / 10L}.${tenths % 10L}"
-}
+internal fun formatTransferMegabytes(bytes: Long): String = formatTransferMegabytesValue(bytes)
 
 internal fun sha256HexOfBytes(bytes: ByteArray): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -124,11 +126,13 @@ internal fun evaluateApkCompatibility(
 object AndroidReleaseUpdater {
     private const val CONNECT_TIMEOUT_MS = 12_000
     private const val READ_TIMEOUT_MS = 15_000
-    private const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
+    private const val DOWNLOAD_READ_TIMEOUT_MS = 35_000
     private const val MAX_REDIRECTS = 6
+    private const val MAX_DOWNLOAD_RETRIES = 5
+    private const val RETRY_BASE_DELAY_MS = 600L
+    private const val PROGRESS_EMIT_INTERVAL_MS = 200L
     private const val MAX_APK_BYTES = 256L * 1024L * 1024L
-    private const val STREAM_BUFFER_BYTES = 32 * 1024
-    private const val PROGRESS_REPORT_STEP_BYTES = 128L * 1024L
+    private const val STREAM_BUFFER_BYTES = 64 * 1024
     private const val UPDATES_CACHE_SUBDIR = "app_updates"
     private const val PREF_PENDING_APK_NAME = "pending_update_apk_name"
     private const val PREF_PENDING_APK_TS = "pending_update_apk_ts"
@@ -212,10 +216,11 @@ object AndroidReleaseUpdater {
             getInstalledPackageInfoCompat(appCtx.packageManager, appCtx.packageName),
         )
         val children = dir.listFiles().orEmpty()
+        val keepPartName = keepFileName?.let { "$it.part" }
         for (file in children) {
             if (!file.isFile) continue
             val name = file.name
-            if (keepFileName != null && name == keepFileName) continue
+            if (keepFileName != null && (name == keepFileName || name == keepPartName)) continue
             if (pendingFresh && name == pendingName) {
                 val archiveCode = packageVersionCode(readPackageArchiveInfo(appCtx.packageManager, file))
                 if (archiveCode <= 0L || currentVersionCode <= 0L || archiveCode > currentVersionCode) {
@@ -353,7 +358,7 @@ object AndroidReleaseUpdater {
         }
     }
 
-    private fun stageAndVerifyApk(
+    private suspend fun stageAndVerifyApk(
         context: Context,
         downloadUrl: String,
         expectedFileName: String,
@@ -415,29 +420,21 @@ object AndroidReleaseUpdater {
             runCatching { targetFile.delete() }
         }
 
-        val tempFile = File(dir, "$effectiveFileName.${System.currentTimeMillis()}.part")
+        val tempFile = File(dir, "$effectiveFileName.part")
         onProgress(0f, "正在下载 $effectiveFileName…")
         val actualSha256 = try {
-            downloadFileHttps(
+            downloadFileHttpsResumable(
                 url = effectiveDownloadUrl,
                 target = tempFile,
+                fileName = effectiveFileName,
                 activeConn = activeConn,
                 checkCancelled = checkCancelled,
-            ) { downloaded, total ->
-                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-                val label = if (frac != null) {
-                    val pct = (frac * 100f).toInt()
-                    "正在下载 $effectiveFileName ($pct% · ${formatTransferMegabytes(downloaded)} / ${formatTransferMegabytes(total)} MB)…"
-                } else {
-                    "正在下载 $effectiveFileName (${formatTransferMegabytes(downloaded)} MB)…"
-                }
-                onProgress(frac, label)
-            }
+                onProgress = onProgress,
+            )
         } catch (ce: CancellationException) {
-            runCatching { tempFile.delete() }
+            // Preserve partial .part file so retrying resumes instead of restarting from 0%.
             throw ce
         } catch (e: Exception) {
-            runCatching { tempFile.delete() }
             return Result.failure(e)
         }
 
@@ -454,6 +451,8 @@ object AndroidReleaseUpdater {
         if (!moved) {
             try {
                 tempFile.copyTo(targetFile, overwrite = true)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 runCatching { tempFile.delete() }
                 runCatching { targetFile.delete() }
@@ -603,59 +602,186 @@ object AndroidReleaseUpdater {
         }
     }
 
-    private fun downloadFileHttps(
+    private suspend fun downloadFileHttpsResumable(
         url: String,
         target: File,
+        fileName: String,
         activeConn: AtomicReference<HttpURLConnection?>,
         checkCancelled: () -> Unit,
-        onChunk: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        onProgress: (fraction: Float?, statusText: String) -> Unit,
     ): String {
-        val (conn, _) = openHttpsFollowingRedirects(
-            startUrl = url,
-            accept = "application/octet-stream",
-            readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS,
-            activeConn = activeConn,
-            checkCancelled = checkCancelled,
-        )
-        try {
-            val code = conn.responseCode
-            check(code in 200..299) { "下载安装包失败（HTTP $code）" }
-            val total = conn.contentLengthLong
-            check(total <= 0L || total <= MAX_APK_BYTES) { "安装包体积异常，已取消下载" }
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(STREAM_BUFFER_BYTES)
-            var downloaded = 0L
-            var lastReported = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(target).use { out ->
-                    while (true) {
-                        checkCancelled()
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        downloaded += read
-                        check(downloaded <= MAX_APK_BYTES) { "安装包体积超出安全限制，已终止下载" }
-                        out.write(buf, 0, read)
-                        digest.update(buf, 0, read)
-                        if (downloaded - lastReported >= PROGRESS_REPORT_STEP_BYTES ||
-                            (total > 0L && downloaded == total)
-                        ) {
-                            lastReported = downloaded
-                            onChunk(downloaded, total)
-                        }
+        val rateEstimator = TransferRateEstimator()
+        val maxTotalAttempts = MAX_DOWNLOAD_RETRIES * 4
+        var noProgressFailures = 0
+        var totalAttempts = 0
+        var currentUrl = url
+        var lastError: Exception? = null
+
+        while (totalAttempts < maxTotalAttempts) {
+            totalAttempts += 1
+            checkCancelled()
+            var existing = if (target.isFile) target.length() else 0L
+            if (existing > MAX_APK_BYTES) {
+                runCatching { target.delete() }
+                existing = 0L
+            }
+            var writtenThisAttempt = 0L
+
+            try {
+                val extraHeaders = buildMap {
+                    put("Accept-Encoding", "identity")
+                    put("Connection", "close")
+                    if (existing > 0L) {
+                        put("Range", "bytes=$existing-")
                     }
                 }
+                val (conn, resolvedUrl) = openHttpsFollowingRedirects(
+                    startUrl = currentUrl,
+                    accept = "application/octet-stream",
+                    readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS,
+                    extraHeaders = extraHeaders,
+                    activeConn = activeConn,
+                    checkCancelled = checkCancelled,
+                )
+                currentUrl = resolvedUrl
+                try {
+                    val code = conn.responseCode
+                    if (code == HttpURLConnection.HTTP_UNAUTHORIZED ||
+                        code == HttpURLConnection.HTTP_FORBIDDEN ||
+                        code == HttpURLConnection.HTTP_GONE
+                    ) {
+                        currentUrl = url
+                        lastError = IOException("下载签名链接已失效（HTTP $code）")
+                    } else if (code == 416) {
+                        // Cached partial length no longer matches remote asset; reset and retry cleanly.
+                        runCatching { target.delete() }
+                        currentUrl = url
+                        lastError = IOException("安装包缓存偏移已失效，正在重新下载")
+                    } else if (code == 429 || code in 500..599) {
+                        lastError = IOException("更新源暂时繁忙（HTTP $code）")
+                    } else if (code !in 200..299) {
+                        error("下载安装包失败（HTTP $code）")
+                    } else {
+                        val isAppend = existing > 0L && code == HttpURLConnection.HTTP_PARTIAL
+                        if (!isAppend && existing > 0L) {
+                            runCatching { target.delete() }
+                            existing = 0L
+                        }
+                        val contentLen = conn.contentLengthLong
+                        val expectedTotal = when {
+                            isAppend -> parseContentRangeBounds(conn.getHeaderField("Content-Range"))?.totalLength
+                                ?: if (contentLen > 0L) existing + contentLen else -1L
+                            else -> contentLen
+                        }
+                        check(expectedTotal <= 0L || expectedTotal <= MAX_APK_BYTES) { "安装包体积异常，已取消下载" }
+
+                        var downloaded = existing
+                        var lastEmitNs = 0L
+                        val buf = ByteArray(STREAM_BUFFER_BYTES)
+                        val initFrac = if (expectedTotal > 0L) {
+                            (downloaded.toFloat() / expectedTotal.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            null
+                        }
+                        onProgress(
+                            initFrac,
+                            formatDownloadProgressLabel(
+                                fileName = fileName,
+                                downloadedBytes = downloaded,
+                                totalBytes = expectedTotal,
+                            ),
+                        )
+
+                        conn.inputStream.use { input ->
+                            FileOutputStream(target, isAppend).use { out ->
+                                while (true) {
+                                    checkCancelled()
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    downloaded += read
+                                    writtenThisAttempt += read
+                                    check(downloaded <= MAX_APK_BYTES) { "安装包体积超出安全限制，已终止下载" }
+                                    out.write(buf, 0, read)
+                                    val nowNs = System.nanoTime()
+                                    val speed = rateEstimator.record(read.toLong(), nowNs / 1_000_000L)
+                                    val elapsedMs = (nowNs - lastEmitNs) / 1_000_000L
+                                    if (elapsedMs >= PROGRESS_EMIT_INTERVAL_MS ||
+                                        (expectedTotal > 0L && downloaded == expectedTotal)
+                                    ) {
+                                        lastEmitNs = nowNs
+                                        val frac = if (expectedTotal > 0L) {
+                                            (downloaded.toFloat() / expectedTotal.toFloat()).coerceIn(0f, 1f)
+                                        } else {
+                                            null
+                                        }
+                                        onProgress(
+                                            frac,
+                                            formatDownloadProgressLabel(
+                                                fileName = fileName,
+                                                downloadedBytes = downloaded,
+                                                totalBytes = expectedTotal,
+                                                bytesPerSecond = speed,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val actualSize = target.length()
+                        if (actualSize <= 0L) {
+                            lastError = IOException("下载的安装包内容为空")
+                        } else if (expectedTotal > 0L && actualSize != expectedTotal) {
+                            lastError = IOException("连接提前中断（已收 $actualSize/$expectedTotal 字节）")
+                        } else {
+                            lastError = null
+                            break
+                        }
+                    }
+                } finally {
+                    activeConn.compareAndSet(conn, null)
+                    conn.disconnect()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: IOException) {
+                checkCancelled()
+                lastError = e
             }
-            check(downloaded > 0L) { "下载的安装包内容为空，请重试" }
-            return digest.digest().joinToString("") { byte ->
-                val v = byte.toInt() and 0xff
-                val hi = "0123456789abcdef"[v ushr 4]
-                val lo = "0123456789abcdef"[v and 0x0f]
-                "$hi$lo"
+
+            if (writtenThisAttempt > 0L) {
+                noProgressFailures = 0
+                if (totalAttempts < maxTotalAttempts) {
+                    delay(150L)
+                }
+            } else {
+                noProgressFailures += 1
+                if (noProgressFailures >= MAX_DOWNLOAD_RETRIES) {
+                    break
+                }
+                if (noProgressFailures >= 2) {
+                    currentUrl = url
+                }
+                if (totalAttempts < maxTotalAttempts) {
+                    val shift = (noProgressFailures - 1).coerceIn(0, 4)
+                    delay((RETRY_BASE_DELAY_MS * (1L shl shift)).coerceAtMost(4_000L))
+                }
             }
-        } finally {
-            activeConn.compareAndSet(conn, null)
-            conn.disconnect()
         }
+
+        if (lastError != null) {
+            val detail = lastError.message?.takeIf { it.isNotBlank() } ?: "网络连接超时"
+            val hint = if (target.isFile && target.length() > 0L) {
+                "网络波动导致下载中断，已保留已下载进度，重新点击更新可继续下载（$detail）"
+            } else {
+                "下载安装包中断，请稍后重试（$detail）"
+            }
+            throw IOException(hint, lastError)
+        }
+
+        checkCancelled()
+        onProgress(1f, "正在校验安装包完整性…")
+        return sha256HexOfFile(target, checkCancelled)
     }
 
     private fun openHttpsFollowingRedirects(
@@ -663,6 +789,7 @@ object AndroidReleaseUpdater {
         accept: String,
         readTimeoutMs: Int,
         method: String = "GET",
+        extraHeaders: Map<String, String> = emptyMap(),
         activeConn: AtomicReference<HttpURLConnection?>? = null,
         checkCancelled: () -> Unit = {},
     ): Pair<HttpURLConnection, String> {
@@ -677,6 +804,9 @@ object AndroidReleaseUpdater {
                 readTimeout = readTimeoutMs
                 setRequestProperty("Accept", accept)
                 setRequestProperty("User-Agent", userAgent())
+                for ((k, v) in extraHeaders) {
+                    setRequestProperty(k, v)
+                }
             }
             activeConn?.set(conn)
             val code = conn.responseCode
