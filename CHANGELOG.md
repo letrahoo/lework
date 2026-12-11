@@ -12,6 +12,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.10.21] - 2026-12-11
+
+### Added
+- **switch iOS/macOS Bundle IDs to com.letra.lework and add TestFlight CI support** ([#126](https://github.com/letrahoo/lework/pull/126))
+
+---
+
+## [v0.10.20] - 2026-12-11
+
+### Added
+- **parallel HTTP Range resumable updater, progress-aware retry & system proxy support** ([#125](https://github.com/letrahoo/lework/pull/125))
+
+---
+
 ## [v0.10.19] - 2026-12-11
 
 ### Added
@@ -762,7 +776,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.19...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.21...HEAD
+[v0.10.21]: https://github.com/letrahoo/lework/compare/v0.10.20...v0.10.21
+[v0.10.20]: https://github.com/letrahoo/lework/compare/v0.10.19...v0.10.20
 [v0.10.19]: https://github.com/letrahoo/lework/compare/v0.10.18...v0.10.19
 [v0.10.18]: https://github.com/letrahoo/lework/compare/v0.10.17...v0.10.18
 [v0.10.17]: https://github.com/letrahoo/lework/compare/v0.10.16...v0.10.17
