@@ -1,6 +1,6 @@
 name: iosApp
 options:
-  bundleIdPrefix: dev.lework
+  bundleIdPrefix: com.letra
   deploymentTarget:
     iOS: "15.0"
   createIntermediateGroups: true
@@ -12,7 +12,7 @@ targets:
       - path: iosApp
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.lework.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.letra.lework
         INFOPLIST_FILE: iosApp/Info.plist
         LEWORK_BOOTSTRAP_RELAY: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

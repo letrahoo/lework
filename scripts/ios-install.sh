@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build, sign, verify, and install the Lework iOS client.
+# Build, sign, verify, and install/upload the Lework iOS client.
 # Usage:
-#   ./scripts/ios-install.sh --simulator              # Build for iOS Simulator (arm64)
-#   ./scripts/ios-install.sh --device-compile         # Compile & link for iphoneos arm64 (unsigned check)
-#   ./scripts/ios-install.sh --install [DEVICE_UDID]  # Build, auto-sign, verify & install to paired iPhone
+#   ./scripts/ios-install.sh --simulator                       # Build for iOS Simulator (arm64)
+#   ./scripts/ios-install.sh --device-compile                  # Compile & link for iphoneos arm64 (unsigned check)
+#   ./scripts/ios-install.sh --install [DEVICE_UDID]           # Build, auto-sign, verify & install to paired iPhone
+#   ./scripts/ios-install.sh --testflight [--export-only]      # Archive, sign & upload to TestFlight (or export .ipa)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,11 +12,80 @@ APP_DIR="$REPO_ROOT/app"
 IOS_DIR="$APP_DIR/iosApp"
 DERIVED_DATA="$APP_DIR/build/ios-derived"
 [[ -f "$HOME/.lework/ios.env" ]] && source "$HOME/.lework/ios.env"
-BUNDLE_ID="${LEWORK_IOS_BUNDLE_ID:-dev.lework.app}"
+BUNDLE_ID="${LEWORK_IOS_BUNDLE_ID:-com.letra.lework}"
 TEAM_ID="${APPLE_TEAM_ID:-}"
+
+MODE="${1:---simulator}"
+if [[ $# -gt 0 ]]; then
+  shift
+fi
+
+case "$MODE" in
+  --simulator|--device-compile|--install|--testflight) ;;
+  -h|--help)
+    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  *)
+    echo "Usage: $0 [--simulator | --device-compile | --install [DEVICE_UDID] | --testflight [--export-only]]" >&2
+    exit 1
+    ;;
+esac
 
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 export PATH="$JAVA_HOME/bin:/usr/local/go/bin:/opt/homebrew/bin:$HOME/.local/bin:$PATH"
+
+resolve_team_id() {
+  local prefer_dist="${1:-0}"
+  if [[ -n "$TEAM_ID" ]]; then
+    return 0
+  fi
+
+  if [[ "$prefer_dist" -eq 1 ]]; then
+    TEAM_ID="$(security find-certificate -a -c "Apple Distribution" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
+    # Prefer a paid Apple Developer Team ID (Developer ID Application / Apple Distribution / non-free Xcode team)
+    # when both a legacy Personal Team and a paid team exist on the same Mac.
+    TEAM_ID="$(security find-certificate -a -c "Developer ID Application" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
+    TEAM_ID="$(security find-certificate -a -c "Apple Distribution" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
+    TEAM_ID="$(python3 - <<'PY' 2>/dev/null || true
+import plistlib, subprocess
+try:
+    raw = subprocess.check_output(['defaults', 'export', 'com.apple.dt.Xcode', '-'])
+    data = plistlib.loads(raw)
+    teams_map = data.get('IDEProvisioningTeamByIdentifier') or {}
+    for entries in teams_map.values():
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and not entry.get('isFreeProvisioningTeam', False):
+                    tid = str(entry.get('teamID') or '').strip()
+                    if len(tid) == 10:
+                        print(tid)
+                        raise SystemExit(0)
+except SystemExit:
+    raise
+except Exception:
+    pass
+PY
+)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
+    TEAM_ID="$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
+    TEAM_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*Apple Development:.*(\([A-Z0-9]\{10\}\)).*/\1/p' | head -n 1 || true)"
+  fi
+  if [[ -z "$TEAM_ID" ]]; then
+    echo "Error: APPLE_TEAM_ID is not set and could not be auto-detected from Keychain." >&2
+    echo "Pass APPLE_TEAM_ID=<10-CHAR-TEAM-ID> or run ./scripts/apple-setup-secrets.sh --update-ios-env." >&2
+    exit 1
+  fi
+}
 
 TSNET_DEVICE_LIB="$REPO_ROOT/tsnet-bridge/build/ios-device/libtsnetbridge.a"
 TSNET_SIM_LIB="$REPO_ROOT/tsnet-bridge/build/ios-sim/libtsnetbridge.a"
@@ -33,57 +103,32 @@ cd "$IOS_DIR"
 xcodegen generate
 
 # Resolve effective SemVer (`max(latest reachable vX.Y.Z tag, package.json baseline)`) and fresh UTC build number
-# into a derived-data Info.plist copy so local installs reflect the real release version (e.g. 0.9.3) without
-# dirtying tracked `app/iosApp/iosApp/Info.plist`.
-RESOLVED_IOS_META="$(node -e '
-  const { execFileSync } = require("node:child_process");
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const repoRoot = process.argv[1];
-  const semverRe = /^v?(\d+)\.(\d+)\.(\d+)$/;
-  const parse = raw => {
-    const m = String(raw || "").trim().match(semverRe);
-    return m ? { major: +m[1], minor: +m[2], patch: +m[3] } : null;
-  };
-  const cmp = (a, b) => (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch);
-  const fmt = v => `${v.major}.${v.minor}.${v.patch}`;
-  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-  let best = parse(pkg.version) || { major: 0, minor: 9, patch: 0 };
-  try {
-    const tags = execFileSync("git", ["tag", "--merged", "HEAD", "--list", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-v:refname"], {
-      cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]
-    }).split("\n");
-    for (const line of tags) {
-      const t = parse(line);
-      if (t) {
-        if (cmp(t, best) > 0) best = t;
-        break;
-      }
-    }
-  } catch {}
-  const now = new Date();
-  const p = n => String(n).padStart(2, "0");
-  const build = `${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}.${p(now.getUTCHours())}${p(now.getUTCMinutes())}`;
-  let headTag = "";
-  let shortSha = "";
-  try {
-    headTag = execFileSync("git", ["tag", "--points-at", "HEAD", "--list", "v[0-9]*.[0-9]*.[0-9]*"], {
-      cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]
-    }).split("\n").map(s => s.trim()).find(s => parse(s)) || "";
-    shortSha = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], {
-      cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-  } catch {}
-  const semverStr = fmt(best);
-  const displayVer = (headTag || !shortSha) ? semverStr : `${semverStr}-dev+${shortSha}`;
-  const channel = headTag ? "release" : "local";
-  process.stdout.write(`${semverStr}\t${build}\t${displayVer}\t${channel}`);
-' "$REPO_ROOT")"
+# (`YYYYMMDDHHmm`, pure 12-digit integer without leading zeros for App Store Connect / TestFlight) into a
+# derived-data Info.plist copy without dirtying tracked `app/iosApp/iosApp/Info.plist`.
+RESOLVED_IOS_META="$(node "$REPO_ROOT/scripts/resolve-version.mjs" --runtime --json | node -e '
+  let raw = "";
+  process.stdin.on("data", c => (raw += c));
+  process.stdin.on("end", () => {
+    const rt = JSON.parse(raw);
+    process.stdout.write(`${rt.semver}\t${rt.iosBuildVersion}\t${rt.version}\t${rt.channel}`);
+  });
+')"
 IFS=$'\t' read -r _IOS_VER _IOS_BUILD _IOS_DISPLAY_VER _IOS_CHANNEL <<< "$RESOLVED_IOS_META"
 EFFECTIVE_IOS_VERSION="${LEWORK_IOS_VERSION:-$_IOS_VER}"
 EFFECTIVE_IOS_BUILD="${LEWORK_IOS_BUILD_VERSION:-$_IOS_BUILD}"
-EFFECTIVE_IOS_DISPLAY_VERSION="${LEWORK_IOS_DISPLAY_VERSION:-$_IOS_DISPLAY_VER}"
-EFFECTIVE_IOS_CHANNEL="${LEWORK_BUILD_CHANNEL:-$_IOS_CHANNEL}"
+if [[ "$MODE" == "--testflight" ]]; then
+  EFFECTIVE_IOS_CHANNEL="${LEWORK_BUILD_CHANNEL:-release}"
+else
+  EFFECTIVE_IOS_CHANNEL="${LEWORK_BUILD_CHANNEL:-$_IOS_CHANNEL}"
+fi
+if [[ -n "${LEWORK_IOS_DISPLAY_VERSION:-}" ]]; then
+  EFFECTIVE_IOS_DISPLAY_VERSION="$LEWORK_IOS_DISPLAY_VERSION"
+elif [[ "$MODE" == "--testflight" || "$EFFECTIVE_IOS_CHANNEL" == "release" || -n "${LEWORK_IOS_VERSION:-}" ]]; then
+  EFFECTIVE_IOS_DISPLAY_VERSION="$EFFECTIVE_IOS_VERSION"
+else
+  EFFECTIVE_IOS_DISPLAY_VERSION="$_IOS_DISPLAY_VER"
+fi
+
 mkdir -p "$DERIVED_DATA"
 GENERATED_INFO_PLIST="$DERIVED_DATA/Generated-Info.plist"
 cp "$IOS_DIR/iosApp/Info.plist" "$GENERATED_INFO_PLIST"
@@ -93,8 +138,6 @@ cp "$IOS_DIR/iosApp/Info.plist" "$GENERATED_INFO_PLIST"
   /usr/libexec/PlistBuddy -c "Add :LeworkDisplayVersion string $EFFECTIVE_IOS_DISPLAY_VERSION" "$GENERATED_INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Set :LeworkBuildChannel $EFFECTIVE_IOS_CHANNEL" "$GENERATED_INFO_PLIST" 2>/dev/null || \
   /usr/libexec/PlistBuddy -c "Add :LeworkBuildChannel string $EFFECTIVE_IOS_CHANNEL" "$GENERATED_INFO_PLIST"
-
-MODE="${1:---simulator}"
 
 if [[ "$MODE" == "--simulator" ]]; then
   echo "==> Building iosApp v$EFFECTIVE_IOS_VERSION ($EFFECTIVE_IOS_BUILD) for iOS Simulator (arm64)..."
@@ -136,7 +179,7 @@ if [[ "$MODE" == "--device-compile" ]]; then
 fi
 
 if [[ "$MODE" == "--install" ]]; then
-  DEVICE_ID="${2:-${IOS_DEVICE_UDID:-}}"
+  DEVICE_ID="${1:-${IOS_DEVICE_UDID:-}}"
   if [[ -z "$DEVICE_ID" ]]; then
     DEVICE_ID="$(xcrun devicectl list devices --timeout 8 2>/dev/null | awk '/iPhone/ && (/available/ || /connected/) {for(i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{20,}$/) {print $i; exit}}' || true)"
   fi
@@ -154,43 +197,7 @@ if [[ "$MODE" == "--install" ]]; then
     exit 1
   fi
 
-  if [[ -z "$TEAM_ID" ]]; then
-    # Prefer a paid Apple Developer Team ID (any Developer ID Application cert or non-free Xcode team)
-    # when both a legacy Personal Team and a paid team exist on the same Mac.
-    TEAM_ID="$(security find-certificate -a -c "Developer ID Application" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
-  fi
-  if [[ -z "$TEAM_ID" ]]; then
-    TEAM_ID="$(python3 - <<'PY' 2>/dev/null || true
-import plistlib, subprocess
-try:
-    raw = subprocess.check_output(['defaults', 'export', 'com.apple.dt.Xcode', '-'])
-    data = plistlib.loads(raw)
-    teams_map = data.get('IDEProvisioningTeamByIdentifier') or {}
-    for entries in teams_map.values():
-        if isinstance(entries, list):
-            for entry in entries:
-                if isinstance(entry, dict) and not entry.get('isFreeProvisioningTeam', False):
-                    tid = str(entry.get('teamID') or '').strip()
-                    if len(tid) == 10:
-                        print(tid)
-                        raise SystemExit(0)
-except SystemExit:
-    raise
-except Exception:
-    pass
-PY
-)"
-  fi
-  if [[ -z "$TEAM_ID" ]]; then
-    TEAM_ID="$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' | head -n 1 || true)"
-  fi
-  if [[ -z "$TEAM_ID" ]]; then
-    TEAM_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*Apple Development:.*(\([A-Z0-9]\{10\}\)).*/\1/p' | head -n 1 || true)"
-  fi
-  if [[ -z "$TEAM_ID" ]]; then
-    echo "Error: APPLE_TEAM_ID is not set and could not be auto-detected from Keychain." >&2
-    exit 1
-  fi
+  resolve_team_id 0
 
   BOOTSTRAP_RELAY="${LEWORK_BOOTSTRAP_RELAY:-}"
   if [[ -z "$BOOTSTRAP_RELAY" && -f "$HOME/.lework/config.json" ]]; then
@@ -260,5 +267,120 @@ except Exception:
   exit 0
 fi
 
-echo "Usage: $0 [--simulator | --device-compile | --install [DEVICE_UDID]]"
-exit 1
+if [[ "$MODE" == "--testflight" ]]; then
+  EXPORT_ONLY=0
+  IOS_BUILD_CONFIG="${LEWORK_IOS_CONFIGURATION:-Release}"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --export-only) EXPORT_ONLY=1; shift ;;
+      --configuration) IOS_BUILD_CONFIG="${2:-Release}"; shift 2 ;;
+      *)
+        echo "Error: Unknown --testflight option: $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ ! "$EFFECTIVE_IOS_BUILD" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ "$EFFECTIVE_IOS_BUILD" =~ (^|\.)0[0-9] ]]; then
+    echo "Error: Invalid App Store Connect CFBundleVersion '$EFFECTIVE_IOS_BUILD' (components must be non-negative integers without leading zeros)." >&2
+    exit 1
+  fi
+
+  resolve_team_id 1
+
+  AUTH_ARGS=()
+  API_KEY_PATH="${APPLE_API_KEY_PATH:-}"
+  API_KEY_ID="${APPLE_API_KEY_ID:-}"
+  API_ISSUER_ID="${APPLE_API_ISSUER_ID:-}"
+  API_KEY_COUNT=0
+  [[ -n "$API_KEY_PATH" ]] && API_KEY_COUNT=$((API_KEY_COUNT + 1))
+  [[ -n "$API_KEY_ID" ]] && API_KEY_COUNT=$((API_KEY_COUNT + 1))
+  [[ -n "$API_ISSUER_ID" ]] && API_KEY_COUNT=$((API_KEY_COUNT + 1))
+  if [[ "$API_KEY_COUNT" -gt 0 && "$API_KEY_COUNT" -lt 3 ]]; then
+    echo "Error: Incomplete App Store Connect API Key configuration (set APPLE_API_KEY_PATH, APPLE_API_KEY_ID, and APPLE_API_ISSUER_ID together)." >&2
+    exit 1
+  fi
+  if [[ "$API_KEY_COUNT" -eq 3 ]]; then
+    if [[ ! -f "$API_KEY_PATH" ]]; then
+      echo "Error: App Store Connect API Key file not found: $API_KEY_PATH" >&2
+      exit 1
+    fi
+    API_KEY_ABS_PATH="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$API_KEY_PATH")"
+    AUTH_ARGS=(
+      -authenticationKeyPath "$API_KEY_ABS_PATH"
+      -authenticationKeyID "$API_KEY_ID"
+      -authenticationKeyIssuerID "$API_ISSUER_ID"
+    )
+  fi
+
+  ARCHIVE_PATH="$DERIVED_DATA/Lework.xcarchive"
+  EXPORT_DIR="$DERIVED_DATA/TestFlightExport"
+  EXPORT_OPTIONS_PLIST="$DERIVED_DATA/ExportOptions.plist"
+  EXPORT_DESTINATION="upload"
+  [[ "$EXPORT_ONLY" -eq 1 ]] && EXPORT_DESTINATION="export"
+  BOOTSTRAP_RELAY="${LEWORK_BOOTSTRAP_RELAY:-}"
+
+  rm -rf "$ARCHIVE_PATH" "$EXPORT_DIR"
+  mkdir -p "$EXPORT_DIR"
+
+  echo "==> Archiving Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD, $IOS_BUILD_CONFIG) for TestFlight (Team $TEAM_ID, $BUNDLE_ID)..."
+  xcodebuild \
+    -project "$IOS_DIR/iosApp.xcodeproj" \
+    -scheme iosApp \
+    -configuration "$IOS_BUILD_CONFIG" \
+    -sdk iphoneos \
+    -destination "generic/platform=iOS" \
+    -derivedDataPath "$DERIVED_DATA" \
+    -archivePath "$ARCHIVE_PATH" \
+    INFOPLIST_FILE="$GENERATED_INFO_PLIST" \
+    DEVELOPMENT_TEAM="$TEAM_ID" \
+    PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+    LEWORK_BOOTSTRAP_RELAY="$BOOTSTRAP_RELAY" \
+    -allowProvisioningUpdates \
+    ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} \
+    archive
+
+  cat > "$EXPORT_OPTIONS_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>destination</key>
+	<string>${EXPORT_DESTINATION}</string>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>stripSwiftSymbols</key>
+	<true/>
+	<key>teamID</key>
+	<string>${TEAM_ID}</string>
+	<key>uploadSymbols</key>
+	<true/>
+</dict>
+</plist>
+EOF
+
+  if [[ "$EXPORT_ONLY" -eq 1 ]]; then
+    echo "==> Exporting signed App Store / TestFlight IPA..."
+  else
+    echo "==> Signing & uploading Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD) to App Store Connect / TestFlight..."
+  fi
+  xcodebuild \
+    -exportArchive \
+    -archivePath "$ARCHIVE_PATH" \
+    -exportPath "$EXPORT_DIR" \
+    -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
+    -allowProvisioningUpdates \
+    ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
+
+  if [[ "$EXPORT_ONLY" -eq 1 ]]; then
+    echo "==> Exported IPA artifacts:"
+    ls -lh "$EXPORT_DIR"
+  else
+    echo "==> Uploaded Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD, bundle $BUNDLE_ID) to App Store Connect / TestFlight!"
+  fi
+  exit 0
+fi

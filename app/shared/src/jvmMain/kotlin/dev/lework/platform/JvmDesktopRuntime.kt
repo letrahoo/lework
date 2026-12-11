@@ -314,7 +314,7 @@ object JvmDesktopRuntime {
             osDetail = osDetail,
             signingSummary = signSummary,
             signingDetail = signDetail,
-            bundleId = if (isDevPreviewMode) "dev.lework.desktop.dev" else "dev.lework.desktop",
+            bundleId = if (isDevPreviewMode) "com.letra.lework.desktop.dev" else "com.letra.lework.desktop",
         )
     }
 

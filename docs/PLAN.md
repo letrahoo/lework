@@ -14,7 +14,7 @@
 | D4 | Hub 用 **TypeScript**（Node 22+） | ✅ 已定 |
 | D5 | 支持引擎：**Claude Code、AGY、Codex、自建 Pi** 及可选本地 CLI 引擎 | ✅ 已定 |
 | D6 | 本机 API Proxy = **CLIProxyAPI v8**（`127.0.0.1:8317`）；Hub 只感知端口/协议/模型列表，不管上游通道，见 §4.4 | ✅ 已定 |
-| D7 | iOS 用**本机 Apple 个人开发团队签名**（Xcode 自动管理）；Bundle ID `dev.lework.app`，见 §6.3 | ✅ 已定 |
+| D7 | iOS / macOS 用 **Apple 开发者账号签名**（Xcode 自动管理 + TestFlight 分发）；iOS Bundle ID `com.letra.lework`，macOS Bundle ID `com.letra.lework.desktop`（Android 保持 `dev.lework.app` 以兼容就地升级），见 §6.3 | ✅ 已定 |
 | D8 | 项目名 **lework**，采用单仓多模块结构（`protocol-schema/`、`hub/`、`tsnet-bridge/`、`app/`） | ✅ 已完成 |
 | D9 | 架构分 **Master / Slave** 两种角色；支持局域网 Bonjour 直连、内嵌 Tailscale `tsnet` 零配置组网，异地也可经任意 Linux Relay / WireGuard 接入，见 §3.7 | ✅ 已定 |
 
@@ -345,11 +345,12 @@ sequenceDiagram
 
 | 项 | 配置 | 说明 |
 | --- | --- | --- |
-| iOS 签名证书 | `Apple Development` | Xcode 自动管理；付费开发者描述文件有效期 **1 年（365 天）**，免费个人团队为 7 天 |
+| iOS 签名证书 | `Apple Development` / `Apple Distribution` | Xcode 自动管理；真机描述文件 1 年有效，TestFlight 通过 App Store Connect 自动分发（`./scripts/ios-install.sh --testflight` 与 Release CI） |
 | macOS 签名证书 | `Developer ID Application`（本地回退 `Apple Development`） | 经 `scripts/macos-sign-and-notarize.sh` 对嵌套 JDK/Skiko/JAR dylib/`lework-tsnet` 与 `.app`/`.dmg` 开启 Hardened Runtime 签名 |
 | macOS 公证 | `xcrun notarytool` + `xcrun stapler` | GitHub Release CI 支持 App Store Connect API Key（`LEWORK_APPLE_API_KEY_BASE64`/`ID`/`ISSUER_ID`）或 Apple ID 凭据自动公证装订 |
 | Team ID | 优先自动识别付费团队，支持 `~/.lework/ios.env` / `APPLE_TEAM_ID` | 可用 `./scripts/apple-setup-secrets.sh --update-ios-env` 一键写入 |
-| iOS Bundle ID | `dev.lework.app` | 默认值；支持通过 `LEWORK_IOS_BUNDLE_ID` 自定义 |
+| iOS Bundle ID | `com.letra.lework` | 默认值；支持通过 `LEWORK_IOS_BUNDLE_ID` 自定义（Android `applicationId` 保持 `dev.lework.app`） |
+| macOS Bundle ID | `com.letra.lework.desktop`（Dev 预览版 `com.letra.lework.desktop.dev`） | 与 iOS 保持统一反向域名命名 |
 | 工程生成 | XcodeGen `project.yml` + preBuild 脚本 `./gradlew :shared:embedAndSignAppleFrameworkForXcode` | 编译嵌入 KMP `Shared` framework |
 | 安装与验签 | `scripts/ios-install.sh` / `scripts/desktop-install.sh` + `codesign --verify --deep --strict` | 自动打印描述文件有效期 / Team ID / 签名权威 |
 

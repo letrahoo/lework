@@ -78,7 +78,7 @@ class VersionGovernanceTest {
             platform = "macOS Desktop",
             osDetail = "Mac OS X 15.2 (aarch64)",
             signingSummary = "Developer ID（Team ABC1234567）",
-            bundleId = "dev.lework.desktop",
+            bundleId = "com.letra.lework.desktop",
         )
         val hub = HubInfo(
             id = "hub_mac",
