@@ -82,13 +82,14 @@ pnpm desktop:install
 # Android APK
 ./app/gradlew -p app :androidApp:assembleDebug
 
-# iOS (requires macOS, Xcode, xcodegen; paid Apple Developer gives 1-year provisioning on dev.lework.app)
+# iOS (requires macOS, Xcode, xcodegen; paid Apple Developer gives 1-year provisioning & TestFlight on com.letra.lework)
 ./scripts/ios-install.sh --simulator
-APPLE_TEAM_ID=<YOUR_TEAM_ID> LEWORK_IOS_BUNDLE_ID=dev.lework.app ./scripts/ios-install.sh --install [DEVICE_UDID]
+APPLE_TEAM_ID=<YOUR_TEAM_ID> LEWORK_IOS_BUNDLE_ID=com.letra.lework ./scripts/ios-install.sh --install [DEVICE_UDID]
+./scripts/ios-install.sh --testflight
 
-# Configure ~/.lework/ios.env & optional GitHub Actions macOS Developer ID / Notarization secrets
+# Configure ~/.lework/ios.env & optional GitHub Actions Apple signing / Notarization / TestFlight secrets
 ./scripts/apple-setup-secrets.sh --status
-./scripts/apple-setup-secrets.sh --update-ios-env --bundle-id dev.lework.app
+./scripts/apple-setup-secrets.sh --update-ios-env --bundle-id com.letra.lework
 ```
 
 ### 3. Verify & Test

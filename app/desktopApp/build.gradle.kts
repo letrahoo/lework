@@ -30,7 +30,7 @@ val desktopVariant = (
     )?.trim()?.lowercase().orEmpty()
 val isDevDesktopVariant = desktopVariant == "dev" || desktopVariant == "beta"
 val desktopPackageName = if (isDevDesktopVariant) "Lework Dev" else "Lework"
-val desktopBundleId = if (isDevDesktopVariant) "dev.lework.desktop.dev" else "dev.lework.desktop"
+val desktopBundleId = if (isDevDesktopVariant) "com.letra.lework.desktop.dev" else "com.letra.lework.desktop"
 
 val compileMacosHotkeyBridge by tasks.registering(Exec::class) {
     group = "build"

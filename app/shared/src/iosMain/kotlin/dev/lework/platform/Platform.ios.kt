@@ -520,7 +520,16 @@ actual fun inspectClientDiagnostics(): ClientDiagnosticInfo {
     val bundleId = NSBundle.mainBundle.bundleIdentifier
     val prov = parseIosProvisioningMetadata()
     val signSummary = when {
-        prov == null -> "未嵌入描述文件（模拟器或未签名）"
+        prov == null -> {
+            val receiptUrl = NSBundle.mainBundle.appStoreReceiptURL
+            val receiptPath = receiptUrl?.path
+            val receiptExists = receiptPath != null && NSFileManager.defaultManager.fileExistsAtPath(receiptPath)
+            when {
+                receiptExists && receiptUrl.lastPathComponent == "sandboxReceipt" -> "TestFlight（Apple 分发）"
+                receiptExists -> "App Store（Apple 分发）"
+                else -> "未嵌入描述文件（模拟器或未签名）"
+            }
+        }
         prov.ttlDays != null && prov.ttlDays <= 14 -> {
             val daysPart = prov.remainingDays?.let { " · 剩 ${it} 天" }.orEmpty()
             val teamPart = prov.teamId?.let { " · Team $it" }.orEmpty()

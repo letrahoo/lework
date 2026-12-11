@@ -98,7 +98,7 @@ if [[ "$MODE" == "package" ]]; then
     "$REPO_ROOT/scripts/build-tsnet.sh" --host
   fi
 
-  echo "==> Building standalone macOS Dev Preview app ($TARGET_APP, bundleID=dev.lework.desktop.dev)..."
+  echo "==> Building standalone macOS Dev Preview app ($TARGET_APP, bundleID=com.letra.lework.desktop.dev)..."
   "$APP_DIR/gradlew" -p "$APP_DIR" :desktopApp:createDistributable \
     -PleworkDesktopVariant=dev \
     -PleworkBuildChannel=dev

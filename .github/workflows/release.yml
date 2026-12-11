@@ -52,6 +52,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       android_version_code: ${{ steps.resolve.outputs.android_version_code }}
       desktop_package_version: ${{ steps.resolve.outputs.desktop_package_version }}
+      ios_build_version: ${{ steps.resolve.outputs.ios_build_version }}
     steps:
       - name: Checkout full history & tags
         uses: actions/checkout@v4
@@ -274,8 +275,8 @@ jobs:
             echo "Error: Incomplete App Store Connect API Key notarization secrets (got $HAS_API_KEY_COUNT/3)." >&2
             exit 1
           fi
-          if [[ "$HAS_APPLE_ID_COUNT" -gt 0 && "$HAS_APPLE_ID_COUNT" -lt 3 ]]; then
-            echo "Error: Incomplete Apple ID notarization secrets (got $HAS_APPLE_ID_COUNT/3)." >&2
+          if [[ (-n "$APPLE_ID" || -n "$APPLE_APP_PASSWORD") && "$HAS_APPLE_ID_COUNT" -lt 3 ]]; then
+            echo "Error: Incomplete Apple ID notarization secrets (got $HAS_APPLE_ID_COUNT/3; need LEWORK_APPLE_ID, LEWORK_APPLE_APP_PASSWORD, and LEWORK_APPLE_TEAM_ID)." >&2
             exit 1
           fi
 
@@ -423,9 +424,151 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-ios-testflight:
+    name: Build & Upload iOS TestFlight
+    needs: version
+    if: needs.version.outputs.should_release == 'true'
+    runs-on: macos-15
+    timeout-minutes: 40
+    outputs:
+      ios_testflight_uploaded: ${{ steps.upload.outputs.ios_testflight_uploaded || 'false' }}
+      ios_bundle_id: ${{ steps.upload.outputs.ios_bundle_id }}
+      ios_build_version: ${{ steps.upload.outputs.ios_build_version }}
+    steps:
+      - name: Check iOS TestFlight signing configuration
+        id: config
+        env:
+          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
+          IOS_DIST_CERT_B64: ${{ secrets.LEWORK_IOS_DIST_CERT_BASE64 }}
+          IOS_DIST_CERT_PW: ${{ secrets.LEWORK_IOS_DIST_CERT_PASSWORD }}
+        run: |
+          HAS_API=0
+          [[ -n "$APPLE_API_KEY_B64" ]] && HAS_API=$((HAS_API + 1))
+          [[ -n "$APPLE_API_KEY_ID" ]] && HAS_API=$((HAS_API + 1))
+          [[ -n "$APPLE_API_ISSUER_ID" ]] && HAS_API=$((HAS_API + 1))
+
+          HAS_TEAM=0
+          [[ -n "$APPLE_TEAM_ID" ]] && HAS_TEAM=1
+
+          HAS_IOS_CERT=0
+          [[ -n "$IOS_DIST_CERT_B64" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
+          [[ -n "$IOS_DIST_CERT_PW" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
+
+          if [[ "$HAS_IOS_CERT" -eq 1 ]]; then
+            echo "Error: Incomplete iOS distribution certificate secrets (provide both LEWORK_IOS_DIST_CERT_BASE64 and LEWORK_IOS_DIST_CERT_PASSWORD)." >&2
+            exit 1
+          fi
+          if [[ "$HAS_API" -gt 0 && "$HAS_API" -lt 3 ]]; then
+            echo "Error: Incomplete App Store Connect API Key secrets (got $HAS_API/3)." >&2
+            exit 1
+          fi
+          if [[ "$HAS_IOS_CERT" -eq 2 && ( "$HAS_API" -lt 3 || "$HAS_TEAM" -eq 0 ) ]]; then
+            echo "Error: iOS distribution certificate is configured, but App Store Connect API Key (LEWORK_APPLE_API_KEY_BASE64/ID/ISSUER_ID) and LEWORK_APPLE_TEAM_ID are required for TestFlight upload." >&2
+            exit 1
+          fi
+
+          if [[ "$HAS_API" -eq 3 && "$HAS_TEAM" -eq 1 ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            if [[ "$HAS_IOS_CERT" -eq 2 ]]; then
+              echo "has_ios_cert=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "has_ios_cert=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::notice::iOS TestFlight auto-upload skipped: configure LEWORK_APPLE_API_KEY_BASE64, LEWORK_APPLE_API_KEY_ID, LEWORK_APPLE_API_ISSUER_ID, and LEWORK_APPLE_TEAM_ID to enable automatic TestFlight uploads on release."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "has_ios_cert=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup JDK 17
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Go
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: tsnet-bridge/go.mod
+          cache-dependency-path: tsnet-bridge/go.sum
+
+      - name: Setup Gradle cache
+        if: steps.config.outputs.enabled == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure XcodeGen is installed
+        if: steps.config.outputs.enabled == 'true'
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Archive, sign & upload iOS build to TestFlight
+        id: upload
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          LEWORK_IOS_VERSION: ${{ needs.version.outputs.version }}
+          LEWORK_IOS_BUILD_VERSION: ${{ needs.version.outputs.ios_build_version }}
+          LEWORK_IOS_DISPLAY_VERSION: ${{ needs.version.outputs.version }}
+          LEWORK_BUILD_CHANNEL: release
+          LEWORK_IOS_CONFIGURATION: Release
+          LEWORK_IOS_BUNDLE_ID: com.letra.lework
+          APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
+          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
+          HAS_IOS_CERT: ${{ steps.config.outputs.has_ios_cert }}
+          IOS_DIST_CERT_B64: ${{ secrets.LEWORK_IOS_DIST_CERT_BASE64 }}
+          IOS_DIST_CERT_PW: ${{ secrets.LEWORK_IOS_DIST_CERT_PASSWORD }}
+        run: |
+          SIGN_KEYCHAIN="$RUNNER_TEMP/lework-ios-signing.keychain-db"
+          IOS_P12="$RUNNER_TEMP/ios-dist.p12"
+          API_KEY_FILE="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+
+          cleanup_ios_release() {
+            security delete-keychain "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
+            rm -f "$IOS_P12" "$API_KEY_FILE"
+          }
+          trap cleanup_ios_release EXIT
+
+          if [[ "$HAS_IOS_CERT" == "true" ]]; then
+            KEYCHAIN_PASS="$(openssl rand -base64 24 | tr -d '\r\n')"
+            printf '%s' "$IOS_DIST_CERT_B64" | tr -d '\r\n ' | base64 --decode > "$IOS_P12"
+            chmod 600 "$IOS_P12"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$SIGN_KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+            security import "$IOS_P12" -P "$IOS_DIST_CERT_PW" -A -t cert -f pkcs12 -k "$SIGN_KEYCHAIN"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+            security list-keychains -d user -s "$SIGN_KEYCHAIN" login.keychain-db
+          fi
+
+          printf '%s' "$APPLE_API_KEY_B64" | tr -d '\r\n ' | base64 --decode > "$API_KEY_FILE"
+          chmod 600 "$API_KEY_FILE"
+          export APPLE_API_KEY_PATH="$API_KEY_FILE"
+
+          ./scripts/ios-install.sh --testflight
+
+          echo "ios_testflight_uploaded=true" >> "$GITHUB_OUTPUT"
+          echo "ios_bundle_id=$LEWORK_IOS_BUNDLE_ID" >> "$GITHUB_OUTPUT"
+          echo "ios_build_version=$LEWORK_IOS_BUILD_VERSION" >> "$GITHUB_OUTPUT"
+
   publish-release:
     name: Publish GitHub Release
-    needs: [version, build-android, build-desktop-macos, build-hub-bundles]
+    needs: [version, build-android, build-desktop-macos, build-hub-bundles, build-ios-testflight]
     if: needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -462,6 +605,9 @@ jobs:
           DMG_SIGNED: ${{ needs.build-desktop-macos.outputs.dmg_signed }}
           DMG_NOTARIZED: ${{ needs.build-desktop-macos.outputs.dmg_notarized }}
           DMG_TEAM_ID: ${{ needs.build-desktop-macos.outputs.dmg_team_id }}
+          IOS_TESTFLIGHT_UPLOADED: ${{ needs.build-ios-testflight.outputs.ios_testflight_uploaded }}
+          IOS_BUNDLE_ID: ${{ needs.build-ios-testflight.outputs.ios_bundle_id }}
+          IOS_BUILD_VER: ${{ needs.build-ios-testflight.outputs.ios_build_version }}
           IS_PRERELEASE: ${{ inputs.prerelease || false }}
         run: |
           if [[ -z "$APK_NAME" ]]; then
@@ -483,9 +629,15 @@ jobs:
           fi
 
           if [[ "$APK_SIGNED" == "true" ]]; then
-            SIGN_NOTES+="> Android APK is signed with the pinned Lework release certificate (SHA-256: \`${APK_CERT_SHA256}\`) for seamless in-place upgrades preserving local \`tsnet\` identity and paired hosts."
+            SIGN_NOTES+="> Android APK is signed with the pinned Lework release certificate (SHA-256: \`${APK_CERT_SHA256}\`) for seamless in-place upgrades preserving local \`tsnet\` identity and paired hosts."$'\n'
           else
-            SIGN_NOTES+="> Note: Android APK in this build uses Debug signing because repository release keystore secrets (\`LEWORK_ANDROID_KEYSTORE_BASE64\`, \`LEWORK_KEYSTORE_PASSWORD\`, \`LEWORK_KEY_ALIAS\`) are not yet configured. It is directly installable; configure those secrets to automatically switch CI to R8-minified signed Release APKs."
+            SIGN_NOTES+="> Note: Android APK in this build uses Debug signing because repository release keystore secrets (\`LEWORK_ANDROID_KEYSTORE_BASE64\`, \`LEWORK_KEYSTORE_PASSWORD\`, \`LEWORK_KEY_ALIAS\`) are not yet configured. It is directly installable; configure those secrets to automatically switch CI to R8-minified signed Release APKs."$'\n'
+          fi
+
+          IOS_ROW=""
+          if [[ "$IOS_TESTFLIGHT_UPLOADED" == "true" ]]; then
+            IOS_ROW="| **iOS (TestFlight)** | \`${IOS_BUNDLE_ID:-com.letra.lework}\` | App \`v${VERSION}\` (Build \`${IOS_BUILD_VER}\`, uploaded to App Store Connect) |"$'\n'
+            SIGN_NOTES+="> iOS (\`${IOS_BUNDLE_ID:-com.letra.lework}\`) \`v${VERSION}\` (build \`${IOS_BUILD_VER}\`) was archived, signed, and uploaded to **TestFlight**."$'\n'
           fi
 
           cat > release-notes.md <<EOF
@@ -495,7 +647,7 @@ jobs:
           | --- | --- | --- |
           | **macOS Desktop (Apple Silicon)** | \`${DMG_NAME}\` | App \`v${VERSION}\` (DMG bundle \`${DESKTOP_PKG_VER}\`) |
           | **Android** | \`${APK_NAME}\` | \`versionName=${VERSION}\`, \`versionCode=${ANDROID_CODE}\` |
-          | **Host Hub (macOS arm64 / x64)** | \`lework-hub-${TAG}-darwin-{arm64,x64}.tar.gz\` | Zero-source runtime + embedded \`lework-tsnet\` |
+          ${IOS_ROW}| **Host Hub (macOS arm64 / x64)** | \`lework-hub-${TAG}-darwin-{arm64,x64}.tar.gz\` | Zero-source runtime + embedded \`lework-tsnet\` |
           | **Host Hub (Linux x64 / arm64)** | \`lework-hub-${TAG}-linux-{x64,arm64}.tar.gz\` | Zero-source runtime + embedded \`lework-tsnet\` |
           | **Checksums** | \`SHA256SUMS.txt\` | SHA-256 verification digests |
 

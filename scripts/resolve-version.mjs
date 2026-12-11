@@ -10,7 +10,7 @@
  *       jpackage requires MAJOR >= 1 on macOS DMG bundles, so pre-1.0 versions `0.Y.Z` map to `1.Y.Z`
  *       (continuing existing `0.6.9 -> 1.6.9` upgrade path), while `>= 1.0.0` maps 1:1 to `X.Y.Z`.
  *       The visible UI label & DMG filename always use the canonical product version `vX.Y.Z`.
- *   - iOS `CFBundleShortVersionString`: `X.Y.Z`, `CFBundleVersion`: `YYYYMMDD.HHmm` (UTC).
+ *   - iOS `CFBundleShortVersionString`: `X.Y.Z`, `CFBundleVersion`: `YYYYMMDDHHmm` (UTC 12-digit integer without leading zeros for App Store Connect / TestFlight).
  *
  * Usage:
  *   node scripts/resolve-version.mjs --next [--bump auto|patch|minor|major] [--version X.Y.Z] [--json] [--github-output]
@@ -54,7 +54,7 @@ export function computeDesktopPackageVersion(v) {
 
 export function computeIosBuildVersion(now = new Date()) {
   const p = n => String(n).padStart(2, '0')
-  return `${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}.${p(now.getUTCHours())}${p(now.getUTCMinutes())}`
+  return `${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}${p(now.getUTCHours())}${p(now.getUTCMinutes())}`
 }
 
 function git(args) {
