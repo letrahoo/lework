@@ -36,5 +36,9 @@ targets:
             "$SRCROOT/../../scripts/build-tsnet.sh" --ios
           fi
           cd "$SRCROOT/.."
-          ./gradlew :shared:embedAndSignAppleFrameworkForXcode
+          if [ -n "${LEWORK_IOS_GRADLE_ARGS:-}" ]; then
+            ./gradlew :shared:embedAndSignAppleFrameworkForXcode $LEWORK_IOS_GRADLE_ARGS
+          else
+            ./gradlew :shared:embedAndSignAppleFrameworkForXcode
+          fi
         basedOnDependencyAnalysis: false
