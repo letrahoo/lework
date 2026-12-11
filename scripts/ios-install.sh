@@ -323,24 +323,126 @@ if [[ "$MODE" == "--testflight" ]]; then
   rm -rf "$ARCHIVE_PATH" "$EXPORT_DIR"
   mkdir -p "$EXPORT_DIR"
 
-  echo "==> Archiving Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD, $IOS_BUILD_CONFIG) for TestFlight (Team $TEAM_ID, $BUNDLE_ID)..."
-  xcodebuild \
-    -project "$IOS_DIR/iosApp.xcodeproj" \
-    -scheme iosApp \
-    -configuration "$IOS_BUILD_CONFIG" \
-    -sdk iphoneos \
-    -destination "generic/platform=iOS" \
-    -derivedDataPath "$DERIVED_DATA" \
-    -archivePath "$ARCHIVE_PATH" \
-    INFOPLIST_FILE="$GENERATED_INFO_PLIST" \
-    DEVELOPMENT_TEAM="$TEAM_ID" \
-    PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
-    LEWORK_BOOTSTRAP_RELAY="$BOOTSTRAP_RELAY" \
-    -allowProvisioningUpdates \
-    ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} \
-    archive
+  # Prefer deterministic Manual App Store Distribution signing whenever an App Store Connect API Key
+  # and a local/CI "Apple Distribution" identity are both available. This reuses the installed
+  # distribution certificate + fetches/reuses an IOS_APP_STORE provisioning profile via API without
+  # ever minting orphaned "Apple Development" certificates on ephemeral CI runners.
+  HAS_LOCAL_DIST_IDENTITY=0
+  if [[ -n "${LEWORK_IOS_KEYCHAIN:-}" ]]; then
+    if security find-identity -v -p codesigning "$LEWORK_IOS_KEYCHAIN" 2>/dev/null | grep -q 'Apple Distribution:'; then
+      HAS_LOCAL_DIST_IDENTITY=1
+    fi
+  else
+    if security find-identity -v -p codesigning 2>/dev/null | grep -q 'Apple Distribution:'; then
+      HAS_LOCAL_DIST_IDENTITY=1
+    fi
+  fi
 
-  cat > "$EXPORT_OPTIONS_PLIST" <<EOF
+  USE_MANUAL_DIST_PROFILE=0
+  PROFILE_NAME=""
+  PROFILE_UUID=""
+  if [[ "$API_KEY_COUNT" -eq 3 && "$HAS_LOCAL_DIST_IDENTITY" -eq 1 && -f "$REPO_ROOT/scripts/apple-ensure-profile.mjs" ]]; then
+    echo "==> Syncing App Store Distribution provisioning profile via App Store Connect API..."
+    PROFILE_ARGS=(
+      --bundle-id "$BUNDLE_ID"
+      --api-key "$API_KEY_ABS_PATH"
+      --api-key-id "$API_KEY_ID"
+      --api-issuer "$API_ISSUER_ID"
+    )
+    if [[ -n "${LEWORK_IOS_KEYCHAIN:-}" ]]; then
+      PROFILE_ARGS+=(--keychain "$LEWORK_IOS_KEYCHAIN")
+    fi
+    PROFILE_META="$(node "$REPO_ROOT/scripts/apple-ensure-profile.mjs" "${PROFILE_ARGS[@]}" | node -e '
+        let raw = "";
+        process.stdin.on("data", c => (raw += c));
+        process.stdin.on("end", () => {
+          const p = JSON.parse(raw);
+          process.stdout.write(`${p.uuid}\t${p.name}\t${p.created ? "created" : "reused"}`);
+        });
+      ')"
+    IFS=$'\t' read -r PROFILE_UUID PROFILE_NAME PROFILE_ACTION <<< "$PROFILE_META"
+    echo "==> Provisioning profile ready ($PROFILE_ACTION): $PROFILE_NAME ($PROFILE_UUID)"
+    USE_MANUAL_DIST_PROFILE=1
+  fi
+
+  echo "==> Archiving Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD, $IOS_BUILD_CONFIG) for TestFlight (Team $TEAM_ID, $BUNDLE_ID)..."
+  if [[ "$USE_MANUAL_DIST_PROFILE" -eq 1 ]]; then
+    xcodebuild \
+      -project "$IOS_DIR/iosApp.xcodeproj" \
+      -scheme iosApp \
+      -configuration "$IOS_BUILD_CONFIG" \
+      -sdk iphoneos \
+      -destination "generic/platform=iOS" \
+      -derivedDataPath "$DERIVED_DATA" \
+      -archivePath "$ARCHIVE_PATH" \
+      INFOPLIST_FILE="$GENERATED_INFO_PLIST" \
+      DEVELOPMENT_TEAM="$TEAM_ID" \
+      PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+      LEWORK_BOOTSTRAP_RELAY="$BOOTSTRAP_RELAY" \
+      CODE_SIGN_STYLE=Manual \
+      CODE_SIGN_IDENTITY="Apple Distribution" \
+      PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+      archive
+
+    cat > "$EXPORT_OPTIONS_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>destination</key>
+	<string>${EXPORT_DESTINATION}</string>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>${BUNDLE_ID}</key>
+		<string>${PROFILE_NAME}</string>
+	</dict>
+	<key>signingCertificate</key>
+	<string>Apple Distribution</string>
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>stripSwiftSymbols</key>
+	<true/>
+	<key>teamID</key>
+	<string>${TEAM_ID}</string>
+	<key>uploadSymbols</key>
+	<true/>
+</dict>
+</plist>
+EOF
+
+    if [[ "$EXPORT_ONLY" -eq 1 ]]; then
+      echo "==> Exporting signed App Store / TestFlight IPA..."
+    else
+      echo "==> Uploading Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD) to App Store Connect / TestFlight..."
+    fi
+    xcodebuild \
+      -exportArchive \
+      -archivePath "$ARCHIVE_PATH" \
+      -exportPath "$EXPORT_DIR" \
+      -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
+      ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
+  else
+    xcodebuild \
+      -project "$IOS_DIR/iosApp.xcodeproj" \
+      -scheme iosApp \
+      -configuration "$IOS_BUILD_CONFIG" \
+      -sdk iphoneos \
+      -destination "generic/platform=iOS" \
+      -derivedDataPath "$DERIVED_DATA" \
+      -archivePath "$ARCHIVE_PATH" \
+      INFOPLIST_FILE="$GENERATED_INFO_PLIST" \
+      DEVELOPMENT_TEAM="$TEAM_ID" \
+      PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+      LEWORK_BOOTSTRAP_RELAY="$BOOTSTRAP_RELAY" \
+      -allowProvisioningUpdates \
+      ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} \
+      archive
+
+    cat > "$EXPORT_OPTIONS_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -363,18 +465,19 @@ if [[ "$MODE" == "--testflight" ]]; then
 </plist>
 EOF
 
-  if [[ "$EXPORT_ONLY" -eq 1 ]]; then
-    echo "==> Exporting signed App Store / TestFlight IPA..."
-  else
-    echo "==> Signing & uploading Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD) to App Store Connect / TestFlight..."
+    if [[ "$EXPORT_ONLY" -eq 1 ]]; then
+      echo "==> Exporting signed App Store / TestFlight IPA..."
+    else
+      echo "==> Signing & uploading Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD) to App Store Connect / TestFlight..."
+    fi
+    xcodebuild \
+      -exportArchive \
+      -archivePath "$ARCHIVE_PATH" \
+      -exportPath "$EXPORT_DIR" \
+      -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
+      -allowProvisioningUpdates \
+      ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
   fi
-  xcodebuild \
-    -exportArchive \
-    -archivePath "$ARCHIVE_PATH" \
-    -exportPath "$EXPORT_DIR" \
-    -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
-    -allowProvisioningUpdates \
-    ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
 
   if [[ "$EXPORT_ONLY" -eq 1 ]]; then
     echo "==> Exported IPA artifacts:"
