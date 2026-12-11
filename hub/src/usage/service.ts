@@ -24,6 +24,7 @@ import {
 import {
   UsageScanner,
   type CodexRateLimitWindowSnapshot,
+  type FileScanCacheEntry,
   type ScannedEngineId,
   type UsageRecord,
 } from './scanners.ts'
@@ -36,6 +37,12 @@ const PROXY_TIMEOUT_MS = 2_500
 export interface ManagedSessionSnapshot {
   session: SessionMeta
   events: AgentEvent[]
+  /** Underlying engine-native conversation/session ID when linked (e.g. AGY convId, Claude/Codex UUID). */
+  nativeId?: string
+}
+
+function isScannedEngineId(engineId: string): engineId is ScannedEngineId {
+  return engineId === 'claude' || engineId === 'codex' || engineId === 'agy'
 }
 
 export interface UsageServiceOptions {
@@ -354,73 +361,12 @@ export class UsageService {
       const engineId = hostMatch[1]!
       const nativeId = hostMatch[2]!
 
-      if (engineId === 'claude' || engineId === 'codex' || engineId === 'agy') {
-        const fileEntry = this.scanner.scanHostSession(engineId as ScannedEngineId, nativeId)
+      if (isScannedEngineId(engineId)) {
+        const fileEntry = this.scanner.scanHostSession(engineId, nativeId)
         const managedSnap = this.getSessionSnapshotFn?.(trimmedId) ?? null
 
         if (fileEntry) {
-          const acc = this.accumulateRecords(fileEntry.records)
-          const last = fileEntry.records[fileEntry.records.length - 1]
-          const model = fileEntry.currentModel ?? last?.model ?? managedSnap?.session.model
-          const contextWindow = resolveContextWindow(
-            engineId,
-            model,
-            engineId === 'codex'
-              ? (fileEntry.latestContextWindow ?? last?.reportedContextWindow)
-              : undefined,
-          )
-
-          if (
-            engineId === 'agy' &&
-            !fileEntry.anyHasTokenMetrics &&
-            fileEntry.records.length > 0 &&
-            acc.totalTokens === 0
-          ) {
-            return {
-              sessionId: trimmedId,
-              engineId: 'agy',
-              ...(model ? { model } : {}),
-              supported: false,
-              contextTokens: 0,
-              contextWindow,
-              contextPercent: 0,
-              lastInputTokens: 0,
-              lastOutputTokens: 0,
-              totals: toUsageTotals(acc),
-              note: 'AGY 本地日志未记录 Token 明细（仅统计交互轮次）',
-            }
-          }
-
-          let contextTokens = 0
-          if (engineId === 'claude' || engineId === 'agy') {
-            contextTokens = last
-              ? last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens
-              : 0
-          } else if (engineId === 'codex') {
-            const rawCtx = fileEntry.latestContextTokens ?? (last ? last.promptContextTokens : 0)
-            contextTokens = Math.min(contextWindow, Math.max(0, rawCtx))
-          }
-
-          const contextPercent = round1(
-            contextWindow > 0 ? Math.min(100, Math.max(0, (contextTokens / contextWindow) * 100)) : 0,
-          )
-          const promptSum = acc.inputTokens + acc.cacheReadTokens + acc.cacheWriteTokens
-          const cacheHitPercent =
-            promptSum > 0 ? round1(Math.min(100, (acc.cacheReadTokens / promptSum) * 100)) : undefined
-
-          return {
-            sessionId: trimmedId,
-            engineId,
-            ...(model ? { model } : {}),
-            supported: true,
-            contextTokens,
-            contextWindow,
-            contextPercent,
-            ...(cacheHitPercent !== undefined ? { cacheHitPercent } : {}),
-            lastInputTokens: last?.inputTokens ?? 0,
-            lastOutputTokens: last?.outputTokens ?? 0,
-            totals: toUsageTotals(acc),
-          }
+          return this.buildScannedSessionUsage(trimmedId, engineId, fileEntry, managedSnap)
         }
 
         if (managedSnap) {
@@ -434,6 +380,7 @@ export class UsageService {
       if (!managedSnap) {
         throw new HubRpcError(ErrorCode.NotFound, `Session "${trimmedId}" not found`)
       }
+      const turnDoneCount = managedSnap.events.filter(e => e.type === 'turn.done').length
       return {
         sessionId: trimmedId,
         engineId,
@@ -450,7 +397,7 @@ export class UsageService {
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
           totalTokens: 0,
-          requests: 0,
+          requests: turnDoneCount,
         },
         note: '该引擎本地日志暂不支持 Token 明细解析',
       }
@@ -460,7 +407,101 @@ export class UsageService {
     if (!managedSnap) {
       throw new HubRpcError(ErrorCode.NotFound, `Session "${trimmedId}" not found`)
     }
+
+    // Managed Hub sessions (`sess_*`) linked to a native engine session (AGY / Claude / Codex)
+    // can read exact token, cache-hit, and context-window metrics directly from the native transcript.
+    const engineId = managedSnap.session.engineId
+    const linkedNativeId = managedSnap.nativeId?.trim()
+    if (linkedNativeId && isScannedEngineId(engineId)) {
+      const fileEntry = this.scanner.scanHostSession(engineId, linkedNativeId)
+      if (fileEntry && fileEntry.records.length > 0) {
+        return this.buildScannedSessionUsage(trimmedId, engineId, fileEntry, managedSnap)
+      }
+    }
+
     return this.buildManagedSessionUsage(trimmedId, managedSnap)
+  }
+
+  private hasLiveUsageTokens(snap: ManagedSessionSnapshot): boolean {
+    return snap.events.some(
+      ev =>
+        ev.type === 'usage' &&
+        ((typeof ev.inputTokens === 'number' && ev.inputTokens > 0) ||
+          (typeof ev.outputTokens === 'number' && ev.outputTokens > 0)),
+    )
+  }
+
+  private buildScannedSessionUsage(
+    sessionId: string,
+    engineId: ScannedEngineId,
+    fileEntry: FileScanCacheEntry,
+    managedSnap: ManagedSessionSnapshot | null,
+  ): SessionUsageResult {
+    const acc = this.accumulateRecords(fileEntry.records)
+    const last = fileEntry.records[fileEntry.records.length - 1]
+    const model = fileEntry.currentModel ?? last?.model ?? managedSnap?.session.model
+    const contextWindow = resolveContextWindow(
+      engineId,
+      model,
+      engineId === 'codex'
+        ? (fileEntry.latestContextWindow ?? last?.reportedContextWindow)
+        : undefined,
+    )
+
+    if (
+      engineId === 'agy' &&
+      !fileEntry.anyHasTokenMetrics &&
+      fileEntry.records.length > 0 &&
+      acc.totalTokens === 0
+    ) {
+      if (managedSnap && this.hasLiveUsageTokens(managedSnap)) {
+        return this.buildManagedSessionUsage(sessionId, managedSnap)
+      }
+      return {
+        sessionId,
+        engineId: 'agy',
+        ...(model ? { model } : {}),
+        supported: false,
+        contextTokens: 0,
+        contextWindow,
+        contextPercent: 0,
+        lastInputTokens: 0,
+        lastOutputTokens: 0,
+        totals: toUsageTotals(acc),
+        note: 'AGY 本地日志未记录 Token 明细（仅统计交互轮次）',
+      }
+    }
+
+    let contextTokens = 0
+    if (engineId === 'claude' || engineId === 'agy') {
+      contextTokens = last
+        ? last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens
+        : 0
+    } else if (engineId === 'codex') {
+      const rawCtx = fileEntry.latestContextTokens ?? (last ? last.promptContextTokens : 0)
+      contextTokens = Math.min(contextWindow, Math.max(0, rawCtx))
+    }
+
+    const contextPercent = round1(
+      contextWindow > 0 ? Math.min(100, Math.max(0, (contextTokens / contextWindow) * 100)) : 0,
+    )
+    const promptSum = acc.inputTokens + acc.cacheReadTokens + acc.cacheWriteTokens
+    const cacheHitPercent =
+      promptSum > 0 ? round1(Math.min(100, (acc.cacheReadTokens / promptSum) * 100)) : undefined
+
+    return {
+      sessionId,
+      engineId,
+      ...(model ? { model } : {}),
+      supported: true,
+      contextTokens,
+      contextWindow,
+      contextPercent,
+      ...(cacheHitPercent !== undefined ? { cacheHitPercent } : {}),
+      lastInputTokens: last?.inputTokens ?? 0,
+      lastOutputTokens: last?.outputTokens ?? 0,
+      totals: toUsageTotals(acc),
+    }
   }
 
   async getProxyUsage(): Promise<ProxyUsageResult> {
@@ -595,7 +636,8 @@ export class UsageService {
       outputTokens += Math.max(0, Math.floor(u.outputTokens ?? 0))
     }
     const totalTokens = inputTokens + outputTokens
-    const requests = usageEvents.length
+    const turnDoneCount = snap.events.filter(e => e.type === 'turn.done').length
+    const requests = usageEvents.length > 0 ? usageEvents.length : turnDoneCount
     const lastU = usageEvents[usageEvents.length - 1]
     const lastInputTokens = Math.max(0, Math.floor(lastU?.inputTokens ?? 0))
     const lastOutputTokens = Math.max(0, Math.floor(lastU?.outputTokens ?? 0))
@@ -615,8 +657,7 @@ export class UsageService {
           ? 0
           : undefined
 
-    const hasCompletedWithoutUsage =
-      usageEvents.length === 0 && snap.events.some(e => e.type === 'turn.done')
+    const hasCompletedWithoutUsage = usageEvents.length === 0 && turnDoneCount > 0
     const supported = !hasCompletedWithoutUsage && engineId !== 'dsh'
 
     return {
