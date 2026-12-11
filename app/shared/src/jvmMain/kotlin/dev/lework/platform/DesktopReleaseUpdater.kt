@@ -4,16 +4,12 @@ import dev.lework.store.isTrustedGitHubReleaseUrl
 import dev.lework.store.normalizeSha256Digest
 import dev.lework.store.parseSha256Sums
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -21,15 +17,14 @@ import kotlinx.coroutines.withContext
 
 /**
  * Fetches GitHub Releases over standard system TLS/proxy (not the self-signed Hub pinning client)
- * and provides SHA-256 verified one-click DMG download & in-place macOS update installation.
+ * and provides multi-connection resumable, SHA-256 verified one-click DMG download & in-place macOS
+ * update installation.
  */
 internal object DesktopReleaseUpdater {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
-    private const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
     private const val MAX_REDIRECTS = 6
     private const val MAX_DMG_BYTES = 512L * 1024L * 1024L
-    private const val STREAM_BUFFER_BYTES = 32 * 1024
 
     private fun userAgent(): String = "Lework-Desktop/${appVersionLabel()}"
 
@@ -83,35 +78,18 @@ internal object DesktopReleaseUpdater {
             return Result.failure(IllegalArgumentException("安装包下载地址不受信任"))
         }
         val safeName = sanitizeDmgFileName(expectedFileName)
-        val activeConn = AtomicReference<HttpURLConnection?>(null)
-        val parentJob = currentCoroutineContext()[Job]
-        val cancelHandle = parentJob?.invokeOnCompletion { cause ->
-            if (cause != null) {
-                activeConn.getAndSet(null)?.disconnect()
-            }
-        }
         val stageResult = try {
-            withContext(Dispatchers.IO) {
-                val ioContext = currentCoroutineContext()
-                try {
-                    stageAndApplyMacDmg(
-                        downloadUrl = downloadUrl,
-                        safeFileName = safeName,
-                        expectedSha256 = normalizeSha256Digest(expectedSha256),
-                        checksumsUrl = checksumsUrl?.takeIf { isTrustedGitHubReleaseUrl(it) },
-                        activeConn = activeConn,
-                        checkCancelled = { ioContext.ensureActive() },
-                        onProgress = onProgress,
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
-        } finally {
-            cancelHandle?.dispose()
-            activeConn.getAndSet(null)?.disconnect()
+            stageAndApplyMacDmg(
+                downloadUrl = downloadUrl,
+                safeFileName = safeName,
+                expectedSha256 = normalizeSha256Digest(expectedSha256),
+                checksumsUrl = checksumsUrl?.takeIf { isTrustedGitHubReleaseUrl(it) },
+                onProgress = onProgress,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
         }
         return stageResult.map { outcome ->
             if (outcome.shouldRestartApp) {
@@ -129,67 +107,77 @@ internal object DesktopReleaseUpdater {
         val shouldRestartApp: Boolean,
     )
 
-    private fun stageAndApplyMacDmg(
+    private suspend fun stageAndApplyMacDmg(
         downloadUrl: String,
         safeFileName: String,
         expectedSha256: String?,
         checksumsUrl: String?,
-        activeConn: AtomicReference<HttpURLConnection?>,
-        checkCancelled: () -> Unit,
         onProgress: (fraction: Float?, statusText: String) -> Unit,
     ): Result<InstallOutcome> {
-        checkCancelled()
+        currentCoroutineContext().ensureActive()
         var resolvedSha256 = expectedSha256
         if (resolvedSha256 == null && checksumsUrl != null) {
             onProgress(null, "正在获取安装包校验摘要…")
-            val sumsRes = runCatching { fetchTextHttps(checksumsUrl, accept = "text/plain") }.getOrNull()
+            val sumsRes = withContext(Dispatchers.IO) {
+                runCatching { fetchTextHttps(checksumsUrl, accept = "text/plain") }.getOrNull()
+            }
+            currentCoroutineContext().ensureActive()
             if (sumsRes != null && sumsRes.code in 200..299) {
                 resolvedSha256 = parseSha256Sums(sumsRes.body, safeFileName)
             }
         }
-        checkCancelled()
+        currentCoroutineContext().ensureActive()
 
         val updatesBaseDir = File(System.getProperty("user.home"), ".lework/updates").apply { mkdirs() }
-        val stageDir = File(updatesBaseDir, "stage-${System.currentTimeMillis()}").apply { mkdirs() }
-        val dmgFile = File(stageDir, safeFileName)
-
-        onProgress(0f, "正在下载 $safeFileName…")
-        val actualSha256 = try {
-            downloadFileHttps(
-                url = downloadUrl,
-                target = dmgFile,
-                activeConn = activeConn,
-                checkCancelled = checkCancelled,
-            ) { downloaded, total ->
-                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-                val pct = frac?.let { "${(it * 100f).toInt()}%" }
-                val mb = (downloaded / (1024L * 1024L)).coerceAtLeast(1L)
-                val label = if (pct != null) {
-                    "正在下载 $safeFileName ($pct)…"
-                } else {
-                    "正在下载 $safeFileName (${mb} MB)…"
-                }
-                onProgress(frac, label)
-            }
+        val downloadOutcome = try {
+            ResumableReleaseDownloader.downloadVerifiedFile(
+                downloadUrl = downloadUrl,
+                baseDir = updatesBaseDir,
+                safeFileName = safeFileName,
+                expectedSha256 = resolvedSha256,
+                config = ResumableDownloadConfig(
+                    userAgent = userAgent(),
+                    maxBytes = MAX_DMG_BYTES,
+                ),
+                onProgress = onProgress,
+            )
         } catch (ce: CancellationException) {
-            stageDir.deleteRecursively()
             throw ce
         } catch (e: Exception) {
-            stageDir.deleteRecursively()
             return Result.failure(e)
         }
-        try {
-            checkCancelled()
-        } catch (ce: CancellationException) {
-            stageDir.deleteRecursively()
-            throw ce
-        }
 
-        if (resolvedSha256 != null && !actualSha256.equals(resolvedSha256, ignoreCase = true)) {
-            stageDir.deleteRecursively()
-            return Result.failure(IllegalStateException("安装包 SHA-256 校验失败，已终止更新"))
-        }
+        currentCoroutineContext().ensureActive()
+        val dmgFile = downloadOutcome.file
+        logRuntimeEvent(
+            "UPDATE",
+            "desktop dmg ready file=$safeFileName bytes=${downloadOutcome.totalBytes} " +
+                "parallel=${downloadOutcome.usedParallelRange} resumed=${downloadOutcome.resumedFromPartial} " +
+                "cached=${downloadOutcome.reusedCompletedCache}",
+        )
 
+        return withContext(Dispatchers.IO) {
+            try {
+                applyVerifiedMacDmg(
+                    updatesBaseDir = updatesBaseDir,
+                    dmgFile = dmgFile,
+                    safeFileName = safeFileName,
+                    onProgress = onProgress,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    private fun applyVerifiedMacDmg(
+        updatesBaseDir: File,
+        dmgFile: File,
+        safeFileName: String,
+        onProgress: (fraction: Float?, statusText: String) -> Unit,
+    ): Result<InstallOutcome> {
         val targetApp = File("/Applications/Lework.app")
         val canReplaceApplicationsApp =
             JvmDesktopRuntime.isEnabled &&
@@ -202,10 +190,9 @@ internal object DesktopReleaseUpdater {
             runCatching {
                 dmgFile.copyTo(finalDmg, overwrite = true)
             }.onFailure { err ->
-                stageDir.deleteRecursively()
                 return Result.failure(err)
             }
-            stageDir.deleteRecursively()
+            runCatching { dmgFile.delete() }
             onProgress(1f, "校验通过，正在打开安装包…")
             runCatching { ProcessBuilder("open", finalDmg.absolutePath).start() }
             return Result.success(
@@ -216,6 +203,7 @@ internal object DesktopReleaseUpdater {
             )
         }
 
+        val stageDir = File(updatesBaseDir, "stage-${System.currentTimeMillis()}").apply { mkdirs() }
         onProgress(1f, "校验通过，正在挂载安装包…")
         val mountDir = File(stageDir, "mnt").apply { mkdirs() }
         val attachProc = ProcessBuilder(
@@ -223,6 +211,7 @@ internal object DesktopReleaseUpdater {
             "attach",
             "-nobrowse",
             "-readonly",
+            "-noverify",
             "-mountpoint",
             mountDir.absolutePath,
             dmgFile.absolutePath,
@@ -237,7 +226,11 @@ internal object DesktopReleaseUpdater {
         val mountedApp = File(mountDir, "Lework.app")
         val mountedBin = File(mountedApp, "Contents/MacOS/Lework")
         if (!mountedBin.isFile) {
-            runCatching { ProcessBuilder("hdiutil", "detach", mountDir.absolutePath, "-quiet").start().waitFor(10, TimeUnit.SECONDS) }
+            runCatching {
+                ProcessBuilder("hdiutil", "detach", mountDir.absolutePath, "-quiet")
+                    .start()
+                    .waitFor(10, TimeUnit.SECONDS)
+            }
             stageDir.deleteRecursively()
             return Result.failure(IllegalStateException("安装包内未找到有效的 Lework.app"))
         }
@@ -251,6 +244,7 @@ internal object DesktopReleaseUpdater {
             |OLD_PID="$currentPid"
             |MOUNT_DIR=${shellQuote(mountDir.absolutePath)}
             |STAGE_DIR=${shellQuote(stageDir.absolutePath)}
+            |CACHED_DMG=${shellQuote(dmgFile.absolutePath)}
             |TARGET_APP="/Applications/Lework.app"
             |i=0
             |while kill -0 "${'$'}OLD_PID" 2>/dev/null && [ "${'$'}i" -lt 40 ]; do
@@ -262,6 +256,7 @@ internal object DesktopReleaseUpdater {
             |touch "${'$'}TARGET_APP"
             |hdiutil detach "${'$'}MOUNT_DIR" -quiet 2>/dev/null || true
             |rm -rf "${'$'}STAGE_DIR" 2>/dev/null || true
+            |rm -f "${'$'}CACHED_DMG" 2>/dev/null || true
             |open "${'$'}TARGET_APP"
             """.trimMargin() + "\n",
         )
@@ -296,9 +291,10 @@ internal object DesktopReleaseUpdater {
         }
     }
 
-    private fun sanitizeDmgFileName(raw: String): String {
+    internal fun sanitizeDmgFileName(raw: String): String {
         val base = raw.trim().substringAfterLast('/').substringAfterLast('\\')
             .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            .trimStart('.')
             .ifEmpty { "Lework-update.dmg" }
         return if (base.lowercase().endsWith(".dmg")) base else "$base.dmg"
     }
@@ -338,59 +334,6 @@ internal object DesktopReleaseUpdater {
             val code = conn.responseCode
             if (code in 200..399) finalUrl else null
         } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun downloadFileHttps(
-        url: String,
-        target: File,
-        activeConn: AtomicReference<HttpURLConnection?>,
-        checkCancelled: () -> Unit,
-        onChunk: (downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ): String {
-        val (conn, _) = openHttpsFollowingRedirects(
-            startUrl = url,
-            accept = "application/octet-stream",
-            readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS,
-        )
-        activeConn.set(conn)
-        try {
-            checkCancelled()
-            val code = conn.responseCode
-            check(code in 200..299) { "下载安装包失败（HTTP $code）" }
-            val total = conn.contentLengthLong
-            check(total <= 0L || total <= MAX_DMG_BYTES) { "安装包体积异常，已取消下载" }
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(STREAM_BUFFER_BYTES)
-            var downloaded = 0L
-            var lastReported = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(target).use { out ->
-                    while (true) {
-                        checkCancelled()
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        downloaded += read
-                        check(downloaded <= MAX_DMG_BYTES) { "安装包体积超出安全限制，已终止下载" }
-                        out.write(buf, 0, read)
-                        digest.update(buf, 0, read)
-                        if (downloaded - lastReported >= 256L * 1024L || (total > 0L && downloaded == total)) {
-                            lastReported = downloaded
-                            onChunk(downloaded, total)
-                        }
-                    }
-                }
-            }
-            checkCancelled()
-            return digest.digest().joinToString("") { byte ->
-                val v = byte.toInt() and 0xff
-                val hi = "0123456789abcdef"[v ushr 4]
-                val lo = "0123456789abcdef"[v and 0x0f]
-                "$hi$lo"
-            }
-        } finally {
-            activeConn.compareAndSet(conn, null)
             conn.disconnect()
         }
     }

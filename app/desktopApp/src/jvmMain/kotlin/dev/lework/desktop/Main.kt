@@ -49,6 +49,9 @@ import java.awt.event.WindowFocusListener
 import javax.swing.SwingUtilities
 
 fun main(args: Array<String>) {
+    if (System.getProperty("java.net.useSystemProxies").isNullOrBlank()) {
+        System.setProperty("java.net.useSystemProxies", "true")
+    }
     val isDevPreview = JvmDesktopRuntime.detectDevPreviewMode()
     System.setProperty("apple.awt.application.name", if (isDevPreview) "Lework Dev" else "Lework")
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
