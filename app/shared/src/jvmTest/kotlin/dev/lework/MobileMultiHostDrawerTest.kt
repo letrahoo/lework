@@ -238,15 +238,15 @@ class MobileMultiHostDrawerTest {
         onNodeWithTag("session_row_s_dev_wait")
             .assertTextContains("Remote Devbox", substring = true)
 
-        // Both hosts' same-name project groups show distinct host badges
-        onNodeWithTag("project_group_host_badge_${macGroup.key}", useUnmergedTree = true)
-            .assertExists()
-        onNodeWithTag("project_group_header_${macGroup.key}")
+        // Both hosts are isolated into distinct Host Sections (and per-project redundant host pills are omitted)
+        onNodeWithTag("host_section_header_${macHub.id}")
             .assertTextContains("MacBook Pro", substring = true)
-        onNodeWithTag("project_group_host_badge_${devGroup.key}", useUnmergedTree = true)
-            .assertExists()
-        onNodeWithTag("project_group_header_${devGroup.key}")
+        onNodeWithTag("host_section_header_${devHub.id}")
             .assertTextContains("Remote Devbox", substring = true)
+        onNodeWithTag("project_group_header_${macGroup.key}").assertExists()
+        onNodeWithTag("project_group_header_${devGroup.key}").assertExists()
+        onAllNodesWithTag("project_group_host_badge_${macGroup.key}", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithTag("project_group_host_badge_${devGroup.key}", useUnmergedTree = true).assertCountEquals(0)
 
         // Clicking a remote session & project "+" routes with remote hostId
         onNodeWithTag("session_row_s_dev").performClick()
@@ -276,7 +276,7 @@ class MobileMultiHostDrawerTest {
         waitForIdle()
         assertEquals(Triple("s_dev", true, devHub.id), archiveToggleTriple)
 
-        // Filter to a single host -> hides redundant project host badges & redundant host filter chip, keeps compact 2/2 badge
+        // Filter to a single host -> hides host section headers & redundant host filter chip, keeps compact 2/2 badge
         onNodeWithTag("drawer_host_switcher_btn").performClick()
         waitForIdle()
         onNodeWithTag("host_switcher_filter_all").assertExists()
@@ -287,18 +287,22 @@ class MobileMultiHostDrawerTest {
         onNodeWithTag("drawer_multihost_online_badge", useUnmergedTree = true).assertTextContains("2/2", substring = true)
         onAllNodesWithTag("drawer_active_host_filter_chip").assertCountEquals(0)
         onAllNodesWithText("台在线 · 当前", substring = true).assertCountEquals(0)
+        onAllNodesWithTag("host_section_header_${macHub.id}").assertCountEquals(0)
+        onAllNodesWithTag("host_section_header_${devHub.id}").assertCountEquals(0)
         onAllNodesWithTag("project_group_host_badge_${devGroup.key}", useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithTag("session_row_s_mac").assertCountEquals(0)
         onNodeWithTag("session_row_s_dev").assertExists()
 
-        // Re-open host switcher and select All Hosts to restore unified view with badges
+        // Re-open host switcher and select All Hosts to restore isolated host sections
         onNodeWithTag("drawer_host_switcher_btn").performClick()
         waitForIdle()
         onNodeWithTag("host_switcher_filter_all").performClick()
         waitForIdle()
         onNodeWithTag("drawer_host_switcher_btn").assertTextContains("全部主机", substring = true)
-        onNodeWithTag("project_group_host_badge_${macGroup.key}", useUnmergedTree = true).assertExists()
-        onNodeWithTag("project_group_host_badge_${devGroup.key}", useUnmergedTree = true).assertExists()
+        onNodeWithTag("host_section_header_${macHub.id}").assertExists()
+        onNodeWithTag("host_section_header_${devHub.id}").assertExists()
+        onAllNodesWithTag("project_group_host_badge_${macGroup.key}", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithTag("project_group_host_badge_${devGroup.key}", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test

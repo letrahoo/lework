@@ -1334,14 +1334,16 @@ data class ConsoleUiState(
         )
 
     /**
-     * Project-first groups containing both running and idle sessions for each project,
-     * plus explicitly added project directories even before their first session.
-     * In unified multi-host mode, each `(hostId, projectPath)` stays distinct with its host label.
+     * Host-segmented project sections for unified All-Hosts mode (`isUnifiedAllHostsView`).
+     * Isolates each host into its own stable block (local host first, then alphabetical by display name)
+     * so same-named projects across hosts never interleave and host positions never jump on click.
      */
-    fun sidebarProjectGroups(
+    fun sidebarHostSections(
         excludePinned: Boolean = true,
         excludeFloatingWaiting: Boolean = true,
-    ): List<SessionProjectGroup> {
+    ): List<SessionHostSection> {
+        val hosts = effectiveSidebarHosts
+        if (hosts.size <= 1) return emptyList()
         val waitingComposite = if (excludeFloatingWaiting) {
             unifiedFloatingWaitingSessions(excludePinned = excludePinned).mapTo(HashSet()) { it.compositeId }
         } else {
@@ -1350,21 +1352,47 @@ data class ConsoleUiState(
         val items = unifiedFilteredActiveSessionsForSidebar().filter { item ->
             (!excludePinned || !item.isPinnedInState()) && item.compositeId !in waitingComposite
         }
+        val sessionsByHost = LinkedHashMap<String, MutableList<SessionMeta>>()
+        for (item in items) {
+            sessionsByHost.getOrPut(item.hostId) { mutableListOf() }.add(item.session)
+        }
+        return buildMultiHostSessionHostSections(
+            hosts = hosts,
+            sessionsByHost = sessionsByHost,
+            displayNameForHost = { host -> hostDisplayNameFor(host.hubId) ?: host.displayName },
+            isLocalHost = { host -> host.baseUrl.isNotBlank() && host.isLocalHost(tsnetStatus) },
+            activeHostId = effectiveActiveHostId,
+            hasDraftForSession = { hostId, sid -> !isActiveSession(sid, hostId) && hasDraft(sid, hostId) },
+            isUnreadForSession = { hostId, sid -> isSessionUnread(sid, hostId) },
+            prioritizeActiveProjects = true,
+            includePinnedWorkspaces = !drawerOnlyRunning && !drawerOnlyUnread && drawerEngineFilter == null,
+            pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
+        )
+    }
+
+    /**
+     * Project-first groups containing both running and idle sessions for each project,
+     * plus explicitly added project directories even before their first session.
+     * In unified multi-host mode, groups are ordered by [sidebarHostSections] so host blocks stay contiguous.
+     */
+    fun sidebarProjectGroups(
+        excludePinned: Boolean = true,
+        excludeFloatingWaiting: Boolean = true,
+    ): List<SessionProjectGroup> {
         val hosts = effectiveSidebarHosts
         if (hosts.size > 1) {
-            val sessionsByHost = LinkedHashMap<String, MutableList<SessionMeta>>()
-            for (item in items) {
-                sessionsByHost.getOrPut(item.hostId) { mutableListOf() }.add(item.session)
-            }
-            return buildMultiHostSessionProjectGroups(
-                hosts = hosts,
-                sessionsByHost = sessionsByHost,
-                hasDraftForSession = { hostId, sid -> !isActiveSession(sid, hostId) && hasDraft(sid, hostId) },
-                isUnreadForSession = { hostId, sid -> isSessionUnread(sid, hostId) },
-                prioritizeActiveProjects = true,
-                includePinnedWorkspaces = !drawerOnlyRunning && !drawerOnlyUnread && drawerEngineFilter == null,
-                pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
-            )
+            return sidebarHostSections(
+                excludePinned = excludePinned,
+                excludeFloatingWaiting = excludeFloatingWaiting,
+            ).flatMap { it.projectGroups }
+        }
+        val waitingComposite = if (excludeFloatingWaiting) {
+            unifiedFloatingWaitingSessions(excludePinned = excludePinned).mapTo(HashSet()) { it.compositeId }
+        } else {
+            emptySet()
+        }
+        val items = unifiedFilteredActiveSessionsForSidebar().filter { item ->
+            (!excludePinned || !item.isPinnedInState()) && item.compositeId !in waitingComposite
         }
         val singleHost = hosts.firstOrNull()
         val singleHostId = singleHost?.hubId ?: effectiveActiveHostId.orEmpty()
@@ -1414,22 +1442,33 @@ data class ConsoleUiState(
             excludeFloatingWaiting = excludeFloatingWaiting,
         ).map { it.session }
 
+    val archivedHostSections: List<SessionHostSection>
+        get() {
+            val hosts = effectiveSidebarHosts
+            if (hosts.size <= 1) return emptyList()
+            val items = unifiedArchivedSessions()
+            val sessionsByHost = LinkedHashMap<String, MutableList<SessionMeta>>()
+            for (item in items) {
+                sessionsByHost.getOrPut(item.hostId) { mutableListOf() }.add(item.session)
+            }
+            return buildMultiHostSessionHostSections(
+                hosts = hosts,
+                sessionsByHost = sessionsByHost,
+                displayNameForHost = { host -> hostDisplayNameFor(host.hubId) ?: host.displayName },
+                isLocalHost = { host -> host.baseUrl.isNotBlank() && host.isLocalHost(tsnetStatus) },
+                activeHostId = effectiveActiveHostId,
+                hasDraftForSession = { hostId, sid -> !isActiveSession(sid, hostId) && hasDraft(sid, hostId) },
+                prioritizeActiveProjects = false,
+            )
+        }
+
     val archivedProjectGroups: List<SessionProjectGroup>
         get() {
-            val items = unifiedArchivedSessions()
             val hosts = effectiveSidebarHosts
             if (hosts.size > 1) {
-                val sessionsByHost = LinkedHashMap<String, MutableList<SessionMeta>>()
-                for (item in items) {
-                    sessionsByHost.getOrPut(item.hostId) { mutableListOf() }.add(item.session)
-                }
-                return buildMultiHostSessionProjectGroups(
-                    hosts = hosts,
-                    sessionsByHost = sessionsByHost,
-                    hasDraftForSession = { hostId, sid -> !isActiveSession(sid, hostId) && hasDraft(sid, hostId) },
-                    prioritizeActiveProjects = false,
-                )
+                return archivedHostSections.flatMap { it.projectGroups }
             }
+            val items = unifiedArchivedSessions()
             val singleHost = hosts.firstOrNull()
             val singleHostId = singleHost?.hubId ?: effectiveActiveHostId.orEmpty()
             return buildSessionProjectGroups(
@@ -1452,7 +1491,14 @@ data class ConsoleUiState(
             val fallbackHostName = activeHostDisplayName
             if (drawerShowArchived) {
                 return if (sidebarGroupingMode == SidebarGroupingMode.PROJECT) {
-                    archivedProjectGroups
+                    val visibleGroups = if (isUnifiedAllHostsView) {
+                        archivedHostSections
+                            .filterNot { it.collapseKey in collapsed }
+                            .flatMap { it.projectGroups }
+                    } else {
+                        archivedProjectGroups
+                    }
+                    visibleGroups
                         .filterNot { it.key in collapsed }
                         .flatMap { group ->
                             val gid = group.hostId.ifBlank { fallbackHostId }
@@ -1466,7 +1512,14 @@ data class ConsoleUiState(
             val pinnedList = if (effectivePinnedSectionCollapsed) emptyList() else unifiedPinnedSidebarSessions()
             val waitingList = unifiedFloatingWaitingSessions(excludePinned = true)
             val mainList = if (sidebarGroupingMode == SidebarGroupingMode.PROJECT) {
-                sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
+                val visibleGroups = if (isUnifiedAllHostsView) {
+                    sidebarHostSections(excludePinned = true, excludeFloatingWaiting = true)
+                        .filterNot { it.collapseKey in collapsed }
+                        .flatMap { it.projectGroups }
+                } else {
+                    sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
+                }
+                visibleGroups
                     .filterNot { it.key in collapsed }
                     .flatMap { group ->
                         val gid = group.hostId.ifBlank { fallbackHostId }

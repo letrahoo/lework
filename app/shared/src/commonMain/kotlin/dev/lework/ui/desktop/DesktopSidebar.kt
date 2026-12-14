@@ -53,6 +53,7 @@ import dev.lework.protocol.SessionState
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
+import dev.lework.store.SessionHostSection
 import dev.lework.store.SessionProjectGroup
 import dev.lework.store.SidebarGroupingMode
 import dev.lework.store.SidebarSessionItem
@@ -79,6 +80,7 @@ import dev.lework.ui.WorkspaceActionFeedbackBanner
 import dev.lework.ui.buildSidebarSessionSubtitle
 import dev.lework.ui.connectionChannelLabel
 import dev.lework.ui.shortEngineLabel
+import dev.lework.ui.sidebarHostSectionRail
 
 internal data class DesktopSidebarScrollTarget(
     val key: String,
@@ -92,6 +94,7 @@ internal data class DesktopSidebarScrollSyncKey(
     val drawerOnlyRunning: Boolean,
     val drawerOnlyUnread: Boolean,
     val sidebarGroupingMode: SidebarGroupingMode,
+    val sidebarHostFilterId: String? = null,
 )
 
 internal class DesktopSidebarScrollSyncState(
@@ -109,6 +112,9 @@ internal fun resolveDesktopSidebarActiveItemTarget(
     flatTimeList: List<SidebarSessionItem>,
     archivedList: List<SidebarSessionItem>,
     archivedGroups: List<SessionProjectGroup>,
+    useHostSections: Boolean = false,
+    hostSections: List<SessionHostSection> = emptyList(),
+    archivedHostSections: List<SessionHostSection> = emptyList(),
 ): DesktopSidebarScrollTarget? {
     if (state.activeSessionId == null) return null
     var index = 0
@@ -118,6 +124,30 @@ internal fun resolveDesktopSidebarActiveItemTarget(
         if (archivedList.isEmpty()) {
             // item(key = "empty_archived")
             return null
+        } else if (isGroupedByProject && useHostSections) {
+            for (section in archivedHostSections) {
+                val hostCollapsed = section.collapseKey in collapsedGroupKeys
+                // item(key = "arch_host_${section.hostId}")
+                index++
+                if (hostCollapsed) continue
+                for (group in section.projectGroups) {
+                    val collapsed = group.key in collapsedGroupKeys
+                    val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                    // item(key = "arch_grp_${group.key}")
+                    index++
+                    if (!collapsed) {
+                        for (sess in group.sessions) {
+                            if (state.isActiveSession(sess.id, groupHostId)) {
+                                return DesktopSidebarScrollTarget(
+                                    key = "arch_${hostScopedKey(group.hostId, sess.id)}",
+                                    lazyIndex = index,
+                                )
+                            }
+                            index++
+                        }
+                    }
+                }
+            }
         } else if (isGroupedByProject) {
             for (group in archivedGroups) {
                 val collapsed = group.key in collapsedGroupKeys
@@ -197,7 +227,11 @@ internal fun resolveDesktopSidebarActiveItemTarget(
         index++
     }
 
-    val noMainItems = if (isGroupedByProject) projectGroups.isEmpty() else flatTimeList.isEmpty()
+    val noMainItems = if (isGroupedByProject) {
+        if (useHostSections) hostSections.isEmpty() else projectGroups.isEmpty()
+    } else {
+        flatTimeList.isEmpty()
+    }
     if (!isGroupedByProject && flatTimeList.isNotEmpty()) {
         // item(key = "hdr_history")
         index++
@@ -205,6 +239,30 @@ internal fun resolveDesktopSidebarActiveItemTarget(
     if (noMainItems && pinnedList.isEmpty() && waitingList.isEmpty()) {
         // item(key = "empty_history")
         return null
+    } else if (isGroupedByProject && useHostSections) {
+        for (section in hostSections) {
+            val hostCollapsed = section.collapseKey in collapsedGroupKeys
+            // item(key = "host_${section.hostId}")
+            index++
+            if (hostCollapsed) continue
+            for (group in section.projectGroups) {
+                val collapsed = group.key in collapsedGroupKeys
+                val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                // item(key = "grp_${group.key}")
+                index++
+                if (!collapsed) {
+                    for (sess in group.sessions) {
+                        if (state.isActiveSession(sess.id, groupHostId)) {
+                            return DesktopSidebarScrollTarget(
+                                key = hostScopedKey(group.hostId, sess.id),
+                                lazyIndex = index,
+                            )
+                        }
+                        index++
+                    }
+                }
+            }
+        }
     } else if (isGroupedByProject) {
         for (group in projectGroups) {
             val collapsed = group.key in collapsedGroupKeys
@@ -1037,7 +1095,34 @@ internal fun DesktopSidebar(
         val isGroupedByProject = state.sidebarGroupingMode == SidebarGroupingMode.PROJECT
         val collapsedGroupKeys = state.effectiveCollapsedProjectGroupKeys
         val pinnedCollapsed = state.effectivePinnedSectionCollapsed
+        val hostSections = remember(
+            state.sessions,
+            state.connectedHosts,
+            state.pairedHosts,
+            state.tsnetStatus,
+            state.sidebarHostFilterId,
+            state.pinnedSessionIds,
+            state.unreadSessionKeys,
+            state.drawerSearchQuery,
+            state.drawerEngineFilter,
+            state.drawerOnlyRunning,
+            state.drawerOnlyUnread,
+            state.workspaces,
+            state.sessionDrafts,
+            state.sessionAttachedImages,
+            state.sessionAttachedFiles,
+            state.activeSessionId,
+            state.effectiveActiveHostId,
+        ) {
+            if (isUnifiedAllHosts) {
+                state.sidebarHostSections(excludePinned = true, excludeFloatingWaiting = true)
+            } else {
+                emptyList()
+            }
+        }
         val projectGroups = remember(
+            isUnifiedAllHosts,
+            hostSections,
             state.sessions,
             state.connectedHosts,
             state.sidebarHostFilterId,
@@ -1054,7 +1139,11 @@ internal fun DesktopSidebar(
             state.activeSessionId,
             state.effectiveActiveHostId,
         ) {
-            state.sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
+            if (isUnifiedAllHosts) {
+                hostSections.flatMap { it.projectGroups }
+            } else {
+                state.sidebarProjectGroups(excludePinned = true, excludeFloatingWaiting = true)
+            }
         }
         val flatTimeList = remember(
             state.sessions,
@@ -1080,7 +1169,25 @@ internal fun DesktopSidebar(
         ) {
             state.unifiedArchivedSessions()
         }
+        val archivedHostSections = remember(
+            isUnifiedAllHosts,
+            archivedList,
+            state.connectedHosts,
+            state.pairedHosts,
+            state.tsnetStatus,
+            state.sidebarHostFilterId,
+            state.workspaces,
+            state.sessionDrafts,
+            state.sessionAttachedImages,
+            state.sessionAttachedFiles,
+            state.activeSessionId,
+            state.effectiveActiveHostId,
+        ) {
+            if (isUnifiedAllHosts) state.archivedHostSections else emptyList()
+        }
         val archivedGroups = remember(
+            isUnifiedAllHosts,
+            archivedHostSections,
             archivedList,
             state.connectedHosts,
             state.sidebarHostFilterId,
@@ -1091,12 +1198,21 @@ internal fun DesktopSidebar(
             state.activeSessionId,
             state.effectiveActiveHostId,
         ) {
-            state.archivedProjectGroups
+            if (isUnifiedAllHosts) archivedHostSections.flatMap { it.projectGroups } else state.archivedProjectGroups
         }
 
         // Compact persistent view control bar right above the list (always visible even with many pinned items)
+        val useHostSections = isUnifiedAllHosts && isGroupedByProject
+        val activeHostSections = if (state.drawerShowArchived) archivedHostSections else hostSections
         val activeGroupsForBar = if (state.drawerShowArchived) archivedGroups else projectGroups
-        val anyGroupExpanded = activeGroupsForBar.any { it.key !in collapsedGroupKeys }
+        val anyGroupExpanded = if (useHostSections) {
+            activeHostSections.any { section ->
+                section.collapseKey !in collapsedGroupKeys &&
+                    section.projectGroups.any { it.key !in collapsedGroupKeys }
+            }
+        } else {
+            activeGroupsForBar.any { it.key !in collapsedGroupKeys }
+        }
         DesktopSidebarViewBar(
             isGroupedByProject = isGroupedByProject,
             showCollapseAll = isGroupedByProject &&
@@ -1152,6 +1268,7 @@ internal fun DesktopSidebar(
             drawerOnlyRunning = state.drawerOnlyRunning,
             drawerOnlyUnread = state.drawerOnlyUnread,
             sidebarGroupingMode = state.sidebarGroupingMode,
+            sidebarHostFilterId = state.sidebarHostFilterId,
         )
 
         // Keep keyboard-selected session (`⌥↑`/`⌥↓`, `⌘1`..`⌘9`, `⌘[`/`⌘]`) scrolled into view in the sidebar
@@ -1171,6 +1288,9 @@ internal fun DesktopSidebar(
                 flatTimeList = flatTimeList,
                 archivedList = archivedList,
                 archivedGroups = archivedGroups,
+                useHostSections = useHostSections,
+                hostSections = hostSections,
+                archivedHostSections = archivedHostSections,
             )
             if (target == null) {
                 scrollSyncState.lastSyncedKey = scrollSyncKey
@@ -1224,6 +1344,58 @@ internal fun DesktopSidebar(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 14.dp),
                         )
                     }
+                } else if (isGroupedByProject && useHostSections) {
+                    for ((sectionIndex, section) in archivedHostSections.withIndex()) {
+                        val hostCollapsed = section.collapseKey in collapsedGroupKeys
+                        item(key = "arch_host_${section.hostId}") {
+                            DesktopHostSectionHeader(
+                                section = section,
+                                collapsed = hostCollapsed,
+                                isFirstSection = sectionIndex == 0,
+                                onToggleCollapse = { onToggleProjectGroupCollapsed(section.collapseKey) },
+                                onFilterToHost = {
+                                    showHostSwitcher = false
+                                    onSelectHostFilter(section.hostId)
+                                },
+                            )
+                        }
+                        if (!hostCollapsed) {
+                            for (group in section.projectGroups) {
+                                val collapsed = group.key in collapsedGroupKeys
+                                val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                                item(key = "arch_grp_${group.key}") {
+                                    DesktopProjectGroupHeader(
+                                        group = group,
+                                        collapsed = collapsed,
+                                        showNewSessionButton = false,
+                                        showHostBadge = false,
+                                        nestedInHostSection = true,
+                                        onToggleCollapse = { onToggleProjectGroupCollapsed(group.key) },
+                                        onNewSessionInProject = {},
+                                    )
+                                }
+                                if (!collapsed) {
+                                    items(group.sessions, key = { "arch_${hostScopedKey(group.hostId, it.id)}" }) { sess ->
+                                        DesktopSessionRow(
+                                            session = sess,
+                                            selected = state.isActiveSession(sess.id, groupHostId),
+                                            isPinned = false,
+                                            allowPin = false,
+                                            groupedProjectDisplayName = group.displayName,
+                                            nestedInHostSection = true,
+                                            draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                                            onClick = { onSelectSessionOnHost(sess.id, groupHostId) },
+                                            onTogglePin = {},
+                                            onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                                            onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                                            onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, groupHostId) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else if (isGroupedByProject) {
                     for (group in archivedGroups) {
                         val collapsed = group.key in collapsedGroupKeys
@@ -1233,7 +1405,7 @@ internal fun DesktopSidebar(
                                 group = group,
                                 collapsed = collapsed,
                                 showNewSessionButton = false,
-                                showHostBadge = isUnifiedAllHosts && !group.hostDisplayName.isNullOrBlank(),
+                                showHostBadge = false,
                                 onToggleCollapse = { onToggleProjectGroupCollapsed(group.key) },
                                 onNewSessionInProject = {},
                             )
@@ -1429,6 +1601,78 @@ internal fun DesktopSidebar(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
                         )
                     }
+                } else if (isGroupedByProject && useHostSections) {
+                    for ((sectionIndex, section) in hostSections.withIndex()) {
+                        val hostCollapsed = section.collapseKey in collapsedGroupKeys
+                        item(key = "host_${section.hostId}") {
+                            DesktopHostSectionHeader(
+                                section = section,
+                                collapsed = hostCollapsed,
+                                isFirstSection = sectionIndex == 0,
+                                onToggleCollapse = { onToggleProjectGroupCollapsed(section.collapseKey) },
+                                onFilterToHost = {
+                                    showHostSwitcher = false
+                                    onSelectHostFilter(section.hostId)
+                                },
+                            )
+                        }
+                        if (!hostCollapsed) {
+                            for (group in section.projectGroups) {
+                                val collapsed = group.key in collapsedGroupKeys
+                                val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                                item(key = "grp_${group.key}") {
+                                    DesktopProjectGroupHeader(
+                                        group = group,
+                                        collapsed = collapsed,
+                                        showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
+                                        showRemoveButton = group.isPinnedProject &&
+                                            group.fullPath.isNotEmpty() &&
+                                            (groupHostId == null || groupHostId == state.effectiveActiveHostId),
+                                        showHostBadge = false,
+                                        nestedInHostSection = true,
+                                        onToggleCollapse = {
+                                            if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
+                                                onNewSessionInHostWorkspace(group.fullPath, groupHostId)
+                                            } else {
+                                                onToggleProjectGroupCollapsed(group.key)
+                                            }
+                                        },
+                                        onNewSessionInProject = { onNewSessionInHostWorkspace(group.fullPath, groupHostId) },
+                                        onRemoveProject = { removingProjectGroup = group },
+                                    )
+                                }
+                                if (!collapsed) {
+                                    items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+                                        val isUnread = !sess.archived &&
+                                            sess.state != SessionState.RUNNING &&
+                                            sess.state != SessionState.WAITING_PERMISSION &&
+                                            state.isSessionUnread(sess.id, groupHostId)
+                                        DesktopSessionRow(
+                                            session = sess,
+                                            selected = state.isActiveSession(sess.id, groupHostId),
+                                            isPinned = false,
+                                            allowPin = true,
+                                            isUnread = isUnread,
+                                            groupedProjectDisplayName = group.displayName,
+                                            nestedInHostSection = true,
+                                            draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                                            onClick = {
+                                                showHostSwitcher = false
+                                                onSelectSessionOnHost(sess.id, groupHostId)
+                                            },
+                                            onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
+                                            onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                                            onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                                            onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
+                                            onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
+                                            onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else if (isGroupedByProject) {
                     for (group in projectGroups) {
                         val collapsed = group.key in collapsedGroupKeys
@@ -1441,7 +1685,7 @@ internal fun DesktopSidebar(
                                 showRemoveButton = group.isPinnedProject &&
                                     group.fullPath.isNotEmpty() &&
                                     (groupHostId == null || groupHostId == state.effectiveActiveHostId),
-                                showHostBadge = isUnifiedAllHosts && !group.hostDisplayName.isNullOrBlank(),
+                                showHostBadge = false,
                                 onToggleCollapse = {
                                     if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
                                         onNewSessionInHostWorkspace(group.fullPath, groupHostId)
@@ -1984,12 +2228,189 @@ private fun DesktopSidebarViewBar(
 }
 
 @Composable
+private fun DesktopHostSectionHeader(
+    section: SessionHostSection,
+    collapsed: Boolean,
+    isFirstSection: Boolean,
+    onToggleCollapse: () -> Unit,
+    onFilterToHost: () -> Unit,
+) {
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
+    val dotColor = when (section.phase) {
+        HostConnectionPhase.CONNECTED -> Everforest.Green
+        HostConnectionPhase.CONNECTING, HostConnectionPhase.RECONNECTING -> Everforest.BoldGold
+        HostConnectionPhase.OFFLINE -> Everforest.Grey0.copy(alpha = 0.6f)
+    }
+    val statusText = when (section.phase) {
+        HostConnectionPhase.CONNECTED -> null
+        HostConnectionPhase.CONNECTING -> "连接中"
+        HostConnectionPhase.RECONNECTING -> "重连中"
+        HostConnectionPhase.OFFLINE -> "离线"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (isFirstSection) 2.dp else 10.dp, bottom = 2.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (hovered) Everforest.Bg2.copy(alpha = 0.86f) else Everforest.Bg1.copy(alpha = 0.88f),
+            border = BorderStroke(
+                0.8.dp,
+                if (hovered) Everforest.Bg4.copy(alpha = 0.72f) else Everforest.Bg3.copy(alpha = 0.65f),
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .hoverable(hoverSource)
+                .clickable(interactionSource = hoverSource, indication = null, onClick = onToggleCollapse)
+                .testTag("host_section_header_${section.hostId}"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 28.dp)
+                    .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = if (collapsed) {
+                        Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                    } else {
+                        Icons.Rounded.KeyboardArrowDown
+                    },
+                    contentDescription = if (collapsed) "展开主机 ${section.displayName}" else "折叠主机 ${section.displayName}",
+                    tint = Everforest.CommentGrey,
+                    modifier = Modifier.size(14.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(6.5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    LeworkTooltip(
+                        label = section.displayName,
+                        subtitle = buildString {
+                            if (section.isLocalHost) append("本机 · ")
+                            append("${section.projectGroups.size} 个项目 · ${section.totalSessionCount} 个会话")
+                            if (statusText != null) append(" · $statusText")
+                        },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = section.displayName,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (section.isOnline) Everforest.Fg else Everforest.Grey1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (statusText != null) {
+                                Text(
+                                    text = statusText,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 12.sp,
+                                    color = if (section.phase == HostConnectionPhase.OFFLINE) {
+                                        Everforest.Grey0
+                                    } else {
+                                        Everforest.BoldGold
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (collapsed) {
+                    SidebarHeaderActivityBadges(
+                        runningCount = section.runningCount,
+                        waitingCount = section.waitingPermissionCount,
+                        unreadCount = section.unreadCount,
+                        unreadBadgeTestTag = "host_section_unread_${section.hostId}",
+                    )
+                    if (section.draftCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.5.dp)
+                                .clip(CircleShape)
+                                .background(Everforest.SoftRed),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .height(20.dp)
+                        .widthIn(min = 20.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    if (hovered) {
+                        LeworkTooltip(
+                            label = "仅看此机",
+                            subtitle = "只显示 ${section.displayName} 的项目与会话",
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = Everforest.BgGreen,
+                                border = BorderStroke(0.8.dp, Everforest.Green.copy(alpha = 0.42f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .clickable(onClick = onFilterToHost)
+                                    .testTag("host_section_filter_${section.hostId}"),
+                            ) {
+                                Text(
+                                    text = "仅看",
+                                    fontSize = 10.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Everforest.CodeGreen,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "${section.totalSessionCount}",
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.CommentGrey,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .padding(horizontal = 3.dp)
+                                .testTag("host_section_count_${section.hostId}"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DesktopProjectGroupHeader(
     group: SessionProjectGroup,
     collapsed: Boolean,
     showNewSessionButton: Boolean,
     showRemoveButton: Boolean = false,
     showHostBadge: Boolean = false,
+    nestedInHostSection: Boolean = false,
     onToggleCollapse: () -> Unit,
     onNewSessionInProject: () -> Unit,
     onRemoveProject: () -> Unit = {},
@@ -2001,6 +2422,7 @@ private fun DesktopProjectGroupHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .sidebarHostSectionRail(nestedInHostSection)
             .padding(top = 4.dp, bottom = 1.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(if (hovered) Everforest.Bg1.copy(alpha = 0.85f) else Color.Transparent)
@@ -2035,7 +2457,7 @@ private fun DesktopProjectGroupHeader(
             LeworkTooltip(
                 label = group.displayName,
                 subtitle = buildString {
-                    if (showHostBadge && !group.hostDisplayName.isNullOrBlank()) {
+                    if ((showHostBadge || nestedInHostSection) && !group.hostDisplayName.isNullOrBlank()) {
                         append(group.hostDisplayName)
                         append(" · ")
                     }
@@ -2155,6 +2577,7 @@ private fun DesktopSessionRow(
     allowPin: Boolean,
     isUnread: Boolean = false,
     groupedProjectDisplayName: String? = null,
+    nestedInHostSection: Boolean = false,
     hostDisplayName: String? = null,
     draftPreview: String? = null,
     onClick: () -> Unit,
@@ -2213,7 +2636,10 @@ private fun DesktopSessionRow(
     }
 
     LeworkDesktopContextMenuHost(
-        modifier = Modifier.fillMaxWidth().then(groupedIndentModifier),
+        modifier = Modifier
+            .fillMaxWidth()
+            .sidebarHostSectionRail(nestedInHostSection)
+            .then(groupedIndentModifier),
         entriesProvider = {
             buildList {
                 if (!session.archived && !isRunning && !isWaiting) {
