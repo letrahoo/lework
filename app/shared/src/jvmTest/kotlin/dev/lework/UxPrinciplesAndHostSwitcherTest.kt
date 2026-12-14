@@ -669,6 +669,7 @@ class UxPrinciplesAndHostSwitcherTest {
 
         waitForIdle()
         // Open add provider editor -> advanced options are collapsed by default and can be toggled open
+        onNodeWithTag("settings_tab_providers").performScrollTo().performClick()
         onNodeWithTag("settings_btn_add_provider").performScrollTo().performClick()
         waitForIdle()
         onAllNodesWithTag("provider_editor_dialog").assertCountEquals(1)
@@ -683,6 +684,7 @@ class UxPrinciplesAndHostSwitcherTest {
         onAllNodesWithTag("provider_editor_dialog").assertCountEquals(0)
 
         // Disconnect requires explicit confirmation
+        onNodeWithTag("settings_tab_hosts").performScrollTo().performClick()
         onNodeWithTag("settings_btn_logout").performClick()
         waitForIdle()
         assertEquals(0, logoutClicks)
@@ -810,6 +812,7 @@ class UxPrinciplesAndHostSwitcherTest {
         }
 
         waitForIdle()
+        onNodeWithTag("settings_tab_providers").performScrollTo().performClick()
         onNodeWithTag("settings_btn_add_provider").performScrollTo().performClick()
         waitForIdle()
         onNodeWithText("Ollama").performClick()

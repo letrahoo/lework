@@ -85,6 +85,7 @@ class DesktopGlobalCliSettingsTest {
         }
 
         waitForIdle()
+        onNodeWithTag("settings_tab_cli").performScrollTo().performClick()
         onNodeWithTag("settings_global_cli_section").performScrollTo()
         onNodeWithTag("settings_global_cli_badge").assertTextContains("未注册")
 
@@ -129,6 +130,7 @@ class DesktopGlobalCliSettingsTest {
         }
 
         waitForIdle()
+        onNodeWithTag("settings_tab_cli").performScrollTo().performClick()
         onNodeWithTag("settings_global_cli_section").performScrollTo()
         onNodeWithTag("settings_global_cli_badge").assertTextContains("需配置 PATH")
         onNodeWithTag("settings_btn_copy_cli_path_export").performScrollTo().performClick()
@@ -157,6 +159,7 @@ class DesktopGlobalCliSettingsTest {
         }
 
         waitForIdle()
+        onAllNodesWithTag("settings_tab_cli").assertCountEquals(0)
         onAllNodesWithTag("settings_global_cli_section").assertCountEquals(0)
     }
 }

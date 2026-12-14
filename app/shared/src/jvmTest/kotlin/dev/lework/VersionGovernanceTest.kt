@@ -188,10 +188,12 @@ class VersionGovernanceTest {
         }
         waitForIdle()
 
+        onNodeWithTag("settings_tab_hosts").performScrollTo().performClick()
         onNodeWithTag("settings_current_hub_version").assertIsDisplayed()
         onNodeWithTag("settings_hub_upgrade_hint").assertIsDisplayed()
         onNodeWithTag("settings_host_version_hub_old").assertIsDisplayed()
         onNodeWithTag("settings_host_version_hub_new").assertIsDisplayed()
+        onNodeWithTag("settings_tab_about").performScrollTo().performClick()
         onNodeWithTag("settings_btn_copy_diagnostic_summary").performScrollTo().performClick()
         waitForIdle()
 

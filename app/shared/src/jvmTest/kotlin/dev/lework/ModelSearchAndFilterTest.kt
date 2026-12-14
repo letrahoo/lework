@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
 import dev.lework.protocol.*
@@ -122,6 +123,7 @@ class ModelSearchAndFilterTest {
             }
         }
 
+        onNodeWithTag("settings_tab_providers").performScrollTo().performClick()
         onNodeWithTag("settings_provider_filter_cpa_local", useUnmergedTree = true).performClick()
         onNodeWithTag("provider_model_filter_dialog", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(listOf<String?>("cpa_local"), refreshedIds)

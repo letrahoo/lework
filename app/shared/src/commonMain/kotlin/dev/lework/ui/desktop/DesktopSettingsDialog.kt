@@ -4,10 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
@@ -24,11 +22,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.lework.platform.GlobalCliInstallStatus
 import dev.lework.platform.PairedHost
-import dev.lework.platform.appVersionLabel
 import dev.lework.platform.copyTextToClipboard
 import dev.lework.platform.inspectClientDiagnostics
 import dev.lework.platform.inspectGlobalCliStatus
@@ -38,6 +33,7 @@ import dev.lework.platform.uninstallGlobalCliCommand
 import dev.lework.protocol.BrowserCustomProviderInput
 import dev.lework.protocol.HubUpdateApplyMode
 import dev.lework.protocol.ProviderConfigInput
+import dev.lework.store.SidebarGroupingMode
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.buildChannelLabelZh
@@ -53,9 +49,7 @@ import dev.lework.ui.HubSelfUpdateCard
 import dev.lework.ui.HubUpdateInlineBadge
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.RenameHostDialog
-import dev.lework.ui.ThemeModeSelector
 import dev.lework.ui.connectionChannelLabel
-import dev.lework.ui.dialogEscapeDismiss
 import dev.lework.ui.shortEngineLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,58 +79,27 @@ internal fun DesktopSettingsDialog(
     onCancelHubUpdate: () -> Unit = {},
     onToggleHubAutoUpdate: (enabled: Boolean) -> Unit = {},
     onSelectThemeMode: (ConsoleThemeMode) -> Unit = {},
+    sidebarExpanded: Boolean = true,
+    onExpandSidebar: (Boolean) -> Unit = {},
+    onSelectGrouping: (SidebarGroupingMode) -> Unit = {},
+    sidebarWidth: Float = DESKTOP_SIDEBAR_DEFAULT_WIDTH_DP,
+    onSetSidebarWidth: (Float) -> Unit = {},
     autoInstallGlobalCliNonce: Int = 0,
     onLogout: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var fingerprintCopyCount by remember { mutableIntStateOf(0) }
-    var copiedFingerprint by remember { mutableStateOf(false) }
-    var logPathCopyCount by remember { mutableIntStateOf(0) }
-    var copiedLogPath by remember { mutableStateOf(false) }
     var pathExportCopyCount by remember { mutableIntStateOf(0) }
     var copiedPathExport by remember { mutableStateOf(false) }
-    var diagnosticCopyCount by remember { mutableIntStateOf(0) }
-    var copiedDiagnostic by remember { mutableStateOf(false) }
-    var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
-    var confirmingRemoveHost by remember { mutableStateOf<PairedHost?>(null) }
-    var confirmingLogout by remember { mutableStateOf(false) }
     var cliStatus by remember { mutableStateOf(inspectGlobalCliStatus()) }
     var cliBusy by remember { mutableStateOf(false) }
     var cliFeedback by remember { mutableStateOf<String?>(null) }
     var cliFeedbackIsError by remember { mutableStateOf(false) }
-    val onlineCount = state.engines.count { it.status.ready }
-    val logPath = remember { runtimeLogFilePath() }
-    val diagnostics = remember { inspectClientDiagnostics() }
-    val hubCapabilityHint = remember(state.hubCapabilities) {
-        evaluateHubCapabilityHint(state.hubCapabilities)
-    }
 
-    LaunchedEffect(fingerprintCopyCount) {
-        if (fingerprintCopyCount > 0) {
-            copiedFingerprint = true
-            delay(1_800L)
-            copiedFingerprint = false
-        }
-    }
-    LaunchedEffect(logPathCopyCount) {
-        if (logPathCopyCount > 0) {
-            copiedLogPath = true
-            delay(1_800L)
-            copiedLogPath = false
-        }
-    }
     LaunchedEffect(pathExportCopyCount) {
         if (pathExportCopyCount > 0) {
             copiedPathExport = true
-            delay(1_800L)
-            copiedPathExport = false
-        }
-    }
-    LaunchedEffect(diagnosticCopyCount) {
-        if (diagnosticCopyCount > 0) {
-            copiedDiagnostic = true
             delay(1_600L)
-            copiedDiagnostic = false
+            copiedPathExport = false
         }
     }
 
@@ -188,769 +151,526 @@ internal fun DesktopSettingsDialog(
         }
     }
 
-    ModalEscapeEffect(onDismiss = onDismiss)
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Everforest.Bg1,
-            border = BorderStroke(1.dp, Everforest.Bg3),
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .width(540.dp)
-                .heightIn(max = 720.dp)
-                .dialogEscapeDismiss(onDismiss = onDismiss)
-                .testTag("desktop_settings_dialog"),
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "设置",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Everforest.Fg,
-                        )
-                        Text(
-                            text = "管理当前 Lework Hub 主机连接、安全凭证与桌面端快捷键",
-                            fontSize = 12.sp,
-                            color = Everforest.CommentGrey,
-                        )
+    DesktopSettingsFrame(
+        browserSupported = state.activeHubSupportsBrowser,
+        cliSupported = cliStatus.supported,
+        cliRequest = autoInstallGlobalCliNonce,
+        updateAvailable = state.appUpdate.hasUpdate || state.appUpdate.installing ||
+            state.activeHubUpdateState.status?.hasUpdate == true,
+        onDismiss = onDismiss,
+    ) { page, query, navigate ->
+        when (page) {
+            SettingsPage.GENERAL -> GeneralSettings(
+                state, sidebarExpanded, onExpandSidebar, onSelectGrouping, sidebarWidth, onSetSidebarWidth, navigate,
+            )
+            SettingsPage.APPEARANCE -> AppearanceSettings(state.themeMode, onSelectThemeMode)
+            SettingsPage.SHORTCUTS -> ShortcutSettings(query)
+            SettingsPage.HOSTS -> HostSettings(
+                state, onDismiss, onSwitchHost, onRenameHost, onRemoveHost, onPairAnotherHost, onLogout,
+            )
+            SettingsPage.PROVIDERS -> DesktopProvidersSection(
+                state = state,
+                onRefreshProviders = onRefreshProviders,
+                onProbeDraft = onProbeProviderDraft,
+                onUpsertProvider = onUpsertProvider,
+                onRemoveProvider = onRemoveProvider,
+                onClearFeedback = onClearProviderFeedback,
+            )
+            SettingsPage.BROWSER -> BrowserSettingsSection(
+                state = state,
+                onRefresh = onRefreshBrowser,
+                onSelect = onSelectBrowser,
+                onUpsertCustom = onUpsertCustomBrowser,
+                onRemoveCustom = onRemoveCustomBrowser,
+                onClearFeedback = onClearBrowserFeedback,
+            )
+            SettingsPage.CLI -> DesktopGlobalCliSection(
+                status = cliStatus,
+                busy = cliBusy,
+                feedback = cliFeedback,
+                feedbackIsError = cliFeedbackIsError,
+                copiedPathExport = copiedPathExport,
+                onInstall = ::triggerGlobalCliInstall,
+                onUninstall = ::triggerGlobalCliUninstall,
+                onCopyPathExport = { exportLine ->
+                    if (copyTextToClipboard(exportLine)) {
+                        pathExportCopyCount++
                     }
-                    LeworkIconActionButton(
-                        icon = Icons.Rounded.Close,
-                        tooltip = "关闭设置",
-                        shortcut = "Esc",
-                        testTag = "desktop_settings_close_btn",
-                        onClick = onDismiss,
+                },
+            )
+            SettingsPage.UPDATES -> {
+                DesktopAppUpdateSection(
+                    updateState = state.appUpdate,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onOpenUpdateDialog = onOpenAppUpdateDialog,
+                )
+                state.hub?.takeIf { state.activeHubSupportsSelfUpdate }?.let { activeHub ->
+                    HubSelfUpdateCard(
+                        hostDisplayName = state.activeHostDisplayName,
+                        hubVersion = activeHub.version,
+                        uiState = state.activeHubUpdateState,
+                        onCheckUpdate = onCheckHubUpdate,
+                        onApplyUpdate = onApplyHubUpdate,
+                        onCancelUpdate = onCancelHubUpdate,
+                        onToggleAutoUpdate = onToggleHubAutoUpdate,
                     )
                 }
+            }
+            SettingsPage.ABOUT -> DiagnosticSettings(state)
+        }
+    }
+}
 
-                HorizontalDivider(color = Everforest.Bg2)
+@Composable
+private fun HostSettings(
+    state: ConsoleUiState,
+    onDismiss: () -> Unit,
+    onSwitchHost: (String) -> Unit,
+    onRenameHost: (String, String) -> Unit,
+    onRemoveHost: (String) -> Unit,
+    onPairAnotherHost: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    var fingerprintCopyCount by remember { mutableIntStateOf(0) }
+    var copiedFingerprint by remember { mutableStateOf(false) }
+    var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
+    var confirmingRemoveHost by remember { mutableStateOf<PairedHost?>(null) }
+    var confirmingLogout by remember { mutableStateOf(false) }
+    val onlineCount = state.engines.count { it.status.ready }
+    val hubCapabilityHint = remember(state.hubCapabilities) {
+        evaluateHubCapabilityHint(state.hubCapabilities)
+    }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+    LaunchedEffect(fingerprintCopyCount) {
+        if (fingerprintCopyCount > 0) {
+            copiedFingerprint = true
+            delay(1_600L)
+            copiedFingerprint = false
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Everforest.Bg0,
+        border = BorderStroke(1.dp, Everforest.Bg2),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (state.appUpdate.hasUpdate) {
-                        DesktopAppUpdateSection(
-                            updateState = state.appUpdate,
-                            onCheckForUpdates = onCheckForUpdates,
-                            onOpenUpdateDialog = onOpenAppUpdateDialog,
-                        )
-                    }
-
-                    // Section 1: Current Host & TLS Encryption
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Everforest.Bg0,
-                        border = BorderStroke(1.dp, Everforest.Bg2),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Computer,
-                                        contentDescription = null,
-                                        tint = Everforest.Green,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                    Text(
-                                        text = state.activeHostDisplayName,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Everforest.Fg,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    val activeHub = state.hub
-                                    if (activeHub != null) {
-                                        LeworkIconActionButton(
-                                            icon = Icons.Rounded.Edit,
-                                            tooltip = "重命名主机",
-                                            size = 24.dp,
-                                            iconSize = 13.5.dp,
-                                            testTag = "settings_btn_rename_current_host",
-                                            onClick = {
-                                                renamingHost = state.pairedHosts.firstOrNull { it.hubId == activeHub.id }
-                                                    ?: PairedHost(hubId = activeHub.id, name = activeHub.name)
-                                            },
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = Everforest.BgGreen,
-                                    border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.35f)),
-                                ) {
-                                    Text(
-                                        text = "${connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus)} · $onlineCount 个引擎就绪",
-                                        fontSize = 11.sp,
-                                        color = Everforest.Green,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-
-                            if (state.discoveredBaseUrl.isNotBlank()) {
-                                Text(
-                                    text = "连接地址：${state.discoveredBaseUrl}",
-                                    fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = Everforest.Grey1,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            state.hub?.let { activeHub ->
-                                val hubVerBadge = formatHubVersionBadge(activeHub.version) ?: activeHub.version
-                                val clientCountPart = if (state.connectedClients.isNotEmpty()) {
-                                    " · ${state.connectedClients.size} 台客户端在线"
-                                } else {
-                                    ""
-                                }
-                                Text(
-                                    text = "主机版本：$hubVerBadge · 协议 v${state.hubProtocolVersion}$clientCountPart",
-                                    fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = Everforest.Grey2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("settings_current_hub_version"),
-                                )
-                            }
-
-                            if (hubCapabilityHint != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Everforest.BgYellow,
-                                    border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("settings_hub_upgrade_hint"),
-                                ) {
-                                    Text(
-                                        text = hubCapabilityHint.summaryZh,
-                                        fontSize = 11.sp,
-                                        lineHeight = 16.sp,
-                                        color = Everforest.BoldGold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
-
-                            state.hubFingerprint?.let { fp ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "端到端加密指纹：$fp",
-                                        fontSize = 11.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Everforest.BoldGold,
-                                    )
-                                    Text(
-                                        text = if (copiedFingerprint) "已复制" else "复制指纹",
-                                        fontSize = 11.5.sp,
-                                        color = Everforest.Green,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable {
-                                                if (copyTextToClipboard(fp)) {
-                                                    fingerprintCopyCount++
-                                                }
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-
-                            if (state.engines.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    for (eng in state.engines) {
-                                        val ready = eng.status.ready
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = Everforest.Bg1,
-                                            border = BorderStroke(1.dp, Everforest.Bg2),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                EngineGlyphIcon(
-                                                    engineId = eng.id,
-                                                    size = 13.dp,
-                                                    tintOverride = if (ready) null else Everforest.Grey0.copy(alpha = 0.5f),
-                                                )
-                                                Text(
-                                                    text = shortEngineLabel(eng.id),
-                                                    fontSize = 11.sp,
-                                                    color = if (ready) Everforest.Fg else Everforest.Grey0,
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (ready) Everforest.Green else Everforest.Grey0.copy(alpha = 0.55f)),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    state.hub?.takeIf { state.activeHubSupportsSelfUpdate }?.let { activeHub ->
-                        HubSelfUpdateCard(
-                            hostDisplayName = state.activeHostDisplayName,
-                            hubVersion = activeHub.version,
-                            uiState = state.activeHubUpdateState,
-                            onCheckUpdate = onCheckHubUpdate,
-                            onApplyUpdate = onApplyHubUpdate,
-                            onCancelUpdate = onCancelHubUpdate,
-                            onToggleAutoUpdate = onToggleHubAutoUpdate,
-                        )
-                    }
-
-                    // Section 2: Host-Scoped External Model Providers (CPA / OpenRouter / LiteLLM / Custom)
-                    DesktopProvidersSection(
-                        state = state,
-                        onRefreshProviders = onRefreshProviders,
-                        onProbeDraft = onProbeProviderDraft,
-                        onUpsertProvider = onUpsertProvider,
-                        onRemoveProvider = onRemoveProvider,
-                        onClearFeedback = onClearProviderFeedback,
+                    Icon(
+                        imageVector = Icons.Rounded.Computer,
+                        contentDescription = null,
+                        tint = Everforest.Green,
+                        modifier = Modifier.size(17.dp),
                     )
-
-                    // Section 2.5: Pluggable Host Browser Capability (Ego Lite / Browser-Use / Custom MCP)
-                    BrowserSettingsSection(
-                        state = state,
-                        onRefresh = onRefreshBrowser,
-                        onSelect = onSelectBrowser,
-                        onUpsertCustom = onUpsertCustomBrowser,
-                        onRemoveCustom = onRemoveCustomBrowser,
-                        onClearFeedback = onClearBrowserFeedback,
+                    Text(
+                        text = state.activeHostDisplayName,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Everforest.Fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-
-                    // Section 3: Paired Lework Hub Hosts
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Everforest.Bg0,
-                        border = BorderStroke(1.dp, Everforest.Bg2),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Lework Hub 主机",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Everforest.Fg,
-                                )
-                                LeworkTooltip(
-                                    label = "连接其他 Lework Hub 主机",
-                                    shortcut = "⇧⌘P",
-                                ) {
-                                    Text(
-                                        text = "＋ 连接其他",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Everforest.BoldGold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable {
-                                                onDismiss()
-                                                onPairAnotherHost()
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            .testTag("settings_btn_pair_another"),
-                                    )
-                                }
-                            }
-
-                            if (state.pairedHosts.isEmpty()) {
-                                Text(
-                                    text = "当前尚未记录其他主机，点击右上「＋ 连接其他」即可通过 SSH、Tailscale 或配对链接接入。",
-                                    fontSize = 11.5.sp,
-                                    color = Everforest.Grey1,
-                                )
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    for (host in state.pairedHosts) {
-                                        val isCurrent = host.hubId == state.hub?.id
-                                        val connState = state.connectedHosts[host.hubId]
-                                        val isOnline = connState?.phase == HostConnectionPhase.CONNECTED || isCurrent
-                                        val isReconnecting = connState?.phase == HostConnectionPhase.RECONNECTING ||
-                                            connState?.phase == HostConnectionPhase.CONNECTING
-                                        val hasCustomAlias = !host.customName.isNullOrBlank() && host.customName.trim() != host.name
-                                        val statusDotColor = when {
-                                            isOnline -> Everforest.Green
-                                            isReconnecting -> Everforest.BoldGold
-                                            else -> Everforest.Grey0.copy(alpha = 0.6f)
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = if (isCurrent) Everforest.BgGreen else Everforest.Bg1,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (isCurrent) Everforest.Green.copy(alpha = 0.35f) else Everforest.Bg2,
-                                            ),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(7.dp)
-                                                            .clip(CircleShape)
-                                                            .background(statusDotColor),
-                                                    )
-                                                    Column(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                                    ) {
-                                                        val hostVer = formatHubVersionBadge(
-                                                            connState?.hub?.version
-                                                                ?: if (isCurrent) state.hub?.version else null
-                                                                ?: host.lastKnownVersion,
-                                                        )
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = host.displayName,
-                                                                fontSize = 12.5.sp,
-                                                                lineHeight = 16.sp,
-                                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                                                color = if (isCurrent) Everforest.Green else Everforest.Fg,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f, fill = false),
-                                                            )
-                                                            if (hostVer != null) {
-                                                                Text(
-                                                                    text = hostVer,
-                                                                    fontSize = 10.sp,
-                                                                    lineHeight = 13.sp,
-                                                                    fontFamily = FontFamily.Monospace,
-                                                                    color = Everforest.Grey1,
-                                                                    maxLines = 1,
-                                                                    softWrap = false,
-                                                                    modifier = Modifier.testTag("settings_host_version_${host.hubId}"),
-                                                                )
-                                                            }
-                                                            HubUpdateInlineBadge(
-                                                                uiState = state.hubUpdateStateFor(host.hubId),
-                                                            )
-                                                        }
-                                                        if (hasCustomAlias) {
-                                                            Text(
-                                                                text = "默认名称：${host.name}",
-                                                                fontSize = 10.5.sp,
-                                                                lineHeight = 14.sp,
-                                                                color = Everforest.CommentGrey,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                        host.endpoints.firstOrNull()?.let { ep ->
-                                                            Text(
-                                                                text = ep,
-                                                                fontSize = 10.5.sp,
-                                                                lineHeight = 14.sp,
-                                                                fontFamily = FontFamily.Monospace,
-                                                                color = Everforest.Grey0,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    if (isCurrent) {
-                                                        Text(
-                                                            text = "当前焦点",
-                                                            fontSize = 11.sp,
-                                                            lineHeight = 15.sp,
-                                                            color = Everforest.Green,
-                                                        )
-                                                    } else if (isOnline) {
-                                                        Text(
-                                                            text = "已连 · 聚焦",
-                                                            fontSize = 11.5.sp,
-                                                            lineHeight = 15.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = Everforest.Green,
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(6.dp))
-                                                                .clickable {
-                                                                    onDismiss()
-                                                                    onSwitchHost(host.hubId)
-                                                                }
-                                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                        )
-                                                    } else {
-                                                        Text(
-                                                            text = if (isReconnecting) "重连中" else "连接",
-                                                            fontSize = 11.5.sp,
-                                                            lineHeight = 15.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = if (isReconnecting) Everforest.BoldGold else Everforest.Green,
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(6.dp))
-                                                                .clickable {
-                                                                    onDismiss()
-                                                                    onSwitchHost(host.hubId)
-                                                                }
-                                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                        )
-                                                    }
-                                                    LeworkIconActionButton(
-                                                        icon = Icons.Rounded.Edit,
-                                                        tooltip = "重命名主机",
-                                                        size = 24.dp,
-                                                        iconSize = 13.5.dp,
-                                                        testTag = "settings_btn_rename_host_${host.hubId}",
-                                                        onClick = { renamingHost = host },
-                                                    )
-                                                    if (!isCurrent) {
-                                                        LeworkIconActionButton(
-                                                            icon = Icons.Rounded.Close,
-                                                            tooltip = "移除此主机记录",
-                                                            size = 24.dp,
-                                                            iconSize = 14.dp,
-                                                            testTag = "settings_btn_remove_host_${host.hubId}",
-                                                            onClick = { confirmingRemoveHost = host },
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Section: Appearance & High-Contrast Themes
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Everforest.Bg0,
-                        border = BorderStroke(1.dp, Everforest.Bg2),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_appearance_section"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "界面外观",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Everforest.Fg,
-                                )
-                                Text(
-                                    text = "切换经典暖调终端色或 WCAG 高对比度深浅主题，立即应用于全部工作区与代码视图",
-                                    fontSize = 11.5.sp,
-                                    color = Everforest.CommentGrey,
-                                )
-                            }
-                            ThemeModeSelector(
-                                selectedMode = state.themeMode,
-                                onSelectMode = onSelectThemeMode,
-                                compact = false,
-                            )
-                        }
-                    }
-
-                    // Section 4: Keyboard Shortcuts
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Everforest.Bg0,
-                        border = BorderStroke(1.dp, Everforest.Bg2),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "桌面端快捷键",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Everforest.Fg,
-                            )
-                            DesktopShortcutRow("全局唤起 / 隐藏窗口", "⇧⌘E", "关闭窗口到后台", "⌘W")
-                            DesktopShortcutRow("关闭当前弹层", "Esc", "打开设置", "⌘,")
-                            DesktopShortcutRow("新建会话", "⌘N", "收起 / 展开侧边栏", "⌘B")
-                            DesktopShortcutRow("切换相邻会话", "⌥↑ / ⌥↓", "切换前 9 个会话", "⌘1~9")
-                            DesktopShortcutRow("会话历史后退 / 前进", "⌘[ / ⌘]", "全局搜索 / 会话内查找", "⇧⌘F / ⌘F")
-                            DesktopShortcutRow("切换引擎与模型", "⌘K", "代码变更 / 会话产物", "⇧⌘D / ⇧⌘A")
-                            DesktopShortcutRow("命令面板 / 引用文件", "/ / @", "发送 / 换行", "Enter / ⇧↩")
-                        }
-                    }
-
-                    if (cliStatus.supported) {
-                        DesktopGlobalCliSection(
-                            status = cliStatus,
-                            busy = cliBusy,
-                            feedback = cliFeedback,
-                            feedbackIsError = cliFeedbackIsError,
-                            copiedPathExport = copiedPathExport,
-                            onInstall = ::triggerGlobalCliInstall,
-                            onUninstall = ::triggerGlobalCliUninstall,
-                            onCopyPathExport = { exportLine ->
-                                if (copyTextToClipboard(exportLine)) {
-                                    pathExportCopyCount++
-                                }
+                    val activeHub = state.hub
+                    if (activeHub != null) {
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.Edit,
+                            tooltip = "重命名主机",
+                            size = 24.dp,
+                            iconSize = 13.5.dp,
+                            testTag = "settings_btn_rename_current_host",
+                            onClick = {
+                                renamingHost = state.pairedHosts.firstOrNull { it.hubId == activeHub.id }
+                                    ?: PairedHost(hubId = activeHub.id, name = activeHub.name)
                             },
                         )
                     }
-
-                    if (!state.appUpdate.hasUpdate) {
-                        DesktopAppUpdateSection(
-                            updateState = state.appUpdate,
-                            onCheckForUpdates = onCheckForUpdates,
-                            onOpenUpdateDialog = onOpenAppUpdateDialog,
-                        )
-                    }
-
-                    // Section: Client & Hub Version / Signing Diagnostic Summary
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Everforest.Bg0,
-                        border = BorderStroke(1.dp, Everforest.Bg2),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_diagnostic_summary_card"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "版本与诊断摘要",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Everforest.Fg,
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = Everforest.Bg2,
-                                    ) {
-                                        Text(
-                                            text = buildChannelLabelZh(diagnostics.buildChannel),
-                                            fontSize = 10.sp,
-                                            color = Everforest.BoldGold,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = if (copiedDiagnostic) "已复制" else "复制诊断摘要",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Everforest.Green,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            val report = formatClientDiagnosticReport(
-                                                diagnostics = diagnostics,
-                                                state = state,
-                                                channelLabel = connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus),
-                                            )
-                                            if (copyTextToClipboard(report)) {
-                                                diagnosticCopyCount++
-                                            }
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .testTag("settings_btn_copy_diagnostic_summary"),
-                                )
-                            }
-                            Text(
-                                text = "客户端：${diagnostics.appVersion} · ${diagnostics.signingSummary.ifBlank { diagnostics.platform }}",
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = Everforest.Grey2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            state.hub?.let { activeHub ->
-                                val hubVer = formatHubVersionBadge(activeHub.version) ?: activeHub.version
-                                Text(
-                                    text = "当前主机：${state.activeHostDisplayName} $hubVer（协议 v${state.hubProtocolVersion}）",
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = Everforest.Grey1,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (state.connectedClients.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "当前主机活跃客户端（${state.connectedClients.size}）",
-                                        fontSize = 10.5.sp,
-                                        color = Everforest.CommentGrey,
-                                    )
-                                    for (client in state.connectedClients.take(4)) {
-                                        Text(
-                                            text = "· ${client.name} [${client.platform}] v${client.version} · ${client.channel}",
-                                            fontSize = 10.5.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = Everforest.Grey1,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (!logPath.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Everforest.Bg0,
-                            border = BorderStroke(1.dp, Everforest.Bg2),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = "运行日志",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Everforest.Fg,
-                                    )
-                                    Text(
-                                        text = logPath,
-                                        fontSize = 10.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Everforest.Grey0,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Text(
-                                    text = if (copiedLogPath) "已复制路径" else "复制路径",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Everforest.Green,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            if (copyTextToClipboard(logPath)) {
-                                                logPathCopyCount++
-                                            }
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .testTag("settings_btn_copy_runtime_log_path"),
-                                )
-                            }
-                        }
-                    }
                 }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Everforest.BgGreen,
+                    border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = "${connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus)} · $onlineCount 个引擎就绪",
+                        fontSize = 11.sp,
+                        color = Everforest.Green,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
 
-                HorizontalDivider(color = Everforest.Bg2)
+            if (state.discoveredBaseUrl.isNotBlank()) {
+                Text(
+                    text = "连接地址：${state.discoveredBaseUrl}",
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Everforest.Grey1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
+            state.hub?.let { activeHub ->
+                val hubVerBadge = formatHubVersionBadge(activeHub.version) ?: activeHub.version
+                val clientCountPart = if (state.connectedClients.isNotEmpty()) {
+                    " · ${state.connectedClients.size} 台客户端在线"
+                } else {
+                    ""
+                }
+                Text(
+                    text = "主机版本：$hubVerBadge · 协议 v${state.hubProtocolVersion}$clientCountPart",
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Everforest.Grey2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("settings_current_hub_version"),
+                )
+            }
+
+            if (hubCapabilityHint != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Everforest.BgYellow,
+                    border = BorderStroke(1.dp, Everforest.BoldGold.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_hub_upgrade_hint"),
+                ) {
+                    Text(
+                        text = hubCapabilityHint.summaryZh,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = Everforest.BoldGold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+            }
+
+            state.hubFingerprint?.let { fp ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "版本 ${appVersionLabel()} · 登录身份：${state.authUserName ?: "本人"}",
+                        text = "端到端加密指纹：$fp",
                         fontSize = 11.5.sp,
-                        color = Everforest.Grey0,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.BoldGold,
                     )
-                    TextButton(
-                        onClick = { confirmingLogout = true },
-                        modifier = Modifier.testTag("settings_btn_logout"),
-                    ) {
-                        Text(
-                            text = "断开连接",
-                            fontSize = 12.5.sp,
-                            color = Everforest.Red,
-                        )
+                    Text(
+                        text = if (copiedFingerprint) "已复制" else "复制指纹",
+                        fontSize = 11.5.sp,
+                        color = Everforest.Green,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                if (copyTextToClipboard(fp)) {
+                                    fingerprintCopyCount++
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            if (state.engines.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (eng in state.engines) {
+                        val ready = eng.status.ready
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Everforest.Bg1,
+                            border = BorderStroke(1.dp, Everforest.Bg2),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                EngineGlyphIcon(
+                                    engineId = eng.id,
+                                    size = 13.dp,
+                                    tintOverride = if (ready) null else Everforest.Grey0.copy(alpha = 0.5f),
+                                )
+                                Text(
+                                    text = shortEngineLabel(eng.id),
+                                    fontSize = 11.sp,
+                                    color = if (ready) Everforest.Fg else Everforest.Grey0,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (ready) Everforest.Green else Everforest.Grey0.copy(alpha = 0.55f)),
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Everforest.Bg0,
+        border = BorderStroke(1.dp, Everforest.Bg2),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Lework Hub 主机",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Everforest.Fg,
+                )
+                LeworkTooltip(
+                    label = "连接其他 Lework Hub 主机",
+                    shortcut = "⇧⌘P",
+                ) {
+                    Text(
+                        text = "＋ 连接其他",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.BoldGold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                onDismiss()
+                                onPairAnotherHost()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("settings_btn_pair_another"),
+                    )
+                }
+            }
+
+            if (state.pairedHosts.isEmpty()) {
+                Text(
+                    text = "当前尚未记录其他主机，点击右上「＋ 连接其他」即可通过 SSH、Tailscale 或配对链接接入。",
+                    fontSize = 11.5.sp,
+                    color = Everforest.Grey1,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (host in state.pairedHosts) {
+                        val isCurrent = host.hubId == state.hub?.id
+                        val connState = state.connectedHosts[host.hubId]
+                        val isOnline = connState?.phase == HostConnectionPhase.CONNECTED || isCurrent
+                        val isReconnecting = connState?.phase == HostConnectionPhase.RECONNECTING ||
+                            connState?.phase == HostConnectionPhase.CONNECTING
+                        val hasCustomAlias = !host.customName.isNullOrBlank() && host.customName.trim() != host.name
+                        val statusDotColor = when {
+                            isOnline -> Everforest.Green
+                            isReconnecting -> Everforest.BoldGold
+                            else -> Everforest.Grey0.copy(alpha = 0.6f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isCurrent) Everforest.BgGreen else Everforest.Bg1,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCurrent) Everforest.Green.copy(alpha = 0.35f) else Everforest.Bg2,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor),
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        val hostVer = formatHubVersionBadge(
+                                            connState?.hub?.version
+                                                ?: if (isCurrent) state.hub?.version else null
+                                                ?: host.lastKnownVersion,
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = host.displayName,
+                                                fontSize = 12.5.sp,
+                                                lineHeight = 16.sp,
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isCurrent) Everforest.Green else Everforest.Fg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (hostVer != null) {
+                                                Text(
+                                                    text = hostVer,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 13.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = Everforest.Grey1,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.testTag("settings_host_version_${host.hubId}"),
+                                                )
+                                            }
+                                            HubUpdateInlineBadge(
+                                                uiState = state.hubUpdateStateFor(host.hubId),
+                                            )
+                                        }
+                                        if (hasCustomAlias) {
+                                            Text(
+                                                text = "默认名称：${host.name}",
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 14.sp,
+                                                color = Everforest.CommentGrey,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        host.endpoints.firstOrNull()?.let { ep ->
+                                            Text(
+                                                text = ep,
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 14.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = Everforest.Grey0,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (isCurrent) {
+                                        Text(
+                                            text = "当前焦点",
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = Everforest.Green,
+                                        )
+                                    } else if (isOnline) {
+                                        Text(
+                                            text = "已连 · 聚焦",
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Everforest.Green,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    onDismiss()
+                                                    onSwitchHost(host.hubId)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    } else {
+                                        Text(
+                                            text = if (isReconnecting) "重连中" else "连接",
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isReconnecting) Everforest.BoldGold else Everforest.Green,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    onDismiss()
+                                                    onSwitchHost(host.hubId)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    LeworkIconActionButton(
+                                        icon = Icons.Rounded.Edit,
+                                        tooltip = "重命名主机",
+                                        size = 24.dp,
+                                        iconSize = 13.5.dp,
+                                        testTag = "settings_btn_rename_host_${host.hubId}",
+                                        onClick = { renamingHost = host },
+                                    )
+                                    if (!isCurrent) {
+                                        LeworkIconActionButton(
+                                            icon = Icons.Rounded.Close,
+                                            tooltip = "移除此主机记录",
+                                            size = 24.dp,
+                                            iconSize = 14.dp,
+                                            testTag = "settings_btn_remove_host_${host.hubId}",
+                                            onClick = { confirmingRemoveHost = host },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "登录身份：${state.authUserName ?: "本人"}",
+            fontSize = 11.5.sp,
+            color = Everforest.Grey2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            onClick = { confirmingLogout = true },
+            modifier = Modifier.testTag("settings_btn_logout"),
+        ) {
+            Text(
+                text = "断开连接",
+                fontSize = 12.5.sp,
+                color = Everforest.Red,
+            )
         }
     }
 
@@ -1004,7 +724,7 @@ internal fun DesktopSettingsDialog(
             title = { Text("移除主机记录？", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    text = "将移除「${hostToRemove.displayName}」的本地配对记录与访问凭证，后续连接需重新配对。",
+                    text = "将移除「${hostToRemove.displayName}」的本地配对记录与访问凭证，主机上的历史会话与项目文件会保留。下次连接需重新配对。",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
@@ -1046,41 +766,178 @@ internal fun DesktopSettingsDialog(
 }
 
 @Composable
-private fun DesktopShortcutRow(
-    leftLabel: String,
-    leftKey: String,
-    rightLabel: String,
-    rightKey: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(leftLabel, fontSize = 11.5.sp, color = Everforest.Grey2)
-            Text(
-                text = leftKey,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                color = Everforest.BoldGold,
-            )
+private fun DiagnosticSettings(state: ConsoleUiState) {
+    var logPathCopyCount by remember { mutableIntStateOf(0) }
+    var copiedLogPath by remember { mutableStateOf(false) }
+    var diagnosticCopyCount by remember { mutableIntStateOf(0) }
+    var copiedDiagnostic by remember { mutableStateOf(false) }
+    val logPath = remember { runtimeLogFilePath() }
+    val diagnostics = remember { inspectClientDiagnostics() }
+    LaunchedEffect(logPathCopyCount) {
+        if (logPathCopyCount > 0) {
+            copiedLogPath = true
+            delay(1_600L)
+            copiedLogPath = false
         }
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+    }
+    LaunchedEffect(diagnosticCopyCount) {
+        if (diagnosticCopyCount > 0) {
+            copiedDiagnostic = true
+            delay(1_600L)
+            copiedDiagnostic = false
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Everforest.Bg0,
+        border = BorderStroke(1.dp, Everforest.Bg2),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_diagnostic_summary_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(rightLabel, fontSize = 11.5.sp, color = Everforest.Grey2)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "版本与诊断摘要",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Everforest.Fg,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Everforest.Bg2,
+                    ) {
+                        Text(
+                            text = buildChannelLabelZh(diagnostics.buildChannel),
+                            fontSize = 10.sp,
+                            color = Everforest.BoldGold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = if (copiedDiagnostic) "已复制" else "复制诊断摘要",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Everforest.Green,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            val report = formatClientDiagnosticReport(
+                                diagnostics = diagnostics,
+                                state = state,
+                                channelLabel = connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus),
+                            )
+                            if (copyTextToClipboard(report)) {
+                                diagnosticCopyCount++
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("settings_btn_copy_diagnostic_summary"),
+                )
+            }
             Text(
-                text = rightKey,
+                text = "客户端：${diagnostics.appVersion} · ${diagnostics.signingSummary.ifBlank { diagnostics.platform }}",
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
-                color = Everforest.BoldGold,
+                color = Everforest.Grey2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+            state.hub?.let { activeHub ->
+                val hubVer = formatHubVersionBadge(activeHub.version) ?: activeHub.version
+                Text(
+                    text = "当前主机：${state.activeHostDisplayName} $hubVer（协议 v${state.hubProtocolVersion}）",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Everforest.Grey1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (state.connectedClients.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "当前主机活跃客户端（${state.connectedClients.size}）",
+                        fontSize = 10.5.sp,
+                        color = Everforest.CommentGrey,
+                    )
+                    for (client in state.connectedClients.take(4)) {
+                        Text(
+                            text = "· ${client.name} [${client.platform}] v${client.version} · ${client.channel}",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.Grey1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (!logPath.isNullOrBlank()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Everforest.Bg0,
+            border = BorderStroke(1.dp, Everforest.Bg2),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "运行日志",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Everforest.Fg,
+                    )
+                    Text(
+                        text = logPath,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.Grey0,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = if (copiedLogPath) "已复制路径" else "复制路径",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Everforest.Green,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            if (copyTextToClipboard(logPath)) {
+                                logPathCopyCount++
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("settings_btn_copy_runtime_log_path"),
+                )
+            }
         }
     }
 }

@@ -173,6 +173,7 @@ class HighContrastThemeTest {
         waitForIdle()
 
         onNodeWithTag("desktop_settings_dialog").assertIsDisplayed()
+        onNodeWithTag("settings_tab_appearance").performScrollTo().performClick()
         onNodeWithTag("theme_mode_selector").performScrollTo().assertIsDisplayed()
         onNodeWithTag("theme_chip_everforest").assertIsSelected()
         assertEquals(EverforestPalette.bg0, Everforest.Bg0)
