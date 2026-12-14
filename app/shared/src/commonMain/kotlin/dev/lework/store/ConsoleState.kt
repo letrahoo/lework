@@ -981,6 +981,19 @@ data class ConsoleUiState(
     val activeSession: SessionMeta?
         get() = sessions.firstOrNull { it.id == activeSessionId }
 
+    // Codex fixes the sandbox and approval policy at turn/start.
+    val codexModeForNextMessage: Boolean
+        get() = selectedEngineId == "codex" && activeSession?.let {
+            it.engineId == "codex" && (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION)
+        } == true
+
+    val canRestartCodexTurn: Boolean
+        get() = codexModeForNextMessage && connectionStatus == ConnectionStatus.CONNECTED &&
+            cancellingSessionId == null && activeSession?.let {
+                it.queuedPrompts.isNullOrEmpty() && (it.source != SessionSource.HOST ||
+                    it.turnStartedAt != null || activeTranscript.pendingPermissions.isNotEmpty())
+            } == true
+
     val activeSubagents: List<SubagentSummary>
         get() = activeSession?.subagents.orEmpty()
 

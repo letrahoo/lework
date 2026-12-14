@@ -712,6 +712,7 @@ private fun MobileConsoleApp(
                     },
                     onSwitchDraftTargetHost = store::switchDraftTargetHost,
                     onSelectMode = store::selectMode,
+                    onRestartWithMode = store::restartCodexTurn,
                     onCycleEffort = {
                         val efforts = state.availableEfforts
                         val idx = efforts.indexOf(state.selectedEffort)

@@ -83,6 +83,7 @@ internal fun DesktopComposer(
     onSwitchDraftTargetHost: (String) -> Unit = {},
     onOpenModelPicker: () -> Unit,
     onSelectMode: (SessionMode) -> Unit,
+    onRestartWithMode: ((SessionMode) -> Unit)? = null,
     onSend: () -> Unit,
     onCancel: () -> Unit,
     onClearQueuedPrompts: () -> Unit = {},
@@ -901,11 +902,11 @@ internal fun DesktopComposer(
 
                         Box {
                             LeworkTooltip(
-                                label = "执行模式：${modeDisplayLabel(state.selectedMode)}",
+                                label = "执行模式：${state.composerModeLabel()}",
                                 subtitle = if (hasMultipleModes) {
-                                    "${modeDescription(state.selectedMode)}（点击选择）"
+                                    "${modeDescription(state.selectedMode, state.selectedEngineId)}（点击选择）"
                                 } else {
-                                    modeDescription(state.selectedMode)
+                                    modeDescription(state.selectedMode, state.selectedEngineId)
                                 },
                                 enabled = !showModeMenu,
                             ) {
@@ -946,7 +947,7 @@ internal fun DesktopComposer(
                                             modifier = Modifier.size(13.5.dp),
                                         )
                                         Text(
-                                            text = modeDisplayLabel(state.selectedMode),
+                                            text = state.composerModeLabel(),
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = modeColor,
@@ -970,8 +971,8 @@ internal fun DesktopComposer(
 
                             ExecutionModeDropdownMenu(
                                 expanded = showModeMenu && hasMultipleModes,
-                                selectedMode = state.selectedMode,
-                                availableModes = state.availableModes,
+                                state = state,
+                                onRestartWithMode = onRestartWithMode,
                                 onSelectMode = onSelectMode,
                                 onDismiss = { showModeMenu = false },
                             )

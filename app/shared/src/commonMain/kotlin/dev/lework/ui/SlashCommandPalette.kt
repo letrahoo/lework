@@ -413,7 +413,8 @@ internal fun executeLocalSlashAction(
                 modes.getOrElse((idx + 1) % modes.size) { SessionMode.AUTO }
             }
             onSelectMode(targetMode)
-            onShowNotice("已切换执行模式为「${modeDisplayLabel(targetMode)}」")
+            val label = modeDisplayLabel(targetMode)
+            onShowNotice(if (state.codexModeForNextMessage) "下一条新消息使用「$label」，本轮保持原模式" else "已切换执行模式为「$label」")
         }
         is LocalSlashAction.SwitchEffort -> {
             val supported = state.availableEfforts

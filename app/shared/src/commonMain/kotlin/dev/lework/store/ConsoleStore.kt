@@ -204,8 +204,21 @@ class ConsoleStore(
     private var consecutiveBonjourAutoRetries: Int = 0
     private var lastBackgroundAtMs: Long = 0L
     private var lastForegroundResumeAtMs: Long = 0L
-    private val trackedActiveSessionKeys = initialPrefs.trackedActiveSessionKeys.toMutableSet()
-    private val manuallyCancelledSessionKeys = mutableMapOf<String, Long>()
+    // Session updates, turn events and the stop button can arrive on different dispatchers.
+    // Persist immutable snapshots so a concurrent cancellation cannot corrupt the saved set.
+    private val trackedActiveSessionKeys = MutableStateFlow(initialPrefs.trackedActiveSessionKeys.toSet())
+    private val manuallyCancelledSessionKeys = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    private fun updateTracking(keys: Set<String>, activeKey: String? = null): Boolean {
+        while (true) {
+            val previous = trackedActiveSessionKeys.value
+            val hasAlias = keys.any { it != activeKey && it in previous }
+            if (!hasAlias && (activeKey == null || activeKey in previous)) return false
+            val pruned = previous - keys
+            val next = if (activeKey == null) pruned else pruned + activeKey
+            if (trackedActiveSessionKeys.compareAndSet(previous, next)) return true
+        }
+    }
 
     private fun currentEffectiveHubId(state: ConsoleUiState = _state.value): String =
         state.effectiveActiveHostId ?: PRIMARY_PLACEHOLDER_HUB_ID
@@ -830,13 +843,9 @@ class ConsoleStore(
     }
 
     private fun pruneExpiredManualCancelMarks(nowMs: Long) {
-        if (manuallyCancelledSessionKeys.isEmpty()) return
-        val iter = manuallyCancelledSessionKeys.entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (nowMs - entry.value > MANUAL_CANCEL_SUPPRESS_MS) {
-                iter.remove()
-            }
+        if (manuallyCancelledSessionKeys.value.isEmpty()) return
+        manuallyCancelledSessionKeys.update { marks ->
+            marks.filterValues { nowMs - it <= MANUAL_CANCEL_SUPPRESS_MS }
         }
     }
 
@@ -847,7 +856,8 @@ class ConsoleStore(
         nowMs: Long,
     ): Boolean {
         pruneExpiredManualCancelMarks(nowMs)
-        return matchingTrackingKeys(hostId, sessionId, state).any { it in manuallyCancelledSessionKeys }
+        val marks = manuallyCancelledSessionKeys.value
+        return matchingTrackingKeys(hostId, sessionId, state).any { it in marks }
     }
 
     private fun recordSessionManuallyCancelled(
@@ -859,8 +869,8 @@ class ConsoleStore(
         val cur = _state.value
         val keys = matchingTrackingKeys(hostId, sessionId, cur)
         val canonical = sessionTrackingKey(hostId, sessionId)
-        manuallyCancelledSessionKeys[canonical] = nowMs
-        var prefsChanged = trackedActiveSessionKeys.removeAll(keys)
+        manuallyCancelledSessionKeys.update { it + (canonical to nowMs) }
+        var prefsChanged = updateTracking(keys)
         _state.update { s ->
             val nextUnread = s.unreadSessionKeys - keys
             if (nextUnread.size != s.unreadSessionKeys.size) {
@@ -881,13 +891,8 @@ class ConsoleStore(
         val cur = _state.value
         val keys = matchingTrackingKeys(hostId, sessionId, cur)
         val canonical = sessionTrackingKey(hostId, sessionId)
-        for (k in keys) {
-            manuallyCancelledSessionKeys.remove(k)
-        }
-        var prefsChanged = trackedActiveSessionKeys.removeAll(keys)
-        if (trackedActiveSessionKeys.add(canonical)) {
-            prefsChanged = true
-        }
+        manuallyCancelledSessionKeys.update { it - keys }
+        var prefsChanged = updateTracking(keys, canonical)
         _state.update { s ->
             val nextUnread = s.unreadSessionKeys - keys
             if (nextUnread.size != s.unreadSessionKeys.size) {
@@ -926,7 +931,8 @@ class ConsoleStore(
         val cleanHost = hostId?.trim()?.takeIf { it.isNotEmpty() && it != PRIMARY_PLACEHOLDER_HUB_ID }
         val keys = matchingTrackingKeys(cleanHost, updated.id, state)
         val canonical = sessionTrackingKey(cleanHost, updated.id)
-        val wasTrackedActive = keys.any { it in trackedActiveSessionKeys }
+        val tracked = trackedActiveSessionKeys.value
+        val wasTrackedActive = keys.any { it in tracked }
         val wasPrevActive = prevMeta?.state == SessionState.RUNNING ||
             prevMeta?.state == SessionState.WAITING_PERMISSION
         val isNowActive = !updated.archived &&
@@ -939,7 +945,7 @@ class ConsoleStore(
 
         when {
             updated.archived -> {
-                if (trackedActiveSessionKeys.removeAll(keys)) prefsChanged = true
+                if (updateTracking(keys)) prefsChanged = true
                 val pruned = nextUnread - keys
                 if (pruned.size != nextUnread.size) {
                     nextUnread = pruned
@@ -947,15 +953,8 @@ class ConsoleStore(
                 }
             }
             isNowActive -> {
-                for (k in keys) manuallyCancelledSessionKeys.remove(k)
-                val hadDifferentKey = keys.any { it != canonical && it in trackedActiveSessionKeys }
-                if (hadDifferentKey) {
-                    trackedActiveSessionKeys.removeAll(keys)
-                    prefsChanged = true
-                }
-                if (trackedActiveSessionKeys.add(canonical)) {
-                    prefsChanged = true
-                }
+                manuallyCancelledSessionKeys.update { it - keys }
+                if (updateTracking(keys, canonical)) prefsChanged = true
                 val cleared = nextUnread - keys
                 if (cleared.size != nextUnread.size) {
                     nextUnread = cleared
@@ -963,7 +962,7 @@ class ConsoleStore(
                 }
             }
             isNowCompleted -> {
-                if (trackedActiveSessionKeys.removeAll(keys)) prefsChanged = true
+                if (updateTracking(keys)) prefsChanged = true
                 val transitionedFromActive = wasTrackedActive || wasPrevActive
                 val fastReplyCompleted = prevMeta != null &&
                     !wasPrevActive &&
@@ -1043,15 +1042,11 @@ class ConsoleStore(
             curUnread = prunedUnread
             anyChanged = true
         }
-        val activeIter = trackedActiveSessionKeys.iterator()
-        while (activeIter.hasNext()) {
-            val key = activeIter.next()
+        val staleKeys = trackedActiveSessionKeys.value.filterTo(mutableSetOf()) { key ->
             val (belongs, sid) = belongsToThisHost(key)
-            if (belongs && sid !in liveNonArchivedIds) {
-                activeIter.remove()
-                anyChanged = true
-            }
+            belongs && sid !in liveNonArchivedIds
         }
+        if (updateTracking(staleKeys)) anyChanged = true
         return curUnread to anyChanged
     }
 
@@ -1910,15 +1905,15 @@ class ConsoleStore(
                 }
                 if (migrateFromHostId != null) {
                     val prevSessionIds = s.sessions.map { it.id }.toSet()
-                    val migratedTracked = trackedActiveSessionKeys.mapTo(LinkedHashSet()) { key ->
-                        if (HOST_KEY_SEPARATOR !in key && key in prevSessionIds) {
-                            hostScopedKey(migrateFromHostId, key)
-                        } else {
-                            key
+                    trackedActiveSessionKeys.update { tracked ->
+                        tracked.mapTo(LinkedHashSet()) { key ->
+                            if (HOST_KEY_SEPARATOR !in key && key in prevSessionIds) {
+                                hostScopedKey(migrateFromHostId, key)
+                            } else {
+                                key
+                            }
                         }
                     }
-                    trackedActiveSessionKeys.clear()
-                    trackedActiveSessionKeys.addAll(migratedTracked)
                 }
                 val prevHostSessions = s.connectedHosts[realHubId]?.sessions.orEmpty()
                 val (reconciledUnread, _) = reconcileSessionListUnread(
@@ -2236,7 +2231,7 @@ class ConsoleStore(
                 sidebarGroupByProject = st.sidebarGroupingMode == SidebarGroupingMode.PROJECT,
                 collapsedProjectGroupKeys = st.collapsedProjectGroupKeys.sorted(),
                 unreadSessionKeys = st.unreadSessionKeys.take(MAX_PERSISTED_UNREAD_KEYS),
-                trackedActiveSessionKeys = trackedActiveSessionKeys.take(MAX_PERSISTED_UNREAD_KEYS),
+                trackedActiveSessionKeys = trackedActiveSessionKeys.value.take(MAX_PERSISTED_UNREAD_KEYS),
                 themeMode = st.themeMode.wireId,
             ),
         )
@@ -4060,8 +4055,8 @@ class ConsoleStore(
         saveActiveHostId(null)
         saveAuthSession(null, null)
         HubTrust.clearPins()
-        trackedActiveSessionKeys.clear()
-        manuallyCancelledSessionKeys.clear()
+        trackedActiveSessionKeys.value = emptySet()
+        manuallyCancelledSessionKeys.value = emptyMap()
         _state.update {
             it.copy(
                 canReturnToWorkspace = false,
@@ -5087,7 +5082,7 @@ class ConsoleStore(
         var unreadChanged = false
         if (archived) {
             val keys = matchingTrackingKeys(targetHostId, sessionId, _state.value)
-            if (trackedActiveSessionKeys.removeAll(keys)) {
+            if (updateTracking(keys)) {
                 unreadChanged = true
             }
         }
@@ -5404,7 +5399,7 @@ class ConsoleStore(
         persistCurrentPrefs()
     }
 
-    fun selectMode(mode: SessionMode) {
+    private fun updateModeSelection(mode: SessionMode) {
         userManuallyPickedMode = true
         _state.update { s ->
             val activeId = s.activeSessionId.takeIf { s.activeSession?.engineId == s.selectedEngineId }
@@ -5420,7 +5415,10 @@ class ConsoleStore(
             )
         }
         persistCurrentPrefs()
+    }
 
+    fun selectMode(mode: SessionMode) {
+        updateModeSelection(mode)
         val cur = _state.value
         val active = cur.activeSession
         val modelId = cur.selectedModelId ?: active?.model
@@ -7533,8 +7531,26 @@ class ConsoleStore(
         }
     }
 
-    fun cancelActiveTurn() {
-        val activeId = _state.value.activeSessionId ?: return
+    fun cancelActiveTurn() = stopActiveTurn(null)
+
+    fun restartCodexTurn(mode: SessionMode) {
+        // session.cancel also clears the queue. Only offer this for an unqueued, active Codex turn.
+        if (!_state.value.canRestartCodexTurn) return
+        stopActiveTurn(mode)
+    }
+
+    private fun reportContinuationFailure(sessionId: String, hostId: String?) {
+        _state.update { s ->
+            if (!s.isActiveSession(sessionId, hostId)) s
+            else s.copy(promptErrorText = "本轮已停止，未能继续。请检查会话进度后再发送。")
+        }
+    }
+
+    private fun stopActiveTurn(continueMode: SessionMode?) {
+        val initial = _state.value
+        val activeId = initial.activeSessionId ?: return
+        val hostId = initial.effectiveActiveHostId
+        val transport = transportForHost(hostId)
         if (cancellingSessionId == activeId) return
         cancellingSessionId = activeId
         recordSessionManuallyCancelled(_state.value.effectiveActiveHostId, activeId)
@@ -7554,9 +7570,10 @@ class ConsoleStore(
         }
         scope.launch {
             try {
-                rpc.cancelSession(activeId)
+                transport.cancelSession(activeId)
                 val cancelTs = epochMillis()
                 _state.update { s ->
+                    if (s.effectiveActiveHostId != hostId) return@update s
                     val prevTranscript = s.transcripts[activeId]
                     val nextTranscript = prevTranscript?.let { t ->
                         val withoutPerms = if (t.pendingPermissions.isNotEmpty()) {
@@ -7592,6 +7609,35 @@ class ConsoleStore(
                     )
                 }
                 reconcileDesktopRunningWarmSubscriptions(_state.value.sessions)
+                if (continueMode != null) {
+                    // Keep the original host/session. Never send the user's unsent draft or attachments.
+                    val current = _state.value
+                    if (current.isActiveSession(activeId, hostId) && current.selectedEngineId == "codex" &&
+                        current.activeSession?.engineId == "codex"
+                    ) {
+                        updateModeSelection(continueMode)
+                    }
+                    try {
+                        transport.sendPrompt(
+                            sessionId = activeId,
+                            text = if (continueMode == SessionMode.PLAN) {
+                                "请基于现有进度，只规划剩余工作。"
+                            } else {
+                                "请先检查现有进度，再继续未完成的任务，避免重复执行。"
+                            },
+                            mode = continueMode,
+                            modelId = initial.selectedModelId,
+                            providerId = initial.selectedProviderId,
+                            reasoningEffort = initial.selectedEffort,
+                        )
+                        recordSessionDispatchedPrompt(hostId, activeId)
+                    } catch (ce: CancellationException) {
+                        if (!isActive) throw ce
+                        reportContinuationFailure(activeId, hostId)
+                    } catch (_: Throwable) {
+                        reportContinuationFailure(activeId, hostId)
+                    }
+                }
             } catch (ce: CancellationException) {
                 if (!isActive) throw ce
                 _state.update { s ->
@@ -9019,7 +9065,7 @@ class ConsoleStore(
                 } else {
                     val keys = matchingTrackingKeys(eventHostId, sessionId, curState)
                     val canonical = sessionTrackingKey(eventHostId, sessionId)
-                    var prefsChanged = trackedActiveSessionKeys.removeAll(keys)
+                    var prefsChanged = updateTracking(keys)
                     val targetMeta = if (eventHostId == null || eventHostId == curState.effectiveActiveHostId) {
                         curState.sessions.firstOrNull { it.id == sessionId }
                     } else {

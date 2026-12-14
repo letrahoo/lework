@@ -185,7 +185,7 @@ export class HostTaskInspector {
         defaultModel: cfg.model,
         defaultMode: cfg.defaultMode,
         defaultEffort: cfg.effort,
-        supportedModes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
+        supportedModes: ['default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions'],
       }
     }
     if (engineId === 'agy') {
