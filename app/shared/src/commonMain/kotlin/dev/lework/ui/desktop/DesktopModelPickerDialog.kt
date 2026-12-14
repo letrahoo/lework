@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -78,6 +79,8 @@ private fun effortSubTag(effort: ReasoningEffort): String = when (effort) {
     ReasoningEffort.HIGH -> "High"
     ReasoningEffort.XHIGH -> "Extra High"
     ReasoningEffort.MAX -> "Max"
+    ReasoningEffort.ULTRA -> "Ultra"
+    ReasoningEffort.PERSISTENT -> "Persistent"
 }
 
 @Composable
@@ -819,6 +822,7 @@ internal fun DesktopModelPickerDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {

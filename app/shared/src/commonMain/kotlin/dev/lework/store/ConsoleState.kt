@@ -336,32 +336,14 @@ internal fun SessionTranscript.withFallbackLatestPlan(
     return if (sessionState != null) base.syncPlanLifecycleWithSessionState(sessionState) else base
 }
 
-internal fun parseEffort(raw: String): ReasoningEffort = when (raw.lowercase()) {
-    "low" -> ReasoningEffort.LOW
-    "high" -> ReasoningEffort.HIGH
-    "xhigh" -> ReasoningEffort.XHIGH
-    "max" -> ReasoningEffort.MAX
-    else -> ReasoningEffort.MEDIUM
-}
+internal fun parseEffort(raw: String): ReasoningEffort =
+    ReasoningEffort.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+        ?: ReasoningEffort.MEDIUM
 
-internal fun effortToWire(e: ReasoningEffort): String = when (e) {
-    ReasoningEffort.LOW -> "low"
-    ReasoningEffort.MEDIUM -> "medium"
-    ReasoningEffort.HIGH -> "high"
-    ReasoningEffort.XHIGH -> "xhigh"
-    ReasoningEffort.MAX -> "max"
-}
-
-internal fun reasoningEffortOrder(effort: ReasoningEffort): Int = when (effort) {
-    ReasoningEffort.LOW -> 0
-    ReasoningEffort.MEDIUM -> 1
-    ReasoningEffort.HIGH -> 2
-    ReasoningEffort.XHIGH -> 3
-    ReasoningEffort.MAX -> 4
-}
+internal fun effortToWire(e: ReasoningEffort): String = e.name.lowercase()
 
 internal fun sortedReasoningEfforts(efforts: List<ReasoningEffort>): List<ReasoningEffort> =
-    efforts.distinct().sortedBy(::reasoningEffortOrder)
+    efforts.distinct().sorted()
 
 internal fun parseMode(raw: String): SessionMode = when (raw.lowercase()) {
     "auto" -> SessionMode.AUTO

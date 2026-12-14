@@ -189,6 +189,8 @@ enum class ReasoningEffort {
     @SerialName("high") HIGH,
     @SerialName("xhigh") XHIGH,
     @SerialName("max") MAX,
+    @SerialName("ultra") ULTRA,
+    @SerialName("persistent") PERSISTENT,
 }
 
 @Serializable
@@ -665,6 +667,7 @@ data class ClientInfo(
     val version: String,
     val platform: String,
     val supportsCodexAutoReview: Boolean = false,
+    val supportedReasoningEfforts: List<ReasoningEffort> = ReasoningEffort.entries,
 )
 
 @Serializable

@@ -16,12 +16,21 @@ import {
   type HostTranscriptEntry,
   type ParsedHostTranscript,
 } from './common.ts'
-import { readCodexLocalSettings } from './engine-settings.ts'
+import { parseHostEffort, readCodexLocalSettings } from './engine-settings.ts'
 import {
   PlanTurnHygieneTracker,
   isPlanStepToolName,
   parsePlanEntriesFromRaw,
 } from './plan-steps.ts'
+
+type CodexTurnSettings = Pick<ParsedHostTranscript, 'model' | 'reasoningEffort'>
+
+function readTurnSettings(payload: { model?: unknown; effort?: unknown }): CodexTurnSettings {
+  return {
+    model: typeof payload.model === 'string' ? payload.model.trim() || undefined : undefined,
+    reasoningEffort: parseHostEffort(payload.effort),
+  }
+}
 
 export function scanCodexSessions(
   homeDir: string,
@@ -59,6 +68,7 @@ export function scanCodexSessions(
   }
 
   const rolloutFiles = collectRecentFiles(sessionsDir, isNonEmptyJsonl, 20)
+  const codexDefaults = readCodexLocalSettings(homeDir)
   for (const f of rolloutFiles) {
     try {
       const idMatch = path.basename(f.path).match(/([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i)
@@ -68,6 +78,7 @@ export function scanCodexSessions(
       const wsCandidates: string[] = []
       let firstCreatedAt: number | undefined
       let validJsonLines = 0
+      let turn: CodexTurnSettings = {}
       const sampleLines = [...headAndTail.first, ...headAndTail.last]
       if (sampleLines.length === 0) continue
       for (let i = 0; i < sampleLines.length; i++) {
@@ -76,9 +87,10 @@ export function scanCodexSessions(
           const o = JSON.parse(l) as {
             type?: string
             timestamp?: string
-            payload?: { cwd?: string; writable_roots?: string[] }
+            payload?: { cwd?: string; writable_roots?: string[]; model?: unknown; effort?: unknown }
           }
           validJsonLines++
+          if (o.type === 'turn_context' && o.payload) turn = readTurnSettings(o.payload)
           if (i < headAndTail.first.length && firstCreatedAt === undefined && typeof o.timestamp === 'string') {
             const parsedTs = Date.parse(o.timestamp)
             if (Number.isFinite(parsedTs) && parsedTs > 0) {
@@ -107,7 +119,6 @@ export function scanCodexSessions(
       const recentlyModified = Date.now() - f.mtimeMs < 90_000
       const isRunning = recentlyModified && startedCount > completedCount
 
-      const codexDefaults = readCodexLocalSettings(homeDir)
       const title = titlesById.get(nativeId) ?? `Codex · ${path.basename(cwd)}`
       out.set(sessionId, {
         nativeId,
@@ -122,8 +133,8 @@ export function scanCodexSessions(
           createdAt: resolveStableFileCreatedAt(f.birthtimeMs, f.mtimeMs, firstCreatedAt),
           updatedAt: Math.floor(f.mtimeMs),
           lastSeq: 0,
-          model: codexDefaults.model,
-          reasoningEffort: codexDefaults.effort,
+          model: turn.model ?? codexDefaults.model,
+          reasoningEffort: turn.reasoningEffort ?? codexDefaults.effort,
           mode: codexDefaults.defaultMode,
           source: 'host',
         },
@@ -217,6 +228,7 @@ export function parseCodexTranscript(
   let activeTurn = false
   let hasTurnActivitySinceCancel = false
   let turnStartedAt: number | undefined
+  let turn: CodexTurnSettings = {}
   const lines = readFullSessionLines(filePath)
   let seq = 0
   const emitPlanCleared = (ts: number) => {
@@ -235,6 +247,8 @@ export function parseCodexTranscript(
         type?: string
         payload?: {
           type?: string
+          model?: unknown
+          effort?: unknown
           id?: string
           call_id?: string
           cwd?: string
@@ -250,6 +264,7 @@ export function parseCodexTranscript(
         }
       }
       const ts = o.timestamp ? Date.parse(o.timestamp) || Date.now() : Date.now()
+      if (o.type === 'turn_context' && o.payload) turn = readTurnSettings(o.payload)
       if (typeof o.payload?.cwd === 'string') {
         workspaces.push(o.payload.cwd)
       }
@@ -423,5 +438,5 @@ export function parseCodexTranscript(
       // ignore
     }
   }
-  return { events, workspaces, isRunning: activeTurn || openTools.size > 0, turnStartedAt }
+  return { events, workspaces, isRunning: activeTurn || openTools.size > 0, turnStartedAt, ...turn }
 }

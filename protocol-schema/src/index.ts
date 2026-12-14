@@ -160,7 +160,8 @@ export const SessionMode = z.enum([
 ])
 export type SessionMode = z.infer<typeof SessionMode>
 
-export const ReasoningEffort = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
+// Declaration order is also the picker order in the Hub and generated clients.
+export const ReasoningEffort = z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
 export type ReasoningEffort = z.infer<typeof ReasoningEffort>
 
 export const EngineModelSpec = z.object({
@@ -766,6 +767,7 @@ export const ClientInfo = z.object({
   version: z.string().max(32),
   platform: z.string().max(32),
   supportsCodexAutoReview: z.boolean().optional(),
+  supportedReasoningEfforts: z.array(z.string().max(32)).max(32).optional(),
 })
 
 export const PromptImageAttachment = z.object({

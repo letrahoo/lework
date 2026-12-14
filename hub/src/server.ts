@@ -13,6 +13,7 @@ import {
   HUB_SELF_UPDATE_CAPABILITY,
   Methods,
   PROTOCOL_VERSION,
+  ReasoningEffort,
   RpcRequest,
   TERMINAL_CAPABILITY,
   ViewerRole,
@@ -33,11 +34,11 @@ import {
   type HubUpdateApplyMode,
   type HubUpdateStatus,
   type MethodName,
+  type MethodParams,
   type ProfileInfo,
   type PromptFileAttachment,
   type PromptImageAttachment,
   type ProviderConfigInput,
-  type ReasoningEffort,
   type SessionMeta,
   type SessionMode,
   type SlaveInfo,
@@ -158,7 +159,7 @@ interface ClientConn {
   clientName: string | null
   clientPlatform: string | null
   clientVersion: string | null
-  supportsCodexAutoReview?: boolean
+  enumFilter?: ReturnType<typeof clientEnumFilter>
   protocolVersion: number | null
   authenticated: boolean
   viewerRole: ViewerRole
@@ -169,14 +170,28 @@ interface ClientConn {
   helloTimer: NodeJS.Timeout | null
 }
 
-// Older Kotlin clients reject the entire status/session response on an
-// unknown enum value. Project only the mode fields, never message content.
-function legacyCodexMode(this: { id?: string; engineId?: string }, key: string, value: unknown): unknown {
-  if (key === 'supportedModes' && this.id === 'codex' && Array.isArray(value)) {
-    return value.filter(mode => mode !== 'autoReview')
+// Older Kotlin clients reject the whole response on one unknown enum. Negotiate
+// approval modes and reasoning levels independently, without changing stored data.
+function clientEnumFilter(client?: MethodParams<'hub.hello'>['client']) {
+  const supportsReview = client?.supportsCodexAutoReview === true
+  const allowed = new Set(client?.supportedReasoningEfforts ?? ['low', 'medium', 'high', 'xhigh', 'max'])
+  const allEfforts = ReasoningEffort.options.every(level => allowed.has(level))
+  if (supportsReview && allEfforts) return undefined
+  return function (this: Record<string, unknown>, key: string, value: unknown) {
+    if (!supportsReview) {
+      if (key === 'supportedModes' && this.id === 'codex' && Array.isArray(value)) {
+        return value.filter(mode => mode !== 'autoReview')
+      }
+      if (key === 'mode' && this.engineId === 'codex' && value === 'autoReview') return 'auto'
+    }
+    if (!allEfforts && this.id) {
+      if (key === 'efforts' && this.name && Array.isArray(value)) return value.filter(level => allowed.has(level))
+      if ((key === 'reasoningEffort' || key === 'defaultEffort') && typeof value === 'string' && !allowed.has(value)) {
+        return undefined
+      }
+    }
+    return value
   }
-  if (key === 'mode' && this.engineId === 'codex' && value === 'autoReview') return 'auto'
-  return value
 }
 
 export function inferClientChannel(remoteAddr: string): string {
@@ -1142,7 +1157,7 @@ export class HubServer {
       }
       const status = await this.buildStatus(identity.role)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify(status, legacyCodexMode))
+      res.end(JSON.stringify(status, clientEnumFilter()))
       return
     }
     res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
@@ -1322,7 +1337,7 @@ export class HubServer {
         throw new HubRpcError(ErrorCode.Conflict, '主机正在升级重启，请稍候片刻…')
       }
       const result = await (needsAdmission ? this.sessionManager.updateGate.run(dispatch) : dispatch())
-      this.sendJson(conn.ws, { jsonrpc: '2.0', id, result }, conn.supportsCodexAutoReview)
+      this.sendJson(conn.ws, { jsonrpc: '2.0', id, result }, conn.enumFilter)
     } catch (err) {
       if (err instanceof HubRpcError) {
         this.logWs(
@@ -1354,11 +1369,7 @@ export class HubServer {
     }
     switch (method) {
       case 'hub.hello': {
-        const p = params as {
-          protocolVersion: number
-          token: string
-          client?: { name?: string; version?: string; platform?: string; supportsCodexAutoReview?: boolean }
-        }
+        const p = params as MethodParams<'hub.hello'>
         if (p.protocolVersion !== PROTOCOL_VERSION) {
           throw new HubRpcError(
             ErrorCode.VersionMismatch,
@@ -1378,7 +1389,7 @@ export class HubServer {
         conn.clientName = cName
         conn.clientPlatform = cPlatform
         conn.clientVersion = cVer
-        conn.supportsCodexAutoReview = p.client?.supportsCodexAutoReview === true
+        conn.enumFilter = clientEnumFilter(p.client)
         conn.protocolVersion = p.protocolVersion
         conn.lastActiveAtMs = Date.now()
         conn.clientLabel = `${cName}/${cPlatform}@${cVer}`.slice(0, 80)
@@ -2167,7 +2178,7 @@ export class HubServer {
     }
     for (const c of this.clients) {
       if (c.authenticated && this.sessionManager.canViewerAccessSession(session.id, c.viewerRole)) {
-        this.sendJson(c.ws, msg, c.supportsCodexAutoReview)
+        this.sendJson(c.ws, msg, c.enumFilter)
       }
     }
   }
@@ -2214,7 +2225,7 @@ export class HubServer {
     }
     for (const c of this.clients) {
       if (c.authenticated) {
-        this.sendJson(c.ws, msg, c.supportsCodexAutoReview)
+        this.sendJson(c.ws, msg, c.enumFilter)
       }
     }
   }
@@ -2283,9 +2294,9 @@ export class HubServer {
     })
   }
 
-  private sendJson(ws: WebSocket, payload: unknown, supportsCodexAutoReview = true): void {
+  private sendJson(ws: WebSocket, payload: unknown, enumFilter?: ClientConn['enumFilter']): void {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload, supportsCodexAutoReview ? undefined : legacyCodexMode))
+      ws.send(JSON.stringify(payload, enumFilter))
     }
   }
 }
