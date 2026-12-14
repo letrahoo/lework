@@ -15,6 +15,7 @@ import dev.lework.store.ConsoleUiState
 import dev.lework.ui.EverforestColorScheme
 import dev.lework.ui.ExecutionModeDropdownMenu
 import dev.lework.ui.composerModeLabel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -108,6 +109,60 @@ class CodexModeSwitchTest {
             assertEquals(SessionMode.BYPASS_PERMISSIONS, prompt.mode)
             assertFalse(prompt.text.contains("unsent"))
             assertEquals("unsent", store.state.value.activeDraftText)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun interruptedContinuationPreservesDraftAndReportsSendFailure() = runTest {
+        val transport = FakeHubTransport().apply {
+            sessions.add(session)
+            sendPromptException = CancellationException("request interrupted")
+        }
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(scope, transport)
+            store.bootstrapOrConnect()
+            runCurrent()
+            store.selectSession(session.id)
+            runCurrent()
+            store.updateSessionDraft("keep this draft")
+            store.restartCodexTurn(SessionMode.BYPASS_PERMISSIONS)
+            runCurrent()
+            assertEquals(listOf(session.id), transport.cancelledSessionIds)
+            assertTrue(transport.respondedApprovals.isEmpty())
+            assertTrue(transport.sentPrompts.isEmpty())
+            assertEquals("keep this draft", store.state.value.activeDraftText)
+            assertEquals("本轮已停止，未能继续。请检查会话进度后再发送。", store.state.value.promptErrorText)
+            assertNull(store.state.value.cancellingSessionId)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun cancellingStoreDuringContinuationDoesNotReportSendFailure() = runTest {
+        val transport = FakeHubTransport().apply {
+            sessions.add(session)
+            sendPromptDelayMs = 100
+        }
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(scope, transport)
+            store.bootstrapOrConnect()
+            runCurrent()
+            store.selectSession(session.id)
+            runCurrent()
+            store.restartCodexTurn(SessionMode.PLAN)
+            runCurrent()
+            assertEquals(session.id, store.state.value.cancellingSessionId)
+            scope.cancel()
+            runCurrent()
+            assertEquals(listOf(session.id), transport.cancelledSessionIds)
+            assertTrue(transport.sentPrompts.isEmpty())
+            assertNull(store.state.value.promptErrorText)
+            assertNull(store.state.value.cancellingSessionId)
         } finally {
             scope.cancel()
         }

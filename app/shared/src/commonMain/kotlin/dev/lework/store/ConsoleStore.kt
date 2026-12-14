@@ -7539,6 +7539,13 @@ class ConsoleStore(
         stopActiveTurn(mode)
     }
 
+    private fun reportContinuationFailure(sessionId: String, hostId: String?) {
+        _state.update { s ->
+            if (!s.isActiveSession(sessionId, hostId)) s
+            else s.copy(promptErrorText = "本轮已停止，未能继续。请检查会话进度后再发送。")
+        }
+    }
+
     private fun stopActiveTurn(continueMode: SessionMode?) {
         val initial = _state.value
         val activeId = initial.activeSessionId ?: return
@@ -7624,12 +7631,11 @@ class ConsoleStore(
                             reasoningEffort = initial.selectedEffort,
                         )
                         recordSessionDispatchedPrompt(hostId, activeId)
-                    } catch (err: Throwable) {
-                        if (err is CancellationException && !isActive) throw err
-                        _state.update { s ->
-                            if (!s.isActiveSession(activeId, hostId)) s
-                            else s.copy(promptErrorText = "本轮已停止，未能继续。请检查会话进度后再发送。")
-                        }
+                    } catch (ce: CancellationException) {
+                        if (!isActive) throw ce
+                        reportContinuationFailure(activeId, hostId)
+                    } catch (_: Throwable) {
+                        reportContinuationFailure(activeId, hostId)
                     }
                 }
             } catch (ce: CancellationException) {
