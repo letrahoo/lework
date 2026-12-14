@@ -164,7 +164,7 @@ export class HostTaskInspector {
     return this.homeDir
   }
 
-  getEngineHostDefaults(engineId: string): {
+  getEngineHostDefaults(engineId: string, supportsAutoReview = false): {
     defaultModel?: string
     defaultMode: SessionMode
     defaultEffort: ReasoningEffort
@@ -185,7 +185,9 @@ export class HostTaskInspector {
         defaultModel: cfg.model,
         defaultMode: cfg.defaultMode,
         defaultEffort: cfg.effort,
-        supportedModes: ['default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions'],
+        supportedModes: supportsAutoReview
+          ? ['default', 'auto', 'autoReview', 'acceptEdits', 'plan', 'bypassPermissions']
+          : ['default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions'],
       }
     }
     if (engineId === 'agy') {

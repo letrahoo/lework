@@ -52,7 +52,7 @@ internal fun ExecutionModeDropdownMenu(
         val target = pendingMode
         if (target != null && onRestartWithMode != null && state.canRestartCodexTurn) {
             Text(
-                text = "切换到「${modeDisplayLabel(target)}」",
+                text = "切换到「${modeDisplayLabel(target, state.selectedEngineId)}」",
                 color = Everforest.Fg,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -107,7 +107,7 @@ internal fun ExecutionModeDropdownMenu(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = modeDisplayLabel(mode),
+                            text = modeDisplayLabel(mode, state.selectedEngineId),
                             fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = titleColor,

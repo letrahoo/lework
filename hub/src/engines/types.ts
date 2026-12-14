@@ -80,6 +80,7 @@ export interface EngineAdapter {
   readonly displayName: string
   readonly kind: EngineInfo['kind']
   probe(): Promise<EngineStatus>
+  supportsAutoReview?(): Promise<boolean>
   capabilities(): EngineCapabilities
   listModels?(): Promise<ModelOption[]> | ModelOption[]
   defaultModel?(): string | undefined

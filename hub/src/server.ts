@@ -158,6 +158,7 @@ interface ClientConn {
   clientName: string | null
   clientPlatform: string | null
   clientVersion: string | null
+  supportsCodexAutoReview?: boolean
   protocolVersion: number | null
   authenticated: boolean
   viewerRole: ViewerRole
@@ -166,6 +167,16 @@ interface ClientConn {
   subscribedSessions: Set<string>
   subscribedTerminals: Set<string>
   helloTimer: NodeJS.Timeout | null
+}
+
+// Older Kotlin clients reject the entire status/session response on an
+// unknown enum value. Project only the mode fields, never message content.
+function legacyCodexMode(this: { id?: string; engineId?: string }, key: string, value: unknown): unknown {
+  if (key === 'supportedModes' && this.id === 'codex' && Array.isArray(value)) {
+    return value.filter(mode => mode !== 'autoReview')
+  }
+  if (key === 'mode' && this.engineId === 'codex' && value === 'autoReview') return 'auto'
+  return value
 }
 
 export function inferClientChannel(remoteAddr: string): string {
@@ -1131,7 +1142,7 @@ export class HubServer {
       }
       const status = await this.buildStatus(identity.role)
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify(status))
+      res.end(JSON.stringify(status, legacyCodexMode))
       return
     }
     res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
@@ -1311,7 +1322,7 @@ export class HubServer {
         throw new HubRpcError(ErrorCode.Conflict, '主机正在升级重启，请稍候片刻…')
       }
       const result = await (needsAdmission ? this.sessionManager.updateGate.run(dispatch) : dispatch())
-      this.sendJson(conn.ws, { jsonrpc: '2.0', id, result })
+      this.sendJson(conn.ws, { jsonrpc: '2.0', id, result }, conn.supportsCodexAutoReview)
     } catch (err) {
       if (err instanceof HubRpcError) {
         this.logWs(
@@ -1346,7 +1357,7 @@ export class HubServer {
         const p = params as {
           protocolVersion: number
           token: string
-          client?: { name?: string; version?: string; platform?: string }
+          client?: { name?: string; version?: string; platform?: string; supportsCodexAutoReview?: boolean }
         }
         if (p.protocolVersion !== PROTOCOL_VERSION) {
           throw new HubRpcError(
@@ -1367,6 +1378,7 @@ export class HubServer {
         conn.clientName = cName
         conn.clientPlatform = cPlatform
         conn.clientVersion = cVer
+        conn.supportsCodexAutoReview = p.client?.supportsCodexAutoReview === true
         conn.protocolVersion = p.protocolVersion
         conn.lastActiveAtMs = Date.now()
         conn.clientLabel = `${cName}/${cPlatform}@${cVer}`.slice(0, 80)
@@ -2155,7 +2167,7 @@ export class HubServer {
     }
     for (const c of this.clients) {
       if (c.authenticated && this.sessionManager.canViewerAccessSession(session.id, c.viewerRole)) {
-        this.sendJson(c.ws, msg)
+        this.sendJson(c.ws, msg, c.supportsCodexAutoReview)
       }
     }
   }
@@ -2202,7 +2214,7 @@ export class HubServer {
     }
     for (const c of this.clients) {
       if (c.authenticated) {
-        this.sendJson(c.ws, msg)
+        this.sendJson(c.ws, msg, c.supportsCodexAutoReview)
       }
     }
   }
@@ -2271,9 +2283,9 @@ export class HubServer {
     })
   }
 
-  private sendJson(ws: WebSocket, payload: unknown): void {
+  private sendJson(ws: WebSocket, payload: unknown, supportsCodexAutoReview = true): void {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload))
+      ws.send(JSON.stringify(payload, supportsCodexAutoReview ? undefined : legacyCodexMode))
     }
   }
 }

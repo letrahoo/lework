@@ -39,6 +39,7 @@ import dev.lework.store.HostScopedAutomation
 import dev.lework.store.HostScopedAutomationRun
 import dev.lework.store.ResolvedAutomationsView
 import dev.lework.store.canStartTask
+import dev.lework.store.canReviewWithCodex
 import dev.lework.store.isSameTimezoneId
 import dev.lework.store.resolveAutomationsView
 
@@ -1037,7 +1038,7 @@ private fun AutomationDefinitionCard(
                     text = if (item.workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE) "独立分支" else "当前目录",
                     tint = if (item.workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE) Everforest.CodeGreen else Everforest.Grey2,
                 )
-                SmallMetaChip(text = modeDisplayLabel(item.mode), tint = modeAccentColor(item.mode))
+                SmallMetaChip(text = modeDisplayLabel(item.mode, item.engineId), tint = modeAccentColor(item.mode))
                 if (!item.engineId.isNullOrBlank()) {
                     SmallMetaChip(
                         text = buildString {
@@ -1415,6 +1416,8 @@ private fun ColumnScope.AutomationEditorView(
     val selectedEngineInfo = remember(readyEngines, engineId) {
         readyEngines.firstOrNull { it.id == engineId }
     }
+    val modeEngine = selectedEngineInfo ?: readyEngines.singleOrNull()?.takeIf { engineId.isBlank() }
+    val canAutoReview = modeEngine.canReviewWithCodex
     val conversionHint = remember(scheduleDraft, scheduleTimezone, targetHostName, targetHostTimezone, nowMs) {
         formatHostTimezoneConversionHintZh(
             draft = scheduleDraft,
@@ -1486,6 +1489,10 @@ private fun ColumnScope.AutomationEditorView(
                         return@clickable
                     }
                     val cleanName = name.trim()
+                    if (mode == SessionMode.AUTO_REVIEW && !canAutoReview) {
+                        localValidationError = "当前主机或引擎不支持「由 Codex 审批」，请重新选择执行模式"
+                        return@clickable
+                    }
                     val cleanPrompt = prompt.trim()
                     val cleanCwd = cwd.trim()
                     if (cleanName.isEmpty()) {
@@ -1514,7 +1521,7 @@ private fun ColumnScope.AutomationEditorView(
                         enabled = editingDef?.enabled ?: true,
                         schedule = schedule,
                         cwd = cleanCwd,
-                        engineId = engineId.takeIf { it.isNotBlank() },
+                        engineId = if (mode == SessionMode.AUTO_REVIEW) "codex" else engineId.takeIf { it.isNotBlank() },
                         providerId = selectedModelSpec?.providerId,
                         modelId = modelId.takeIf { it.isNotBlank() && engineId.isNotBlank() },
                         mode = mode,
@@ -1629,6 +1636,9 @@ private fun ColumnScope.AutomationEditorView(
                                         }
                                         val nextReadyEngines = host.engines.filter { it.canStartTask }
                                         val matchedEng = nextReadyEngines.firstOrNull { it.id == engineId }
+                                        if (mode == SessionMode.AUTO_REVIEW && !matchedEng.canReviewWithCodex) {
+                                            mode = SessionMode.AUTO
+                                        }
                                         if (matchedEng == null) {
                                             engineId = ""
                                             modelId = ""
@@ -2021,11 +2031,11 @@ private fun ColumnScope.AutomationEditorView(
         }
 
         // 5. Progressive Disclosure: Execution Environment & Guardrails
-        val summaryLine = remember(workspaceStrategy, mode, smartTriage, permissionPolicy, engineId) {
+        val summaryLine = remember(workspaceStrategy, mode, smartTriage, permissionPolicy, engineId, modeEngine?.id) {
             listOfNotNull(
                 if (workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE) "独立分支" else "当前目录",
-                modeDisplayLabel(mode),
-                if (engineId.isNotBlank()) shortEngineLabel(engineId) else "自动引擎",
+                modeDisplayLabel(mode, modeEngine?.id),
+                if (mode == SessionMode.AUTO_REVIEW) "Codex" else if (engineId.isNotBlank()) shortEngineLabel(engineId) else "自动引擎",
                 if (smartTriage) "智能降噪" else "全量汇报",
                 if (permissionPolicy == AutomationPermissionPolicy.REMOTE_APPROVAL) "远程审批" else "后台拒绝",
             ).joinToString(" · ")
@@ -2096,21 +2106,24 @@ private fun ColumnScope.AutomationEditorView(
 
                     // Execution mode
                     OptionGroupRow(label = "执行权限档位") {
-                        for (m in listOf(
+                        for (m in listOfNotNull(
                             SessionMode.PLAN,
                             SessionMode.AUTO,
+                            SessionMode.AUTO_REVIEW.takeIf { canAutoReview },
                             SessionMode.ACCEPT_EDITS,
                             SessionMode.BYPASS_PERMISSIONS,
                         )) {
                             SelectablePill(
-                                label = modeDisplayLabel(m),
+                                label = modeDisplayLabel(m, modeEngine?.id),
                                 selected = mode == m,
                                 accentColor = if (m == SessionMode.BYPASS_PERMISSIONS) Everforest.Red else Everforest.Green,
                                 onClick = { mode = m },
                             )
                         }
                     }
-                    if (mode == SessionMode.BYPASS_PERMISSIONS) {
+                    if (mode == SessionMode.AUTO_REVIEW || (modeEngine?.id == "codex" && mode == SessionMode.BYPASS_PERMISSIONS)) {
+                        Text(modeDescription(mode, "codex"), fontSize = 11.sp, color = Everforest.Grey2)
+                    } else if (mode == SessionMode.BYPASS_PERMISSIONS) {
                         Text(
                             text = "⚠️ 免审批模式会直接放行命令与文件改动，强烈建议保持「独立分支工作区」开启。",
                             fontSize = 11.sp,
@@ -2125,6 +2138,7 @@ private fun ColumnScope.AutomationEditorView(
                                 label = "自动选择",
                                 selected = engineId.isBlank(),
                                 onClick = {
+                                    if (mode == SessionMode.AUTO_REVIEW) mode = SessionMode.AUTO
                                     engineId = ""
                                     modelId = ""
                                 },
@@ -2134,6 +2148,7 @@ private fun ColumnScope.AutomationEditorView(
                                     label = shortEngineLabel(eng.id),
                                     selected = engineId == eng.id,
                                     onClick = {
+                                        if (mode == SessionMode.AUTO_REVIEW && eng.id != "codex") mode = SessionMode.AUTO
                                         engineId = eng.id
                                         modelId = ""
                                     },
@@ -2159,7 +2174,7 @@ private fun ColumnScope.AutomationEditorView(
                     }
 
                     // Permission fallback policy
-                    OptionGroupRow(label = "遇到需审批操作时") {
+                    OptionGroupRow(label = if (mode == SessionMode.AUTO_REVIEW) "仍需人工确认时" else "遇到需审批操作时") {
                         SelectablePill(
                             label = "推送手机远程审批（超时中止）",
                             selected = permissionPolicy == AutomationPermissionPolicy.REMOTE_APPROVAL,

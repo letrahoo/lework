@@ -14,7 +14,7 @@ afterEach(() => {
   if (home) fs.rmSync(home, { recursive: true, force: true })
 })
 
-async function open(mode: SessionMode, resume = false) {
+async function open(mode: SessionMode, resume = false, reviewer: string | null = mode === 'autoReview' ? 'auto_review' : 'user') {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'lework-codex-mode-'))
   vi.stubEnv('HOME', home)
   vi.stubEnv('CODEX_HOME', path.join(home, '.codex'))
@@ -28,7 +28,7 @@ async function open(mode: SessionMode, resume = false) {
   let turn = 0
   const request = vi.spyOn(proto, 'request').mockImplementation(async method => {
     if (method === 'turn/start') return { turn: { id: String(++turn) } }
-    return { thread: { id: 'thread' }, model: 'thread-model', reasoningEffort: 'high' }
+    return { thread: { id: 'thread' }, model: 'thread-model', reasoningEffort: 'high', approvalsReviewer: reviewer }
   })
   const session = await new CodexEngineAdapter({ binary: process.execPath }).openSession({
     sessionId: 'test', cwd: home, mode, resumeNativeId: resume ? 'thread' : undefined,
@@ -51,6 +51,7 @@ async function open(mode: SessionMode, resume = false) {
 const policies = [
   ['default', 'read-only', 'readOnly', 'on-request'],
   ['auto', 'workspace-write', 'workspaceWrite', 'on-request'],
+  ['autoReview', 'workspace-write', 'workspaceWrite', 'on-request'],
   ['acceptEdits', 'workspace-write', 'workspaceWrite', 'untrusted'],
   ['plan', 'read-only', 'readOnly', 'never'],
   ['bypassPermissions', 'workspace-write', 'workspaceWrite', 'never'],
@@ -58,12 +59,13 @@ const policies = [
 
 it.each(policies)('advertises and applies %s on resume and turn start', async (mode, sandbox, type, approvalPolicy) => {
   const { start, complete, request, session } = await open(mode, true)
-  const { supportedModes } = new HostTaskInspector({ homeDir: home }).getEngineHostDefaults('codex')
+  const { supportedModes } = new HostTaskInspector({ homeDir: home }).getEngineHostDefaults('codex', true)
+  const approvalsReviewer = mode === 'autoReview' ? 'auto_review' : 'user'
   expect(supportedModes).toContain(mode)
-  expect(request).toHaveBeenLastCalledWith('thread/resume', expect.objectContaining({ sandbox, approvalPolicy }), 20_000)
+  expect(request).toHaveBeenLastCalledWith('thread/resume', expect.objectContaining({ sandbox, approvalPolicy, approvalsReviewer }), 20_000)
   const { done } = await start()
   expect(request).toHaveBeenLastCalledWith('turn/start', expect.objectContaining({
-    approvalPolicy, sandboxPolicy: { type },
+    approvalPolicy, approvalsReviewer, sandboxPolicy: { type },
     collaborationMode: {
       mode: mode === 'plan' ? 'plan' : 'default',
       settings: { model: 'thread-model', reasoning_effort: 'high', developer_instructions: null },
@@ -71,6 +73,67 @@ it.each(policies)('advertises and applies %s on resume and turn start', async (m
   }), 60_000)
   complete()
   await done
+  await session.close()
+})
+
+it('routes reviews natively and resets the reviewer on the next manual turn', async () => {
+  const { session, request, respond, receive, start, prompts, complete } = await open('autoReview')
+  const native = { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' }
+  expect(request).toHaveBeenLastCalledWith('thread/start', expect.objectContaining({
+    sandbox: 'workspace-write', ...native,
+  }), 20_000)
+  const first = await start()
+  await session.setMode!('auto')
+  receive({ kind: 'notification', method: 'item/autoApprovalReview/completed', params: { review: { status: 'denied' } } })
+  expect(prompts()).toHaveLength(0)
+  receive({ kind: 'request', id: 1, method: 'item/commandExecution/requestApproval', params: { command: 'pwd' } })
+  expect(respond).not.toHaveBeenCalled()
+  await session.respondPermission(prompts()[0]!.requestId, 'reject')
+  expect(respond).toHaveBeenCalledWith(1, { decision: 'decline' })
+  complete()
+  await first.done
+  for (const [mode, approvalPolicy, approvalsReviewer] of [
+    ['auto', 'on-request', 'user'], ['autoReview', 'on-request', 'auto_review'],
+    ['bypassPermissions', 'never', 'user'],
+  ] as const) {
+    await session.setMode!(mode)
+    const turn = await start()
+    expect(request).toHaveBeenLastCalledWith('turn/start', expect.objectContaining({
+      sandboxPolicy: { type: 'workspaceWrite' }, approvalPolicy, approvalsReviewer,
+    }), 60_000)
+    complete()
+    await turn.done
+  }
+  await session.close()
+})
+
+it('leaves explicit permission requests with the user and never grants them on cancellation', async () => {
+  const { session, respond, receive, start, prompts, complete } = await open('autoReview')
+  const turn = await start()
+  const permissions = { network: { enabled: true }, fileSystem: null }
+  for (const [i, option] of ['allow', 'reject', null].entries()) {
+    receive({ kind: 'request', id: i, method: 'item/permissions/requestApproval', params: { permissions } })
+    expect(respond).toHaveBeenCalledTimes(i)
+    await session.respondPermission(prompts()[i]!.requestId, option)
+    expect(respond).toHaveBeenLastCalledWith(i, {
+      permissions: option === 'allow' ? { network: { enabled: true } } : {}, scope: 'turn',
+    })
+  }
+  complete()
+  await turn.done
+  await session.close()
+})
+
+it('refuses an ignored auto-review override instead of silently running a different policy', async () => {
+  await expect(open('autoReview', true, 'user')).rejects.toThrow('无法自动审批')
+})
+
+it('does not start an auto-review turn on a legacy app-server', async () => {
+  const { session, request, events } = await open('auto', false, null)
+  await session.setMode!('autoReview')
+  await session.prompt('one', 'test')
+  expect(request.mock.calls.some(([method]) => method === 'turn/start')).toBe(false)
+  expect(events).toContainEqual({ type: 'error', message: expect.stringContaining('无法自动审批') })
   await session.close()
 })
 

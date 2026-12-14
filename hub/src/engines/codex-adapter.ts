@@ -1,8 +1,10 @@
 import { readCodexLocalSettings } from '../storage/host-history/engine-settings.ts'
 import { probeCliAuth } from './cli-auth-status.ts'
 import crypto from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import type { EngineCapabilities, EngineStatus, PermissionOption, SessionMode } from '@lework/protocol'
-import { findExecutable, isExecutableFile, probeCommandVersion } from '../platform/index.ts'
+import { augmentedPathEnv, findExecutable, isExecutableFile, probeCommandVersion } from '../platform/index.ts'
 import { isExternalProviderId, mergeSessionEnv } from '../registry/provider-adapters.ts'
 import { buildPromptTextWithAttachments } from '../storage/attachment-store.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
@@ -59,6 +61,7 @@ export interface CodexAdapterOptions {
 interface PendingCodexApproval {
   upstreamId: string | number
   options: PermissionOption[]
+  permissions?: Record<string, unknown>
   question?: {
     id: string
     labels: string[]
@@ -72,8 +75,20 @@ const modePolicies = {
   plan: { sandbox: 'read-only', type: 'readOnly', approvalPolicy: 'never' },
   acceptEdits: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'untrusted' },
   auto: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'on-request' },
+  autoReview: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'on-request' },
   bypassPermissions: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'never' },
 } as const satisfies Record<SessionMode, object>
+
+// Codex persists both settings across turns. Leaving Approve for me must
+// explicitly restore the human reviewer even when the policy stays on-request.
+function approvalSettings(mode: SessionMode) {
+  return {
+    approvalPolicy: modePolicies[mode].approvalPolicy,
+    approvalsReviewer: mode === 'autoReview' ? 'auto_review' : 'user',
+  }
+}
+
+const reviewUnavailable = '当前 Codex 无法自动审批，请检查主机上的 Codex 版本和权限设置，或选择「由我审批」。'
 
 export class CodexEngineAdapter implements EngineAdapter {
   readonly id = 'codex'
@@ -85,6 +100,19 @@ export class CodexEngineAdapter implements EngineAdapter {
   private resolveBinary(): string | null {
     if (this.opts.binary) return isExecutableFile(this.opts.binary) ? this.opts.binary : null
     return findExecutable('codex')
+  }
+
+  async supportsAutoReview(): Promise<boolean> {
+    const bin = this.resolveBinary()
+    if (!bin) return false
+    try {
+      const { stdout } = await promisify(execFile)(bin, ['features', 'list'], {
+        env: augmentedPathEnv(), timeout: 3000, maxBuffer: 256 * 1024,
+      })
+      return /^guardian_approval[ \t]+.+[ \t]+true[ \t]*\r?$/m.test(stdout)
+    } catch {
+      return false
+    }
   }
 
   async probe(): Promise<EngineStatus> {
@@ -123,8 +151,13 @@ export class CodexEngineAdapter implements EngineAdapter {
       bin,
       buildCodexLaunchArgs(baseArgs, init),
     )
-    await session.start()
-    return session
+    try {
+      await session.start()
+      return session
+    } catch (error) {
+      await session.close()
+      throw error
+    }
   }
 }
 
@@ -133,6 +166,7 @@ class CodexAppServerSession implements EngineSession {
   readonly cwd: string
   private rpc: StdioJsonRpcProcess | null = null
   private threadId: string | null = null
+  private hasReviewerControl = false
   private lastThreadId: string | undefined
   private activeTurnId: string | null = null
   private startingTurn: Promise<unknown> | null = null
@@ -227,8 +261,8 @@ class CodexAppServerSession implements EngineSession {
     )
     rpc.notify('initialized', {})
 
-    const policy = this.selectedMode && modePolicies[this.selectedMode]
-    const threadPolicy = policy ? { sandbox: policy.sandbox, approvalPolicy: policy.approvalPolicy } : {}
+    const mode = this.selectedMode
+    const threadPolicy = mode ? { sandbox: modePolicies[mode].sandbox, ...approvalSettings(mode) } : {}
     let threadRes: Record<string, unknown> | null = null
     const resumeTarget = this.lastThreadId ?? this.init.resumeNativeId
     if (resumeTarget) {
@@ -243,7 +277,9 @@ class CodexAppServerSession implements EngineSession {
           },
           20_000,
         )) as Record<string, unknown> | null
-      } catch {
+      } catch (error) {
+        // A rejected reviewer override must not silently fork a fresh conversation.
+        if (mode === 'autoReview') throw error
         threadRes = null
       }
     }
@@ -260,6 +296,11 @@ class CodexAppServerSession implements EngineSession {
       )) as Record<string, unknown> | null
     }
 
+    this.hasReviewerControl = typeof threadRes?.approvalsReviewer === 'string'
+    if (mode === 'autoReview' && threadRes?.approvalsReviewer !== 'auto_review') {
+      await rpc.close()
+      throw new Error(reviewUnavailable)
+    }
     const threadObj =
       threadRes?.thread && typeof threadRes.thread === 'object'
         ? (threadRes.thread as Record<string, unknown>)
@@ -330,6 +371,7 @@ class CodexAppServerSession implements EngineSession {
         throw new Error('Codex session is not initialized')
       }
       rpc.clearStderrTail()
+      if (this.turnMode === 'autoReview' && !this.hasReviewerControl) throw new Error(reviewUnavailable)
 
       const completionPromise = new Promise<void>((resolve, reject) => {
         this.turnWaiter = { resolve, reject }
@@ -337,7 +379,7 @@ class CodexAppServerSession implements EngineSession {
 
       // Approval policy cannot be changed by turn/settings/update. Keep this turn's
       // policy independent from changes to the next-message picker.
-      const policy = this.turnMode && modePolicies[this.turnMode]
+      const mode = this.turnMode
       const model = this.selectedModel ?? this.threadModel
       // Native Plan is sticky. Explicitly leave it on the next non-plan turn.
       const collaborationMode = this.turnMode && model ? {
@@ -353,7 +395,7 @@ class CodexAppServerSession implements EngineSession {
         {
           threadId,
           input: inputItems,
-          ...(policy && { sandboxPolicy: { type: policy.type }, approvalPolicy: policy.approvalPolicy }),
+          ...(mode && { sandboxPolicy: { type: modePolicies[mode].type }, ...approvalSettings(mode) }),
           ...(this.selectedModel ? { model: this.selectedModel } : {}),
           ...(this.selectedEffort ? { effort: this.selectedEffort } : {}),
           ...(collaborationMode && { collaborationMode }),
@@ -453,7 +495,9 @@ class CodexAppServerSession implements EngineSession {
       if (!remaining) this.rpc.respond(pending.upstreamId, { answers: Object.fromEntries(answers) })
     } else {
       if (optionId !== null && optionIndex < 0) throw new Error(`Unknown Codex approval option: ${optionId}`)
-      this.rpc.respond(pending.upstreamId, {
+      this.rpc.respond(pending.upstreamId, pending.permissions ? {
+        permissions: optionId === 'allow' ? pending.permissions : {}, scope: 'turn',
+      } : {
         decision: optionId === null ? 'cancel' : optionId === 'allow' ? 'accept' : 'decline',
       })
     }
@@ -529,8 +573,24 @@ class CodexAppServerSession implements EngineSession {
     }
     const cancelled = this.cancelled || (this.interruptedTurnId !== null && params.turnId === this.interruptedTurnId)
     const noApproval = cancelled || this.turnMode === 'plan' || this.turnMode === 'bypassPermissions'
-    if (msg.kind === 'request' && method === 'item/permissions/requestApproval' && noApproval) {
-      this.rpc?.respond(msg.id, { permissions: {}, scope: 'turn' })
+    if (msg.kind === 'request' && method === 'item/permissions/requestApproval') {
+      // A request sent to the client still needs a human, even in auto-review.
+      const requested = params.permissions
+      if (noApproval || !requested || typeof requested !== 'object' || Array.isArray(requested)) {
+        this.rpc?.respond(msg.id, { permissions: {}, scope: 'turn' })
+        return
+      }
+      const permissions = Object.fromEntries(Object.entries(requested).filter(([, value]) => value != null))
+      const requestId = `perm_${crypto.randomUUID()}`
+      const options: PermissionOption[] = [
+        { id: 'allow', name: '允许本轮使用', kind: 'allow_once' },
+        { id: 'reject', name: '拒绝', kind: 'reject_once' },
+      ]
+      const reason = typeof params.reason === 'string' ? params.reason.trim() : ''
+      const title = ['Codex 请求本轮额外权限', reason, JSON.stringify(permissions, null, 2)].filter(Boolean).join('\n')
+      this.pendingApprovals.set(requestId, { upstreamId: msg.id, options, permissions })
+      this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: reason })
+      this.init.emit({ type: 'permission.requested', requestId, title, options })
       return
     }
     if (msg.kind === 'request' && method === 'item/tool/requestUserInput') {

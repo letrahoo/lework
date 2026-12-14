@@ -1109,6 +1109,7 @@
             "acceptEdits",
             "plan",
             "auto",
+            "autoReview",
             "bypassPermissions"
           ]
         },
@@ -1131,6 +1132,7 @@
               "acceptEdits",
               "plan",
               "auto",
+              "autoReview",
               "bypassPermissions"
             ]
           }
@@ -1477,6 +1479,7 @@
             "acceptEdits",
             "plan",
             "auto",
+            "autoReview",
             "bypassPermissions"
           ]
         },
@@ -1860,6 +1863,7 @@
             "acceptEdits",
             "plan",
             "auto",
+            "autoReview",
             "bypassPermissions"
           ]
         },
@@ -2251,6 +2255,7 @@
             "acceptEdits",
             "plan",
             "auto",
+            "autoReview",
             "bypassPermissions"
           ]
         },
@@ -2415,6 +2420,7 @@
             "acceptEdits",
             "plan",
             "auto",
+            "autoReview",
             "bypassPermissions"
           ]
         },
@@ -8150,6 +8156,9 @@
                 "platform": {
                   "type": "string",
                   "maxLength": 32
+                },
+                "supportsCodexAutoReview": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -8508,6 +8517,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -8530,6 +8540,7 @@
                         "acceptEdits",
                         "plan",
                         "auto",
+                        "autoReview",
                         "bypassPermissions"
                       ]
                     }
@@ -8792,6 +8803,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -10168,6 +10180,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -10224,6 +10237,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -10279,6 +10293,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -10571,6 +10586,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -10593,6 +10609,7 @@
                         "acceptEdits",
                         "plan",
                         "auto",
+                        "autoReview",
                         "bypassPermissions"
                       ]
                     }
@@ -11190,6 +11207,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -11212,6 +11230,7 @@
                         "acceptEdits",
                         "plan",
                         "auto",
+                        "autoReview",
                         "bypassPermissions"
                       ]
                     }
@@ -11616,6 +11635,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -11638,6 +11658,7 @@
                         "acceptEdits",
                         "plan",
                         "auto",
+                        "autoReview",
                         "bypassPermissions"
                       ]
                     }
@@ -12237,6 +12258,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -12259,6 +12281,7 @@
                         "acceptEdits",
                         "plan",
                         "auto",
+                        "autoReview",
                         "bypassPermissions"
                       ]
                     }
@@ -12538,6 +12561,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -12560,6 +12584,7 @@
                         "acceptEdits",
                         "plan",
                         "auto",
+                        "autoReview",
                         "bypassPermissions"
                       ]
                     }
@@ -13247,6 +13272,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -13649,6 +13675,7 @@
                 "acceptEdits",
                 "plan",
                 "auto",
+                "autoReview",
                 "bypassPermissions"
               ]
             }
@@ -13798,6 +13825,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -14078,6 +14106,7 @@
                 "acceptEdits",
                 "plan",
                 "auto",
+                "autoReview",
                 "bypassPermissions"
               ]
             },
@@ -14234,6 +14263,7 @@
                 "acceptEdits",
                 "plan",
                 "auto",
+                "autoReview",
                 "bypassPermissions"
               ]
             },
@@ -14517,6 +14547,7 @@
                 "acceptEdits",
                 "plan",
                 "auto",
+                "autoReview",
                 "bypassPermissions"
               ]
             }
@@ -14666,6 +14697,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -15000,6 +15032,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -15334,6 +15367,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -15692,6 +15726,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -16025,6 +16060,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -16620,6 +16656,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -20523,6 +20560,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -20801,6 +20839,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -20974,6 +21013,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -21208,6 +21248,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -21475,6 +21516,7 @@
                       "acceptEdits",
                       "plan",
                       "auto",
+                      "autoReview",
                       "bypassPermissions"
                     ]
                   },
@@ -21740,6 +21782,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },
@@ -24165,6 +24208,7 @@
                   "acceptEdits",
                   "plan",
                   "auto",
+                  "autoReview",
                   "bypassPermissions"
                 ]
               },
@@ -24430,6 +24474,7 @@
                     "acceptEdits",
                     "plan",
                     "auto",
+                    "autoReview",
                     "bypassPermissions"
                   ]
                 },

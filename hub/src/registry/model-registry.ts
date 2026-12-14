@@ -583,6 +583,9 @@ export class ModelRegistry {
   }
 
   upsertProfile(profile: ProfileInfo): ProfileInfo[] {
+    if (profile.mode === 'autoReview' && profile.engineId !== 'codex') {
+      throw new Error('「由 Codex 审批」仅适用于 Codex 会话。')
+    }
     const idx = this.profiles.findIndex(p => p.id === profile.id)
     if (idx >= 0) {
       this.profiles[idx] = profile
@@ -726,7 +729,9 @@ export class ModelRegistry {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.profilesPath, 'utf8')) as ProfileInfo[]
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map(p => ({ ...p, mode: normalizeMode(p.mode) }))
+          return parsed.map(p => ({
+            ...p, mode: p.engineId === 'codex' && p.mode === 'autoReview' ? p.mode : normalizeMode(p.mode),
+          }))
         }
       } catch {
         // fallback to defaults

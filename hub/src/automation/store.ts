@@ -151,6 +151,9 @@ export class AutomationStore {
       input.mode ??
       existing?.mode ??
       (workspaceStrategy === 'worktree' ? 'auto' : 'plan')
+    if (mode === 'autoReview' && input.engineId?.trim() !== 'codex') {
+      throw new Error('使用「由 Codex 审批」时，请指定 Codex 引擎。')
+    }
 
     let nextRunAt: number | undefined
     if (enabled) {
