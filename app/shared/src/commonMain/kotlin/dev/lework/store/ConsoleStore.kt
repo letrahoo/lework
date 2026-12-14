@@ -109,6 +109,7 @@ class ConsoleStore(
         ),
     )
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
+    internal val hostServices = HostServices(scope, _state, hostPool)
 
     /**
      * Root UI chrome state with high-frequency transcript mutations stripped out so streaming token
@@ -630,7 +631,7 @@ class ConsoleStore(
                 }
 
                 override fun onHostBrowserUpdated(hubId: String, state: BrowserStateResult) {
-                    handleHostBrowserUpdated(hubId, state)
+                    hostServices.browserUpdated(hubId, state)
                 }
 
                 override fun onHostDisconnected(hubId: String, reason: String) {
@@ -1560,9 +1561,6 @@ class ConsoleStore(
                 engines = uiEngines,
                 providers = freshTarget.providers,
                 browserState = freshTarget.browserState,
-                browserBusy = false,
-                browserActionError = null,
-                browserActionNotice = null,
                 workspaces = freshTarget.workspaces,
                 sessions = freshTarget.sessions,
                 activeSessionId = targetSessionId,
@@ -1927,6 +1925,7 @@ class ConsoleStore(
                 )
                 s.copy(
                     connectedHosts = updatedMap,
+                    serviceFeedback = s.serviceFeedback - realHubId,
                     pairedHosts = loadPairedHosts(),
                     sessionDrafts = migratedDrafts,
                     sessionAttachedImages = migratedImages,
@@ -3554,6 +3553,8 @@ class ConsoleStore(
                 pairedHosts = next,
                 activeHostId = loadActiveHostId(),
                 connectedHosts = nextConnected,
+                serviceFeedback = s.serviceFeedback - hubId,
+                hubUpdateStates = s.hubUpdateStates - hubId,
                 sidebarHostFilterId = nextFilter,
                 usageByHost = nextUsageByHost,
                 usageHostScopeId = nextUsageScope,
@@ -4003,6 +4004,8 @@ class ConsoleStore(
                 connectionStatus = ConnectionStatus.NEEDS_AUTH,
                 connectionError = null,
                 connectedHosts = emptyMap(),
+                serviceFeedback = emptyMap(),
+                hubUpdateStates = emptyMap(),
                 sidebarHostFilterId = null,
                 usageHostScopeId = null,
                 usageByHost = emptyMap(),
@@ -4350,15 +4353,8 @@ class ConsoleStore(
                     slaves = status.slaves,
                     engines = uiEngines,
                     providers = status.providers,
-                    providersBusy = false,
-                    providerProbingId = null,
-                    providerDraftProbeResult = null,
-                    providerActionError = null,
-                    providerActionNotice = null,
+                    serviceFeedback = it.serviceFeedback - status.hub.id,
                     browserState = status.browser,
-                    browserBusy = false,
-                    browserActionError = null,
-                    browserActionNotice = null,
                     workspaces = workspaces,
                     selectedEngineId = chosenEngineId,
                     selectedProviderId = chosenModel?.providerId,
@@ -5440,357 +5436,43 @@ class ConsoleStore(
     }
 
     fun clearProviderFeedback() {
-        _state.update {
-            it.copy(
-                providerDraftProbeResult = null,
-                providerActionError = null,
-                providerActionNotice = null,
-            )
-        }
-    }
-
-    private fun reconcileEnginesAndProviders(
-        providers: List<ProviderInfo>,
-        engines: List<EngineInfo>,
-        notice: String? = null,
-        draftProbeResult: ProviderInfo? = null,
-    ) {
-        _state.update { s ->
-            val nextEngines = if (engines.isNotEmpty()) engines else s.engines
-            val currentEngine = nextEngines.firstOrNull { it.id == s.selectedEngineId }
-            val stillValid = currentEngine?.models?.any {
-                it.id == s.selectedModelId &&
-                    (s.selectedProviderId.isNullOrBlank() || it.providerId == s.selectedProviderId)
-            } == true
-            val fallbackModel = if (stillValid || s.activeSessionId != null) {
-                null
-            } else {
-                currentEngine?.draftDefaultModel()
-            }
-            s.copy(
-                providers = providers,
-                engines = nextEngines,
-                providersBusy = false,
-                providerProbingId = null,
-                providerDraftProbeResult = draftProbeResult ?: s.providerDraftProbeResult,
-                providerActionError = null,
-                providerActionNotice = notice,
-                selectedProviderId = if (fallbackModel != null) fallbackModel.providerId else s.selectedProviderId,
-                selectedModelId = if (fallbackModel != null) fallbackModel.id else s.selectedModelId,
-            )
-        }
+        _state.value.effectiveActiveHostId?.let(hostServices::clearProviderFeedback)
     }
 
     fun refreshProviders(providerId: String? = null) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        _state.update {
-            it.copy(
-                providersBusy = providerId == null,
-                providerProbingId = providerId,
-                providerActionError = null,
-                providerActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val res = rpc.probeProvider(providerId = providerId)
-                val label = res.provider?.let { p ->
-                    if (p.healthy) {
-                        "已刷新 ${p.name}：发现 ${p.models.size} 个可用模型"
-                    } else {
-                        "${p.name} 未就绪：${p.error ?: "请检查服务状态与密钥"}"
-                    }
-                } ?: "已刷新当前主机的模型服务列表"
-                reconcileEnginesAndProviders(res.providers, res.engines, notice = label)
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        providersBusy = false,
-                        providerProbingId = null,
-                        providerActionError = t.message ?: "刷新模型服务失败",
-                    )
-                }
-            }
-        }
+        _state.value.effectiveActiveHostId?.let { hostServices.refreshProviders(it, providerId) }
     }
 
     fun probeProviderDraft(input: ProviderConfigInput) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        _state.update {
-            it.copy(
-                providerProbingId = input.id ?: "draft",
-                providerDraftProbeResult = null,
-                providerActionError = null,
-                providerActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val res = rpc.probeProvider(provider = input)
-                _state.update {
-                    it.copy(
-                        providerProbingId = null,
-                        providerDraftProbeResult = res.provider,
-                        providerActionError = null,
-                    )
-                }
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        providerProbingId = null,
-                        providerDraftProbeResult = null,
-                        providerActionError = t.message ?: "连接测试失败",
-                    )
-                }
-            }
-        }
+        _state.value.effectiveActiveHostId?.let { hostServices.probeProviderDraft(it, input) }
     }
 
     fun upsertProvider(input: ProviderConfigInput, onSuccess: () -> Unit = {}) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        _state.update {
-            it.copy(
-                providersBusy = true,
-                providerActionError = null,
-                providerActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val res = rpc.upsertProvider(input)
-                val summary = if (!res.provider.enabled) {
-                    "已停用模型服务「${res.provider.name}」"
-                } else if (res.provider.healthy) {
-                    if (res.provider.selectedModels.isNotEmpty()) {
-                        "已保存「${res.provider.name}」，已选 ${res.provider.selectedModels.size} / ${res.provider.models.size} 个模型"
-                    } else {
-                        "已保存「${res.provider.name}」，可用 ${res.provider.models.size} 个模型"
-                    }
-                } else {
-                    "已保存「${res.provider.name}」（当前离线：${res.provider.error ?: "暂不可连接"}）"
-                }
-                reconcileEnginesAndProviders(
-                    providers = res.providers,
-                    engines = res.engines,
-                    notice = summary,
-                    draftProbeResult = null,
-                )
-                onSuccess()
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        providersBusy = false,
-                        providerActionError = t.message ?: "保存模型服务失败",
-                    )
-                }
-            }
-        }
+        _state.value.effectiveActiveHostId?.let { hostServices.upsertProvider(it, input, onSuccess) }
     }
 
     fun removeProvider(providerId: String) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        val name = _state.value.providers.firstOrNull { it.id == providerId }?.name ?: providerId
-        _state.update {
-            it.copy(
-                providersBusy = true,
-                providerActionError = null,
-                providerActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val res = rpc.removeProvider(providerId)
-                reconcileEnginesAndProviders(
-                    providers = res.providers,
-                    engines = res.engines,
-                    notice = "已从当前主机移除模型服务「$name」",
-                )
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        providersBusy = false,
-                        providerActionError = t.message ?: "移除模型服务失败",
-                    )
-                }
-            }
-        }
-    }
-
-    private fun handleHostBrowserUpdated(hubId: String, browserState: BrowserStateResult) {
-        _state.update { s ->
-            val updatedHosts = s.connectedHosts[hubId]?.let { entry ->
-                s.connectedHosts + (hubId to entry.copy(browserState = browserState))
-            } ?: s.connectedHosts
-            val isActive = s.effectiveActiveHostId == hubId || s.hub?.id == hubId
-            s.copy(
-                connectedHosts = updatedHosts,
-                browserState = if (isActive) browserState else s.browserState,
-            )
-        }
-    }
-
-    private fun applyActiveHostBrowserState(
-        browserState: BrowserStateResult,
-        notice: String? = null,
-    ) {
-        _state.update { s ->
-            val activeId = s.effectiveActiveHostId ?: s.hub?.id
-            val updatedHosts = activeId?.let { id ->
-                s.connectedHosts[id]?.let { entry ->
-                    s.connectedHosts + (id to entry.copy(browserState = browserState))
-                }
-            } ?: s.connectedHosts
-            s.copy(
-                connectedHosts = updatedHosts,
-                browserState = browserState,
-                browserBusy = false,
-                browserActionError = null,
-                browserActionNotice = notice,
-            )
-        }
+        _state.value.effectiveActiveHostId?.let { hostServices.removeProvider(it, providerId) }
     }
 
     fun clearBrowserFeedback() {
-        _state.update {
-            it.copy(
-                browserActionError = null,
-                browserActionNotice = null,
-            )
-        }
+        _state.value.effectiveActiveHostId?.let(hostServices::clearBrowserFeedback)
     }
 
     fun refreshBrowserProviders(forceRefresh: Boolean = true) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        _state.update {
-            it.copy(
-                browserBusy = true,
-                browserActionError = null,
-                browserActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val next = rpc.listBrowser(forceRefresh = forceRefresh)
-                val readyCount = next.providers.count { it.ready }
-                val notice = if (readyCount > 0) {
-                    "已检测到 $readyCount 个可用浏览器工具"
-                } else {
-                    "主机暂未检测到已安装的浏览器工具，可安装 Ego Lite / Browser-Use 或添加自定义 MCP 工具"
-                }
-                applyActiveHostBrowserState(next, notice = notice)
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        browserBusy = false,
-                        browserActionError = t.message ?: "检测浏览器工具失败",
-                    )
-                }
-            }
-        }
+        _state.value.effectiveActiveHostId?.let { hostServices.refreshBrowser(it, forceRefresh) }
     }
 
     fun selectBrowserProvider(enabled: Boolean, providerId: String? = null) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        _state.update {
-            it.copy(
-                browserBusy = true,
-                browserActionError = null,
-                browserActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val next = rpc.selectBrowser(enabled = enabled, providerId = providerId)
-                val activeName = next.providers.firstOrNull { it.id == next.activeProviderId }?.name
-                val notice = when {
-                    !next.enabled -> "已关闭浏览器能力（新会话不再注入浏览器工具）"
-                    activeName != null -> "已启用浏览器能力：$activeName（对已开启会话即时生效）"
-                    else -> "已更新浏览器能力设置"
-                }
-                applyActiveHostBrowserState(next, notice = notice)
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        browserBusy = false,
-                        browserActionError = t.message ?: "切换浏览器工具失败",
-                    )
-                }
-            }
-        }
+        _state.value.effectiveActiveHostId?.let { hostServices.selectBrowser(it, enabled, providerId) }
     }
 
-    fun upsertCustomBrowserProvider(
-        input: BrowserCustomProviderInput,
-        onSuccess: () -> Unit = {},
-    ) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        _state.update {
-            it.copy(
-                browserBusy = true,
-                browserActionError = null,
-                browserActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val res = rpc.upsertCustomBrowser(input)
-                val notice = if (res.provider.ready) {
-                    "已保存浏览器工具「${res.provider.name}」并检测可用"
-                } else {
-                    "已保存「${res.provider.name}」，但当前探测不可用：${res.provider.error ?: res.provider.detail ?: "请检查配置"}"
-                }
-                applyActiveHostBrowserState(res.state, notice = notice)
-                onSuccess()
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        browserBusy = false,
-                        browserActionError = t.message ?: "保存自定义浏览器工具失败",
-                    )
-                }
-            }
-        }
+    fun upsertCustomBrowserProvider(input: BrowserCustomProviderInput, onSuccess: () -> Unit = {}) {
+        _state.value.effectiveActiveHostId?.let { hostServices.upsertCustomBrowser(it, input, onSuccess) }
     }
 
     fun removeCustomBrowserProvider(providerId: String) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        val name = _state.value.activeBrowserState?.providers?.firstOrNull { it.id == providerId }?.name ?: providerId
-        _state.update {
-            it.copy(
-                browserBusy = true,
-                browserActionError = null,
-                browserActionNotice = null,
-            )
-        }
-        scope.launch {
-            try {
-                val next = rpc.removeCustomBrowser(providerId)
-                applyActiveHostBrowserState(next, notice = "已移除自定义浏览器工具「$name」")
-            } catch (ce: CancellationException) {
-                if (!isActive) throw ce
-            } catch (t: Throwable) {
-                _state.update {
-                    it.copy(
-                        browserBusy = false,
-                        browserActionError = t.message ?: "移除自定义浏览器工具失败",
-                    )
-                }
-            }
-        }
+        _state.value.effectiveActiveHostId?.let { hostServices.removeCustomBrowser(it, providerId) }
     }
 
     fun selectWorkspace(path: String) {
@@ -8529,13 +8211,10 @@ class ConsoleStore(
     }
 
     private fun resolveTargetHostAndTransport(hubId: String?): Pair<String, HubTransport>? {
-        val targetId = hubId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: _state.value.effectiveActiveHostId
-            ?: _state.value.hub?.id
-            ?: return null
-        val transport = hostPool.transportFor(targetId)
-            ?: if (targetId == _state.value.hub?.id || targetId == _state.value.activeHostId) rpc else null
-            ?: return null
+        val targetId = hubId?.trim() ?: _state.value.effectiveActiveHostId ?: return null
+        val host = _state.value.connectedHosts[targetId] ?: return null
+        if (!host.isOnline || host.viewerRole != ViewerRole.OWNER) return null
+        val transport = hostPool.transportFor(targetId) ?: return null
         return targetId to transport
     }
 

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Terminal
@@ -35,6 +34,7 @@ import dev.lework.protocol.HubUpdateApplyMode
 import dev.lework.protocol.ProviderConfigInput
 import dev.lework.store.SidebarGroupingMode
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.workspaceOwnerId
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.buildChannelLabelZh
 import dev.lework.store.evaluateHubCapabilityHint
@@ -62,22 +62,22 @@ internal fun DesktopSettingsDialog(
     onRenameHost: (hubId: String, newName: String) -> Unit = { _, _ -> },
     onRemoveHost: (String) -> Unit,
     onPairAnotherHost: () -> Unit,
-    onRefreshProviders: (providerId: String?) -> Unit = {},
-    onProbeProviderDraft: (ProviderConfigInput) -> Unit = {},
-    onUpsertProvider: (ProviderConfigInput, onSuccess: () -> Unit) -> Unit = { _, _ -> },
-    onRemoveProvider: (providerId: String) -> Unit = {},
-    onClearProviderFeedback: () -> Unit = {},
-    onRefreshBrowser: () -> Unit = {},
-    onSelectBrowser: (enabled: Boolean, providerId: String?) -> Unit = { _, _ -> },
-    onUpsertCustomBrowser: (BrowserCustomProviderInput, onSuccess: () -> Unit) -> Unit = { _, _ -> },
-    onRemoveCustomBrowser: (providerId: String) -> Unit = {},
-    onClearBrowserFeedback: () -> Unit = {},
+    onRefreshProviders: (String, String?) -> Unit = { _, _ -> },
+    onProbeProviderDraft: (String, ProviderConfigInput) -> Unit = { _, _ -> },
+    onUpsertProvider: (String, ProviderConfigInput, () -> Unit) -> Unit = { _, _, _ -> },
+    onRemoveProvider: (String, String) -> Unit = { _, _ -> },
+    onClearProviderFeedback: (String) -> Unit = {},
+    onRefreshBrowser: (String) -> Unit = {},
+    onSelectBrowser: (String, Boolean, String?) -> Unit = { _, _, _ -> },
+    onUpsertCustomBrowser: (String, BrowserCustomProviderInput, () -> Unit) -> Unit = { _, _, _ -> },
+    onRemoveCustomBrowser: (String, String) -> Unit = { _, _ -> },
+    onClearBrowserFeedback: (String) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onOpenAppUpdateDialog: () -> Unit = {},
-    onCheckHubUpdate: () -> Unit = {},
-    onApplyHubUpdate: (mode: HubUpdateApplyMode, forceWhenBusy: Boolean) -> Unit = { _, _ -> },
-    onCancelHubUpdate: () -> Unit = {},
-    onToggleHubAutoUpdate: (enabled: Boolean) -> Unit = {},
+    onCheckHubUpdate: (String) -> Unit = {},
+    onApplyHubUpdate: (String, HubUpdateApplyMode, Boolean) -> Unit = { _, _, _ -> },
+    onCancelHubUpdate: (String) -> Unit = {},
+    onToggleHubAutoUpdate: (String, Boolean) -> Unit = { _, _ -> },
     onSelectThemeMode: (ConsoleThemeMode) -> Unit = {},
     sidebarExpanded: Boolean = true,
     onExpandSidebar: (Boolean) -> Unit = {},
@@ -151,39 +151,67 @@ internal fun DesktopSettingsDialog(
         }
     }
 
+    val hosts = state.settingsHosts()
     DesktopSettingsFrame(
-        browserSupported = state.activeHubSupportsBrowser,
+        hosts = hosts,
+        workspaceHostId = state.workspaceOwnerId,
+        onPairAnotherHost = {
+            onDismiss()
+            onPairAnotherHost()
+        },
         cliSupported = cliStatus.supported,
         cliRequest = autoInstallGlobalCliNonce,
-        updateAvailable = state.appUpdate.hasUpdate || state.appUpdate.installing ||
-            state.activeHubUpdateState.status?.hasUpdate == true,
+        updateAvailable = state.appUpdate.hasUpdate || state.appUpdate.installing,
         onDismiss = onDismiss,
-    ) { page, query, navigate ->
-        when (page) {
+    ) { destination, query, navigate ->
+        when (destination.page) {
             SettingsPage.GENERAL -> GeneralSettings(
                 state, sidebarExpanded, onExpandSidebar, onSelectGrouping, sidebarWidth, onSetSidebarWidth, navigate,
             )
             SettingsPage.APPEARANCE -> AppearanceSettings(state.themeMode, onSelectThemeMode)
             SettingsPage.SHORTCUTS -> ShortcutSettings(query)
-            SettingsPage.HOSTS -> HostSettings(
-                state, onDismiss, onSwitchHost, onRenameHost, onRemoveHost, onPairAnotherHost, onLogout,
-            )
-            SettingsPage.PROVIDERS -> DesktopProvidersSection(
-                state = state,
-                onRefreshProviders = onRefreshProviders,
-                onProbeDraft = onProbeProviderDraft,
-                onUpsertProvider = onUpsertProvider,
-                onRemoveProvider = onRemoveProvider,
-                onClearFeedback = onClearProviderFeedback,
-            )
-            SettingsPage.BROWSER -> BrowserSettingsSection(
-                state = state,
-                onRefresh = onRefreshBrowser,
-                onSelect = onSelectBrowser,
-                onUpsertCustom = onUpsertCustomBrowser,
-                onRemoveCustom = onRemoveCustomBrowser,
-                onClearFeedback = onClearBrowserFeedback,
-            )
+            SettingsPage.HOSTS, SettingsPage.PROVIDERS, SettingsPage.BROWSER, SettingsPage.HUB_UPDATES -> {
+                val id = requireNotNull(destination.hostId)
+                val target = state.forSettingsHost(id)
+                when (destination.page) {
+                    SettingsPage.HOSTS -> HostSettings(
+                        state = target,
+                        host = hosts.first { it.id == id },
+                        isWorkspaceHost = id == state.workspaceOwnerId,
+                        onDismiss = onDismiss,
+                        onSwitchHost = onSwitchHost,
+                        onRenameHost = onRenameHost,
+                        onRemoveHost = onRemoveHost,
+                        onLogout = onLogout,
+                    )
+                    SettingsPage.PROVIDERS -> DesktopProvidersSection(
+                        state = target,
+                        onRefreshProviders = { onRefreshProviders(id, it) },
+                        onProbeDraft = { onProbeProviderDraft(id, it) },
+                        onUpsertProvider = { input, done -> onUpsertProvider(id, input, done) },
+                        onRemoveProvider = { onRemoveProvider(id, it) },
+                        onClearFeedback = { onClearProviderFeedback(id) },
+                    )
+                    SettingsPage.BROWSER -> BrowserSettingsSection(
+                        state = target,
+                        onRefresh = { onRefreshBrowser(id) },
+                        onSelect = { enabled, tool -> onSelectBrowser(id, enabled, tool) },
+                        onUpsertCustom = { input, done -> onUpsertCustomBrowser(id, input, done) },
+                        onRemoveCustom = { onRemoveCustomBrowser(id, it) },
+                        onClearFeedback = { onClearBrowserFeedback(id) },
+                    )
+                    SettingsPage.HUB_UPDATES -> HubSelfUpdateCard(
+                        hostDisplayName = target.activeHostDisplayName,
+                        hubVersion = requireNotNull(target.hub).version,
+                        uiState = state.hubUpdateStateFor(id),
+                        onCheckUpdate = { onCheckHubUpdate(id) },
+                        onApplyUpdate = { mode, force -> onApplyHubUpdate(id, mode, force) },
+                        onCancelUpdate = { onCancelHubUpdate(id) },
+                        onToggleAutoUpdate = { onToggleHubAutoUpdate(id, it) },
+                    )
+                    else -> Unit
+                }
+            }
             SettingsPage.CLI -> DesktopGlobalCliSection(
                 status = cliStatus,
                 busy = cliBusy,
@@ -198,24 +226,11 @@ internal fun DesktopSettingsDialog(
                     }
                 },
             )
-            SettingsPage.UPDATES -> {
-                DesktopAppUpdateSection(
-                    updateState = state.appUpdate,
-                    onCheckForUpdates = onCheckForUpdates,
-                    onOpenUpdateDialog = onOpenAppUpdateDialog,
-                )
-                state.hub?.takeIf { state.activeHubSupportsSelfUpdate }?.let { activeHub ->
-                    HubSelfUpdateCard(
-                        hostDisplayName = state.activeHostDisplayName,
-                        hubVersion = activeHub.version,
-                        uiState = state.activeHubUpdateState,
-                        onCheckUpdate = onCheckHubUpdate,
-                        onApplyUpdate = onApplyHubUpdate,
-                        onCancelUpdate = onCancelHubUpdate,
-                        onToggleAutoUpdate = onToggleHubAutoUpdate,
-                    )
-                }
-            }
+            SettingsPage.UPDATES -> DesktopAppUpdateSection(
+                updateState = state.appUpdate,
+                onCheckForUpdates = onCheckForUpdates,
+                onOpenUpdateDialog = onOpenAppUpdateDialog,
+            )
             SettingsPage.ABOUT -> DiagnosticSettings(state)
         }
     }
@@ -224,11 +239,12 @@ internal fun DesktopSettingsDialog(
 @Composable
 private fun HostSettings(
     state: ConsoleUiState,
+    host: SettingsHost,
+    isWorkspaceHost: Boolean,
     onDismiss: () -> Unit,
     onSwitchHost: (String) -> Unit,
     onRenameHost: (String, String) -> Unit,
     onRemoveHost: (String) -> Unit,
-    onPairAnotherHost: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var fingerprintCopyCount by remember { mutableIntStateOf(0) }
@@ -236,6 +252,9 @@ private fun HostSettings(
     var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
     var confirmingRemoveHost by remember { mutableStateOf<PairedHost?>(null) }
     var confirmingLogout by remember { mutableStateOf(false) }
+    val paired = state.pairedHosts.firstOrNull { it.hubId == host.id }
+    val online = host.phase == HostConnectionPhase.CONNECTED
+    val disconnectLabel = if (state.connectedHosts.size > 1) "断开所有主机连接" else "断开连接"
     val onlineCount = state.engines.count { it.status.ready }
     val hubCapabilityHint = remember(state.hubCapabilities) {
         evaluateHubCapabilityHint(state.hubCapabilities)
@@ -272,11 +291,11 @@ private fun HostSettings(
                     Icon(
                         imageVector = Icons.Rounded.Computer,
                         contentDescription = null,
-                        tint = Everforest.Green,
+                        tint = if (online) Everforest.Green else Everforest.Grey1,
                         modifier = Modifier.size(17.dp),
                     )
                     Text(
-                        text = state.activeHostDisplayName,
+                        text = host.name,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Everforest.Fg,
@@ -284,8 +303,7 @@ private fun HostSettings(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    val activeHub = state.hub
-                    if (activeHub != null) {
+                    if (paired != null || state.hub != null) {
                         LeworkIconActionButton(
                             icon = Icons.Rounded.Edit,
                             tooltip = "重命名主机",
@@ -293,29 +311,36 @@ private fun HostSettings(
                             iconSize = 13.5.dp,
                             testTag = "settings_btn_rename_current_host",
                             onClick = {
-                                renamingHost = state.pairedHosts.firstOrNull { it.hubId == activeHub.id }
-                                    ?: PairedHost(hubId = activeHub.id, name = activeHub.name)
+                                renamingHost = paired ?: PairedHost(hubId = host.id, name = host.name)
                             },
                         )
                     }
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Everforest.BgGreen,
-                    border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.35f)),
+                    color = if (online) Everforest.BgGreen else Everforest.Bg2,
                 ) {
                     Text(
-                        text = "${connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus)} · $onlineCount 个引擎就绪",
+                        text = when (host.phase) {
+                            HostConnectionPhase.CONNECTED -> "${connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus)} · $onlineCount 个引擎就绪"
+                            HostConnectionPhase.OFFLINE -> "未连接"
+                            else -> "正在连接…"
+                        },
                         fontSize = 11.sp,
-                        color = Everforest.Green,
+                        color = if (online) Everforest.Green else Everforest.Grey2,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
             }
 
-            if (state.discoveredBaseUrl.isNotBlank()) {
+            if (paired != null && paired.name != host.name) {
+                Text("默认名称：${paired.name}", fontSize = 11.sp, lineHeight = 14.sp, color = Everforest.Grey2)
+            }
+            val address = state.discoveredBaseUrl.ifBlank { paired?.endpoints?.firstOrNull().orEmpty() }
+            if (address.isNotBlank()) {
                 Text(
-                    text = "连接地址：${state.discoveredBaseUrl}",
+                    text = address,
+                    lineHeight = 15.sp,
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace,
                     color = Everforest.Grey1,
@@ -324,25 +349,35 @@ private fun HostSettings(
                 )
             }
 
-            state.hub?.let { activeHub ->
-                val hubVerBadge = formatHubVersionBadge(activeHub.version) ?: activeHub.version
+            (state.hub?.version ?: paired?.lastKnownVersion)?.let { version ->
+                val hubVerBadge = formatHubVersionBadge(version) ?: version
                 val clientCountPart = if (state.connectedClients.isNotEmpty()) {
                     " · ${state.connectedClients.size} 台客户端在线"
                 } else {
                     ""
                 }
+                val versionText = if (online) "主机版本：$hubVerBadge · 协议 v${state.hubProtocolVersion}$clientCountPart"
+                    else "上次连接的版本：$hubVerBadge"
                 Text(
-                    text = "主机版本：$hubVerBadge · 协议 v${state.hubProtocolVersion}$clientCountPart",
+                    text = versionText,
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace,
                     color = Everforest.Grey2,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("settings_current_hub_version"),
+                    modifier = Modifier.testTag("settings_host_version_${host.id}"),
                 )
             }
 
-            if (hubCapabilityHint != null) {
+            if (host.canManage && host.updates) {
+                HubUpdateInlineBadge(uiState = state.hubUpdateStateFor(host.id))
+            }
+            if (!online) {
+                Text(
+                    "连接后可查看这台主机的可用服务。", fontSize = 12.sp, color = Everforest.Grey2,
+                )
+            }
+            if (online && hubCapabilityHint != null) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = Everforest.BgYellow,
@@ -389,7 +424,7 @@ private fun HostSettings(
                 }
             }
 
-            if (state.engines.isNotEmpty()) {
+            if (online && state.engines.isNotEmpty()) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -431,260 +466,57 @@ private fun HostSettings(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Everforest.Bg0,
-        border = BorderStroke(1.dp, Everforest.Bg2),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Lework Hub 主机",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Everforest.Fg,
-                )
-                LeworkTooltip(
-                    label = "连接其他 Lework Hub 主机",
-                    shortcut = "⇧⌘P",
-                ) {
-                    Text(
-                        text = "＋ 连接其他",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Everforest.BoldGold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                onDismiss()
-                                onPairAnotherHost()
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                            .testTag("settings_btn_pair_another"),
-                    )
-                }
-            }
-
-            if (state.pairedHosts.isEmpty()) {
-                Text(
-                    text = "当前尚未记录其他主机，点击右上「＋ 连接其他」即可通过 SSH、Tailscale 或配对链接接入。",
-                    fontSize = 11.5.sp,
-                    color = Everforest.Grey1,
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (host in state.pairedHosts) {
-                        val isCurrent = host.hubId == state.hub?.id
-                        val connState = state.connectedHosts[host.hubId]
-                        val isOnline = connState?.phase == HostConnectionPhase.CONNECTED || isCurrent
-                        val isReconnecting = connState?.phase == HostConnectionPhase.RECONNECTING ||
-                            connState?.phase == HostConnectionPhase.CONNECTING
-                        val hasCustomAlias = !host.customName.isNullOrBlank() && host.customName.trim() != host.name
-                        val statusDotColor = when {
-                            isOnline -> Everforest.Green
-                            isReconnecting -> Everforest.BoldGold
-                            else -> Everforest.Grey0.copy(alpha = 0.6f)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isCurrent) Everforest.BgGreen else Everforest.Bg1,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isCurrent) Everforest.Green.copy(alpha = 0.35f) else Everforest.Bg2,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(statusDotColor),
-                                    )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        val hostVer = formatHubVersionBadge(
-                                            connState?.hub?.version
-                                                ?: if (isCurrent) state.hub?.version else null
-                                                ?: host.lastKnownVersion,
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = host.displayName,
-                                                fontSize = 12.5.sp,
-                                                lineHeight = 16.sp,
-                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isCurrent) Everforest.Green else Everforest.Fg,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (hostVer != null) {
-                                                Text(
-                                                    text = hostVer,
-                                                    fontSize = 10.sp,
-                                                    lineHeight = 13.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    color = Everforest.Grey1,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.testTag("settings_host_version_${host.hubId}"),
-                                                )
-                                            }
-                                            HubUpdateInlineBadge(
-                                                uiState = state.hubUpdateStateFor(host.hubId),
-                                            )
-                                        }
-                                        if (hasCustomAlias) {
-                                            Text(
-                                                text = "默认名称：${host.name}",
-                                                fontSize = 10.5.sp,
-                                                lineHeight = 14.sp,
-                                                color = Everforest.CommentGrey,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        host.endpoints.firstOrNull()?.let { ep ->
-                                            Text(
-                                                text = ep,
-                                                fontSize = 10.5.sp,
-                                                lineHeight = 14.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = Everforest.Grey0,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    if (isCurrent) {
-                                        Text(
-                                            text = "当前焦点",
-                                            fontSize = 11.sp,
-                                            lineHeight = 15.sp,
-                                            color = Everforest.Green,
-                                        )
-                                    } else if (isOnline) {
-                                        Text(
-                                            text = "已连 · 聚焦",
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Everforest.Green,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    onDismiss()
-                                                    onSwitchHost(host.hubId)
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    } else {
-                                        Text(
-                                            text = if (isReconnecting) "重连中" else "连接",
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isReconnecting) Everforest.BoldGold else Everforest.Green,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    onDismiss()
-                                                    onSwitchHost(host.hubId)
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                    LeworkIconActionButton(
-                                        icon = Icons.Rounded.Edit,
-                                        tooltip = "重命名主机",
-                                        size = 24.dp,
-                                        iconSize = 13.5.dp,
-                                        testTag = "settings_btn_rename_host_${host.hubId}",
-                                        onClick = { renamingHost = host },
-                                    )
-                                    if (!isCurrent) {
-                                        LeworkIconActionButton(
-                                            icon = Icons.Rounded.Close,
-                                            tooltip = "移除此主机记录",
-                                            size = 24.dp,
-                                            iconSize = 14.dp,
-                                            testTag = "settings_btn_remove_host_${host.hubId}",
-                                            onClick = { confirmingRemoveHost = host },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "登录身份：${state.authUserName ?: "本人"}",
-            fontSize = 11.5.sp,
-            color = Everforest.Grey2,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            text = if (online) "登录身份：${state.authUserName ?: "本人"}" else "",
+            fontSize = 11.5.sp, color = Everforest.Grey2, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        TextButton(
-            onClick = { confirmingLogout = true },
-            modifier = Modifier.testTag("settings_btn_logout"),
-        ) {
-            Text(
-                text = "断开连接",
-                fontSize = 12.5.sp,
-                color = Everforest.Red,
-            )
+        if (isWorkspaceHost) {
+            TextButton(
+                onClick = { confirmingLogout = true },
+                modifier = Modifier.testTag("settings_btn_logout"),
+            ) {
+                Text(disconnectLabel, fontSize = 12.5.sp, color = Everforest.Red)
+            }
+        } else {
+            if (paired != null) {
+                TextButton(
+                    onClick = { confirmingRemoveHost = paired },
+                    modifier = Modifier.testTag("settings_btn_remove_host_${host.id}"),
+                ) {
+                    Text("移除主机记录", color = Everforest.Red)
+                }
+            }
+            if (online || host.phase == HostConnectionPhase.OFFLINE) {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onSwitchHost(host.id)
+                    },
+                    modifier = Modifier.testTag("settings_switch_host_${host.id}"),
+                ) {
+                    Text(if (online) "切换到此主机" else "连接此主机", color = Everforest.Green)
+                }
+            }
         }
     }
 
-    if (confirmingLogout) {
+    if (isWorkspaceHost && confirmingLogout) {
         ModalEscapeEffect(onDismiss = { confirmingLogout = false })
         AlertDialog(
             onDismissRequest = { confirmingLogout = false },
             containerColor = Everforest.Bg1,
             titleContentColor = Everforest.Fg,
             textContentColor = Everforest.Grey2,
-            title = { Text("确认断开当前主机连接？", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("确认$disconnectLabel？", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    text = "断开后将退出当前连接，你的历史会话和项目文件均安全保留在主机上，可随时重新连接。",
+                    text = "断开后将退出工作区并清空未发送的草稿。历史会话和项目文件仍保留在主机上，可随时重新连接。",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
@@ -714,7 +546,7 @@ private fun HostSettings(
     }
 
     val hostToRemove = confirmingRemoveHost
-    if (hostToRemove != null) {
+    if (!isWorkspaceHost && hostToRemove != null) {
         ModalEscapeEffect(onDismiss = { confirmingRemoveHost = null })
         AlertDialog(
             onDismissRequest = { confirmingRemoveHost = null },

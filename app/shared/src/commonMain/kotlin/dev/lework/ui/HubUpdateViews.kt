@@ -638,7 +638,7 @@ internal fun HubSelfUpdateCard(
                             color = Everforest.Fg,
                         )
                         Text(
-                            text = "仅对当前主机生效；无活跃任务时静默升级，失败自动回滚",
+                            text = "「$hostDisplayName」没有运行中的任务时自动升级，失败后自动回滚",
                             fontSize = 10.5.sp,
                             lineHeight = 14.sp,
                             color = Everforest.Grey1,

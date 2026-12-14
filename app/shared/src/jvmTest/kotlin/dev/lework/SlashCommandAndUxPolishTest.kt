@@ -296,7 +296,10 @@ class SlashCommandAndUxPolishTest {
                         onSwitchHost = {},
                         onRemoveHost = { removedHosts.add(it) },
                         onPairAnotherHost = {},
-                        onRemoveProvider = { removedProviders.add(it) },
+                        onRemoveProvider = { hostId, providerId ->
+                            assertEquals(hub1.id, hostId)
+                            removedProviders.add(providerId)
+                        },
                         onLogout = { logoutCount++ },
                     )
                 }
@@ -314,6 +317,7 @@ class SlashCommandAndUxPolishTest {
         assertEquals(1, logoutCount)
 
         // 2. Removing paired host requires confirmation
+        onNodeWithTag("settings_tab_hosts_hub_2").performScrollTo().performClick()
         onNodeWithTag("settings_btn_remove_host_hub_2").performScrollTo().performClick()
         waitForIdle()
         assertTrue(removedHosts.isEmpty())
@@ -322,6 +326,7 @@ class SlashCommandAndUxPolishTest {
         assertEquals(listOf("hub_2"), removedHosts)
 
         // 3. Removing external model provider requires confirmation
+        onNodeWithTag("settings_tab_hosts").performScrollTo().performClick()
         onNodeWithTag("settings_tab_providers").performScrollTo().performClick()
         onNodeWithTag("settings_provider_remove_prov_1").performScrollTo().performClick()
         waitForIdle()

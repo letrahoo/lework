@@ -789,6 +789,7 @@ class UxPrinciplesAndHostSwitcherTest {
                 Box(modifier = Modifier.fillMaxSize()) {
                     DesktopSettingsDialog(
                         state = ConsoleUiState(
+                            hub = HubInfo("hub_mac", "Mac", HubRole.SLAVE, PlatformType.DARWIN, "0.8.22"),
                             hasEnteredWorkspace = true,
                             connectionStatus = ConnectionStatus.CONNECTED,
                             engines = listOf(

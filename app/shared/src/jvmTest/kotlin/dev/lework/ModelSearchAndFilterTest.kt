@@ -95,7 +95,7 @@ class ModelSearchAndFilterTest {
                     onSwitchHost = {},
                     onRemoveHost = {},
                     onPairAnotherHost = {},
-                    onRefreshProviders = { targetId ->
+                    onRefreshProviders = { _, targetId ->
                         refreshedIds.add(targetId)
                         // Simulate CPA returning a newly added model `gapi/gemini-4-neon`
                         if (targetId == "cpa_local") {
@@ -114,7 +114,7 @@ class ModelSearchAndFilterTest {
                             )
                         }
                     },
-                    onUpsertProvider = { input, onSuccess ->
+                    onUpsertProvider = { _, input, onSuccess ->
                         savedInput = input
                         onSuccess()
                     },
