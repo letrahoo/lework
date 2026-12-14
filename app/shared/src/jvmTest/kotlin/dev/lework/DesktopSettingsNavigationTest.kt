@@ -2,6 +2,7 @@ package dev.lework
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import dev.lework.platform.GlobalCliInstallStatus
@@ -15,6 +16,7 @@ import dev.lework.store.ConsoleUiState
 import dev.lework.store.SidebarGroupingMode
 import dev.lework.ui.ConsoleApp
 import dev.lework.ui.ConsoleThemeMode
+import dev.lework.ui.Everforest
 import dev.lework.ui.ProvideConsoleTheme
 import dev.lework.ui.desktop.DESKTOP_SIDEBAR_DEFAULT_WIDTH_DP
 import dev.lework.ui.desktop.DesktopSettingsDialog
@@ -73,6 +75,31 @@ class DesktopSettingsNavigationTest {
         val image = onNodeWithTag("desktop_settings_dialog").captureToImage()
         val png = SkiaImage.makeFromBitmap(image.asSkiaBitmap()).encodeToData(EncodedImageFormat.PNG)
         if (png != null) File(dir, "settings_$name.png").writeBytes(png.bytes)
+    }
+
+    @Test
+    fun settingsSearchAlignsWithNavigationAndCentersTheCaretWhileTyping() = runDesktopComposeUiTest {
+        setContent { Settings(state) }
+        val search = onNodeWithTag("settings_search")
+        val hint = onNodeWithText("搜索设置", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val label = onNode(
+            hasText("通用") and hasAnyAncestor(hasTestTag("settings_tab_general")),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode().boundsInRoot
+        assertEquals(label.left, hint.left, 1f)
+        assertEquals(search.fetchSemanticsNode().boundsInRoot.center.y, hint.center.y, 1f)
+
+        fun assertCaretCentered() {
+            val pixels = search.assertIsFocused().captureToImage().toPixelMap()
+            val caretRows = (0 until pixels.height).filter { y ->
+                (0 until pixels.width).any { x -> pixels[x, y] == Everforest.CodeGreen }
+            }
+            assertTrue(caretRows.isNotEmpty(), "Expected a visible search caret")
+            assertEquals(pixels.height / 2f, (caretRows.first() + caretRows.last() + 1) / 2f, 1f)
+        }
+        assertCaretCentered()
+        search.performTextInput("版本")
+        assertCaretCentered()
     }
 
     @Test

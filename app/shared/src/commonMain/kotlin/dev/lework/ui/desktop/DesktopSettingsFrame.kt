@@ -51,6 +51,10 @@ import dev.lework.store.HostConnectionPhase
 import dev.lework.ui.Everforest
 import dev.lework.ui.ModalEscapeEffect
 
+private val NavItemInset = 12.dp
+private val NavIconSize = 17.dp
+private val NavIconGap = 11.dp
+
 private enum class SettingsGroup(val label: String) {
     PREFERENCES("偏好设置"),
     SERVICES("主机与服务"),
@@ -245,10 +249,10 @@ internal fun DesktopSettingsFrame(
                                     TextButton(
                                         onClick = onPairAnotherHost,
                                         modifier = Modifier.fillMaxWidth().height(36.dp).testTag("settings_btn_pair_another"),
-                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        contentPadding = PaddingValues(horizontal = NavItemInset),
                                     ) {
-                                        Icon(Icons.Rounded.Add, null, tint = Everforest.BoldGold, modifier = Modifier.size(17.dp))
-                                        Spacer(Modifier.width(11.dp))
+                                        Icon(Icons.Rounded.Add, null, tint = Everforest.BoldGold, modifier = Modifier.size(NavIconSize))
+                                        Spacer(Modifier.width(NavIconGap))
                                         Text("连接其他主机", Modifier.weight(1f), color = Everforest.BoldGold, fontSize = 13.sp)
                                     }
                                 }
@@ -321,22 +325,23 @@ private fun SettingsSearch(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(8.dp)
+    val searchStyle = TextStyle(color = Everforest.Fg, fontSize = 13.sp, lineHeight = 18.sp)
     BasicTextField(
         value = value,
         onValueChange = onChange,
         singleLine = true,
-        textStyle = TextStyle(color = Everforest.Fg, fontSize = 13.sp),
+        textStyle = searchStyle,
         cursorBrush = SolidColor(Everforest.CodeGreen),
         modifier = modifier.fillMaxWidth().height(34.dp).onFocusChanged { focused = it.isFocused }
             .background(Everforest.Bg1, shape)
             .border(1.dp, if (focused) Everforest.Aqua else Everforest.Bg3, shape)
             .semantics { contentDescription = "搜索设置" }.testTag("settings_search"),
         decorationBox = { inner ->
-            Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Search, null, tint = Everforest.Grey2, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(7.dp))
-                Box(Modifier.weight(1f)) {
-                    if (value.text.isEmpty()) Text("搜索设置", color = Everforest.Grey2, fontSize = 13.sp)
+            Row(Modifier.fillMaxSize().padding(start = NavItemInset, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Search, null, tint = Everforest.Grey2, modifier = Modifier.size(NavIconSize))
+                Spacer(Modifier.width(NavIconGap))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (value.text.isEmpty()) Text("搜索设置", style = searchStyle, color = Everforest.Grey2, maxLines = 1)
                     inner()
                 }
                 if (value.text.isNotEmpty()) {
@@ -385,19 +390,19 @@ private fun SettingsTab(
                 selected = selected, role = Role.Tab, interactionSource = interaction,
                 indication = null, onClick = onSelect,
             )
-            .testTag("settings_tab_${page.name.lowercase()}$suffix").padding(horizontal = 12.dp),
+            .testTag("settings_tab_${page.name.lowercase()}$suffix").padding(horizontal = NavItemInset),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        horizontalArrangement = Arrangement.spacedBy(NavIconGap),
     ) {
         if (host == null) {
-            Icon(page.icon, null, tint = tint, modifier = Modifier.size(if (nested) 15.dp else 17.dp))
+            Icon(page.icon, null, tint = tint, modifier = Modifier.size(if (nested) 15.dp else NavIconSize))
         } else {
             val (status, color) = when (host.phase) {
                 HostConnectionPhase.CONNECTED -> "已连接" to Everforest.Green
                 HostConnectionPhase.OFFLINE -> "未连接" to Everforest.Grey1
                 else -> "连接中" to Everforest.BoldGold
             }
-            Box(Modifier.size(17.dp).semantics { contentDescription = status }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(NavIconSize).semantics { contentDescription = status }, contentAlignment = Alignment.Center) {
                 Box(Modifier.size(7.dp).background(color, CircleShape))
             }
         }
