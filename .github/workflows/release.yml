@@ -525,11 +525,16 @@ jobs:
       - name: Pre-link iOS Release Kotlin/Native framework (tuned for 7 GB macOS runner)
         if: steps.config.outputs.enabled == 'true'
         run: |
-          ./app/gradlew -p ./app :shared:linkReleaseFrameworkIosArm64 \
-            --no-daemon \
-            --max-workers=2 \
-            -Dorg.gradle.jvmargs=-Xmx1536m \
-            -Pkotlin.native.jvmArgs=-Xmx4g
+          # The Kotlin/Native compiler runs in-process inside the Gradle daemon, so the daemon heap
+          # (not kotlin.native.jvmArgs) bounds Release devirtualization/escape analysis memory.
+          # A user-level gradle.properties overrides app/gradle.properties for every Gradle call in
+          # this job (including Xcode's embedAndSignAppleFrameworkForXcode) with one 5 GB JVM.
+          mkdir -p "$HOME/.gradle"
+          {
+            echo "org.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+            echo "org.gradle.workers.max=1"
+          } >> "$HOME/.gradle/gradle.properties"
+          ./app/gradlew -p ./app :shared:linkReleaseFrameworkIosArm64 --no-daemon
 
       - name: Archive, sign & upload iOS build to TestFlight
         id: upload
@@ -541,7 +546,7 @@ jobs:
           LEWORK_BUILD_CHANNEL: release
           LEWORK_IOS_CONFIGURATION: Release
           LEWORK_IOS_BUNDLE_ID: com.letra.lework
-          LEWORK_IOS_GRADLE_ARGS: --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx1536m -Pkotlin.native.jvmArgs=-Xmx4g
+          LEWORK_IOS_GRADLE_ARGS: --no-daemon
           APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
           APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
