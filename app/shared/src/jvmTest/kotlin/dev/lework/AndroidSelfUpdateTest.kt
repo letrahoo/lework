@@ -266,6 +266,10 @@ class AndroidSelfUpdateTest {
         // Open drawer -> click update pill -> update dialog opens with direct-install CTA & package size
         onNodeWithTag("topbar_btn_menu").performClick()
         waitUntil(timeoutMillis = 3_000L) {
+            onAllNodesWithTag("drawer_btn_settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("drawer_btn_settings").performClick()
+        waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("drawer_update_pill", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         onNodeWithTag("drawer_update_pill", useUnmergedTree = true).performClick()

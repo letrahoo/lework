@@ -251,24 +251,16 @@ class SidebarAlignmentTest {
         assertDpClose(runningPill.height, groupingPill.height, label = "section pills height")
         assertDpClose(referenceHeader.right, groupingPill.right, label = "grouping pill right edge")
 
-        // Footer actions (Usage, Refresh, single-line Logout) align on one row
-        val usageBtn = onNodeWithTag("drawer_btn_usage", useUnmergedTree = true)
-            .assertIsDisplayed()
-            .getUnclippedBoundsInRoot()
-        val refreshBtn = onNodeWithTag("drawer_btn_refresh", useUnmergedTree = true)
-            .assertIsDisplayed()
-            .getUnclippedBoundsInRoot()
-        val logoutBounds = onNodeWithTag("drawer_btn_logout", useUnmergedTree = true)
-            .assertIsDisplayed()
-            .getUnclippedBoundsInRoot()
+        // Frequent actions share a single touch-friendly row. Destructive actions live in Settings.
+        val usageBtn = onNodeWithTag("drawer_btn_usage").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val refreshBtn = onNodeWithTag("drawer_btn_refresh").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val settings = onNodeWithTag("drawer_btn_settings").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertDpClose(usageBtn.height, refreshBtn.height, label = "usage vs refresh height")
         assertDpClose(usageBtn.top, refreshBtn.top, label = "usage vs refresh top")
-        assertDpClose(usageBtn.top, logoutBounds.top, label = "usage vs logout top")
-        assertTrue(
-            logoutBounds.height <= 30.dp,
-            "Expected single-line logout button height <= 30.dp, got ${logoutBounds.height}",
-        )
-        assertDpClose(referenceHeader.right, logoutBounds.right, tolerance = 2.dp, label = "logout right edge")
+        assertDpClose(usageBtn.top, settings.top, label = "usage vs settings top")
+        assertTrue(settings.height >= 48.dp && settings.right <= usageBtn.left)
+        assertDpClose(referenceHeader.right, refreshBtn.right, tolerance = 2.dp, label = "refresh right edge")
+        onNodeWithTag("drawer_btn_logout").assertDoesNotExist()
 
         // Filter & archive status chips stay hidden when idle and appear on demand
         assertEquals(0, onAllNodesWithTag("drawer_active_engine_filter_chip").fetchSemanticsNodes().size)

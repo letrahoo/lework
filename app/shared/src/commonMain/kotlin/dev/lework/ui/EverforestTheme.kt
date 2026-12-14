@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -458,16 +459,16 @@ fun ThemeModeSelector(
                             .testTag("theme_chip_${mode.wireId}"),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 3.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = mode.title,
-                                fontSize = 10.5.sp,
-                                lineHeight = 13.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isSelected) Everforest.Green else Everforest.Grey2,
-                                maxLines = 1,
+                                color = if (isSelected) Everforest.Green else Everforest.Fg,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
                             )

@@ -57,6 +57,10 @@ internal enum class DesktopInspectorTab {
  * when the desktop shell draws its own unified title strip. `0.dp` on platforms with a native title bar.
  */
 val LocalWindowChromeLeadingInset = compositionLocalOf { 0.dp }
+val LocalMacDesktop = compositionLocalOf { false }
+
+@Composable
+internal fun desktopSettingsShortcut() = if (LocalMacDesktop.current) "⌘," else "Ctrl+,"
 
 /**
  * Platform-injected window drag wrapper for custom unified title strips (e.g. Compose Desktop's
@@ -159,6 +163,7 @@ internal fun DesktopWorkspaceHeader(
     terminalOpen: Boolean = false,
     hasActiveTerminals: Boolean = false,
     onExpandSidebar: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onToggleTerminal: () -> Unit = {},
     onToggleInspector: () -> Unit,
     onOpenPullRequests: () -> Unit = {},
@@ -229,6 +234,15 @@ internal fun DesktopWorkspaceHeader(
                             testTag = "desktop_btn_expand_sidebar",
                             onClick = onExpandSidebar,
                         )
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.Settings,
+                            tooltip = "设置",
+                            shortcut = desktopSettingsShortcut(),
+                            showBadgeDot = state.appUpdate.hasVisibleBanner,
+                            badgeColor = Everforest.Green,
+                            testTag = "desktop_header_settings",
+                            onClick = onOpenSettings,
+                        )
                     }
                     if (isDevPreview) {
                         Box(modifier = Modifier.testTag("desktop_dev_mode_badge")) {
@@ -260,7 +274,7 @@ internal fun DesktopWorkspaceHeader(
             val showPrPill = showWorkspaceTools &&
                 state.githubPr.isGitHubReady &&
                 (state.githubPr.currentBranchPr != null || state.githubPr.prs.any { it.state == dev.lework.protocol.GitHubPrState.OPEN })
-            val leftReserve: Dp = (if (showExpandSidebarButton) leadingInset + DesktopControlSize + 10.dp else 4.dp) +
+            val leftReserve: Dp = (if (showExpandSidebarButton) leadingInset + DesktopControlSize * 2 + 16.dp else 4.dp) +
                 (if (isDevPreview) 48.dp else 0.dp)
             val rightReserve: Dp = if (!showWorkspaceTools) {
                 4.dp

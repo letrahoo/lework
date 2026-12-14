@@ -54,10 +54,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.PairedHost
-import dev.lework.platform.appVersionLabel
 import dev.lework.platform.copyTextToClipboard
 import dev.lework.platform.epochMillis
-import dev.lework.platform.inspectClientDiagnostics
 import dev.lework.platform.signingExpiryRemainingHours
 import dev.lework.protocol.*
 import dev.lework.store.*
@@ -134,28 +132,12 @@ internal fun TasksSidebarContent(
     var showFilterMenu by remember { mutableStateOf(false) }
     var renamingHost by remember { mutableStateOf<PairedHost?>(null) }
     var removingProjectGroup by remember { mutableStateOf<SessionProjectGroup?>(null) }
-    var confirmingLogout by remember { mutableStateOf(false) }
-    var showDiagnosticsDialog by remember { mutableStateOf(false) }
-    var showMobileHubUpdateDialog by remember { mutableStateOf(false) }
-    var showMobileBrowserDialog by remember { mutableStateOf(false) }
-    var mobileDiagCopyCount by remember { mutableIntStateOf(0) }
-    var copiedMobileDiag by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var copiedResignCount by remember { mutableIntStateOf(0) }
     var copiedResign by remember { mutableStateOf(false) }
-    var pendingManualUpdateCheckFromSeq by remember { mutableStateOf<Int?>(null) }
-    var showInlineUpToDate by remember { mutableStateOf(false) }
-    var showInlineUpdateError by remember { mutableStateOf(false) }
     val remainingSignHours = remember { signingExpiryRemainingHours() }
-    val mobileDiagnostics = remember { inspectClientDiagnostics() }
     val hubCapabilityHint = remember(state.hubCapabilities) {
         evaluateHubCapabilityHint(state.hubCapabilities)
-    }
-    LaunchedEffect(mobileDiagCopyCount) {
-        if (mobileDiagCopyCount > 0) {
-            copiedMobileDiag = true
-            delay(1_600L)
-            copiedMobileDiag = false
-        }
     }
     val dismissKeyboard = rememberKeyboardDismisser()
     val drawerListState = rememberLazyListState()
@@ -170,39 +152,6 @@ internal fun TasksSidebarContent(
             copiedResign = true
             delay(1_800L)
             copiedResign = false
-        }
-    }
-    val latestDrawerVisible by rememberUpdatedState(isDrawerVisible)
-    val latestOpenAppUpdate by rememberUpdatedState(onOpenAppUpdate)
-    LaunchedEffect(
-        pendingManualUpdateCheckFromSeq,
-        state.appUpdate.checking,
-        state.appUpdate.manualCheckSeq,
-        state.appUpdate.hasUpdate,
-        state.appUpdate.latestRelease,
-        state.appUpdate.checkError,
-    ) {
-        val startSeq = pendingManualUpdateCheckFromSeq ?: return@LaunchedEffect
-        if (state.appUpdate.checking || state.appUpdate.manualCheckSeq <= startSeq) {
-            return@LaunchedEffect
-        }
-        pendingManualUpdateCheckFromSeq = null
-        when {
-            state.appUpdate.hasUpdate && state.appUpdate.latestRelease != null -> {
-                showInlineUpToDate = false
-                showInlineUpdateError = false
-                if (latestDrawerVisible) {
-                    latestOpenAppUpdate()
-                }
-            }
-            state.appUpdate.checkError != null -> {
-                showInlineUpToDate = false
-                showInlineUpdateError = true
-            }
-            else -> {
-                showInlineUpToDate = true
-                showInlineUpdateError = false
-            }
         }
     }
     ModalEscapeEffect(
@@ -1818,614 +1767,46 @@ internal fun TasksSidebarContent(
         }
 
         HorizontalDivider(color = Everforest.Bg2)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "外观主题",
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Everforest.CommentGrey,
-                    )
-                    Text(
-                        text = state.themeMode.subtitle,
-                        fontSize = 10.sp,
-                        lineHeight = 13.sp,
-                        color = Everforest.Grey0,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                ThemeModeSelector(
-                    selectedMode = state.themeMode,
-                    onSelectMode = { nextMode ->
-                        dismissKeyboard()
-                        onSelectThemeMode(nextMode)
-                    },
-                    compact = true,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (!state.isFamilyMemberRole) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Everforest.Bg1,
-                        border = BorderStroke(1.dp, Everforest.Bg3),
-                        modifier = Modifier
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                showHostSwitcher = false
-                                dismissKeyboard()
-                                onOpenUsage()
-                            }
-                            .testTag("drawer_btn_usage"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.QueryStats,
-                                contentDescription = null,
-                                tint = Everforest.Green,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "用量",
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Everforest.Fg,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-
-                    val drawerAutomationBadges = remember(
-                        state.connectedHosts,
-                        state.automations,
-                        state.automationInboxCount,
-                        state.automationRunningCount,
-                    ) {
-                        resolveAggregatedAutomationBadges(state)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Everforest.Bg1,
-                        border = BorderStroke(
-                            1.dp,
-                            if (drawerAutomationBadges.totalInboxCount > 0) Everforest.BoldGold.copy(alpha = 0.55f) else Everforest.Bg3,
-                        ),
-                        modifier = Modifier
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                showHostSwitcher = false
-                                dismissKeyboard()
-                                onOpenAutomations()
-                            }
-                            .testTag("drawer_btn_automations"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Schedule,
-                                contentDescription = null,
-                                tint = if (drawerAutomationBadges.totalInboxCount > 0) Everforest.BoldGold else Everforest.Green,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = if (drawerAutomationBadges.totalInboxCount > 0) "定时 ${drawerAutomationBadges.totalInboxCount}" else "定时",
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (drawerAutomationBadges.totalInboxCount > 0) Everforest.BoldGold else Everforest.Fg,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                            if (drawerAutomationBadges.totalRunningCount > 0 && drawerAutomationBadges.totalInboxCount == 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(Everforest.Green),
-                                )
-                            }
-                        }
-                    }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Everforest.Bg1,
-                        border = BorderStroke(1.dp, Everforest.Bg3),
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !state.sessionsRefreshing) { onRefresh() }
-                            .testTag("drawer_btn_refresh"),
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (state.sessionsRefreshing) {
-                                CircularProgressIndicator(
-                                    color = Everforest.Green,
-                                    strokeWidth = 1.8.dp,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "刷新会话",
-                                    tint = Everforest.Grey2,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { confirmingLogout = true }
-                        .padding(horizontal = 6.dp)
-                        .testTag("drawer_btn_logout"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "断开连接",
-                        fontSize = 12.sp,
-                        lineHeight = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Everforest.Red,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(Everforest.Green),
-                    )
-                    Text(
-                        text = "${state.engines.count { it.status.ready }} 引擎在线 · ${appVersionLabel()}",
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                        color = Everforest.Grey0,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    val latest = state.appUpdate.latestRelease
-                    if (state.appUpdate.hasUpdate && latest != null) {
-                        val downloadPct = if (state.appUpdate.installing) {
-                            formatInstallProgressPercent(state.appUpdate.installProgressFraction)
-                        } else {
-                            null
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Everforest.BgGreen,
-                            border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { onOpenAppUpdate() }
-                                .testTag("drawer_update_pill"),
-                        ) {
-                            Text(
-                                text = when {
-                                    state.appUpdate.installing -> downloadPct?.let { "下载中 $it" } ?: "下载中…"
-                                    else -> "新版本 ${latest.tagName}"
-                                },
-                                fontSize = 9.5.sp,
-                                lineHeight = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Everforest.Green,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                            )
-                        }
-                    } else {
-                        val inlineUpToDate = showInlineUpToDate && !state.appUpdate.checking && state.appUpdate.checkError == null
-                        val inlineFailed = showInlineUpdateError && !state.appUpdate.checking && state.appUpdate.checkError != null
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable(enabled = !state.appUpdate.checking) {
-                                    pendingManualUpdateCheckFromSeq = state.appUpdate.manualCheckSeq
-                                    showInlineUpToDate = false
-                                    showInlineUpdateError = false
-                                    onCheckAppUpdate()
-                                }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                                .testTag("drawer_check_update_btn"),
-                        ) {
-                            when {
-                                state.appUpdate.checking -> {
-                                    CircularProgressIndicator(
-                                        color = Everforest.BoldGold,
-                                        strokeWidth = 1.4.dp,
-                                        modifier = Modifier.size(9.dp),
-                                    )
-                                    Text(
-                                        text = "检查中…",
-                                        fontSize = 10.sp,
-                                        lineHeight = 14.sp,
-                                        color = Everforest.BoldGold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                inlineUpToDate -> {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = Everforest.Green,
-                                        modifier = Modifier.size(11.dp),
-                                    )
-                                    Text(
-                                        text = "已是最新",
-                                        fontSize = 10.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Everforest.Green,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                inlineFailed -> {
-                                    Text(
-                                        text = "重试",
-                                        fontSize = 10.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Everforest.Red,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                else -> {
-                                    Text(
-                                        text = "检查更新",
-                                        fontSize = 10.sp,
-                                        lineHeight = 14.sp,
-                                        color = Everforest.CommentGrey,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                val inlineUpdateError = state.appUpdate.checkError?.takeIf {
-                    showInlineUpdateError && !state.appUpdate.checking && !state.appUpdate.hasUpdate
-                }
-                if (inlineUpdateError != null) {
-                    Text(
-                        text = inlineUpdateError,
-                        fontSize = 10.sp,
-                        lineHeight = 13.5.sp,
-                        color = Everforest.Red,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .testTag("drawer_update_error"),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    val leftFooterText = state.hubFingerprint?.let { fp ->
-                        "已加密 · 主机指纹 $fp"
-                    } ?: state.hub?.let { activeHub ->
-                        "主机 ${formatHubVersionBadge(activeHub.version) ?: activeHub.version}"
-                    }
-                    if (leftFooterText != null) {
-                        Text(
-                            text = leftFooterText,
-                            fontSize = 10.sp,
-                            lineHeight = 13.sp,
-                            color = Everforest.Grey0.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-                    if (state.activeHubSupportsSelfUpdate && state.hub != null) {
-                        val hubUpd = state.activeHubUpdateState
-                        val hubUpdHighlight = hubUpd.status?.hasUpdate == true && hubUpd.status.supported
-                        val hubUpdActive = hubUpd.isRestartingForUpgrade ||
-                            hubUpd.status?.phase == HubUpdatePhase.DOWNLOADING ||
-                            hubUpd.status?.phase == HubUpdatePhase.VERIFYING ||
-                            hubUpd.status?.phase == HubUpdatePhase.STAGING ||
-                            hubUpd.status?.phase == HubUpdatePhase.WAITING_IDLE
-                        val hubUpdLabel = when {
-                            hubUpd.isRestartingForUpgrade -> "主机重启中…"
-                            hubUpd.status?.phase == HubUpdatePhase.DOWNLOADING ||
-                                hubUpd.status?.phase == HubUpdatePhase.VERIFYING ||
-                                hubUpd.status?.phase == HubUpdatePhase.STAGING -> "主机升级中…"
-                            hubUpd.status?.phase == HubUpdatePhase.WAITING_IDLE -> "待空闲升级"
-                            hubUpdHighlight -> "升级主机"
-                            else -> "主机版本"
-                        }
-                        Text(
-                            text = hubUpdLabel,
-                            fontSize = 10.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = if (hubUpdHighlight || hubUpdActive) FontWeight.SemiBold else FontWeight.Normal,
-                            color = when {
-                                hubUpdHighlight -> Everforest.Green
-                                hubUpdActive -> Everforest.BoldGold
-                                else -> Everforest.CommentGrey
-                            },
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { showMobileHubUpdateDialog = true }
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                .testTag("drawer_hub_update_btn"),
-                        )
-                    }
-                    if (state.activeHubSupportsBrowser && state.hub != null) {
-                        val browserActive = state.activeBrowserState?.enabled == true && state.hasReadyBrowserProvider
-                        Text(
-                            text = if (browserActive) "浏览器·开" else "浏览器",
-                            fontSize = 10.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = if (browserActive) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (browserActive) Everforest.Green else Everforest.CommentGrey,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { showMobileBrowserDialog = true }
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                .testTag("drawer_browser_btn"),
-                        )
-                    }
-                    Text(
-                        text = "诊断",
-                        fontSize = 10.sp,
-                        lineHeight = 13.sp,
-                        color = Everforest.CommentGrey,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { showDiagnosticsDialog = true }
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                            .testTag("drawer_diagnostics_btn"),
-                    )
-                }
-            }
-        }
-        }
-    }
-
-    if (showMobileHubUpdateDialog) {
-        state.hub?.let { activeHub ->
-            MobileHubUpdateDialog(
-                hostDisplayName = state.activeHostDisplayName,
-                hubVersion = activeHub.version,
-                uiState = state.activeHubUpdateState,
-                onDismiss = { showMobileHubUpdateDialog = false },
-                onCheckUpdate = onCheckHubUpdate,
-                onApplyUpdate = onApplyHubUpdate,
-                onCancelUpdate = onCancelHubUpdate,
-                onToggleAutoUpdate = onToggleHubAutoUpdate,
-            )
-        }
-    }
-
-    if (showMobileBrowserDialog) {
-        MobileBrowserSettingsDialog(
+        MobileDrawerActions(
             state = state,
-            onDismiss = {
-                onClearBrowserFeedback()
-                showMobileBrowserDialog = false
+            onSettings = {
+                showHostSwitcher = false
+                dismissKeyboard()
+                showSettings = true
             },
-            onRefresh = onRefreshBrowser,
-            onSelect = onSelectBrowser,
-            onUpsertCustom = onUpsertCustomBrowser,
-            onRemoveCustom = onRemoveCustomBrowser,
-            onClearFeedback = onClearBrowserFeedback,
+            onUsage = {
+                showHostSwitcher = false
+                dismissKeyboard()
+                onOpenUsage()
+            },
+            onAutomations = {
+                showHostSwitcher = false
+                dismissKeyboard()
+                onOpenAutomations()
+            },
+            onRefresh = onRefresh,
         )
+        }
     }
 
-    if (showDiagnosticsDialog) {
-        ModalEscapeEffect(onDismiss = { showDiagnosticsDialog = false })
-        AlertDialog(
-            onDismissRequest = { showDiagnosticsDialog = false },
-            containerColor = Everforest.Bg1,
-            titleContentColor = Everforest.Fg,
-            textContentColor = Everforest.Grey2,
-            modifier = Modifier.testTag("mobile_diagnostics_dialog"),
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("版本与诊断摘要", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Everforest.Bg2,
-                    ) {
-                        Text(
-                            text = buildChannelLabelZh(mobileDiagnostics.buildChannel),
-                            fontSize = 10.sp,
-                            color = Everforest.BoldGold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
-                        )
-                    }
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "客户端：${mobileDiagnostics.appVersion}",
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = Everforest.Fg,
-                    )
-                    if (mobileDiagnostics.signingSummary.isNotBlank()) {
-                        Text(
-                            text = "签名：${mobileDiagnostics.signingSummary}",
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Everforest.Grey2,
-                        )
-                    }
-                    state.hub?.let { activeHub ->
-                        val hubVer = formatHubVersionBadge(activeHub.version) ?: activeHub.version
-                        Text(
-                            text = "当前主机：${state.activeHostDisplayName} $hubVer（协议 v${state.hubProtocolVersion}）",
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Everforest.Grey2,
-                        )
-                    }
-                    if (hubCapabilityHint != null) {
-                        Text(
-                            text = hubCapabilityHint.summaryZh,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = Everforest.BoldGold,
-                        )
-                    }
-                    if (state.connectedClients.isNotEmpty()) {
-                        Text(
-                            text = "当前主机活跃客户端（${state.connectedClients.size}）：",
-                            fontSize = 11.sp,
-                            color = Everforest.CommentGrey,
-                        )
-                        for (c in state.connectedClients.take(4)) {
-                            Text(
-                                text = "· ${c.name} [${c.platform}] v${c.version} · ${c.channel}",
-                                fontSize = 10.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = Everforest.Grey1,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val report = formatClientDiagnosticReport(
-                            diagnostics = mobileDiagnostics,
-                            state = state,
-                            channelLabel = connectionChannelLabel(state.discoveredBaseUrl, state.tsnetStatus),
-                        )
-                        if (copyTextToClipboard(report)) {
-                            mobileDiagCopyCount++
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Everforest.Green,
-                        contentColor = Everforest.Bg0,
-                    ),
-                    modifier = Modifier.testTag("mobile_btn_copy_diagnostic_summary"),
-                ) {
-                    Text(if (copiedMobileDiag) "已复制" else "复制诊断摘要")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiagnosticsDialog = false }) {
-                    Text("关闭", color = Everforest.Grey1)
-                }
-            },
-        )
-    }
-
-    if (confirmingLogout) {
-        ModalEscapeEffect(onDismiss = { confirmingLogout = false })
-        AlertDialog(
-            onDismissRequest = { confirmingLogout = false },
-            containerColor = Everforest.Bg1,
-            titleContentColor = Everforest.Fg,
-            textContentColor = Everforest.Grey2,
-            title = { Text("确认断开当前主机连接？", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    text = "断开后将退出当前连接，主机上的历史会话和项目文件均不受影响。",
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmingLogout = false
-                        onLogout()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Everforest.Red,
-                        contentColor = Everforest.BgDim,
-                    ),
-                    modifier = Modifier.testTag("drawer_confirm_logout_btn"),
-                ) {
-                    Text("确认断开", fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmingLogout = false }) {
-                    Text("取消", color = Everforest.Grey1)
-                }
-            },
+    if (showSettings) {
+        MobileSettingsDialog(
+            state = state,
+            isDrawerVisible = isDrawerVisible,
+            onDismiss = { showSettings = false },
+            onLogout = onLogout,
+            onOpenAppUpdate = onOpenAppUpdate,
+            onCheckAppUpdate = onCheckAppUpdate,
+            onCheckHubUpdate = onCheckHubUpdate,
+            onApplyHubUpdate = onApplyHubUpdate,
+            onCancelHubUpdate = onCancelHubUpdate,
+            onToggleHubAutoUpdate = onToggleHubAutoUpdate,
+            onSelectThemeMode = onSelectThemeMode,
+            onRefreshBrowser = onRefreshBrowser,
+            onSelectBrowser = onSelectBrowser,
+            onUpsertCustomBrowser = onUpsertCustomBrowser,
+            onRemoveCustomBrowser = onRemoveCustomBrowser,
+            onClearBrowserFeedback = onClearBrowserFeedback,
         )
     }
 

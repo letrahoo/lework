@@ -297,8 +297,12 @@ class MinimizableAppUpdateTest {
             store.state.value.hasEnteredWorkspace && store.state.value.appUpdate.hasVisibleBanner
         }
 
-        // Open mobile drawer -> open update dialog -> start download
+        // Open mobile Settings -> open update dialog -> start download
         onNodeWithTag("topbar_btn_menu").performClick()
+        waitUntil(timeoutMillis = 3_000L) {
+            onAllNodesWithTag("drawer_btn_settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("drawer_btn_settings").performClick()
         waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("drawer_update_pill", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -321,8 +325,12 @@ class MinimizableAppUpdateTest {
         onNodeWithTag("minimized_app_update_bar").assertIsDisplayed()
         onNodeWithText("42%", useUnmergedTree = true).assertIsDisplayed()
 
-        // User can freely open the drawer while download continues and see live progress in the drawer pill
+        // User can freely open the drawer while download continues and see live progress in Settings
         onNodeWithTag("topbar_btn_menu").performClick()
+        waitUntil(timeoutMillis = 3_000L) {
+            onAllNodesWithTag("drawer_btn_settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("drawer_btn_settings").performClick()
         waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithText("下载中 42%", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }

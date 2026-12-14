@@ -316,6 +316,8 @@ internal fun DesktopConsoleApp(
                     if (terminalFocused && ev.isCtrlPressed && !ev.isMetaPressed) {
                         return@onPreviewKeyEvent false
                     }
+                    // Leave the native macOS full-screen shortcut to the window menu.
+                    if (ev.isMetaPressed && ev.isCtrlPressed && ev.key == Key.F) return@onPreviewKeyEvent false
                     val cmdOrCtrl = ev.isMetaPressed || ev.isCtrlPressed
                     if (!cmdOrCtrl || ev.isAltPressed) return@onPreviewKeyEvent false
                     if (!ev.isShiftPressed && !anyModalBlockingComposerFocus) {
@@ -599,6 +601,7 @@ internal fun DesktopConsoleApp(
                         state = state,
                         activeSession = topActiveSess,
                         showExpandSidebarButton = !showSidebar,
+                        onOpenSettings = { showSettingsDialog = true },
                         activeInspectorTab = activeInspectorTab,
                         showInspectorToggle = !(activeInspectorTab != null && canDockInspector),
                         terminalOpen = terminalState.isOpen,

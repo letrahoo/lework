@@ -200,6 +200,16 @@ class DesktopUnifiedTopChromeTest {
             assertEquals(collapseBounds.right, expandBounds.right, 1.0f, "Expand button width must match collapse button")
             assertEquals(collapseBounds.bottom, expandBounds.bottom, 1.0f, "Expand button height must match collapse button")
 
+            // The settings entry follows the sidebar without duplicating the button.
+            onAllNodesWithTag("drawer_btn_settings").assertCountEquals(0)
+            onNodeWithTag("desktop_header_settings").assertIsDisplayed().performClick()
+            onNodeWithTag("settings_tab_appearance").performClick()
+            onNodeWithTag("settings_appearance_section").assertIsDisplayed()
+            onNodeWithTag("settings_tab_hosts").performClick()
+            onAllNodesWithTag("settings_appearance_section").assertCountEquals(0)
+            onNodeWithTag("desktop_settings_close_btn").performClick()
+            onNodeWithTag("desktop_btn_expand_sidebar").assertIsDisplayed()
+
             // Open centered session switcher while sidebar is collapsed
             onNodeWithTag("topbar_session_switcher").performClick()
             waitForIdle()
@@ -213,6 +223,9 @@ class DesktopUnifiedTopChromeTest {
             onNodeWithTag("desktop_btn_expand_sidebar").performClick()
             waitForIdle()
             onNodeWithTag("desktop_permanent_sidebar").assertIsDisplayed()
+
+            onAllNodesWithTag("desktop_header_settings").assertCountEquals(0)
+            onNodeWithTag("drawer_btn_settings").assertIsDisplayed()
 
             // 3. Open docked right inspector -> center header omits duplicate toggle; close button sits at EXACT same far-right spot
             onNodeWithTag("topbar_btn_inspector").performClick()

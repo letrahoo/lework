@@ -86,12 +86,16 @@ class MobileDrawerUpdateCheckTest {
 
         onNodeWithTag("topbar_btn_menu").performClick()
         waitUntil(timeoutMillis = 3_000L) {
+            onAllNodesWithTag("drawer_btn_settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("drawer_btn_settings").performClick()
+        waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("drawer_check_update_btn", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         onNodeWithTag("drawer_check_update_btn", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("检查更新", useUnmergedTree = true).assertIsDisplayed()
 
-        // Tap "检查更新": stays in drawer, shows inline spinner/text, does NOT open dialog
+        // Tap "检查更新": stays in Settings, shows inline spinner/text, does NOT open dialog
         onNodeWithTag("drawer_check_update_btn", useUnmergedTree = true).performClick()
         waitUntil(timeoutMillis = 3_000L) {
             store.state.value.appUpdate.checking &&
@@ -156,6 +160,10 @@ class MobileDrawerUpdateCheckTest {
 
         onNodeWithTag("topbar_btn_menu").performClick()
         waitUntil(timeoutMillis = 3_000L) {
+            onAllNodesWithTag("drawer_btn_settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("drawer_btn_settings").performClick()
+        waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("drawer_check_update_btn", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
 
@@ -171,14 +179,14 @@ class MobileDrawerUpdateCheckTest {
         onNodeWithTag("drawer_btn_usage", useUnmergedTree = true).assertIsDisplayed()
         assertTrue(onAllNodesWithTag("app_update_dialog").fetchSemanticsNodes().isEmpty())
 
-        // Tap "重试" -> discovers v0.9.8 -> surfaces green pill & opens update dialog over open drawer
+        // Tap "重试" -> discovers v0.9.8 -> surfaces green pill & opens update dialog over Settings
         onNodeWithTag("drawer_check_update_btn", useUnmergedTree = true).performClick()
         waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("app_update_dialog").fetchSemanticsNodes().isNotEmpty()
         }
         onNodeWithTag("app_update_dialog").assertIsDisplayed()
 
-        // Closing update dialog returns directly to the still-open drawer with the new version pill
+        // Closing update dialog returns directly to Settings with the new version pill
         onNodeWithTag("app_update_close_btn").performClick()
         waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("app_update_dialog").fetchSemanticsNodes().isEmpty()
@@ -212,6 +220,10 @@ class MobileDrawerUpdateCheckTest {
         }
 
         onNodeWithTag("topbar_btn_menu").performClick()
+        waitUntil(timeoutMillis = 3_000L) {
+            onAllNodesWithTag("drawer_btn_settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("drawer_btn_settings").performClick()
         waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("drawer_update_pill", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }

@@ -1,5 +1,6 @@
 package dev.lework.desktop
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.MenuBar
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -41,6 +43,7 @@ import java.awt.Dimension
 import java.awt.Taskbar
 import dev.lework.ui.desktop.LocalWindowChromeLeadingInset
 import dev.lework.ui.desktop.LocalWindowDragArea
+import dev.lework.ui.desktop.LocalMacDesktop
 import java.awt.Frame
 import java.awt.desktop.AppReopenedEvent
 import java.awt.desktop.AppReopenedListener
@@ -99,6 +102,19 @@ fun main(args: Array<String>) {
             size = DpSize(1320.dp, 860.dp),
         )
         val appIcon = rememberLeworkBrandPainter()
+        var beforeFullscreen by remember { mutableStateOf(WindowPlacement.Floating) }
+
+        fun toggleFullscreen() {
+            val win = windowRef ?: return
+            if (win.placement == WindowPlacement.Fullscreen) {
+                // Compose's Maximized setter alone leaves the full-screen mode active.
+                if (beforeFullscreen == WindowPlacement.Maximized) win.placement = WindowPlacement.Floating
+                windowState.placement = beforeFullscreen
+            } else {
+                beforeFullscreen = win.placement
+                windowState.placement = WindowPlacement.Fullscreen
+            }
+        }
 
         fun showAndFocusWindow(reason: String) {
             logRuntimeEvent("WINDOW", "show requested reason=$reason")
@@ -354,7 +370,8 @@ fun main(args: Array<String>) {
                     Separator()
                     Item(
                         text = "设置…",
-                        shortcut = KeyShortcut(Key.Comma, meta = true),
+                        shortcut = KeyShortcut(Key.Comma, meta = MacGlobalHotkeyBridge.isMacOs, ctrl = !MacGlobalHotkeyBridge.isMacOs),
+                        enabled = uiState.hasEnteredWorkspace,
                         onClick = { openSettingsSignal++ },
                     )
                     Item(
@@ -394,6 +411,15 @@ fun main(args: Array<String>) {
                     }
                 }
                 Menu("窗口") {
+                    Item(
+                        text = if (windowState.placement == WindowPlacement.Fullscreen) "退出全屏" else "进入全屏",
+                        shortcut = if (MacGlobalHotkeyBridge.isMacOs) {
+                            KeyShortcut(Key.F, ctrl = true, meta = true)
+                        } else {
+                            KeyShortcut(Key.F11)
+                        },
+                        onClick = ::toggleFullscreen,
+                    )
                     // When the macOS Carbon global hotkey is active, omit the AWT menu accelerator
                     // to prevent double-firing; keep the visual shortcut hint in the label.
                     Item(
@@ -421,9 +447,13 @@ fun main(args: Array<String>) {
             CompositionLocalProvider(
                 LocalModalEscapeDispatcher provides modalEscapeDispatcher,
                 LocalWindowChromeLeadingInset provides if (MacGlobalHotkeyBridge.isMacOs) 68.dp else 0.dp,
+                LocalMacDesktop provides MacGlobalHotkeyBridge.isMacOs,
                 LocalWindowDragArea provides { mod, content ->
-                    WindowDraggableArea(modifier = mod) {
-                        content()
+                    val titleBar = mod.titleBarDoubleClick(::toggleFullscreen)
+                    if (windowState.placement == WindowPlacement.Floating) {
+                        WindowDraggableArea(modifier = titleBar) { content() }
+                    } else {
+                        Box(modifier = titleBar) { content() }
                     }
                 },
             ) {

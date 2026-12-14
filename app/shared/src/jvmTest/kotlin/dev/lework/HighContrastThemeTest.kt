@@ -208,7 +208,7 @@ class HighContrastThemeTest {
     }
 
     @Test
-    fun mobileSessionDrawerSwitchesThemesInOneTap() = runDesktopComposeUiTest(
+    fun mobileSettingsSwitchesThemesInOneTap() = runDesktopComposeUiTest(
         width = 390,
         height = 844,
     ) {
@@ -240,6 +240,8 @@ class HighContrastThemeTest {
         }
 
         waitForIdle()
+        onNodeWithTag("theme_mode_selector").assertDoesNotExist()
+        onNodeWithTag("drawer_btn_settings").performClick()
         onNodeWithText("外观主题").assertIsDisplayed()
         onNodeWithTag("theme_mode_selector").assertIsDisplayed()
         onNodeWithTag("theme_chip_everforest").assertIsSelected()
