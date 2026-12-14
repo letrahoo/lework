@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.PairedHost
 import dev.lework.platform.epochMillis
-import dev.lework.protocol.PortalItem
 import dev.lework.protocol.QuickActionSpec
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
@@ -71,6 +70,7 @@ import dev.lework.ui.formatTokenCompact
 import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
+import dev.lework.ui.SidebarPluginSection
 import dev.lework.ui.SidebarRunningFilterPill
 import dev.lework.ui.SidebarSessionLeadingIndicator
 import dev.lework.ui.SidebarUnreadDot
@@ -248,8 +248,6 @@ internal fun DesktopSidebar(
     onNewSessionInHostWorkspace: (path: String, hostId: String?) -> Unit = { path, _ -> onNewSessionInWorkspace(path) },
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
-    onOpenPortalItem: (PortalItem) -> Unit = {},
-    onRefreshPortals: () -> Unit = {},
     onOpenQuickAction: (QuickActionSpec) -> Unit = {},
     onOpenSettings: () -> Unit,
     onCollapseSidebar: () -> Unit,
@@ -1562,18 +1560,11 @@ internal fun DesktopSidebar(
                     }
                 }
             }
-            if (state.portals.isNotEmpty() || state.quickActions.isNotEmpty()) {
-                item(key = "desktop_plugin_portals_section") {
-                    dev.lework.ui.SidebarPluginPortalSection(
-                        portals = state.portals,
+            if (state.quickActions.isNotEmpty()) {
+                item(key = "desktop_plugin_quick_actions") {
+                    SidebarPluginSection(
                         quickActions = state.quickActions,
-                        portalsRefreshing = state.portalsRefreshing,
                         searchQuery = state.drawerSearchQuery,
-                        onOpenPortal = { item ->
-                            showHostSwitcher = false
-                            onOpenPortalItem(item)
-                        },
-                        onRefreshPortals = onRefreshPortals,
                         onOpenQuickAction = { spec ->
                             showHostSwitcher = false
                             onOpenQuickAction(spec)

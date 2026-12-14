@@ -283,14 +283,14 @@ internal fun GrantOptionsPickerDialog(
 }
 
 @Composable
-internal fun SidebarPluginPortalSection(
-    portals: List<PortalItem>,
+internal fun SidebarPluginSection(
     quickActions: List<QuickActionSpec>,
-    portalsRefreshing: Boolean,
-    searchQuery: String = "",
-    onOpenPortal: (PortalItem) -> Unit,
-    onRefreshPortals: () -> Unit,
     onOpenQuickAction: (QuickActionSpec) -> Unit,
+    searchQuery: String = "",
+    portals: List<PortalItem> = emptyList(),
+    portalsRefreshing: Boolean = false,
+    onOpenPortal: (PortalItem) -> Unit = {},
+    onRefreshPortals: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val q = searchQuery.trim().lowercase()

@@ -1576,7 +1576,7 @@ internal fun TasksSidebarContent(
             }
             if (state.portals.isNotEmpty() || state.quickActions.isNotEmpty()) {
                 item(key = "plugin_portals_section") {
-                    SidebarPluginPortalSection(
+                    SidebarPluginSection(
                         portals = state.portals,
                         quickActions = state.quickActions,
                         portalsRefreshing = state.portalsRefreshing,
