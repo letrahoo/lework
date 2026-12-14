@@ -237,6 +237,11 @@ internal fun fileExtensionOf(path: String): String {
     return name.substring(dot + 1).lowercase()
 }
 
+internal fun isPreviewImagePath(path: String): Boolean = when (fileExtensionOf(path)) {
+    "png", "jpg", "jpeg", "gif", "webp" -> true
+    else -> false
+}
+
 internal fun isMarkdownExtension(ext: String): Boolean =
     ext == "md" || ext == "markdown" || ext == "mdx"
 

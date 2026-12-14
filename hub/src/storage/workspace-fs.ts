@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { imageSize } from 'image-size'
 import {
   ErrorCode,
   type CheckpointInfo,
@@ -23,6 +24,9 @@ import {
 } from '../security/path-guard.ts'
 
 const MAX_READ_BYTES = 256 * 1024
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024
+const MAX_IMAGE_PIXELS = 16_000_000
+const PREVIEW_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 const MAX_DIFF_BYTES = 96 * 1024
 const MAX_DIR_ENTRIES = 120
 const MAX_CHANGED_FILES = 150
@@ -366,17 +370,18 @@ export function browseHostDirectories(
 }
 
 /**
- * Reads a UTF-8 preview (up to `MAX_READ_BYTES`) of any regular file on the Hub host.
+ * Reads a bounded UTF-8 preview, or a complete raster image when the client opts in.
  *
  * File preview is intentionally NOT restricted to configured `workspaceRoots`, so
  * clickable file links anywhere on the host (other repositories, `/tmp`, dotfiles,
  * `~/.claude/plans`, `~/.gemini/skills`, `~/.agent-memory`, etc.) can be previewed freely.
  * Hard credential/secret files remain blocked via `assertNotSensitiveReadTarget`.
  */
-export function readWorkspaceFile(filePath: string, _workspaceRoots: string[] = []): {
+export function readWorkspaceFile(filePath: string, _workspaceRoots: string[] = [], imagePreview = false): {
   path: string
   content: string
   truncated: boolean
+  imageBase64?: string
 } {
   const expandedPath = typeof filePath === 'string' ? expandHomeShortcut(filePath.trim()) : ''
   if (!expandedPath || !path.isAbsolute(expandedPath) || expandedPath.includes('\0')) {
@@ -395,6 +400,10 @@ export function readWorkspaceFile(filePath: string, _workspaceRoots: string[] = 
     }
     const fd = fs.openSync(realFile, 'r')
     try {
+      if (imagePreview && PREVIEW_IMAGE_EXTS.has(path.extname(normalizedPath).toLowerCase())) {
+        const imageBase64 = readPreviewImage(fd)
+        return { path: realFile, content: '', truncated: false, imageBase64 }
+      }
       const len = Math.min(st.size, MAX_READ_BYTES)
       const buf = Buffer.alloc(len)
       fs.readSync(fd, buf, 0, len, 0)
@@ -410,6 +419,35 @@ export function readWorkspaceFile(filePath: string, _workspaceRoots: string[] = 
     if (err instanceof HubRpcError) throw err
     throw new HubRpcError(ErrorCode.NotFound, `Unable to read file: ${filePath}`)
   }
+}
+
+// Keep the path checks and the open descriptor shared with text reads. Never
+// send a partial image or interpret a renamed document as an image.
+function readPreviewImage(fd: number): string {
+  const { size } = fs.fstatSync(fd)
+  if (size > MAX_IMAGE_BYTES) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '图片超过 4 MB，请压缩后再预览。')
+  }
+  const bytes = Buffer.alloc(size)
+  let offset = 0
+  while (offset < size) {
+    const n = fs.readSync(fd, bytes, offset, size - offset, offset)
+    if (!n) throw new HubRpcError(ErrorCode.InvalidParams, '图片读取不完整，请重试。')
+    offset += n
+  }
+  const invalid = new HubRpcError(ErrorCode.InvalidParams, '图片已损坏或格式不受支持。')
+  let info: ReturnType<typeof imageSize>
+  try {
+    info = imageSize(bytes)
+  } catch {
+    throw invalid
+  }
+  const { type, width, height } = info
+  if (!type || !['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(type) || !width || !height) throw invalid
+  if (width * height > MAX_IMAGE_PIXELS || Math.max(width, height) > 16_384) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '图片分辨率过高，请缩小尺寸后再预览。')
+  }
+  return bytes.toString('base64')
 }
 
 export type GitChangeKind = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked'

@@ -13066,6 +13066,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4096
+            },
+            "imagePreview": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -13085,6 +13088,9 @@
             },
             "truncated": {
               "type": "boolean"
+            },
+            "imageBase64": {
+              "type": "string"
             }
           },
           "required": [

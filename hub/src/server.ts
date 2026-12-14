@@ -1597,8 +1597,8 @@ export class HubServer {
         return listWorkspaceDirectory(p.path, this.effectiveWorkspaceRoots())
       }
       case 'fs.read': {
-        const p = params as { path: string }
-        return readWorkspaceFile(p.path, getReadableFileRoots(this.effectiveWorkspaceRoots()))
+        const p = params as { path: string; imagePreview?: boolean }
+        return readWorkspaceFile(p.path, getReadableFileRoots(this.effectiveWorkspaceRoots()), p.imagePreview)
       }
       case 'session.list': {
         const p = (params ?? {}) as { engineId?: string }

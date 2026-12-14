@@ -954,7 +954,7 @@ class HubRpcClient(
         call("fs.list", encodeParams(FsListParams(path = path)))
 
     override suspend fun readFile(path: String): FsReadResult =
-        call("fs.read", encodeParams(FsReadParams(path = path)))
+        call("fs.read", encodeParams(FsReadParams(path = path, imagePreview = true)))
 
     override suspend fun upsertProfile(profile: ProfileInfo): List<ProfileInfo> =
         call<ProfileListResult>("profile.upsert", encodeParams(ProfileUpsertParams(profile))).profiles
