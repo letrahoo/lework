@@ -6,6 +6,7 @@ import { findExecutable, isExecutableFile, probeCommandVersion } from '../platfo
 import { isExternalProviderId, mergeSessionEnv } from '../registry/provider-adapters.ts'
 import { buildPromptTextWithAttachments } from '../storage/attachment-store.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
+import { CodexMessageStream } from './codex-messages.ts'
 import { formatEngineTurnError } from './network-error.ts'
 import type {
   EngineAdapter,
@@ -143,6 +144,7 @@ class CodexAppServerSession implements EngineSession {
   private selectedMode: SessionMode | undefined
   private selectedEffort: string | undefined
   private currentMsgId = `msg_${crypto.randomUUID()}`
+  private assistantMessages?: CodexMessageStream
   private readonly seenTools = new Set<string>()
   private readonly pendingApprovals = new Map<string, PendingCodexApproval>()
   private turnWaiter: {
@@ -304,6 +306,7 @@ class CodexAppServerSession implements EngineSession {
     files?: StagedPromptFile[],
   ): Promise<void> {
     this.currentMsgId = `msg_${turnId}`
+    this.assistantMessages = new CodexMessageStream(this.currentMsgId)
     this.activeTurn = true
     this.turnMode = this.selectedMode
     this.cancelled = false
@@ -389,6 +392,7 @@ class CodexAppServerSession implements EngineSession {
       }
     } finally {
       this.activeTurn = false
+      this.assistantMessages = undefined
       this.turnMode = undefined
       this.startingTurn = null
     }
@@ -534,12 +538,10 @@ class CodexAppServerSession implements EngineSession {
       else this.requestUserInput(msg.id, params)
       return
     }
-    if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
-      this.init.emit({
-        type: 'message.assistant.delta',
-        messageId: this.currentMsgId,
-        text: params.delta,
-      })
+    if (method === 'item/started' || method === 'item/agentMessage/delta' || method === 'item/completed') {
+      if (cancelled || !this.turnWaiter || (this.activeTurnId && params.turnId && params.turnId !== this.activeTurnId)) return
+      const event = this.assistantMessages?.accept(method, params)
+      if (event) this.init.emit(event)
       return
     }
 

@@ -46,6 +46,7 @@ import {
   ArtifactSource,
   ArtifactInfo,
   ArtifactContentResult,
+  AssistantMessagePhase,
   InteractionKind,
   SearchRoleFilter,
   SessionSearchMatch,
@@ -206,6 +207,7 @@ const bundle = {
     ArtifactSource: z.toJSONSchema(ArtifactSource),
     ArtifactInfo: z.toJSONSchema(ArtifactInfo),
     ArtifactContentResult: z.toJSONSchema(ArtifactContentResult),
+    AssistantMessagePhase: z.toJSONSchema(AssistantMessagePhase),
     InteractionKind: z.toJSONSchema(InteractionKind),
     SearchRoleFilter: z.toJSONSchema(SearchRoleFilter),
     SessionSearchMatch: z.toJSONSchema(SessionSearchMatch),
@@ -331,7 +333,7 @@ const sampleEvents: z.infer<typeof AgentEvent>[] = [
     status: 'completed',
     output: 'On branch main\nnothing to commit',
   },
-  { seq: 7, sessionId: 's_1', ts: 1700000000700, type: 'message.assistant.delta', messageId: 'm_a1', text: 'Working tree is clean.' },
+  { seq: 7, sessionId: 's_1', ts: 1700000000700, type: 'message.assistant.delta', messageId: 'm_a1', text: 'Working tree is clean.', phase: 'final_answer' },
   { seq: 8, sessionId: 's_1', ts: 1700000000800, type: 'usage', inputTokens: 120, outputTokens: 24 },
   { seq: 9, sessionId: 's_1', ts: 1700000000900, type: 'turn.done', turnId: 't_1', stopReason: 'end_turn' },
 ]
@@ -802,6 +804,13 @@ data class ArtifactContentResult(
 )
 
 @Serializable
+enum class AssistantMessagePhase {
+    @SerialName("commentary") COMMENTARY,
+    @SerialName("partial_answer") PARTIAL_ANSWER,
+    @SerialName("final_answer") FINAL_ANSWER,
+}
+
+@Serializable
 enum class InteractionKind {
     @SerialName("permission") PERMISSION,
     @SerialName("question") QUESTION,
@@ -894,6 +903,7 @@ sealed interface AgentEvent {
         override val ts: Long,
         val messageId: String,
         val text: String,
+        val phase: AssistantMessagePhase? = null,
     ) : AgentEvent
 
     @Serializable

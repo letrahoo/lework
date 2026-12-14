@@ -256,6 +256,7 @@ internal fun buildConversationSelectableDoc(
                     messageKey = msgKey,
                     role = ConversationMessageRole.ASSISTANT,
                     rawMarkdown = item.text,
+                    includeInCrossMessageRange = !item.isProgress,
                     parsedBlocks = blocks,
                     nodes = nodes,
                 )

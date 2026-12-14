@@ -78,7 +78,8 @@
     "ts": 1700000000700,
     "type": "message.assistant.delta",
     "messageId": "m_a1",
-    "text": "Working tree is clean."
+    "text": "Working tree is clean.",
+    "phase": "final_answer"
   },
   {
     "seq": 8,
