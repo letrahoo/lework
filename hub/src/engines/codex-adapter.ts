@@ -58,6 +58,11 @@ export interface CodexAdapterOptions {
 interface PendingCodexApproval {
   upstreamId: string | number
   options: PermissionOption[]
+  question?: {
+    id: string
+    labels: string[]
+    answers: Map<string, { answers: string[] }>
+  }
 }
 
 // Codex accepts different sandbox representations on thread and turn requests.
@@ -129,6 +134,11 @@ class CodexAppServerSession implements EngineSession {
   private threadId: string | null = null
   private lastThreadId: string | undefined
   private activeTurnId: string | null = null
+  private startingTurn: Promise<unknown> | null = null
+  private interruptedTurnId: string | null = null
+  private turnMode: SessionMode | undefined
+  private threadModel: string | undefined
+  private threadEffort: string | undefined
   private selectedModel: string | undefined
   private selectedMode: SessionMode | undefined
   private selectedEffort: string | undefined
@@ -173,7 +183,7 @@ class CodexAppServerSession implements EngineSession {
       }),
       onInbound: msg => this.handleInbound(msg),
       onExit: (code, signal) => {
-        this.pendingApprovals.clear()
+        this.clearPendingApprovals()
         this.activeTurnId = null
         if (this.rpc === rpc) {
           this.threadId = null
@@ -265,9 +275,11 @@ class CodexAppServerSession implements EngineSession {
     }
     this.threadId = tid
     this.lastThreadId = tid
+    this.threadModel = typeof threadRes?.model === 'string' ? threadRes.model : undefined
+    this.threadEffort = typeof threadRes?.reasoningEffort === 'string' ? threadRes.reasoningEffort : undefined
     this.init.onNativeSessionLinked?.(tid)
 
-    this.init.onModelsChanged?.(this.selectedModel ?? 'gpt-5-codex', [
+    this.init.onModelsChanged?.(this.selectedModel ?? this.threadModel ?? 'gpt-5-codex', [
       { id: 'gpt-5-codex', name: 'GPT-5 Codex' },
       { id: 'o3', name: 'OpenAI o3' },
       { id: 'gpt-5', name: 'GPT-5' },
@@ -280,7 +292,7 @@ class CodexAppServerSession implements EngineSession {
     this.rpc = null
     this.threadId = null
     this.activeTurnId = null
-    this.pendingApprovals.clear()
+    this.clearPendingApprovals()
     await stale?.close().catch(() => undefined)
     await this.start()
   }
@@ -293,6 +305,7 @@ class CodexAppServerSession implements EngineSession {
   ): Promise<void> {
     this.currentMsgId = `msg_${turnId}`
     this.activeTurn = true
+    this.turnMode = this.selectedMode
     this.cancelled = false
     this.init.emit({ type: 'session.state', state: 'running' })
 
@@ -307,6 +320,7 @@ class CodexAppServerSession implements EngineSession {
 
     try {
       await this.ensureRunning()
+      if (this.cancelled) throw new Error('Codex turn cancelled')
       const rpc = this.rpc
       const threadId = this.threadId
       if (!rpc || !threadId) {
@@ -318,8 +332,20 @@ class CodexAppServerSession implements EngineSession {
         this.turnWaiter = { resolve, reject }
       })
 
-      const policy = this.selectedMode && modePolicies[this.selectedMode]
-      const startRes = (await rpc.request(
+      // Approval policy cannot be changed by turn/settings/update. Keep this turn's
+      // policy independent from changes to the next-message picker.
+      const policy = this.turnMode && modePolicies[this.turnMode]
+      const model = this.selectedModel ?? this.threadModel
+      // Native Plan is sticky. Explicitly leave it on the next non-plan turn.
+      const collaborationMode = this.turnMode && model ? {
+        mode: this.turnMode === 'plan' ? 'plan' : 'default',
+        settings: {
+          model,
+          reasoning_effort: this.selectedEffort ?? this.threadEffort ?? null,
+          developer_instructions: null,
+        },
+      } : undefined
+      this.startingTurn = rpc.request(
         'turn/start',
         {
           threadId,
@@ -327,9 +353,12 @@ class CodexAppServerSession implements EngineSession {
           ...(policy && { sandboxPolicy: { type: policy.type }, approvalPolicy: policy.approvalPolicy }),
           ...(this.selectedModel ? { model: this.selectedModel } : {}),
           ...(this.selectedEffort ? { effort: this.selectedEffort } : {}),
+          ...(collaborationMode && { collaborationMode }),
         },
         60_000,
-      )) as Record<string, unknown> | null
+      )
+      const startRes = (await this.startingTurn) as Record<string, unknown> | null
+      this.startingTurn = null
 
       const turnObj =
         startRes?.turn && typeof startRes.turn === 'object'
@@ -340,6 +369,7 @@ class CodexAppServerSession implements EngineSession {
       }
 
       await completionPromise
+      this.clearPendingApprovals()
       this.activeTurnId = null
       this.init.emit({ type: 'turn.done', turnId, stopReason: this.cancelled ? 'cancelled' : 'end_turn' })
       this.init.emit({ type: 'session.state', state: 'idle' })
@@ -347,15 +377,7 @@ class CodexAppServerSession implements EngineSession {
       const stderr = this.rpc?.getStderrTail()
       this.turnWaiter = null
       this.activeTurnId = null
-      for (const [reqId] of this.pendingApprovals.entries()) {
-        this.pendingApprovals.delete(reqId)
-        this.init.emit({
-          type: 'permission.resolved',
-          requestId: reqId,
-          optionId: null,
-          outcome: 'cancelled',
-        })
-      }
+      this.clearPendingApprovals()
       if (this.cancelled) {
         this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
         this.init.emit({ type: 'session.state', state: 'idle' })
@@ -367,12 +389,16 @@ class CodexAppServerSession implements EngineSession {
       }
     } finally {
       this.activeTurn = false
+      this.turnMode = undefined
+      this.startingTurn = null
     }
   }
 
   async cancel(): Promise<void> {
     this.cancelled = true
+    await this.startingTurn?.catch(() => undefined)
     if (this.rpc && this.threadId && this.activeTurnId) {
+      this.interruptedTurnId = this.activeTurnId
       try {
         await this.rpc.request(
           'turn/interrupt',
@@ -380,9 +406,11 @@ class CodexAppServerSession implements EngineSession {
           5_000,
         )
       } catch {
-        // ignore
+        // Never steer an unconfirmed, still-running turn with a new mode.
+        await this.rpc.close()
       }
     }
+    this.clearPendingApprovals()
     if (this.turnWaiter) {
       const w = this.turnWaiter
       this.turnWaiter = null
@@ -390,17 +418,41 @@ class CodexAppServerSession implements EngineSession {
     }
   }
 
-  async respondPermission(requestId: string, optionId: string | null): Promise<void> {
+  private clearPendingApprovals(upstreamId?: string | number): void {
+    for (const [requestId, pending] of this.pendingApprovals) {
+      if (upstreamId !== undefined && pending.upstreamId !== upstreamId) continue
+      this.pendingApprovals.delete(requestId)
+      this.init.emit({ type: 'permission.resolved', requestId, optionId: null, outcome: 'cancelled' })
+    }
+  }
+
+  async respondPermission(requestId: string, optionId: string | null, customInput?: string): Promise<void> {
     const pending = this.pendingApprovals.get(requestId)
     if (!pending || !this.rpc) {
       throw new Error(`No pending Codex approval with id "${requestId}"`)
     }
-    if (optionId !== null && !pending.options.some(option => option.id === optionId)) {
-      throw new Error(`Unknown Codex approval option: ${optionId}`)
+    const optionIndex = pending.options.findIndex(option => option.id === optionId)
+    if (pending.question) {
+      const { id, labels, answers } = pending.question
+      if (optionId === null) {
+        this.rpc.respond(pending.upstreamId, { answers: {} })
+        this.clearPendingApprovals(pending.upstreamId)
+        if (!this.pendingApprovals.size) this.init.emit({ type: 'session.state', state: 'running' })
+        return
+      }
+      const answer = optionId === '__custom__' ? customInput?.trim() : labels[optionIndex]
+      if (!answer) throw new Error('请先选择或填写回答')
+      answers.set(id, { answers: [answer] })
+      const remaining = [...this.pendingApprovals.values()].some(
+        p => p !== pending && p.upstreamId === pending.upstreamId,
+      )
+      if (!remaining) this.rpc.respond(pending.upstreamId, { answers: Object.fromEntries(answers) })
+    } else {
+      if (optionId !== null && optionIndex < 0) throw new Error(`Unknown Codex approval option: ${optionId}`)
+      this.rpc.respond(pending.upstreamId, {
+        decision: optionId === null ? 'cancel' : optionId === 'allow' ? 'accept' : 'decline',
+      })
     }
-    this.rpc.respond(pending.upstreamId, {
-      decision: optionId === null ? 'cancel' : optionId === 'allow' ? 'accept' : 'decline',
-    })
     this.pendingApprovals.delete(requestId)
     this.init.emit({
       type: 'permission.resolved',
@@ -433,8 +485,55 @@ class CodexAppServerSession implements EngineSession {
     this.rpc = null
   }
 
+  // Plan can ask the user for decisions. These are answers, never command approvals.
+  private requestUserInput(upstreamId: string | number, params: Record<string, unknown>): void {
+    const questions = Array.isArray(params.questions) ? params.questions : []
+    if (!questions.length || questions.some(q => !q?.id || !q.question || q.isSecret)) {
+      this.rpc?.respond(upstreamId, { answers: {} })
+      return
+    }
+    const answers = new Map<string, { answers: string[] }>()
+    this.init.emit({ type: 'session.state', state: 'waiting_permission' })
+    for (const q of questions) {
+      const requestId = `question_${crypto.randomUUID()}`
+      const choices: Array<{ label: string, description?: string }> = Array.isArray(q.options) ? q.options : []
+      const options: PermissionOption[] = choices.map(({ label, description }, i) => ({
+        id: String(i), name: description ? `${label} · ${description}` : label, kind: 'allow_once',
+      }))
+      this.pendingApprovals.set(requestId, {
+        upstreamId, options, question: { id: q.id, labels: choices.map(c => c.label), answers },
+      })
+      this.init.emit({
+        type: 'permission.requested', requestId, title: q.question, options,
+        interactionKind: 'question', allowCustomInput: true,
+      })
+    }
+  }
+
   private handleInbound(msg: JsonRpcInbound): void {
     const { method, params } = msg
+    if (method === 'serverRequest/resolved') {
+      const id = params.requestId
+      if (typeof id === 'string' || typeof id === 'number') {
+        const before = this.pendingApprovals.size
+        this.clearPendingApprovals(id)
+        if (before && !this.pendingApprovals.size && !this.cancelled) {
+          this.init.emit({ type: 'session.state', state: 'running' })
+        }
+      }
+      return
+    }
+    const cancelled = this.cancelled || (this.interruptedTurnId !== null && params.turnId === this.interruptedTurnId)
+    const noApproval = cancelled || this.turnMode === 'plan' || this.turnMode === 'bypassPermissions'
+    if (msg.kind === 'request' && method === 'item/permissions/requestApproval' && noApproval) {
+      this.rpc?.respond(msg.id, { permissions: {}, scope: 'turn' })
+      return
+    }
+    if (msg.kind === 'request' && method === 'item/tool/requestUserInput') {
+      if (cancelled) this.rpc?.respond(msg.id, { answers: {} })
+      else this.requestUserInput(msg.id, params)
+      return
+    }
     if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
       this.init.emit({
         type: 'message.assistant.delta',
@@ -484,6 +583,12 @@ class CodexAppServerSession implements EngineSession {
     }
 
     if (msg.kind === 'request' && (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval')) {
+      // "never" rejects escalations. Do not silently grant new privileges if
+      // an older app-server still emits an approval request.
+      if (noApproval) {
+        this.rpc?.respond(msg.id, { decision: cancelled ? 'cancel' : 'decline' })
+        return
+      }
       const requestId = `perm_${crypto.randomUUID()}`
       const cmd = Array.isArray(params.command)
         ? params.command.join(' ')
@@ -540,12 +645,14 @@ class CodexAppServerSession implements EngineSession {
     }
 
     if (method === 'turn/completed') {
-      const w = this.turnWaiter
-      this.turnWaiter = null
       const turnObj =
         params.turn && typeof params.turn === 'object'
           ? (params.turn as Record<string, unknown>)
           : undefined
+      if (turnObj?.id && (turnObj.id === this.interruptedTurnId ||
+          (this.activeTurnId && turnObj.id !== this.activeTurnId))) return
+      const w = this.turnWaiter
+      this.turnWaiter = null
       const errRaw = extractCodexErrorText(params.error ?? turnObj?.error)
       if (turnObj?.status === 'failed' || errRaw) {
         w?.reject(new Error(errRaw || 'Codex turn failed'))

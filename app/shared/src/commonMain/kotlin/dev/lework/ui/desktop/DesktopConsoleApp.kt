@@ -928,6 +928,7 @@ internal fun DesktopConsoleApp(
                             onSwitchDraftTargetHost = store::switchDraftTargetHost,
                             onOpenModelPicker = { showModelPicker = true },
                             onSelectMode = store::selectMode,
+                            onRestartWithMode = store::restartCodexTurn,
                             onSend = {
                                 val latestState = store.state.value
                                 val raw = latestState.activeDraftText

@@ -1287,7 +1287,12 @@ export class SessionManager {
       }
       managed.meta.reasoningEffort = overrides.reasoningEffort
     }
-    if (overrides.mode && (force || overrides.mode !== managed.meta.mode)) {
+    // A queued turn can leave Codex using a different policy from the saved picker preference.
+    // Always apply the explicit per-message mode to its handle before turn/start.
+    if (overrides.mode && managed.meta.engineId === 'codex') {
+      await managed.handle.setMode?.(overrides.mode)
+      managed.meta.mode = overrides.mode
+    } else if (overrides.mode && (force || overrides.mode !== managed.meta.mode)) {
       if (managed.handle.setMode) {
         await managed.handle.setMode(overrides.mode).catch(() => undefined)
       }

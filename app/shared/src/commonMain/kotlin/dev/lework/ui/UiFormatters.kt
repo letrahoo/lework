@@ -116,7 +116,20 @@ internal fun modeDisplayLabel(mode: SessionMode): String = when (mode) {
     SessionMode.BYPASS_PERMISSIONS -> "免审批"
 }
 
-internal fun modeDescription(mode: SessionMode): String = when (mode) {
+internal fun ConsoleUiState.composerModeLabel(): String {
+    val label = modeDisplayLabel(selectedMode)
+    return if (codexModeForNextMessage) "下条 · $label" else label
+}
+
+internal fun modeDescription(mode: SessionMode, engineId: String? = null): String = if (engineId == "codex") {
+    when (mode) {
+        SessionMode.AUTO -> "可读写工作区，需要额外权限时询问"
+        SessionMode.ACCEPT_EDITS -> "可编辑工作区，非可信命令需确认"
+        SessionMode.PLAN -> "只读分析并制定方案，可能会向你提问"
+        SessionMode.DEFAULT -> "默认只读，申请更多权限时询问"
+        SessionMode.BYPASS_PERMISSIONS -> "工作区内免审批，超出权限的操作会被拒绝"
+    }
+} else when (mode) {
     SessionMode.AUTO -> "自动执行常规命令与文件改动，高风险操作前确认"
     SessionMode.ACCEPT_EDITS -> "自动写入代码编辑，执行终端命令前需你确认"
     SessionMode.PLAN -> "仅输出分析与规划方案，不修改文件或执行命令"

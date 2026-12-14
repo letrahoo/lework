@@ -60,6 +60,7 @@ internal fun ClaudeStyleComposer(
     onOpenWorkspaceSheet: () -> Unit,
     onSwitchDraftTargetHost: (String) -> Unit = {},
     onSelectMode: (SessionMode) -> Unit,
+    onRestartWithMode: ((SessionMode) -> Unit)? = null,
     onCycleEffort: () -> Unit,
     onSend: () -> Unit,
     onCancel: () -> Unit,
@@ -718,7 +719,7 @@ internal fun ClaudeStyleComposer(
                         Box {
                             ComposerMetaChip(
                                 icon = null,
-                                label = modeDisplayLabel(state.selectedMode),
+                                label = state.composerModeLabel(),
                                 tint = modeColor,
                                 labelColor = modeColor,
                                 trailingIcon = if (hasMultipleModes) {
@@ -734,8 +735,8 @@ internal fun ClaudeStyleComposer(
                             )
                             ExecutionModeDropdownMenu(
                                 expanded = showModeMenu && hasMultipleModes,
-                                selectedMode = state.selectedMode,
-                                availableModes = state.availableModes,
+                                state = state,
+                                onRestartWithMode = onRestartWithMode,
                                 onSelectMode = onSelectMode,
                                 onDismiss = { showModeMenu = false },
                             )
