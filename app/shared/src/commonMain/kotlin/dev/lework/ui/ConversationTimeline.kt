@@ -96,6 +96,7 @@ private sealed interface TimelineSegment {
     val contentType: String
     val seq: Int
     val tightBottomSpacing: Boolean get() = false
+    fun containsSeq(target: Int): Boolean = seq == target
 
     data class Single(val item: ChatTimelineItem) : TimelineSegment {
         override val key: String = "${item.id}_${item::class.simpleName}"
@@ -121,6 +122,7 @@ private sealed interface TimelineSegment {
         override val key: String = "trace_${steps.first().id}"
         override val contentType: String = "process_trace"
         override val seq: Int = steps.firstOrNull()?.seq ?: -1
+        override fun containsSeq(target: Int): Boolean = steps.any { it.seq == target }
     }
 }
 
@@ -150,7 +152,9 @@ private fun groupTimelineSegments(
         if (item is ChatTimelineItem.Tool && isSubagentDispatchTool(item)) {
             flushProcess()
             out.add(TimelineSegment.Single(item))
-        } else if (item is ChatTimelineItem.Tool || item is ChatTimelineItem.Reasoning) {
+        } else if (item is ChatTimelineItem.Tool || item is ChatTimelineItem.Reasoning ||
+            (item is ChatTimelineItem.Assistant && item.isProgress)
+        ) {
             pendingProcess.add(item)
         } else if (item is ChatTimelineItem.Assistant &&
             (item.text.length > virtualizeMinChars || item.text.count { it == '\n' } >= maxInlineBlocks)
@@ -386,7 +390,7 @@ internal fun ConversationStreamView(
         if (reversedSegments.isEmpty()) return@LaunchedEffect
         // Prefer exact seq match (for multi-block Assistant messages, pick the start of the reply which is the highest reversed index);
         // otherwise pick the closest indexed segment so jumps always land right on context.
-        val exactIdx = reversedSegments.indexOfLast { it.seq == targetSeq }
+        val exactIdx = reversedSegments.indexOfLast { it.containsSeq(targetSeq) }
         val resolvedIdx = if (exactIdx >= 0) {
             exactIdx
         } else {
@@ -937,7 +941,7 @@ internal fun ConversationStreamView(
                 segment.tightBottomSpacing -> 9.dp
                 else -> 12.dp
             }
-            val isHighlighted = highlightedSeq != null && segment.seq >= 0 && segment.seq == highlightedSeq
+            val isHighlighted = highlightedSeq != null && highlightedSeq >= 0 && segment.containsSeq(highlightedSeq)
             val segmentHighlightQuery = when {
                 highlightedQuery.isNullOrBlank() -> null
                 keepHighlightPersistent || highlightedSeq != null -> highlightedQuery
@@ -968,6 +972,8 @@ internal fun ConversationStreamView(
                         is TimelineSegment.ProcessTrace -> ClaudeProcessTraceView(
                             steps = segment.steps,
                             isSessionRunning = isSessionRunning,
+                            showLatestProgress = isSessionRunning && segment === reversedSegments.firstOrNull(),
+                            highlightedSeq = highlightedSeq.takeIf { isHighlighted },
                         )
                         is TimelineSegment.AssistantBlock -> {
                             val msgKey = ConversationSelectionKeys.assistantMessageId(segment.messageId)

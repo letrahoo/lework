@@ -453,6 +453,13 @@ data class ArtifactContentResult(
 )
 
 @Serializable
+enum class AssistantMessagePhase {
+    @SerialName("commentary") COMMENTARY,
+    @SerialName("partial_answer") PARTIAL_ANSWER,
+    @SerialName("final_answer") FINAL_ANSWER,
+}
+
+@Serializable
 enum class InteractionKind {
     @SerialName("permission") PERMISSION,
     @SerialName("question") QUESTION,
@@ -545,6 +552,7 @@ sealed interface AgentEvent {
         override val ts: Long,
         val messageId: String,
         val text: String,
+        val phase: AssistantMessagePhase? = null,
     ) : AgentEvent
 
     @Serializable

@@ -2865,6 +2865,15 @@
       ],
       "additionalProperties": false
     },
+    "AssistantMessagePhase": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "commentary",
+        "partial_answer",
+        "final_answer"
+      ]
+    },
     "InteractionKind": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",
@@ -7518,6 +7527,14 @@
             },
             "text": {
               "type": "string"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "commentary",
+                "partial_answer",
+                "final_answer"
+              ]
             }
           },
           "required": [
@@ -16924,6 +16941,14 @@
                       },
                       "text": {
                         "type": "string"
+                      },
+                      "phase": {
+                        "type": "string",
+                        "enum": [
+                          "commentary",
+                          "partial_answer",
+                          "final_answer"
+                        ]
                       }
                     },
                     "required": [
@@ -23511,6 +23536,14 @@
                   },
                   "text": {
                     "type": "string"
+                  },
+                  "phase": {
+                    "type": "string",
+                    "enum": [
+                      "commentary",
+                      "partial_answer",
+                      "final_answer"
+                    ]
                   }
                 },
                 "required": [

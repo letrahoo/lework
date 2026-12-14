@@ -158,7 +158,10 @@ sealed interface ChatTimelineItem {
         val text: String,
         override val ts: Long = 0L,
         override val seq: Int = -1,
-    ) : ChatTimelineItem
+        val phase: AssistantMessagePhase? = null,
+    ) : ChatTimelineItem {
+        val isProgress: Boolean get() = phase == AssistantMessagePhase.COMMENTARY
+    }
 
     data class Tool(
         override val id: String,
@@ -1694,6 +1697,7 @@ fun reduceTranscript(current: SessionTranscript, event: AgentEvent): SessionTran
             if (idx >= 0) {
                 val prev = items[idx] as ChatTimelineItem.Assistant
                 items[idx] = prev.copy(
+                    phase = event.phase ?: prev.phase,
                     text = prev.text + event.text,
                     ts = if (event.ts > 0L) maxOf(prev.ts, event.ts) else prev.ts,
                 )
@@ -1701,6 +1705,7 @@ fun reduceTranscript(current: SessionTranscript, event: AgentEvent): SessionTran
                 items.add(
                     ChatTimelineItem.Assistant(
                         id = event.messageId,
+                        phase = event.phase,
                         text = event.text,
                         ts = event.ts,
                         seq = event.seq,
@@ -1870,6 +1875,7 @@ fun reduceTranscriptBatch(initial: SessionTranscript, events: List<AgentEvent>):
                 if (idx != null) {
                     val prev = items[idx] as ChatTimelineItem.Assistant
                     items[idx] = prev.copy(
+                        phase = event.phase ?: prev.phase,
                         text = prev.text + event.text,
                         ts = if (event.ts > 0L) maxOf(prev.ts, event.ts) else prev.ts,
                     )
@@ -1878,6 +1884,7 @@ fun reduceTranscriptBatch(initial: SessionTranscript, events: List<AgentEvent>):
                     items.add(
                         ChatTimelineItem.Assistant(
                             id = event.messageId,
+                            phase = event.phase,
                             text = event.text,
                             ts = event.ts,
                             seq = event.seq,
@@ -1993,6 +2000,7 @@ fun mergePrependedOlderItems(
                 if (older.seq < existing.seq) {
                     mergedOlder.add(
                         older.copy(
+                            phase = existing.phase ?: older.phase,
                             text = older.text + existing.text,
                             ts = maxOf(older.ts, existing.ts),
                         ),

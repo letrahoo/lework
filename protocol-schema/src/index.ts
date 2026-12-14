@@ -501,6 +501,9 @@ export const ArtifactContentResult = z.object({
 })
 export type ArtifactContentResult = z.infer<typeof ArtifactContentResult>
 
+export const AssistantMessagePhase = z.enum(['commentary', 'partial_answer', 'final_answer'])
+export type AssistantMessagePhase = z.infer<typeof AssistantMessagePhase>
+
 export const InteractionKind = z.enum(['permission', 'question'])
 export type InteractionKind = z.infer<typeof InteractionKind>
 
@@ -707,7 +710,13 @@ export const AgentEvent = z.discriminatedUnion('type', [
     imagePreviews: z.array(z.string().min(4).max(300_000)).max(4).optional(),
     files: z.array(MessageFileSummary).max(4).optional(),
   }),
-  z.object({ ...base, type: z.literal('message.assistant.delta'), messageId: z.string(), text: z.string() }),
+  z.object({
+    ...base,
+    type: z.literal('message.assistant.delta'),
+    messageId: z.string(),
+    text: z.string(),
+    phase: AssistantMessagePhase.optional(),
+  }),
   z.object({ ...base, type: z.literal('reasoning.delta'), messageId: z.string(), text: z.string() }),
   z.object({
     ...base, type: z.literal('tool.call'),

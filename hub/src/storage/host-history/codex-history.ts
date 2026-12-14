@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AgentEvent } from '@lework/protocol'
+import { codexMessagePhase } from '../../engines/codex-messages.ts'
 import {
   downscaleInlineImageBase64,
   parseStagedImagePromptHeader,
@@ -210,6 +211,7 @@ export function parseCodexTranscript(
   const events: AgentEvent[] = []
   const workspaces: string[] = []
   const openTools = new Set<string>()
+  const assistantIds = new Set<string>()
   const ignoredStepTools = new Set<string>()
   const planHygiene = new PlanTurnHygieneTracker()
   let activeTurn = false
@@ -238,6 +240,7 @@ export function parseCodexTranscript(
           cwd?: string
           writable_roots?: string[]
           role?: string
+          phase?: string
           name?: string
           arguments?: string
           input?: string
@@ -294,10 +297,10 @@ export function parseCodexTranscript(
 
       if (o.type === 'response_item' && o.payload?.type === 'message') {
         const role = o.payload.role
-        const text = (o.payload.content ?? [])
+        const messageText = (o.payload.content ?? [])
           .map(c => (typeof c.text === 'string' ? c.text : ''))
           .join('\n')
-          .trim()
+        const text = messageText.trim()
         if (role === 'user') {
           const inlineImages = extractCodexInlineImages(o.payload.content)
           if (!text && inlineImages.count === 0) continue
@@ -344,14 +347,21 @@ export function parseCodexTranscript(
           })
         } else if (role === 'assistant') {
           if (!text) continue
+          const phase = codexMessagePhase(o.payload.phase)
+          // Each response_item is a full message. Some providers restart ID numbering on every response.
+          const nativeId = o.payload.id
+          let messageId = nativeId || `a_${seq}`
+          while (assistantIds.has(messageId)) messageId = `a_${seq}_${messageId}`
+          assistantIds.add(messageId)
           hasTurnActivitySinceCancel = true
           events.push({
             seq: seq++,
             sessionId,
             ts,
             type: 'message.assistant.delta',
-            messageId: o.payload.id ?? `a_${seq}`,
-            text,
+            messageId,
+            text: messageText,
+            ...(phase && { phase }),
           })
         }
       } else if (
