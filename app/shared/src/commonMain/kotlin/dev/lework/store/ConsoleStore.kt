@@ -8155,6 +8155,9 @@ class ConsoleStore(
     fun openEntry(entry: FsEntry) {
         if (entry.isDirectory) {
             browseDirectory(entry.path)
+        } else if (isPreviewImagePath(entry.path)) {
+            // A directory entry is already a path. '#' and '%' here are literal filename characters.
+            openFilePreview(entry.path, ParsedLocalFileLink(entry.path), null, false)
         } else {
             val reqToken = ++fsRequestToken
             lastFailedFsEntry = null
@@ -8757,6 +8760,15 @@ class ConsoleStore(
         pushToStack: Boolean = false,
     ) {
         val parsed = parseLocalFileLink(rawTarget) ?: return
+        openFilePreview(rawTarget, parsed, baseDirectory, pushToStack)
+    }
+
+    private fun openFilePreview(
+        rawTarget: String,
+        parsed: ParsedLocalFileLink,
+        baseDirectory: String?,
+        pushToStack: Boolean,
+    ) {
         val snap = _state.value
         val effectiveBase = baseDirectory?.takeIf { it.isNotBlank() }
             ?: snap.activeSession?.cwd?.takeIf { it.isNotBlank() }
@@ -8785,10 +8797,13 @@ class ConsoleStore(
             s.copy(filePreviewStack = nextStack)
         }
 
+        val previewRpc = rpc
         filePreviewJob = scope.launch {
             try {
-                val res = rpc.readFile(resolvedPath)
-                val isBinary = res.content.indexOf('\u0000') >= 0
+                val res = previewRpc.readFile(resolvedPath)
+                val image = res.imageBase64
+                val expectedImage = isPreviewImagePath(resolvedPath)
+                val isBinary = expectedImage || image != null || res.content.indexOf('\u0000') >= 0
                 var companionPath: String? = null
                 var companionContent: String? = null
                 var companionTruncated = false
@@ -8796,7 +8811,7 @@ class ConsoleStore(
                 if (!isBinary && isHtmlExtension(fileExtensionOf(res.path))) {
                     for (candidate in companionMarkdownCandidates(res.path)) {
                         val companionRes = try {
-                            rpc.readFile(candidate)
+                            previewRpc.readFile(candidate)
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Throwable) {
@@ -8821,11 +8836,16 @@ class ConsoleStore(
                         content = if (isBinary) null else res.content,
                         truncated = res.truncated,
                         isBinary = isBinary,
+                        imageBase64 = image,
                         companionMarkdownPath = companionPath,
                         companionMarkdownContent = companionContent,
                         companionMarkdownTruncated = companionTruncated,
                         loading = false,
-                        error = null,
+                        error = when {
+                            expectedImage && image == null -> "请更新 Lework Hub 主机后再预览图片。"
+                            image != null && (res.truncated || image.isBlank()) -> "图片读取不完整，请重试。"
+                            else -> null
+                        },
                     )
                     s.copy(filePreviewStack = s.filePreviewStack.dropLast(1) + loaded)
                 }

@@ -396,6 +396,7 @@ data class LinkedFilePreviewEntry(
     val content: String? = null,
     val truncated: Boolean = false,
     val isBinary: Boolean = false,
+    val imageBase64: String? = null,
     val companionMarkdownPath: String? = null,
     val companionMarkdownContent: String? = null,
     val companionMarkdownTruncated: Boolean = false,

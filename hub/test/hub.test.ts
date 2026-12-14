@@ -229,6 +229,18 @@ describe('HubServer + ClaudeCodeAdapter M0 E2E', () => {
     })
     expect(fileRead.content).toContain('"name": "lework"')
 
+    const previewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lework-fs-read-'))
+    try {
+      const screenshot = path.join(previewDir, '远端截图.png')
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      fs.writeFileSync(screenshot, Buffer.from(png, 'base64'))
+      const preview = await client.call('fs.read', { path: screenshot, imagePreview: true })
+      expect(preview).toMatchObject({ content: '', imageBase64: png, truncated: false })
+      expect(await client.call('fs.read', { path: screenshot })).not.toHaveProperty('imageBase64')
+    } finally {
+      fs.rmSync(previewDir, { recursive: true, force: true })
+    }
+
     const { checkpoint } = await client.call('checkpoint.create', {
       sessionId: session.id,
       label: 'Before refactor',

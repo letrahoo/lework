@@ -3,7 +3,6 @@
 package dev.lework.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +20,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -293,13 +291,14 @@ internal fun rememberBase64ImageBitmap(rawBase64: String?): ImageBitmap? {
 internal fun ImageLightboxDialog(
     imagesBase64: List<String>,
     initialIndex: Int = 0,
+    loadedImage: ImageBitmap? = null,
     onDismiss: () -> Unit,
 ) {
     if (imagesBase64.isEmpty()) return
     var currentIdx by remember(imagesBase64, initialIndex) {
         mutableStateOf(initialIndex.coerceIn(0, imagesBase64.lastIndex))
     }
-    val currentBmp = rememberBase64ImageBitmap(imagesBase64.getOrNull(currentIdx))
+    val currentBmp = loadedImage ?: rememberBase64ImageBitmap(imagesBase64.getOrNull(currentIdx))
 
     ModalEscapeEffect(onDismiss = onDismiss)
 
@@ -316,14 +315,7 @@ internal fun ImageLightboxDialog(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             if (currentBmp != null) {
-                Image(
-                    bitmap = currentBmp,
-                    contentDescription = "图片预览",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 56.dp),
-                )
+                ZoomablePreviewImage(currentBmp, onDismiss)
             } else {
                 Text(
                     text = "无法解析图片内容",

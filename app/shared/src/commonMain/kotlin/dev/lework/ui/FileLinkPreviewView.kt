@@ -40,6 +40,7 @@ import dev.lework.store.extractReadablePreviewFromHtml
 import dev.lework.store.fileExtensionOf
 import dev.lework.store.isHtmlExtension
 import dev.lework.store.isMarkdownExtension
+import dev.lework.store.isPreviewImagePath
 import dev.lework.store.parentDirectoryOf
 import dev.lework.ui.desktop.DesktopModalFrame
 import kotlinx.coroutines.delay
@@ -83,10 +84,11 @@ internal fun FileLinkPreviewContent(
     val ext = remember(entry.resolvedPath) { fileExtensionOf(entry.resolvedPath) }
     val isMarkdown = remember(ext) { isMarkdownExtension(ext) }
     val isHtml = remember(ext) { isHtmlExtension(ext) }
+    val isImage = entry.imageBase64 != null || isPreviewImagePath(entry.resolvedPath)
     val detectedLang = remember(entry.resolvedPath, entry.content) {
         detectCodeLanguage(entry.resolvedPath, entry.content.orEmpty())
     }
-    val canOpenExternal = remember(entry.resolvedPath) { canOpenLocalFileExternally(entry.resolvedPath) }
+    val canOpenExternal = !isImage && remember(entry.resolvedPath) { canOpenLocalFileExternally(entry.resolvedPath) }
     var htmlShowSource by remember(entry.resolvedPath) { mutableStateOf(false) }
     var markdownShowSource by remember(entry.resolvedPath, entry.startLine) {
         mutableStateOf(entry.startLine != null)
@@ -136,6 +138,7 @@ internal fun FileLinkPreviewContent(
             } else {
                 Icon(
                     imageVector = when {
+                        isImage -> Icons.Rounded.Image
                         isMarkdown -> Icons.Rounded.Description
                         isHtml -> Icons.Rounded.Language
                         else -> Icons.Rounded.Code
@@ -421,6 +424,8 @@ internal fun FileLinkPreviewContent(
                         )
                     }
                 }
+
+                entry.imageBase64 != null -> LinkedImagePreview(entry.displayName, entry.imageBase64)
 
                 entry.isBinary -> {
                     Column(

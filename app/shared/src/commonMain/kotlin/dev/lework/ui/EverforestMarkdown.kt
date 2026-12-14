@@ -1587,17 +1587,21 @@ private fun AnnotatedString.Builder.appendInlineRec(
         }
 
         // 2. Markdown Link [label](url) -> Understated underlined foreground (CLI style, no loud blue)
-        if (ch == '[') {
-            val closeBracket = text.indexOf(']', i + 1)
+        // Image syntax stays a user-activated link. Rendering a reply must not
+        // read a file on the Hub or contact an external image host on its own.
+        val imageLink = ch == '!' && text.getOrNull(i + 1) == '['
+        if (ch == '[' || imageLink) {
+            val labelStart = if (imageLink) i + 2 else i + 1
+            val closeBracket = text.indexOf(']', labelStart)
             if (
-                closeBracket > i + 1 &&
+                (closeBracket > labelStart || imageLink && closeBracket == labelStart) &&
                 closeBracket + 1 < n &&
                 text[closeBracket + 1] == '(' &&
-                !text.substring(i + 1, closeBracket).contains('\n')
+                !text.substring(labelStart, closeBracket).contains('\n')
             ) {
                 val closeParen = findMatchingLinkCloseParen(text, closeBracket + 1)
                 if (closeParen > closeBracket + 2) {
-                    val label = text.substring(i + 1, closeBracket)
+                    val label = text.substring(labelStart, closeBracket).ifEmpty { "查看图片" }
                     val url = text.substring(closeBracket + 2, closeParen).trim()
                     val linkStyle = SpanStyle(
                         color = Everforest.Fg,
