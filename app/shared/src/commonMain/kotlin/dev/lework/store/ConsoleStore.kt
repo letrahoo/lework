@@ -1226,7 +1226,7 @@ class ConsoleStore(
                 unreadSessionKeys = nextUnread,
                 drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
                 selectedEngineId = if (syncSelection) mergedUpdated.engineId else s.selectedEngineId,
-                selectedMode = if (syncSelection && syncMode == SessionMode.AUTO_REVIEW) {
+                selectedMode = if (syncSelection && syncMode.codexOnly) {
                     syncMode.forEngine(s.engines.firstOrNull { it.id == mergedUpdated.engineId })
                 } else syncMode,
                 selectedProviderId = syncProvider,
@@ -2224,7 +2224,7 @@ class ConsoleStore(
                 providerId = st.selectedProviderId,
                 modelId = st.selectedModelId,
                 reasoningEffort = effortToWire(st.selectedEffort),
-                mode = modeToWire(st.selectedMode),
+                mode = modeToWire(st.selectedMode.asDefaultMode),
                 workspacePath = st.selectedWorkspacePath,
                 favoriteModelKeys = st.favoriteModelKeys,
                 pinnedSessionIds = st.pinnedSessionIds,
@@ -4240,7 +4240,7 @@ class ConsoleStore(
                     ?: chosenModel?.defaultEffort
                     ?: current.selectedEffort
             }
-            val chosenMode = if (current.selectedMode == SessionMode.AUTO_REVIEW && switchedDifferentHost) {
+            val chosenMode = if (current.selectedMode.codexOnly && switchedDifferentHost) {
                 chosenEngine?.defaultMode ?: SessionMode.DEFAULT
             } else if (userManuallyPickedMode || preserveCurrentSelection) {
                 current.selectedMode.forEngine(chosenEngine)
@@ -5224,7 +5224,7 @@ class ConsoleStore(
                 selectedProviderId = defaultModel?.providerId,
                 selectedModelId = defaultModel?.id,
                 selectedEffort = eng?.defaultEffort ?: defaultModel?.defaultEffort ?: s.selectedEffort,
-                selectedMode = eng?.defaultMode ?: s.selectedMode.forEngine(eng),
+                selectedMode = (eng?.defaultMode ?: s.selectedMode).asDefaultMode.forEngine(eng),
             )
         }
     }
@@ -5426,7 +5426,7 @@ class ConsoleStore(
     }
 
     fun selectMode(mode: SessionMode) {
-        if (mode == SessionMode.AUTO_REVIEW && !_state.value.selectedEngine.canReviewWithCodex) return
+        if (mode.codexOnly && mode !in _state.value.availableModes) return
         updateModeSelection(mode)
         val cur = _state.value
         val active = cur.activeSession
@@ -5937,7 +5937,7 @@ class ConsoleStore(
         _state.update { s ->
             val targetEngineId = meta?.engineId ?: s.selectedEngineId
             val eng = s.engines.firstOrNull { it.id == targetEngineId }
-            val resolvedMode = (meta?.mode ?: eng?.defaultMode ?: s.selectedMode).forEngine(eng)
+            val resolvedMode = (meta?.mode ?: eng?.defaultMode ?: s.selectedMode.asDefaultMode).forEngine(eng)
             val resolvedEffort = meta?.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort
             val resolvedModel = meta?.model ?: eng?.defaultModel ?: s.selectedModelId
             val resolvedProvider = meta?.providerId
@@ -7242,7 +7242,7 @@ class ConsoleStore(
     fun cancelActiveTurn() = stopActiveTurn(null)
 
     fun restartCodexTurn(mode: SessionMode) {
-        if (mode == SessionMode.AUTO_REVIEW && !_state.value.selectedEngine.canReviewWithCodex) return
+        if (mode.codexOnly && mode !in _state.value.availableModes) return
         // session.cancel also clears the queue. Only offer this for an unqueued, active Codex turn.
         if (!_state.value.canRestartCodexTurn) return
         stopActiveTurn(mode)
@@ -10126,7 +10126,7 @@ class ConsoleStore(
                 selectedEngineId = targetEngineId,
                 selectedModelId = if (switchingSession) (meta?.model ?: eng?.defaultModel ?: s.selectedModelId) else s.selectedModelId,
                 selectedEffort = if (switchingSession) (meta?.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort) else s.selectedEffort,
-                selectedMode = if (switchingSession) (meta?.mode ?: eng?.defaultMode ?: s.selectedMode).forEngine(eng) else s.selectedMode,
+                selectedMode = if (switchingSession) (meta?.mode ?: eng?.defaultMode ?: s.selectedMode.asDefaultMode).forEngine(eng) else s.selectedMode,
                 selectedWorkspacePath = if (switchingSession) (meta?.cwd ?: s.selectedWorkspacePath) else s.selectedWorkspacePath,
                 currentBrowsePath = if (switchingSession) (meta?.cwd ?: s.currentBrowsePath) else s.currentBrowsePath,
                 currentDiffWorkspacePath = if (switchingSession) (meta?.cwd ?: s.selectedWorkspacePath) else s.currentDiffWorkspacePath,

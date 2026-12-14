@@ -151,6 +151,9 @@ export class AutomationStore {
       input.mode ??
       existing?.mode ??
       (workspaceStrategy === 'worktree' ? 'auto' : 'plan')
+    if (mode === 'fullAccess') {
+      throw new Error('请在交互式 Codex 会话中开启「完全访问」。')
+    }
     if (mode === 'autoReview' && input.engineId?.trim() !== 'codex') {
       throw new Error('使用「由 Codex 审批」时，请指定 Codex 引擎。')
     }

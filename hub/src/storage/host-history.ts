@@ -184,11 +184,11 @@ export class HostTaskInspector {
       const cfg = readCodexLocalSettings(this.homeDir, models)
       return {
         defaultModel: cfg.model,
-        defaultMode: cfg.defaultMode,
+        defaultMode: cfg.defaultMode === 'autoReview' && !supportsAutoReview ? 'auto' : cfg.defaultMode,
         defaultEffort: cfg.effort,
         supportedModes: supportsAutoReview
-          ? ['default', 'auto', 'autoReview', 'acceptEdits', 'plan', 'bypassPermissions']
-          : ['default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions'],
+          ? ['auto', 'autoReview', 'fullAccess', 'default', 'acceptEdits', 'plan', 'bypassPermissions']
+          : ['auto', 'fullAccess', 'default', 'acceptEdits', 'plan', 'bypassPermissions'],
       }
     }
     if (engineId === 'agy') {

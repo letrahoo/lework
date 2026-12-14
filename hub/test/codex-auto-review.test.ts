@@ -39,6 +39,26 @@ it('advertises auto review only when the installed Codex reports an enabled revi
   const inspector = new HostTaskInspector({ homeDir: home })
   for (const id of ['claude', 'agy', 'pi', 'dsh']) {
     expect(inspector.getEngineHostDefaults(id, true).supportedModes).not.toContain('autoReview')
+    expect(inspector.getEngineHostDefaults(id, true).supportedModes).not.toContain('fullAccess')
+  }
+})
+
+it('reads root reviewer settings without converting old no-prompt defaults into full access', () => {
+  const inspector = new HostTaskInspector({ homeDir: home })
+  const defaults = (supportsReview = true) => inspector.getEngineHostDefaults('codex', supportsReview)
+  expect(defaults().defaultMode).toBe('auto')
+  expect(defaults(false).supportedModes).toContain('fullAccess')
+  const dir = path.join(home, '.codex')
+  fs.mkdirSync(dir, { recursive: true })
+  const config = (text: string) => fs.writeFileSync(path.join(dir, 'config.toml'), text)
+  config('approvals_reviewer = "auto_review"\n[profiles.local]\napproval_policy = "never"')
+  expect(defaults().defaultMode).toBe('autoReview')
+  expect(defaults(false).defaultMode).toBe('auto')
+  config('sandbox_mode = "read-only"')
+  expect(defaults().defaultMode).toBe('default')
+  for (const sandbox of ['workspace-write', 'danger-full-access']) {
+    config(`sandbox_mode = "${sandbox}"\napproval_policy = "never"`)
+    expect(defaults().defaultMode).toBe('bypassPermissions')
   }
 })
 
@@ -57,10 +77,12 @@ it('persists Codex profiles and requires an explicit Codex engine for scheduled 
   expect(() => store.upsertAutomation(task)).toThrow('指定 Codex')
   expect(() => store.upsertAutomation({ ...task, engineId: 'agy' })).toThrow('指定 Codex')
   expect(store.upsertAutomation({ ...task, engineId: 'codex' }).mode).toBe('autoReview')
+  expect(() => store.upsertAutomation({ ...task, engineId: 'codex', mode: 'fullAccess' })).toThrow('完全访问')
+  expect(() => registry().upsertProfile({ ...profile, mode: 'fullAccess' })).toThrow('完全访问')
 })
 
 const token = 'lework_test_review_local_only'
-async function connect(port: number, modern: boolean) {
+async function connect(port: number, modern: boolean, fullAccess = false) {
   const ws = new WebSocket(`wss://127.0.0.1:${port}/v1/ws`, { rejectUnauthorized: false })
   await once(ws, 'open')
   let seq = 0
@@ -85,7 +107,10 @@ async function connect(port: number, modern: boolean) {
   }
   await rpc('hub.hello', {
     token, protocolVersion: PROTOCOL_VERSION,
-    client: { name: 'test', version: '1.0', platform: 'macos', ...(modern && { supportsCodexAutoReview: true }) },
+    client: {
+      name: 'test', version: '1.0', platform: 'macos', ...(modern && { supportsCodexAutoReview: true }),
+      ...(fullAccess && { supportsCodexFullAccess: true }),
+    },
   })
   return { ws, rpc, updates }
 }
@@ -94,8 +119,9 @@ it('negotiates supported modes and projects session metadata separately for olde
   const adapter = new CodexEngineAdapter()
   vi.spyOn(adapter, 'probe').mockResolvedValue({ installed: true, ready: true })
   vi.spyOn(adapter, 'supportsAutoReview').mockResolvedValue(true)
+  const setMode = vi.fn(async () => {})
   vi.spyOn(adapter, 'openSession').mockImplementation(async ({ sessionId, cwd }) => ({
-    sessionId, cwd, async prompt() {}, async cancel() {}, async respondPermission() {}, async close() {},
+    sessionId, cwd, setMode, async prompt() {}, async cancel() {}, async respondPermission() {}, async close() {},
   }))
   const server = new HubServer({
     config: {
@@ -106,9 +132,12 @@ it('negotiates supported modes and projects session metadata separately for olde
   })
   const { port } = await server.start()
   try {
-    const current = await connect(port, true)
+    const current = await connect(port, true, true)
+    const reviewOnly = await connect(port, true)
     const old = await connect(port, false)
     expect((await current.rpc('hub.status')).engines[0].supportedModes).toContain('autoReview')
+    expect((await current.rpc('hub.status')).engines[0].supportedModes).toContain('fullAccess')
+    expect((await reviewOnly.rpc('hub.status')).engines[0].supportedModes).not.toContain('fullAccess')
     expect((await old.rpc('hub.status')).engines[0].supportedModes).not.toContain('autoReview')
     const params = { engineId: 'codex', mode: 'autoReview', title: 'autoReview', cwd: home }
     await expect(current.rpc('session.create', { ...params, engineId: 'claude' })).rejects.toThrow('仅适用于 Codex')
@@ -118,6 +147,21 @@ it('negotiates supported modes and projects session metadata separately for olde
     expect((await current.rpc('session.list')).sessions[0].mode).toBe('autoReview')
     expect(old.updates).toContain('auto')
     expect(current.updates).toContain('autoReview')
+    expect(reviewOnly.updates).toContain('autoReview')
+    const full = { ...params, mode: 'fullAccess', title: 'fullAccess' }
+    await expect(current.rpc('session.create', { ...full, engineId: 'agy' })).rejects.toThrow('仅适用于 Codex')
+    const { session: unrestricted } = await current.rpc('session.create', full)
+    expect(unrestricted.mode).toBe('fullAccess')
+    expect(current.updates).toContain('fullAccess')
+    for (const client of [old, reviewOnly]) {
+      expect(client.updates).not.toContain('fullAccess')
+      expect((await client.rpc('session.list')).sessions).toContainEqual(expect.objectContaining({
+        id: unrestricted.id, mode: 'auto', title: 'fullAccess',
+      }))
+    }
+    await old.rpc('session.prompt', { sessionId: unrestricted.id, text: 'test' })
+    expect(setMode).toHaveBeenCalledWith('auto')
+    reviewOnly.ws.close()
     current.ws.close()
     old.ws.close()
   } finally {

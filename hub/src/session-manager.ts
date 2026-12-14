@@ -86,6 +86,9 @@ import { HandoffHistory, handoffContext, type TaskRecord } from './storage/task-
 const MAX_EVENTS_PER_SESSION = 20_000
 
 function checkModeForEngine(engineId: string | undefined, mode?: SessionMode): void {
+  if (mode === 'fullAccess' && engineId !== 'codex') {
+    throw new HubRpcError(ErrorCode.InvalidParams, '「完全访问」仅适用于 Codex 会话。')
+  }
   if (mode === 'autoReview' && engineId !== 'codex') {
     throw new HubRpcError(ErrorCode.InvalidParams, '「由 Codex 审批」仅适用于 Codex 会话。')
   }
@@ -759,7 +762,7 @@ export class SessionManager {
   ): Promise<{ turnId: string }> {
     const rawImages = overrides?.images ?? []
     const rawFiles = overrides?.files ?? []
-    if (overrides?.mode === 'autoReview') {
+    if (overrides?.mode === 'autoReview' || overrides?.mode === 'fullAccess') {
       checkModeForEngine(overrides.engineId ?? this.getSessionMeta(sessionId)?.engineId, overrides.mode)
     }
     if (!text.trim() && rawImages.length === 0 && rawFiles.length === 0) {

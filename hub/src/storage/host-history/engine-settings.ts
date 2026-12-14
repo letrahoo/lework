@@ -138,12 +138,20 @@ export function readCodexLocalSettings(homeDir = os.homedir(), models: EngineMod
       const configured = parseHostEffort(effortMatch?.[1])
       const sandbox = rootSettings.match(/^\s*sandbox_mode\s*=\s*["']([^"']+)["']/m)?.[1]
       const approvalMatch = rootSettings.match(/^\s*approval_policy\s*=\s*["']([^"']+)["']/m)
+      const reviewer = rootSettings.match(/^\s*approvals_reviewer\s*=\s*["']([^"']+)["']/m)?.[1]
+      // Only an explicit Lework session selection can opt into full access.
+      let defaultMode: SessionMode = 'auto'
+      if (approvalMatch?.[1] === 'never') {
+        defaultMode = sandbox === 'workspace-write' || sandbox === 'danger-full-access' ? 'bypassPermissions' : 'plan'
+      } else if (sandbox === 'read-only') {
+        defaultMode = 'default'
+      } else if (reviewer === 'auto_review') {
+        defaultMode = 'autoReview'
+      }
       return {
         usesExternalProvider: /^\s*(?:model_provider|profile)\s*=/m.test(rootSettings),
         model,
-        defaultMode: approvalMatch?.[1] === 'never'
-          ? (sandbox === 'workspace-write' || sandbox === 'danger-full-access' ? 'bypassPermissions' : 'plan')
-          : 'default',
+        defaultMode,
         effort: configured && (!spec?.efforts?.length || spec.efforts.includes(configured))
           ? configured
           : spec?.defaultEffort ?? 'medium',
@@ -152,7 +160,7 @@ export function readCodexLocalSettings(homeDir = os.homedir(), models: EngineMod
   } catch {
     // ignore
   }
-  return { defaultMode: 'default', effort: models[0]?.defaultEffort ?? 'medium' }
+  return { defaultMode: 'auto', effort: models[0]?.defaultEffort ?? 'medium' }
 }
 
 const ASTRA_63_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']

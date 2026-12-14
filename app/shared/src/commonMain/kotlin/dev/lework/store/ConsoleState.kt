@@ -71,10 +71,17 @@ internal val EngineInfo.canStartTask: Boolean
 internal val EngineInfo?.canReviewWithCodex: Boolean
     get() = this?.id == "codex" && SessionMode.AUTO_REVIEW in supportedModes
 
+internal val SessionMode.codexOnly: Boolean
+    get() = this == SessionMode.AUTO_REVIEW || this == SessionMode.FULL_ACCESS
+
+// A full-access choice belongs to one session and must never seed another.
+internal val SessionMode.asDefaultMode: SessionMode
+    get() = if (this == SessionMode.FULL_ACCESS) SessionMode.AUTO else this
+
 // A draft or restored session can outlive a host upgrade or switch engines.
 internal fun SessionMode.forEngine(engine: EngineInfo?): SessionMode =
-    if (this == SessionMode.AUTO_REVIEW && !engine.canReviewWithCodex) {
-        engine?.defaultMode?.takeUnless { it == SessionMode.AUTO_REVIEW } ?: SessionMode.DEFAULT
+    if (codexOnly && (engine?.id != "codex" || this !in engine.supportedModes)) {
+        engine?.defaultMode?.takeUnless { it.codexOnly } ?: SessionMode.DEFAULT
     } else this
 
 internal val EngineInfo.readinessLabel: String
@@ -348,6 +355,7 @@ internal fun sortedReasoningEfforts(efforts: List<ReasoningEffort>): List<Reason
 internal fun parseMode(raw: String): SessionMode = when (raw.lowercase()) {
     "auto" -> SessionMode.AUTO
     "autoreview" -> SessionMode.AUTO_REVIEW
+    "fullaccess" -> SessionMode.FULL_ACCESS
     "acceptedits", "auto-edit", "auto_edit" -> SessionMode.ACCEPT_EDITS
     "plan" -> SessionMode.PLAN
     "bypasspermissions", "yolo" -> SessionMode.BYPASS_PERMISSIONS
@@ -362,6 +370,7 @@ internal fun modeToWire(m: SessionMode): String = when (m) {
     SessionMode.PLAN -> "plan"
     SessionMode.AUTO -> "auto"
     SessionMode.AUTO_REVIEW -> "autoReview"
+    SessionMode.FULL_ACCESS -> "fullAccess"
     SessionMode.BYPASS_PERMISSIONS -> "bypassPermissions"
 }
 
@@ -1062,7 +1071,10 @@ data class ConsoleUiState(
     val availableModes: List<SessionMode>
         get() {
             val modes = selectedEngine?.supportedModes.orEmpty()
-            val available = if (selectedEngineId == "codex") modes else modes - SessionMode.AUTO_REVIEW
+            if (selectedEngineId == "codex" && SessionMode.FULL_ACCESS in modes) {
+                return listOf(SessionMode.AUTO, SessionMode.AUTO_REVIEW, SessionMode.FULL_ACCESS).filter { it in modes }
+            }
+            val available = if (selectedEngineId == "codex") modes else modes.filterNot { it.codexOnly }
             return available.ifEmpty { listOf(SessionMode.AUTO, SessionMode.ACCEPT_EDITS, SessionMode.PLAN, SessionMode.DEFAULT) }
         }
 

@@ -160,6 +160,7 @@ interface ClientConn {
   clientPlatform: string | null
   clientVersion: string | null
   enumFilter?: ReturnType<typeof clientEnumFilter>
+  supportsCodexFullAccess?: boolean
   protocolVersion: number | null
   authenticated: boolean
   viewerRole: ViewerRole
@@ -174,15 +175,19 @@ interface ClientConn {
 // approval modes and reasoning levels independently, without changing stored data.
 function clientEnumFilter(client?: MethodParams<'hub.hello'>['client']) {
   const supportsReview = client?.supportsCodexAutoReview === true
+  const supportsFullAccess = client?.supportsCodexFullAccess === true
+  const supportsMode = (mode: unknown) =>
+    (mode !== 'autoReview' || supportsReview) && (mode !== 'fullAccess' || supportsFullAccess)
   const allowed = new Set(client?.supportedReasoningEfforts ?? ['low', 'medium', 'high', 'xhigh', 'max'])
   const allEfforts = ReasoningEffort.options.every(level => allowed.has(level))
-  if (supportsReview && allEfforts) return undefined
+  if (supportsReview && supportsFullAccess && allEfforts) return undefined
   return function (this: Record<string, unknown>, key: string, value: unknown) {
-    if (!supportsReview) {
+    if (!supportsReview || !supportsFullAccess) {
       if (key === 'supportedModes' && this.id === 'codex' && Array.isArray(value)) {
-        return value.filter(mode => mode !== 'autoReview')
+        return value.filter(supportsMode)
       }
-      if (key === 'mode' && this.engineId === 'codex' && value === 'autoReview') return 'auto'
+      if (key === 'defaultMode' && this.id === 'codex' && !supportsMode(value)) return 'auto'
+      if (key === 'mode' && this.engineId === 'codex' && !supportsMode(value)) return 'auto'
     }
     if (!allEfforts && this.id) {
       if (key === 'efforts' && this.name && Array.isArray(value)) return value.filter(level => allowed.has(level))
@@ -1390,6 +1395,7 @@ export class HubServer {
         conn.clientPlatform = cPlatform
         conn.clientVersion = cVer
         conn.enumFilter = clientEnumFilter(p.client)
+        conn.supportsCodexFullAccess = p.client?.supportsCodexFullAccess === true
         conn.protocolVersion = p.protocolVersion
         conn.lastActiveAtMs = Date.now()
         conn.clientLabel = `${cName}/${cPlatform}@${cVer}`.slice(0, 80)
@@ -1697,6 +1703,9 @@ export class HubServer {
           conn.subscribedSessions.add(p.sessionId)
           this.sessionManager.retainHostWatch(p.sessionId)
         }
+        // A client that saw the legacy projection must never implicitly inherit full access.
+        const legacyFullAccess = !conn.supportsCodexFullAccess && !p.mode &&
+          this.sessionManager.getSessionMeta(p.sessionId)?.mode === 'fullAccess'
         return await this.sessionManager.prompt(p.sessionId, p.text, {
           engineId: p.engineId,
           images: p.images,
@@ -1704,7 +1713,7 @@ export class HubServer {
           providerId: p.providerId,
           modelId: p.modelId,
           reasoningEffort: p.reasoningEffort,
-          mode: p.mode,
+          mode: legacyFullAccess ? 'auto' : p.mode,
           turnContext: {
             viewerRole: conn.viewerRole,
             tokenKid: conn.tokenKid ?? undefined,

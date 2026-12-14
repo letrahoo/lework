@@ -109,6 +109,7 @@ internal fun engineAccentColor(engineId: String): Color = when (engineId) {
 internal fun modeDisplayLabel(mode: SessionMode, engineId: String? = null): String = when (mode) {
     SessionMode.AUTO -> if (engineId == "codex") "由我审批" else "自动模式"
     SessionMode.AUTO_REVIEW -> "由 Codex 审批"
+    SessionMode.FULL_ACCESS -> "完全访问"
     SessionMode.ACCEPT_EDITS -> "自动改码"
     SessionMode.PLAN -> "仅规划"
     SessionMode.DEFAULT -> "逐步确认"
@@ -122,8 +123,9 @@ internal fun ConsoleUiState.composerModeLabel(): String {
 
 internal fun modeDescription(mode: SessionMode, engineId: String? = null): String = if (engineId == "codex") {
     when (mode) {
-        SessionMode.AUTO -> "可读写工作区，需要额外权限时询问你"
-        SessionMode.AUTO_REVIEW -> "可读写工作区，额外权限由 Codex 审核"
+        SessionMode.AUTO -> "修改工作区外文件或联网前询问你"
+        SessionMode.AUTO_REVIEW -> "仅在操作可能有风险时询问你"
+        SessionMode.FULL_ACCESS -> "可自由联网、读写主机所有文件"
         SessionMode.ACCEPT_EDITS -> "可编辑工作区，非可信命令需确认"
         SessionMode.PLAN -> "只读分析并制定方案，可能会向你提问"
         SessionMode.DEFAULT -> "默认只读，申请更多权限时询问"
@@ -132,6 +134,7 @@ internal fun modeDescription(mode: SessionMode, engineId: String? = null): Strin
 } else when (mode) {
     SessionMode.AUTO -> "自动执行常规命令与文件改动，高风险操作前确认"
     SessionMode.AUTO_REVIEW -> "由 Codex 评估额外权限请求"
+    SessionMode.FULL_ACCESS -> "无需审批，可联网并读写主机上的所有文件"
     SessionMode.ACCEPT_EDITS -> "自动写入代码编辑，执行终端命令前需你确认"
     SessionMode.PLAN -> "仅输出分析与规划方案，不修改文件或执行命令"
     SessionMode.DEFAULT -> "每次文件修改与终端命令执行前均需手动确认"
@@ -141,6 +144,7 @@ internal fun modeDescription(mode: SessionMode, engineId: String? = null): Strin
 internal fun modeIcon(mode: SessionMode): ImageVector = when (mode) {
     SessionMode.AUTO -> Icons.Rounded.PlayCircle
     SessionMode.AUTO_REVIEW -> Icons.Rounded.VerifiedUser
+    SessionMode.FULL_ACCESS -> Icons.Rounded.Shield
     SessionMode.ACCEPT_EDITS -> Icons.Rounded.Edit
     SessionMode.PLAN -> Icons.Rounded.Description
     SessionMode.DEFAULT -> Icons.Rounded.Shield
@@ -150,6 +154,7 @@ internal fun modeIcon(mode: SessionMode): ImageVector = when (mode) {
 internal fun modeAccentColor(mode: SessionMode): Color = when (mode) {
     SessionMode.PLAN -> Everforest.CodeGreen
     SessionMode.AUTO_REVIEW -> Everforest.Green
+    SessionMode.FULL_ACCESS -> Everforest.Orange
     SessionMode.AUTO, SessionMode.ACCEPT_EDITS -> Everforest.BoldGold
     SessionMode.BYPASS_PERMISSIONS -> Everforest.Red
     SessionMode.DEFAULT -> Everforest.Fg
