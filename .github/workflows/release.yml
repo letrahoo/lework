@@ -53,6 +53,7 @@ jobs:
       android_version_code: ${{ steps.resolve.outputs.android_version_code }}
       desktop_package_version: ${{ steps.resolve.outputs.desktop_package_version }}
       ios_build_version: ${{ steps.resolve.outputs.ios_build_version }}
+      ios_app_changed: ${{ steps.resolve.outputs.ios_app_changed }}
     steps:
       - name: Checkout full history & tags
         uses: actions/checkout@v4
@@ -78,6 +79,21 @@ jobs:
             fi
           fi
           node scripts/resolve-version.mjs "${ARGS[@]}"
+
+          IOS_APP_CHANGED="true"
+          if [[ "${{ github.event_name }}" != "workflow_dispatch" ]]; then
+            LATEST_TAG="$(git tag --merged HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+            if [[ -n "$LATEST_TAG" ]]; then
+              CHANGED_FILES="$(git diff --name-only "${LATEST_TAG}..HEAD" || true)"
+              if printf '%s\n' "$CHANGED_FILES" | grep -qE '^(app/(shared|iosApp|gradle|build\.gradle\.kts|settings\.gradle\.kts)|protocol-schema/|tsnet-bridge/|package\.json$|scripts/(ios-install\.sh|apple-ensure-profile\.mjs|build-tsnet\.sh|resolve-version\.mjs)$|\.github/workflows/release\.yml$)'; then
+                IOS_APP_CHANGED="true"
+              else
+                IOS_APP_CHANGED="false"
+                echo "::notice::No iOS/shared App changes since ${LATEST_TAG}; skipping iOS TestFlight upload for this release."
+              fi
+            fi
+          fi
+          echo "ios_app_changed=${IOS_APP_CHANGED}" >> "$GITHUB_OUTPUT"
 
   build-android:
     name: Build Android APK
@@ -425,9 +441,12 @@ jobs:
   build-ios-testflight:
     name: Build & Upload iOS TestFlight
     needs: version
-    if: needs.version.outputs.should_release == 'true'
-    runs-on: macos-15
-    timeout-minutes: 60
+    if: needs.version.outputs.should_release == 'true' && needs.version.outputs.ios_app_changed == 'true'
+    # Standard macos-15 (ARM64) only provides 7 GB RAM, which causes severe swap thrashing during
+    # Kotlin/Native Release LTO + in-process LLVM codegen (~8-9 GB peak RSS). Standard macos-15-intel
+    # provides 14 GB RAM / 4 vCPUs (free on public repos) and cross-compiles iosArm64 cleanly.
+    runs-on: macos-15-intel
+    timeout-minutes: 55
     outputs:
       ios_testflight_uploaded: ${{ steps.upload.outputs.ios_testflight_uploaded || 'false' }}
       ios_bundle_id: ${{ steps.upload.outputs.ios_bundle_id }}
@@ -514,27 +533,35 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.konan
-          key: ${{ runner.os }}-konan-v1-${{ hashFiles('app/gradle/libs.versions.toml', 'app/gradle.properties') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-konan-v1-${{ hashFiles('app/gradle/libs.versions.toml', 'app/gradle.properties') }}
           restore-keys: |
-            ${{ runner.os }}-konan-v1-
+            ${{ runner.os }}-${{ runner.arch }}-konan-v1-
 
       - name: Ensure XcodeGen is installed
         if: steps.config.outputs.enabled == 'true'
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
-      - name: Pre-link iOS Release Kotlin/Native framework (tuned for 7 GB macOS runner)
+      - name: Pre-link iOS Release Kotlin/Native framework (14 GB runner)
         if: steps.config.outputs.enabled == 'true'
         run: |
-          # The Kotlin/Native compiler runs in-process inside the Gradle daemon, so the daemon heap
-          # (not kotlin.native.jvmArgs) bounds Release devirtualization/escape analysis memory.
-          # A user-level gradle.properties overrides app/gradle.properties for every Gradle call in
-          # this job (including Xcode's embedAndSignAppleFrameworkForXcode) with one 5 GB JVM.
+          # The Kotlin/Native compiler and LLVM JNI backend run in-process inside the Gradle daemon.
+          # On 14 GB macos-15-intel, an 8 GB G1GC heap leaves ~6 GB for OS + LLVM native allocations
+          # without swapping, and retries once on transient Maven Central DNS/network glitches.
           mkdir -p "$HOME/.gradle"
           {
-            echo "org.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
-            echo "org.gradle.workers.max=1"
+            echo "org.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            echo "org.gradle.workers.max=2"
           } >> "$HOME/.gradle/gradle.properties"
-          ./app/gradlew -p ./app :shared:linkReleaseFrameworkIosArm64 --no-daemon
+          for attempt in 1 2; do
+            if ./app/gradlew -p ./app :shared:linkReleaseFrameworkIosArm64 --no-daemon; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 1 ]]; then
+              echo "::warning::iOS Release pre-link failed on attempt 1; retrying in 15s (guards against transient Maven DNS failures)..."
+              sleep 15
+            fi
+          done
+          exit 1
 
       - name: Archive, sign & upload iOS build to TestFlight
         id: upload
