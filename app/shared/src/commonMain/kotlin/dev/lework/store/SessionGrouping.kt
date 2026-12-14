@@ -10,7 +10,31 @@ enum class SidebarGroupingMode {
 }
 
 const val FALLBACK_PROJECT_GROUP_KEY = "__other_workspace__"
+const val HOST_SECTION_KEY_PREFIX = "__host_section__::"
 private const val FALLBACK_PROJECT_GROUP_NAME = "通用 / 主目录"
+
+internal fun hostSectionCollapseKey(hostId: String): String =
+    "$HOST_SECTION_KEY_PREFIX${hostId.trim()}"
+
+data class SessionHostSection(
+    val hostId: String,
+    val displayName: String,
+    val phase: HostConnectionPhase,
+    val isLocalHost: Boolean = false,
+    val isActiveHost: Boolean = false,
+    val projectGroups: List<SessionProjectGroup>,
+    val totalSessionCount: Int,
+    val runningCount: Int,
+    val waitingPermissionCount: Int,
+    val unreadCount: Int = 0,
+    val draftCount: Int = 0,
+) {
+    val collapseKey: String
+        get() = hostSectionCollapseKey(hostId)
+
+    val isOnline: Boolean
+        get() = phase == HostConnectionPhase.CONNECTED
+}
 
 private val GENERIC_CONTAINER_NAMES = setOf(
     "users",
@@ -226,18 +250,29 @@ internal fun buildSessionProjectGroups(
     )
 }
 
-internal fun buildMultiHostSessionProjectGroups(
+internal fun buildMultiHostSessionHostSections(
     hosts: List<HostConnectionState>,
     sessionsByHost: Map<String, List<SessionMeta>>,
+    displayNameForHost: (HostConnectionState) -> String = { it.displayName },
+    isLocalHost: (HostConnectionState) -> Boolean = { false },
+    activeHostId: String? = null,
     hasDraftForSession: (hostId: String, sessionId: String) -> Boolean = { _, _ -> false },
     isUnreadForSession: (hostId: String, sessionId: String) -> Boolean = { _, _ -> false },
     prioritizeActiveProjects: Boolean = true,
     includePinnedWorkspaces: Boolean = false,
     pinnedWorkspaceSearchQuery: String = "",
-): List<SessionProjectGroup> {
+): List<SessionHostSection> {
     if (hosts.isEmpty()) return emptyList()
-    val allGroups = mutableListOf<SessionProjectGroup>()
-    for (host in hosts) {
+    // Deterministic, stable host block order (local host first, then alphabetical by display name):
+    // clicking sessions on another host or background reconnects must never reorder host blocks.
+    val orderedHosts = hosts.sortedWith(
+        compareBy<HostConnectionState> { if (isLocalHost(it)) 0 else 1 }
+            .thenBy { displayNameForHost(it).trim().lowercase() }
+            .thenBy { it.hubId },
+    )
+    val sections = mutableListOf<SessionHostSection>()
+    for (host in orderedHosts) {
+        val resolvedName = displayNameForHost(host).trim().ifEmpty { host.displayName }
         val hostSessions = sessionsByHost[host.hubId].orEmpty()
         val perHostGroups = buildSessionProjectGroups(
             sessions = hostSessions,
@@ -247,24 +282,54 @@ internal fun buildMultiHostSessionProjectGroups(
             prioritizeActiveProjects = prioritizeActiveProjects,
             includePinnedWorkspaces = includePinnedWorkspaces,
             pinnedWorkspaceSearchQuery = pinnedWorkspaceSearchQuery,
-        )
-        for (g in perHostGroups) {
-            allGroups.add(
-                g.copy(
-                    key = multiHostProjectGroupKey(host.hubId, g.key),
-                    hostId = host.hubId,
-                    hostDisplayName = host.displayName,
-                ),
+        ).map { g ->
+            g.copy(
+                key = multiHostProjectGroupKey(host.hubId, g.key),
+                hostId = host.hubId,
+                hostDisplayName = resolvedName,
             )
         }
+        if (perHostGroups.isEmpty()) continue
+        sections.add(
+            SessionHostSection(
+                hostId = host.hubId,
+                displayName = resolvedName,
+                phase = host.phase,
+                isLocalHost = isLocalHost(host),
+                isActiveHost = activeHostId != null && host.hubId == activeHostId,
+                projectGroups = perHostGroups,
+                totalSessionCount = perHostGroups.sumOf { it.sessions.size },
+                runningCount = perHostGroups.sumOf { it.runningCount },
+                waitingPermissionCount = perHostGroups.sumOf { it.waitingPermissionCount },
+                unreadCount = perHostGroups.sumOf { it.unreadCount },
+                draftCount = perHostGroups.sumOf { it.draftCount },
+            ),
+        )
     }
-    return allGroups.sortedWith(
-        compareBy<SessionProjectGroup> { if (it.isFallback) 1 else 0 }
-            .thenBy { it.displayName.lowercase() }
-            .thenBy { (it.hostDisplayName ?: "").lowercase() }
-            .thenBy { it.key },
-    )
+    return sections
 }
+
+internal fun buildMultiHostSessionProjectGroups(
+    hosts: List<HostConnectionState>,
+    sessionsByHost: Map<String, List<SessionMeta>>,
+    displayNameForHost: (HostConnectionState) -> String = { it.displayName },
+    isLocalHost: (HostConnectionState) -> Boolean = { false },
+    hasDraftForSession: (hostId: String, sessionId: String) -> Boolean = { _, _ -> false },
+    isUnreadForSession: (hostId: String, sessionId: String) -> Boolean = { _, _ -> false },
+    prioritizeActiveProjects: Boolean = true,
+    includePinnedWorkspaces: Boolean = false,
+    pinnedWorkspaceSearchQuery: String = "",
+): List<SessionProjectGroup> = buildMultiHostSessionHostSections(
+    hosts = hosts,
+    sessionsByHost = sessionsByHost,
+    displayNameForHost = displayNameForHost,
+    isLocalHost = isLocalHost,
+    hasDraftForSession = hasDraftForSession,
+    isUnreadForSession = isUnreadForSession,
+    prioritizeActiveProjects = prioritizeActiveProjects,
+    includePinnedWorkspaces = includePinnedWorkspaces,
+    pinnedWorkspaceSearchQuery = pinnedWorkspaceSearchQuery,
+).flatMap { it.projectGroups }
 
 internal fun sidebarSessionStatePriority(state: SessionState): Int = when (state) {
     SessionState.WAITING_PERMISSION -> 0

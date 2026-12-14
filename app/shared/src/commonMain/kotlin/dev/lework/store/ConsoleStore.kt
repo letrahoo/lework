@@ -4832,7 +4832,10 @@ class ConsoleStore(
                         excludeFloatingWaiting = true,
                     )
                 }
-                activeGroups.map { it.key }.toSet()
+                val preservedHostSections = s.collapsedProjectGroupKeys.filter {
+                    it.startsWith(HOST_SECTION_KEY_PREFIX)
+                }
+                activeGroups.map { it.key }.toSet() + preservedHostSections
             }
             s.copy(collapsedProjectGroupKeys = next)
         }
@@ -4978,6 +4981,9 @@ class ConsoleStore(
                         add(multiHostProjectGroupKey(targetHostId, optimisticDestKey))
                     }
                 }
+                if (!targetHostId.isNullOrBlank()) {
+                    add(hostSectionCollapseKey(targetHostId))
+                }
             }
             base.copy(
                 collapsedProjectGroupKeys = base.collapsedProjectGroupKeys - keysToExpand,
@@ -5021,6 +5027,7 @@ class ConsoleStore(
                         add(destKey)
                         if (!targetHostId.isNullOrBlank()) {
                             add(multiHostProjectGroupKey(targetHostId, destKey))
+                            add(hostSectionCollapseKey(targetHostId))
                         }
                     }
                     val nextTopWorkspaces = if (updatedWorkspaces != null && isTargetActive) {
@@ -5955,12 +5962,19 @@ class ConsoleStore(
                             s.connectedHosts + (id to host.copy(workspaces = res.workspaces, lastActivityAtMs = epochMillis()))
                         }
                     } ?: s.connectedHosts
+                    val uncollapsedKeys = buildSet {
+                        add(uncollapsedKey)
+                        if (!activeId.isNullOrBlank()) {
+                            add(multiHostProjectGroupKey(activeId, uncollapsedKey))
+                            add(hostSectionCollapseKey(activeId))
+                        }
+                    }
                     s.copy(
                         connectedHosts = nextConnected,
                         workspaces = res.workspaces,
                         selectedWorkspacePath = nextSelected,
                         currentBrowsePath = if (shouldSelect) added.path else s.currentBrowsePath,
-                        collapsedProjectGroupKeys = s.collapsedProjectGroupKeys - uncollapsedKey,
+                        collapsedProjectGroupKeys = s.collapsedProjectGroupKeys - uncollapsedKeys,
                         hostDirBrowserOpen = false,
                         hostDirBrowserLoading = false,
                         hostDirBrowserError = null,
@@ -6246,13 +6260,19 @@ class ConsoleStore(
                 ?: s.selectedProviderId
             val cached = cachedTranscriptFor(effectiveHub, sessionId, s)
             val alreadyCached = cached?.let { t -> t.lastSeq >= 0 || t.items.isNotEmpty() } == true
-            val nextCollapsed = if (meta != null && s.collapsedProjectGroupKeys.isNotEmpty()) {
-                val roots = collectKnownProjectRoots(s.sessions, s.workspaces)
-                val rawGroupKey = resolveSessionProjectGroupKey(meta, roots)
-                val multiHostKey = multiHostProjectGroupKey(effectiveHub, rawGroupKey)
+            val nextCollapsed = if (s.collapsedProjectGroupKeys.isNotEmpty()) {
                 val keysToRemove = buildSet {
-                    if (rawGroupKey in s.collapsedProjectGroupKeys) add(rawGroupKey)
-                    if (multiHostKey in s.collapsedProjectGroupKeys) add(multiHostKey)
+                    if (meta != null) {
+                        val roots = collectKnownProjectRoots(s.sessions, s.workspaces)
+                        val rawGroupKey = resolveSessionProjectGroupKey(meta, roots)
+                        val multiHostKey = multiHostProjectGroupKey(effectiveHub, rawGroupKey)
+                        if (rawGroupKey in s.collapsedProjectGroupKeys) add(rawGroupKey)
+                        if (multiHostKey in s.collapsedProjectGroupKeys) add(multiHostKey)
+                    }
+                    if (!effectiveHub.isNullOrBlank()) {
+                        val hostKey = hostSectionCollapseKey(effectiveHub)
+                        if (hostKey in s.collapsedProjectGroupKeys) add(hostKey)
+                    }
                 }
                 if (keysToRemove.isNotEmpty()) {
                     uncollapsedGroup = true

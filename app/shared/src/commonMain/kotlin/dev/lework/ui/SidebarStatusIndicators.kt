@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -291,6 +292,26 @@ internal fun SidebarUnreadDot(
             center = center,
         )
     }
+}
+
+/**
+ * Subtle left vertical guide rail visually grouping child project folders and session rows
+ * under their owning host block in unified All-Hosts sidebar mode.
+ */
+internal fun Modifier.sidebarHostSectionRail(enabled: Boolean): Modifier = if (enabled) {
+    this
+        .drawBehind {
+            val railX = 3.5.dp.toPx()
+            drawLine(
+                color = Everforest.Bg3.copy(alpha = 0.52f),
+                start = Offset(railX, 0f),
+                end = Offset(railX, size.height),
+                strokeWidth = 1.2.dp.toPx(),
+            )
+        }
+        .padding(start = 8.dp)
+} else {
+    this
 }
 
 /**
