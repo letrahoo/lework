@@ -5291,7 +5291,7 @@ class ConsoleStore(
                 ?: eng?.draftDefaultModel()
             val supportedEfforts = chosenModel?.efforts.orEmpty()
             val nextEffort = when {
-                effort != null -> effort
+                effort != null && (supportedEfforts.isEmpty() || effort in supportedEfforts) -> effort
                 supportedEfforts.isNotEmpty() -> {
                     s.selectedEffort.takeIf { s.selectedEngineId == engineId && it in supportedEfforts }
                         ?: chosenModel?.defaultEffort?.takeIf { it in supportedEfforts }
@@ -5341,6 +5341,7 @@ class ConsoleStore(
     }
 
     fun selectEffort(effort: ReasoningEffort) {
+        if (effort !in _state.value.availableEfforts) return
         userManuallyPickedEffort = true
         _state.update { s ->
             val activeId = s.activeSessionId.takeIf { s.activeSession?.engineId == s.selectedEngineId }

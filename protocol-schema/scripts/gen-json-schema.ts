@@ -19,6 +19,7 @@ import {
   SlashCommandSource,
   SlashCommandInfo,
   EngineInfo,
+  ReasoningEffort,
   ProviderInfo,
   ProviderConfigInput,
   ProfileInfo,
@@ -535,11 +536,7 @@ enum class SessionMode {
 
 @Serializable
 enum class ReasoningEffort {
-    @SerialName("low") LOW,
-    @SerialName("medium") MEDIUM,
-    @SerialName("high") HIGH,
-    @SerialName("xhigh") XHIGH,
-    @SerialName("max") MAX,
+${ReasoningEffort.options.map(level => `    @SerialName("${level}") ${level.toUpperCase()},`).join('\n')}
 }
 
 @Serializable
@@ -1016,6 +1013,7 @@ data class ClientInfo(
     val version: String,
     val platform: String,
     val supportsCodexAutoReview: Boolean = false,
+    val supportedReasoningEfforts: List<ReasoningEffort> = ReasoningEffort.entries,
 )
 
 @Serializable

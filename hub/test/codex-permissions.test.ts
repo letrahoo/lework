@@ -19,7 +19,7 @@ it.each([false, true])('applies modes and replies to approvals (resume=%s)', asy
   })
   try {
     const session = await new CodexEngineAdapter({ binary: process.execPath }).openSession({
-      cwd: process.cwd(), sessionId: 'test', mode: 'plan',
+      cwd: process.cwd(), sessionId: 'test', mode: 'plan', modelId: 'gpt-6.3-astra', reasoningEffort: 'ultra',
       resumeNativeId: resume ? 'thread' : undefined,
       emit(event) { if (event.type === 'permission.requested') requestId = event.requestId },
     })
@@ -32,8 +32,13 @@ it.each([false, true])('applies modes and replies to approvals (resume=%s)', asy
     await session.setMode!('acceptEdits')
     await session.prompt('next', 'edit')
     expect(calls.at(-1)).toMatchObject({
-      method: 'turn/start', params: { sandboxPolicy: { type: 'workspaceWrite' }, approvalPolicy: 'untrusted' },
+      method: 'turn/start', params: {
+        sandboxPolicy: { type: 'workspaceWrite' }, approvalPolicy: 'untrusted', model: 'gpt-6.3-astra', effort: 'ultra',
+      },
     })
+    await session.setEffort!('persistent')
+    await session.prompt('long', 'continue')
+    expect(calls.at(-1)).toMatchObject({ method: 'turn/start', params: { effort: 'persistent' } })
     for (const method of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval']) {
       for (const [option, decision] of [['allow', 'accept'], ['reject', 'decline'], [null, 'cancel']] as const) {
         receive({ kind: 'request', id: 42, method, params: {} })

@@ -177,7 +177,7 @@ internal fun buildAvailableSlashCommands(
             add(
                 ResolvedSlashCommand(
                     name = "effort",
-                    description = "切换推理深度（$effortNames）",
+                    description = "切换推理等级（$effortNames）",
                     category = SlashCommandCategory.LOCAL,
                     isLocal = true,
                     executeImmediatelyOnSelect = true,
@@ -356,6 +356,8 @@ private fun parseEffortArg(raw: String): ReasoningEffort? = when (raw.lowercase(
     "high", "高", "深度" -> ReasoningEffort.HIGH
     "xhigh", "极高", "超高" -> ReasoningEffort.XHIGH
     "max", "最高", "极限" -> ReasoningEffort.MAX
+    "ultra", "极限协作" -> ReasoningEffort.ULTRA
+    "persistent", "持续执行" -> ReasoningEffort.PERSISTENT
     else -> null
 }
 
@@ -424,12 +426,16 @@ internal fun executeLocalSlashAction(
         }
         is LocalSlashAction.SwitchEffort -> {
             val supported = state.availableEfforts
-            val targetEffort = action.effort?.takeIf { it in supported } ?: run {
+            if (action.effort != null && action.effort !in supported) {
+                onShowNotice("当前模型不支持「${effortDisplayLabel(action.effort)}」，已保留原推理等级")
+                return
+            }
+            val targetEffort = action.effort ?: run {
                 val idx = supported.indexOf(state.selectedEffort)
                 supported.getOrElse((idx + 1) % supported.size) { ReasoningEffort.MEDIUM }
             }
             onSelectEffort(targetEffort)
-            onShowNotice("已切换推理深度为「${effortDisplayLabel(targetEffort)}」")
+            onShowNotice("推理等级已切换为「${effortDisplayLabel(targetEffort)}」")
         }
         LocalSlashAction.ShowHelp -> onShowNotice(buildSlashHelpNotice(state))
     }

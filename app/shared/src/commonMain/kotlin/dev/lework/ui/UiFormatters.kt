@@ -161,6 +161,8 @@ internal fun effortDisplayLabel(effort: ReasoningEffort): String = when (effort)
     ReasoningEffort.HIGH -> "深度"
     ReasoningEffort.XHIGH -> "超高"
     ReasoningEffort.MAX -> "极限"
+    ReasoningEffort.ULTRA -> "极限协作"
+    ReasoningEffort.PERSISTENT -> "持续执行"
 }
 
 internal fun effortDescription(effort: ReasoningEffort): String = when (effort) {
@@ -168,7 +170,9 @@ internal fun effortDescription(effort: ReasoningEffort): String = when (effort) 
     ReasoningEffort.MEDIUM -> "均衡响应速度与多步推理质量"
     ReasoningEffort.HIGH -> "投入更多思考预算，适合复杂设计与排查"
     ReasoningEffort.XHIGH -> "高强度推演边界条件与跨模块影响"
-    ReasoningEffort.MAX -> "最高推理规格，适合核心疑难攻坚"
+    ReasoningEffort.MAX -> "用最高推理强度解决复杂问题"
+    ReasoningEffort.ULTRA -> "用最高推理强度思考，自动分派子任务"
+    ReasoningEffort.PERSISTENT -> "持续推进需要长时间执行的任务"
 }
 
 internal fun fileMaterialIcon(entry: FsEntry): ImageVector {

@@ -40,6 +40,7 @@ import {
 } from './host-history/common.ts'
 import { parseDshTranscript, scanDshSessions } from './host-history/dsh-history.ts'
 import {
+  codexModelReasoning,
   getCachedAgyCatalog,
   loadAgyModelsFromCli,
   readAgyLocalSettings,
@@ -164,7 +165,7 @@ export class HostTaskInspector {
     return this.homeDir
   }
 
-  getEngineHostDefaults(engineId: string, supportsAutoReview = false): {
+  getEngineHostDefaults(engineId: string, supportsAutoReview = false, models: EngineModelSpec[] = []): {
     defaultModel?: string
     defaultMode: SessionMode
     defaultEffort: ReasoningEffort
@@ -180,7 +181,7 @@ export class HostTaskInspector {
       }
     }
     if (engineId === 'codex') {
-      const cfg = readCodexLocalSettings(this.homeDir)
+      const cfg = readCodexLocalSettings(this.homeDir, models)
       return {
         defaultModel: cfg.model,
         defaultMode: cfg.defaultMode,
@@ -303,8 +304,7 @@ export class HostTaskInspector {
           name: cfg.model,
           providerId: 'sub_codex',
           providerName: '官方',
-          defaultEffort: cfg.effort,
-          efforts: codexEfforts,
+          ...codexModelReasoning(cfg.model, codexEfforts, undefined, 'medium'),
         })
       }
       return [...fromCache, ...toExternalSpecs(codexEfforts)]

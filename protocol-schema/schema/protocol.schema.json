@@ -1077,7 +1077,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 }
               },
@@ -1088,7 +1090,9 @@
                   "medium",
                   "high",
                   "xhigh",
-                  "max"
+                  "max",
+                  "ultra",
+                  "persistent"
                 ]
               }
             },
@@ -1120,7 +1124,9 @@
             "medium",
             "high",
             "xhigh",
-            "max"
+            "max",
+            "ultra",
+            "persistent"
           ]
         },
         "supportedModes": {
@@ -1853,7 +1859,9 @@
             "medium",
             "high",
             "xhigh",
-            "max"
+            "max",
+            "ultra",
+            "persistent"
           ]
         },
         "mode": {
@@ -2245,7 +2253,9 @@
             "medium",
             "high",
             "xhigh",
-            "max"
+            "max",
+            "ultra",
+            "persistent"
           ]
         },
         "mode": {
@@ -2410,7 +2420,9 @@
             "medium",
             "high",
             "xhigh",
-            "max"
+            "max",
+            "ultra",
+            "persistent"
           ]
         },
         "mode": {
@@ -8159,6 +8171,14 @@
                 },
                 "supportsCodexAutoReview": {
                   "type": "boolean"
+                },
+                "supportedReasoningEfforts": {
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 32
+                  }
                 }
               },
               "required": [
@@ -8485,7 +8505,9 @@
                               "medium",
                               "high",
                               "xhigh",
-                              "max"
+                              "max",
+                              "ultra",
+                              "persistent"
                             ]
                           }
                         },
@@ -8496,7 +8518,9 @@
                             "medium",
                             "high",
                             "xhigh",
-                            "max"
+                            "max",
+                            "ultra",
+                            "persistent"
                           ]
                         }
                       },
@@ -8528,7 +8552,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "supportedModes": {
@@ -10554,7 +10580,9 @@
                               "medium",
                               "high",
                               "xhigh",
-                              "max"
+                              "max",
+                              "ultra",
+                              "persistent"
                             ]
                           }
                         },
@@ -10565,7 +10593,9 @@
                             "medium",
                             "high",
                             "xhigh",
-                            "max"
+                            "max",
+                            "ultra",
+                            "persistent"
                           ]
                         }
                       },
@@ -10597,7 +10627,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "supportedModes": {
@@ -11175,7 +11207,9 @@
                               "medium",
                               "high",
                               "xhigh",
-                              "max"
+                              "max",
+                              "ultra",
+                              "persistent"
                             ]
                           }
                         },
@@ -11186,7 +11220,9 @@
                             "medium",
                             "high",
                             "xhigh",
-                            "max"
+                            "max",
+                            "ultra",
+                            "persistent"
                           ]
                         }
                       },
@@ -11218,7 +11254,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "supportedModes": {
@@ -11603,7 +11641,9 @@
                               "medium",
                               "high",
                               "xhigh",
-                              "max"
+                              "max",
+                              "ultra",
+                              "persistent"
                             ]
                           }
                         },
@@ -11614,7 +11654,9 @@
                             "medium",
                             "high",
                             "xhigh",
-                            "max"
+                            "max",
+                            "ultra",
+                            "persistent"
                           ]
                         }
                       },
@@ -11646,7 +11688,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "supportedModes": {
@@ -12226,7 +12270,9 @@
                               "medium",
                               "high",
                               "xhigh",
-                              "max"
+                              "max",
+                              "ultra",
+                              "persistent"
                             ]
                           }
                         },
@@ -12237,7 +12283,9 @@
                             "medium",
                             "high",
                             "xhigh",
-                            "max"
+                            "max",
+                            "ultra",
+                            "persistent"
                           ]
                         }
                       },
@@ -12269,7 +12317,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "supportedModes": {
@@ -12529,7 +12579,9 @@
                               "medium",
                               "high",
                               "xhigh",
-                              "max"
+                              "max",
+                              "ultra",
+                              "persistent"
                             ]
                           }
                         },
@@ -12540,7 +12592,9 @@
                             "medium",
                             "high",
                             "xhigh",
-                            "max"
+                            "max",
+                            "ultra",
+                            "persistent"
                           ]
                         }
                       },
@@ -12572,7 +12626,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "supportedModes": {
@@ -13268,7 +13324,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "mode": {
@@ -13671,7 +13729,9 @@
                 "medium",
                 "high",
                 "xhigh",
-                "max"
+                "max",
+                "ultra",
+                "persistent"
               ]
             },
             "mode": {
@@ -13821,7 +13881,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -14102,7 +14164,9 @@
                 "medium",
                 "high",
                 "xhigh",
-                "max"
+                "max",
+                "ultra",
+                "persistent"
               ]
             },
             "mode": {
@@ -14259,7 +14323,9 @@
                 "medium",
                 "high",
                 "xhigh",
-                "max"
+                "max",
+                "ultra",
+                "persistent"
               ]
             },
             "mode": {
@@ -14543,7 +14609,9 @@
                 "medium",
                 "high",
                 "xhigh",
-                "max"
+                "max",
+                "ultra",
+                "persistent"
               ]
             },
             "mode": {
@@ -14693,7 +14761,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -15028,7 +15098,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -15363,7 +15435,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -15722,7 +15796,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -16056,7 +16132,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -16652,7 +16730,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -20556,7 +20636,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "mode": {
@@ -20835,7 +20917,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -21009,7 +21093,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -21244,7 +21330,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "mode": {
@@ -21512,7 +21600,9 @@
                       "medium",
                       "high",
                       "xhigh",
-                      "max"
+                      "max",
+                      "ultra",
+                      "persistent"
                     ]
                   },
                   "mode": {
@@ -21778,7 +21868,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {
@@ -24204,7 +24296,9 @@
                   "medium",
                   "high",
                   "xhigh",
-                  "max"
+                  "max",
+                  "ultra",
+                  "persistent"
                 ]
               },
               "mode": {
@@ -24470,7 +24564,9 @@
                     "medium",
                     "high",
                     "xhigh",
-                    "max"
+                    "max",
+                    "ultra",
+                    "persistent"
                   ]
                 },
                 "mode": {

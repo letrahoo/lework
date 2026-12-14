@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { EngineModelSpec, ReasoningEffort, SessionMode } from '@lework/protocol'
+import { ReasoningEffort, type EngineModelSpec, type SessionMode } from '@lework/protocol'
 import { augmentedPathEnv, findExecutable } from '../../platform/index.ts'
 
 const execFileAsync = promisify(execFile)
@@ -34,35 +34,21 @@ export function normalizeHostMode(raw: unknown, fallback: SessionMode = 'default
   }
 }
 
-export const REASONING_EFFORT_ORDER: readonly ReasoningEffort[] = [
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]
+export const REASONING_EFFORT_ORDER: readonly ReasoningEffort[] = ReasoningEffort.options
 
 export function sortReasoningEfforts(efforts: Iterable<ReasoningEffort>): ReasoningEffort[] {
   const unique = new Set<ReasoningEffort>(efforts)
   return REASONING_EFFORT_ORDER.filter(level => unique.has(level))
 }
 
+export function parseHostEffort(raw: unknown): ReasoningEffort | undefined {
+  if (typeof raw !== 'string') return undefined
+  const value = raw.trim().toLowerCase()
+  return REASONING_EFFORT_ORDER.find(level => level === value)
+}
+
 export function normalizeHostEffort(raw: unknown, fallback: ReasoningEffort = 'medium'): ReasoningEffort {
-  if (typeof raw !== 'string') return fallback
-  switch (raw.trim().toLowerCase()) {
-    case 'low':
-      return 'low'
-    case 'medium':
-      return 'medium'
-    case 'high':
-      return 'high'
-    case 'xhigh':
-      return 'xhigh'
-    case 'max':
-      return 'max'
-    default:
-      return fallback
-  }
+  return parseHostEffort(raw) ?? fallback
 }
 
 export function resolveClaudeEffectiveModel(
@@ -134,7 +120,7 @@ export function readClaudeLocalSettings(homeDir = os.homedir()): {
   return { defaultMode: 'default', effort: 'medium' }
 }
 
-export function readCodexLocalSettings(homeDir = os.homedir()): {
+export function readCodexLocalSettings(homeDir = os.homedir(), models: EngineModelSpec[] = []): {
   usesExternalProvider?: boolean
   model?: string
   defaultMode: SessionMode
@@ -144,25 +130,55 @@ export function readCodexLocalSettings(homeDir = os.homedir()): {
   try {
     if (fs.existsSync(tomlPath)) {
       const raw = fs.readFileSync(tomlPath, 'utf8')
-      const modelMatch = raw.match(/^\s*model\s*=\s*["']([^"']+)["']/m)
-      const effortMatch = raw.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m)
       // Only root-level keys describe the default profile.
       const rootSettings = raw.split(/^\s*\[/m, 1)[0] ?? ''
+      const model = rootSettings.match(/^\s*model\s*=\s*["']([^"']+)["']/m)?.[1]?.trim() || undefined
+      const spec = model ? models.find(m => m.id === model) : models[0]
+      const effortMatch = rootSettings.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m)
+      const configured = parseHostEffort(effortMatch?.[1])
       const sandbox = rootSettings.match(/^\s*sandbox_mode\s*=\s*["']([^"']+)["']/m)?.[1]
       const approvalMatch = rootSettings.match(/^\s*approval_policy\s*=\s*["']([^"']+)["']/m)
       return {
         usesExternalProvider: /^\s*(?:model_provider|profile)\s*=/m.test(rootSettings),
-        model: modelMatch?.[1]?.trim() || undefined,
+        model,
         defaultMode: approvalMatch?.[1] === 'never'
           ? (sandbox === 'workspace-write' || sandbox === 'danger-full-access' ? 'bypassPermissions' : 'plan')
           : 'default',
-        effort: normalizeHostEffort(effortMatch?.[1], 'medium'),
+        effort: configured && (!spec?.efforts?.length || spec.efforts.includes(configured))
+          ? configured
+          : spec?.defaultEffort ?? 'medium',
       }
     }
   } catch {
     // ignore
   }
-  return { defaultMode: 'default', effort: 'medium' }
+  return { defaultMode: 'default', effort: models[0]?.defaultEffort ?? 'medium' }
+}
+
+const ASTRA_63_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+
+export function codexModelReasoning(
+  id: string,
+  fallback: ReasoningEffort[],
+  levels?: unknown,
+  defaultLevel?: unknown,
+): Pick<EngineModelSpec, 'efforts' | 'defaultEffort'> {
+  const known: ReasoningEffort[] = []
+  if (Array.isArray(levels)) {
+    for (const item of levels) {
+      const level = parseHostEffort(typeof item === 'string' ? item : item?.effort)
+      if (level) known.push(level)
+    }
+  }
+  // A freshly configured native model may precede the CLI's first cache refresh.
+  const astra = id === 'gpt-6.3-astra'
+  const missingLevels = !Array.isArray(levels) || !levels.length
+  const defaults = astra && missingLevels ? ASTRA_63_EFFORTS : fallback
+  const efforts = sortReasoningEfforts(known.length ? known : defaults)
+  const preferred = parseHostEffort(defaultLevel) ?? (astra ? 'medium' : 'high')
+  const defaultEffort = efforts.includes(preferred) ? preferred
+    : efforts.includes('medium') ? 'medium' : efforts[0]
+  return { efforts, defaultEffort }
 }
 
 export function readCodexModelsCache(homeDir: string, efforts: ReasoningEffort[]): EngineModelSpec[] {
@@ -170,19 +186,21 @@ export function readCodexModelsCache(homeDir: string, efforts: ReasoningEffort[]
   if (!fs.existsSync(p)) return []
   try {
     const data = JSON.parse(fs.readFileSync(p, 'utf8')) as {
-      models?: Array<{ slug?: string; id?: string; display_name?: string }>
+      models?: Array<{
+        slug?: string; id?: string; display_name?: string
+        supported_reasoning_levels?: unknown
+        default_reasoning_level?: unknown
+      }>
     }
-    const sortedEfforts = sortReasoningEfforts(efforts)
     const out: EngineModelSpec[] = []
     for (const m of (data.models ?? []).slice(0, 15)) {
-      const id = m.slug ?? m.id
-      if (!id) continue
+      const id = m?.slug ?? m?.id
+      if (typeof id !== 'string' || !id) continue
       out.push({
         id,
         name: m.display_name ?? id,
         providerId: 'sub_codex',
-        efforts: sortedEfforts,
-        defaultEffort: 'high',
+        ...codexModelReasoning(id, efforts, m.supported_reasoning_levels, m.default_reasoning_level),
       })
     }
     return out

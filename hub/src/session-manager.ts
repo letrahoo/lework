@@ -297,7 +297,7 @@ export class SessionManager {
           }
         }
         const hasExternalRoute = mergedModels.some(m => isExternalProviderId(m.providerId))
-        const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id, supportsAutoReview)
+        const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id, supportsAutoReview, mergedModels)
         const slashCommands = status.installed
           ? discoverEngineSlashCommands(adapter.id, { cwd: this.getWorkspaceRoots()[0] })
           : []
