@@ -89,13 +89,13 @@ internal fun DesktopProvidersSection(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "模型服务（当前主机）",
+                        text = "模型服务",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Everforest.Fg,
                     )
                     Text(
-                        text = "仅作用于「${state.activeHostDisplayName}」，每台主机独立保存；AGY 保持仅官方登录",
+                        text = "配置仅保存在「${state.activeHostDisplayName}」。AGY 仅支持官方登录。",
                         fontSize = 11.sp,
                         color = Everforest.CommentGrey,
                     )
@@ -378,7 +378,7 @@ internal fun DesktopProvidersSection(
             title = { Text("移除模型服务？", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    text = "将从当前主机移除「${targetRemoveProvider.name}」及其访问配置，移除后不可恢复。",
+                    text = "将从「${state.activeHostDisplayName}」移除「${targetRemoveProvider.name}」及其访问配置，移除后不可恢复。",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )

@@ -201,7 +201,7 @@ internal fun BrowserSettingsSection(
             }
 
             Text(
-                text = "自动发现宿主机已安装的独立浏览器工具（如 Ego Lite、Browser-Use），由主机统一提供给模型调用；关闭时不占用模型上下文。",
+                text = "在「${state.activeHostDisplayName}」上检测浏览器工具，供这台主机上的模型使用。关闭后不占用模型上下文。",
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
                 color = Everforest.CommentGrey,
@@ -268,7 +268,7 @@ internal fun BrowserSettingsSection(
                         )
                         Text(
                             text = if (enabled) {
-                                "切换下方工具后对当前会话即时生效，截图会自动归档至会话产物"
+                                "切换工具后对这台主机的会话即时生效，截图会自动归档至会话产物"
                             } else {
                                 "已暂停注入浏览器工具，避免额外消耗上下文"
                             },
@@ -430,7 +430,7 @@ internal fun BrowserSettingsSection(
             },
             text = {
                 Text(
-                    text = "将从当前主机移除「${target.name}」配置。如果它是当前选中工具，会自动切换到其他可用工具或关闭浏览器能力。",
+                    text = "将从「${state.activeHostDisplayName}」移除「${target.name}」配置。如果它是当前选中工具，会自动切换到其他可用工具或关闭浏览器能力。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                 )

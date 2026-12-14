@@ -476,15 +476,8 @@ data class ConsoleUiState(
     val slaves: List<SlaveInfo> = emptyList(),
     val engines: List<EngineInfo> = emptyList(),
     val providers: List<ProviderInfo> = emptyList(),
-    val providersBusy: Boolean = false,
-    val providerProbingId: String? = null,
-    val providerDraftProbeResult: ProviderInfo? = null,
-    val providerActionError: String? = null,
-    val providerActionNotice: String? = null,
+    val serviceFeedback: Map<String, HostServiceFeedback> = emptyMap(),
     val browserState: BrowserStateResult? = null,
-    val browserBusy: Boolean = false,
-    val browserActionError: String? = null,
-    val browserActionNotice: String? = null,
     val workspaces: List<Workspace> = emptyList(),
     val hostDirBrowserOpen: Boolean = false,
     val hostDirBrowserSelectAfterAdd: Boolean = false,
@@ -868,6 +861,16 @@ data class ConsoleUiState(
         val scoped = hostId?.takeIf { it.isNotBlank() }?.let { hostScopedKey(it, raw) }
         return if (scoped != null && scoped != raw) listOf(scoped, raw) else listOf(raw)
     }
+
+    private val feedback get() = serviceFeedback[effectiveActiveHostId]
+    val providersBusy get() = feedback?.providersBusy == true
+    val providerProbingId get() = feedback?.providerProbingId
+    val providerDraftProbeResult get() = feedback?.providerDraftProbeResult
+    val providerActionError get() = feedback?.providerActionError
+    val providerActionNotice get() = feedback?.providerActionNotice
+    val browserBusy get() = feedback?.browserBusy == true
+    val browserActionError get() = feedback?.browserActionError
+    val browserActionNotice get() = feedback?.browserActionNotice
 
     val activeHubSupportsSelfUpdate: Boolean
         get() = HUB_SELF_UPDATE_CAPABILITY in hubCapabilities

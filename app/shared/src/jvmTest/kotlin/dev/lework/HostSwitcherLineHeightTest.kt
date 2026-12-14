@@ -294,11 +294,14 @@ class HostSwitcherLineHeightTest {
         }
 
         waitForIdle()
-        onNodeWithTag("settings_tab_hosts").performScrollTo().performClick()
+        onNodeWithTag("settings_tab_hosts_hub_levi").performScrollTo().performClick()
         onNodeWithText("默认名称：test.letra.xin", useUnmergedTree = true).performScrollTo()
         waitForIdle()
 
-        val titleBounds = onNodeWithText("Levi", useUnmergedTree = true).getBoundsInRoot()
+        val titleBounds = onNode(
+            hasText("Levi") and hasAnyAncestor(hasTestTag("settings_tab_hosts_hub_levi")),
+            useUnmergedTree = true,
+        ).getBoundsInRoot()
         val aliasBounds = onNodeWithText("默认名称：test.letra.xin", useUnmergedTree = true).getBoundsInRoot()
         val endpointBounds = onNodeWithText("https://test.letra.xin:64450", useUnmergedTree = true).getBoundsInRoot()
 

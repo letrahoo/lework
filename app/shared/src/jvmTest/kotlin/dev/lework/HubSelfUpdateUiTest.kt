@@ -279,7 +279,8 @@ class HubSelfUpdateUiTest {
                 onSwitchHost = {},
                 onRemoveHost = {},
                 onPairAnotherHost = {},
-                onApplyHubUpdate = { mode, force ->
+                onApplyHubUpdate = { id, mode, force ->
+                    assertEquals(hub.id, id)
                     appliedMode = mode
                     appliedForce = force
                 },
@@ -288,6 +289,8 @@ class HubSelfUpdateUiTest {
         }
 
         onNodeWithTag("settings_tab_updates").performScrollTo().performClick()
+        onNodeWithTag("hub_self_update_card").assertDoesNotExist()
+        onNodeWithTag("settings_tab_hub_updates").performScrollTo().performClick()
         onNodeWithTag("hub_self_update_card").performScrollTo().assertIsDisplayed()
         onNodeWithTag("hub_update_apply_btn").performScrollTo().performClick()
         onNodeWithTag("hub_update_busy_confirm_dialog").assertIsDisplayed()
@@ -338,6 +341,8 @@ class HubSelfUpdateUiTest {
         }
 
         onNodeWithTag("settings_tab_updates").performScrollTo().performClick()
+        onNodeWithTag("hub_self_update_card").assertDoesNotExist()
+        onNodeWithTag("settings_tab_hub_updates").performScrollTo().performClick()
         onNodeWithTag("hub_self_update_card").performScrollTo().assertIsDisplayed()
         onNodeWithTag("hub_update_unsupported_reason").performScrollTo().assertIsDisplayed()
         onNodeWithTag("hub_update_copy_install_cmd_btn").performScrollTo().assertIsDisplayed()

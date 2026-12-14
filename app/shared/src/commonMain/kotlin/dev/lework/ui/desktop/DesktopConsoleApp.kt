@@ -1362,8 +1362,7 @@ internal fun DesktopConsoleApp(
             DesktopSettingsDialog(
                 state = state,
                 onDismiss = {
-                    store.clearProviderFeedback()
-                    store.clearBrowserFeedback()
+                    store.hostServices.clearFeedback()
                     autoInstallGlobalCliNonce = 0
                     showSettingsDialog = false
                 },
@@ -1371,30 +1370,26 @@ internal fun DesktopConsoleApp(
                 onRenameHost = store::renamePairedHost,
                 onRemoveHost = store::removePairedHost,
                 onPairAnotherHost = store::preparePairAnotherHost,
-                onRefreshProviders = store::refreshProviders,
-                onProbeProviderDraft = store::probeProviderDraft,
-                onUpsertProvider = store::upsertProvider,
-                onRemoveProvider = store::removeProvider,
-                onClearProviderFeedback = store::clearProviderFeedback,
-                onRefreshBrowser = { store.refreshBrowserProviders(forceRefresh = true) },
-                onSelectBrowser = store::selectBrowserProvider,
-                onUpsertCustomBrowser = store::upsertCustomBrowserProvider,
-                onRemoveCustomBrowser = store::removeCustomBrowserProvider,
-                onClearBrowserFeedback = store::clearBrowserFeedback,
+                onRefreshProviders = store.hostServices::refreshProviders,
+                onProbeProviderDraft = store.hostServices::probeProviderDraft,
+                onUpsertProvider = store.hostServices::upsertProvider,
+                onRemoveProvider = store.hostServices::removeProvider,
+                onClearProviderFeedback = store.hostServices::clearProviderFeedback,
+                onRefreshBrowser = { store.hostServices.refreshBrowser(it) },
+                onSelectBrowser = store.hostServices::selectBrowser,
+                onUpsertCustomBrowser = store.hostServices::upsertCustomBrowser,
+                onRemoveCustomBrowser = store.hostServices::removeCustomBrowser,
+                onClearBrowserFeedback = store.hostServices::clearBrowserFeedback,
                 onCheckForUpdates = { store.checkForAppUpdates(manual = true) },
                 onOpenAppUpdateDialog = {
                     autoInstallGlobalCliNonce = 0
                     showSettingsDialog = false
                     store.openAppUpdateDialog()
                 },
-                onCheckHubUpdate = { store.checkForHubUpdate(force = true) },
-                onApplyHubUpdate = { mode, forceWhenBusy ->
-                    store.applyHubUpdate(mode = mode, forceWhenBusy = forceWhenBusy)
-                },
-                onCancelHubUpdate = { store.cancelHubUpdate() },
-                onToggleHubAutoUpdate = { enabled ->
-                    store.configureHubAutoUpdate(enabled = enabled)
-                },
+                onCheckHubUpdate = { store.checkForHubUpdate(it, force = true) },
+                onApplyHubUpdate = store::applyHubUpdate,
+                onCancelHubUpdate = store::cancelHubUpdate,
+                onToggleHubAutoUpdate = store::configureHubAutoUpdate,
                 onSelectThemeMode = store::setThemeMode,
                 sidebarExpanded = sidebarExpanded,
                 onExpandSidebar = { expanded ->

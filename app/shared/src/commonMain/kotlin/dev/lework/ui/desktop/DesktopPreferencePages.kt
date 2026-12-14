@@ -155,6 +155,7 @@ internal fun GeneralSettings(
                 Text("管理连接", fontSize = 12.5.sp, color = Everforest.Grey2)
                 Icon(Icons.Rounded.ChevronRight, null, tint = Everforest.Grey2, modifier = Modifier.size(16.dp))
             }
+            if (state.settingsHosts().none { it.id == state.effectiveActiveHostId && it.canManage }) return@PreferenceGroup
             HorizontalDivider(color = Everforest.Bg2)
             val count = state.externalProviders.size
             PreferenceRow(

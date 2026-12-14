@@ -268,7 +268,7 @@ class ModelProviderDisambiguationTest {
                     onSwitchHost = {},
                     onRemoveHost = {},
                     onPairAnotherHost = {},
-                    onUpsertProvider = { input, onSuccess ->
+                    onUpsertProvider = { _, input, onSuccess ->
                         savedInput = input
                         onSuccess()
                     },
@@ -320,7 +320,7 @@ class ModelProviderDisambiguationTest {
                     onSwitchHost = {},
                     onRemoveHost = {},
                     onPairAnotherHost = {},
-                    onUpsertProvider = { input, onSuccess ->
+                    onUpsertProvider = { _, input, onSuccess ->
                         savedInput = input
                         onSuccess()
                     },

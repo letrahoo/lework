@@ -7,10 +7,9 @@ import androidx.compose.ui.test.*
 import dev.lework.platform.GlobalCliInstallStatus
 import dev.lework.platform.JvmPlatformTestHooks
 import dev.lework.platform.PairedHost
-import dev.lework.protocol.BROWSER_CAPABILITY
-import dev.lework.protocol.HubInfo
-import dev.lework.protocol.HubRole
-import dev.lework.protocol.PlatformType
+import dev.lework.protocol.*
+import dev.lework.store.HostConnectionState
+import dev.lework.store.HostHubUpdateUiState
 import dev.lework.store.ConsoleStore
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.SidebarGroupingMode
@@ -178,5 +177,86 @@ class DesktopSettingsNavigationTest {
         onNodeWithTag("desktop_permanent_sidebar").assertExists()
         assertEquals(DESKTOP_SIDEBAR_DEFAULT_WIDTH_DP, DesktopSidebarResizeTestHooks.savedSidebarWidthDp)
         onNodeWithTag("settings_restore_defaults").assertDoesNotExist()
+    }
+
+    @Test
+    fun searchAndActionsTargetOnlyTheSelectedHost() = runDesktopComposeUiTest(width = 1280, height = 800) {
+        val remote = HubInfo("remote", "DevBox", HubRole.STANDALONE, PlatformType.LINUX, "0.11.1")
+        val connection = HostConnectionState(
+            remote.id, remote, remote.name, baseUrl = "https://devbox:64450",
+            capabilities = setOf(BROWSER_CAPABILITY, HUB_SELF_UPDATE_CAPABILITY),
+            browserState = BrowserStateResult(
+                enabled = true, activeProviderId = "ego",
+                providers = listOf(BrowserProviderInfo("ego", "Ego Lite", BrowserProviderKind.EGO, builtIn = true, ready = true)),
+            ),
+        )
+        val update = HubUpdateStatus(
+            supported = true, runtimeMode = HubRuntimeMode.MANAGED, currentVersion = remote.version,
+            latestVersion = "0.11.5", hasUpdate = true, phase = HubUpdatePhase.AVAILABLE,
+        )
+        var current by mutableStateOf(state.copy(
+            connectedHosts = mapOf(remote.id to connection),
+            pairedHosts = state.pairedHosts + PairedHost("offline", "Offline"),
+            hubUpdateStates = mapOf(remote.id to HostHubUpdateUiState(status = update)),
+        ))
+        val actions = mutableListOf<String>()
+        setContent {
+            ProvideConsoleTheme(mode = ConsoleThemeMode.EVERFOREST) {
+                DesktopSettingsDialog(
+                    state = current, onDismiss = {}, onSwitchHost = { error("Unexpected switch to $it") },
+                    onRemoveHost = {}, onPairAnotherHost = {}, onLogout = { error("Unexpected logout") },
+                    onRefreshProviders = { id, _ -> actions += "models $id" },
+                    onSelectBrowser = { id, enabled, tool -> actions += "browser $id $enabled $tool" },
+                    onCheckHubUpdate = { actions += "update $it" },
+                    onToggleHubAutoUpdate = { id, enabled -> actions += "auto $id $enabled" },
+                )
+            }
+        }
+        onNodeWithTag("settings_update_dot", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithTag("settings_hosts_dot_remote", useUnmergedTree = true).assertExists()
+        onNodeWithTag("settings_tab_browser_remote").assertDoesNotExist()
+        val search = onNodeWithTag("settings_search")
+        search.performTextInput("浏览器")
+        onNodeWithTag("settings_tab_browser").assertExists()
+        onNodeWithTag("settings_tab_browser_remote").assertExists()
+        capture("browser_search")
+        search.performTextReplacement("DevBox 浏览器")
+        onNodeWithTag("settings_tab_browser").assertDoesNotExist()
+        search.performKeyInput { pressKey(Key.Enter) }
+        onNodeWithTag("settings_tab_browser_remote").assertIsSelected()
+        onNodeWithTag("browser_status_badge").assertTextContains("Ego Lite", substring = true)
+        onNodeWithTag("settings_tab_about").assertIsDisplayed()
+        capture("remote_browser")
+        onNodeWithTag("browser_enable_switch").performClick()
+        onNodeWithTag("settings_tab_providers_remote").performScrollTo().performClick()
+        onNodeWithTag("settings_btn_refresh_providers").performClick()
+        onNodeWithTag("settings_tab_hub_updates_remote").performScrollTo().performClick()
+        onNodeWithTag("hub_update_check_btn").performClick()
+        onNodeWithTag("hub_update_auto_idle_switch").performScrollTo().performClick()
+        capture("remote_update")
+        runOnIdle {
+            current = current.copy(
+                connectedHosts = mapOf(remote.id to connection.copy(phase = dev.lework.store.HostConnectionPhase.RECONNECTING)),
+                hubUpdateStates = mapOf(remote.id to HostHubUpdateUiState(status = update.copy(phase = HubUpdatePhase.RESTARTING))),
+            )
+        }
+        onNodeWithTag("hub_update_restarting_banner").assertIsDisplayed()
+        onNodeWithTag("hub_update_check_btn").assertDoesNotExist()
+        onNodeWithTag("settings_tab_browser_remote").assertDoesNotExist()
+        onNodeWithTag("settings_tab_updates").performScrollTo().performClick()
+        onNodeWithTag("hub_self_update_card").assertDoesNotExist()
+        onNodeWithTag("settings_tab_hosts_offline").performScrollTo().performClick()
+        onNodeWithTag("settings_tab_providers_offline").assertDoesNotExist()
+        onNodeWithTag("settings_btn_logout").assertDoesNotExist()
+        onNodeWithTag("settings_switch_host_offline").assertIsDisplayed()
+        runOnIdle {
+            assertEquals(listOf("browser remote false ego", "models remote", "update remote", "auto remote true"), actions)
+            current = current.copy(connectedHosts = mapOf(remote.id to connection.copy(viewerRole = ViewerRole.VIEWER)))
+        }
+        onNodeWithTag("settings_tab_hosts_remote").performScrollTo().performClick()
+        onNodeWithTag("settings_tab_browser_remote").assertDoesNotExist()
+        onNodeWithTag("settings_tab_providers_remote").assertDoesNotExist()
+        onNodeWithTag("settings_tab_hub_updates_remote").assertDoesNotExist()
+        onNodeWithTag("settings_btn_logout").assertDoesNotExist()
     }
 }

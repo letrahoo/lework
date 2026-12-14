@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.lework.store.HostConnectionPhase
 import dev.lework.ui.Everforest
 import dev.lework.ui.ModalEscapeEffect
 
@@ -65,11 +66,12 @@ internal enum class SettingsPage(
     GENERAL("通用", Icons.Rounded.Tune, SettingsGroup.PREFERENCES, "侧边栏 宽度 分组 会话 项目 时间 显示 sidebar grouping"),
     APPEARANCE("外观", Icons.Rounded.Palette, SettingsGroup.PREFERENCES, "主题 配色 颜色 暗色 亮色 浅色 深色 高对比度 everforest theme"),
     SHORTCUTS("快捷键", Icons.Rounded.Keyboard, SettingsGroup.PREFERENCES, "键盘 快捷方式 keybindings keyboard"),
-    HOSTS("主机与连接", Icons.Rounded.Computer, SettingsGroup.SERVICES, "地址 切换 配对 登录 身份 断开连接 重命名 移除 凭证 安全 加密 指纹 引擎 hub ssh tailscale tls connection"),
+    HOSTS("概览与连接", Icons.Rounded.Computer, SettingsGroup.SERVICES, "主机与连接 地址 切换 配对 登录 身份 断开连接 重命名 移除 凭证 安全 加密 指纹 引擎 hub ssh tailscale tls connection"),
     PROVIDERS("模型服务", Icons.Rounded.Hub, SettingsGroup.SERVICES, "模型筛选 添加服务 代理 自定义 密钥 model api key cpa openrouter litellm ollama"),
     BROWSER("浏览器", Icons.Rounded.Language, SettingsGroup.SERVICES, "浏览器工具 自定义 ego lite browser-use mcp"),
+    HUB_UPDATES("Hub 更新", Icons.Rounded.SystemUpdateAlt, SettingsGroup.SERVICES, "主机更新 主机服务 检查更新 版本 升级 空闲时自动更新 下载安装 回滚 hub version"),
     CLI("命令行", Icons.Rounded.Terminal, SettingsGroup.SYSTEM, "终端 全局命令 工具 注册 安装 移除 路径 lework path terminal"),
-    UPDATES("软件更新", Icons.Rounded.SystemUpdateAlt, SettingsGroup.SYSTEM, "检查更新 客户端 版本 升级 主机服务 空闲时自动更新 下载安装 回滚 hub version"),
+    UPDATES("客户端更新", Icons.Rounded.SystemUpdateAlt, SettingsGroup.SYSTEM, "软件更新 检查更新 客户端 版本 升级 下载安装 app version"),
     ABOUT("关于与诊断", Icons.Rounded.Info, SettingsGroup.SYSTEM, "运行日志 路径 复制诊断摘要 签名 版本 客户端 log diagnostics version");
 
     val groupTitle get() = group.label
@@ -79,7 +81,8 @@ internal enum class SettingsPage(
             group.any { it.matchesShortcut(query) }
         })
 
-    fun matchesPage(query: String): Boolean = matchesSettingsText("$title $name $keywords", query)
+    fun matchesPage(query: String, hostName: String = ""): Boolean =
+        matchesSettingsText("$title $name $keywords $hostName", query)
 }
 
 internal fun matchesSettingsText(text: String, query: String): Boolean =
@@ -87,41 +90,45 @@ internal fun matchesSettingsText(text: String, query: String): Boolean =
 
 @Composable
 internal fun DesktopSettingsFrame(
-    browserSupported: Boolean,
+    hosts: List<SettingsHost>,
+    workspaceHostId: String?,
+    onPairAnotherHost: () -> Unit,
     cliSupported: Boolean,
     cliRequest: Int,
     updateAvailable: Boolean,
     onDismiss: () -> Unit,
-    content: @Composable (SettingsPage, String, (SettingsPage) -> Unit) -> Unit,
+    content: @Composable (SettingsDestination, String, (SettingsPage) -> Unit) -> Unit,
 ) {
-    val pages = remember(browserSupported, cliSupported) {
-        SettingsPage.entries.filter { page ->
-            when (page) {
-                SettingsPage.BROWSER -> browserSupported
-                SettingsPage.CLI -> cliSupported
-                else -> true
-            }
-        }
-    }
+    val byId = hosts.associateBy { it.id }
+    val primaryId = workspaceHostId?.takeIf { it in byId } ?: hosts.firstOrNull()?.id
+    var expanded by remember { mutableStateOf<String?>(null) }
+    val expandedId = expanded?.takeIf { it in byId } ?: primaryId
     var selected by remember(cliRequest) {
-        mutableStateOf(if (cliRequest > 0 && cliSupported) SettingsPage.CLI else SettingsPage.GENERAL)
+        mutableStateOf(SettingsDestination(if (cliRequest > 0 && cliSupported) SettingsPage.CLI else SettingsPage.GENERAL))
     }
     var search by remember(cliRequest) { mutableStateOf(TextFieldValue()) }
     val query = search.text.trim()
-    val results = remember(pages, query) {
-        if (query.isEmpty()) pages else pages.filter { it.matches(query) }
+    val results = remember(hosts, expandedId, cliSupported, query) {
+        settingsDestinations(hosts, expandedId, cliSupported, query)
     }
-    var highlighted by remember(query) { mutableStateOf<SettingsPage?>(null) }
+    var highlighted by remember(query) { mutableStateOf<SettingsDestination?>(null) }
     val current = (if (query.isEmpty()) selected else highlighted)?.takeIf { it in results }
-        ?: results.firstOrNull { it.title.contains(query, ignoreCase = true) }
+        ?: results.firstOrNull { query.isNotEmpty() && it.hostId == expandedId && it.page.title.contains(query, ignoreCase = true) }
+        ?: results.firstOrNull { query.isNotEmpty() && it.page.title.contains(query, ignoreCase = true) }
         ?: results.firstOrNull()
     val searchFocus = remember { FocusRequester() }
-    val scrollPositions = remember { SettingsPage.entries.associateWith { ScrollState(0) } }
+    val scrollPositions = remember { mutableMapOf<SettingsDestination, ScrollState>() }
 
-    fun select(page: SettingsPage) {
-        selected = page
+    fun select(target: SettingsDestination) {
+        target.hostId?.let { expanded = it }
+        selected = target
         search = TextFieldValue()
         searchFocus.requestFocus()
+    }
+
+    fun navigate(page: SettingsPage) {
+        val id = if (page == SettingsPage.HOSTS || page == SettingsPage.PROVIDERS) primaryId else null
+        select(SettingsDestination(page, id))
     }
 
     fun escape() {
@@ -164,7 +171,7 @@ internal fun DesktopSettingsFrame(
             BoxWithConstraints {
                 LaunchedEffect(Unit) { searchFocus.requestFocus() }
                 val compact = maxWidth < 840.dp
-                val short = maxHeight < 570.dp
+                val short = maxHeight < 570.dp || results.size >= 12
                 Row(Modifier.fillMaxSize()) {
                     Column(
                         Modifier.width(if (compact) 174.dp else 212.dp).fillMaxHeight()
@@ -183,7 +190,7 @@ internal fun DesktopSettingsFrame(
                                         Key.DirectionDown, Key.DirectionUp -> {
                                             val step = if (event.key == Key.DirectionDown) 1 else -1
                                             val next = results[(results.indexOf(current) + step + results.size) % results.size]
-                                            if (query.isEmpty()) selected = next else highlighted = next
+                                            if (query.isEmpty()) select(next) else highlighted = next
                                             true
                                         }
                                         Key.Enter, Key.NumPadEnter -> {
@@ -201,16 +208,48 @@ internal fun DesktopSettingsFrame(
                                 .selectableGroup().padding(bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            for ((group, items) in results.groupBy { it.groupTitle }) {
+                            for ((group, items) in results.groupBy { it.page.groupTitle }) {
                                 Text(
                                     group, color = Everforest.Grey2, fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(start = 12.dp, top = if (short) 4.dp else 12.dp, bottom = 6.dp),
                                 )
-                                for (page in items) {
-                                    key(page) {
-                                        SettingsTab(page, current == page, page == SettingsPage.UPDATES && updateAvailable, short) {
-                                            select(page)
-                                        }
+                                for ((index, target) in items.withIndex()) {
+                                    val page = target.page
+                                    val host = byId[target.hostId]
+                                    val root = page == SettingsPage.HOSTS
+                                    val nested = host != null && !root
+                                    val suffix = if (host != null && host.id != primaryId) "_${host.id}" else ""
+                                    if (host != null && nested && items.getOrNull(index - 1)?.hostId != host.id) {
+                                        Text(
+                                            host.name, color = Everforest.Grey2, fontSize = 12.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 3.dp),
+                                        )
+                                    }
+                                    key(target) {
+                                        SettingsTab(
+                                            page, current == target, short, suffix,
+                                            host = host.takeIf { root },
+                                            nested = nested,
+                                            expandable = root && host?.canManage == true && host.id != expandedId && query.isEmpty(),
+                                            hasUpdate = when (page) {
+                                                SettingsPage.UPDATES -> updateAvailable
+                                                SettingsPage.HOSTS -> host?.updateAvailable == true
+                                                SettingsPage.HUB_UPDATES -> host?.updateAvailable == true && query.isNotEmpty()
+                                                else -> false
+                                            },
+                                        ) { select(target) }
+                                    }
+                                }
+                                if (group == SettingsPage.HOSTS.groupTitle && query.isEmpty()) {
+                                    TextButton(
+                                        onClick = onPairAnotherHost,
+                                        modifier = Modifier.fillMaxWidth().height(36.dp).testTag("settings_btn_pair_another"),
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Add, null, tint = Everforest.BoldGold, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(11.dp))
+                                        Text("连接其他主机", Modifier.weight(1f), color = Everforest.BoldGold, fontSize = 13.sp)
                                     }
                                 }
                             }
@@ -226,8 +265,15 @@ internal fun DesktopSettingsFrame(
                         ) {
                             Text("设置", fontSize = 14.sp, color = Everforest.Grey2)
                             Icon(Icons.Rounded.ChevronRight, null, tint = Everforest.Grey1, modifier = Modifier.size(16.dp))
+                            byId[current?.hostId]?.let { host ->
+                                Text(
+                                    host.name, color = Everforest.Fg, fontSize = 14.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp),
+                                )
+                                Icon(Icons.Rounded.ChevronRight, null, tint = Everforest.Grey1, modifier = Modifier.size(16.dp))
+                            }
                             Text(
-                                current?.title ?: "搜索结果", fontSize = 16.sp, color = Everforest.BoldFg,
+                                current?.page?.title ?: "搜索结果", fontSize = 16.sp, color = Everforest.BoldFg,
                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                             )
                             LeworkIconActionButton(
@@ -249,13 +295,13 @@ internal fun DesktopSettingsFrame(
                             }
                         } else {
                             key(current) {
-                                val scroll = if (query.isEmpty()) scrollPositions.getValue(current) else rememberScrollState()
+                                val scroll = if (query.isEmpty()) scrollPositions.getOrPut(current) { ScrollState(0) } else rememberScrollState()
                                 Column(
                                     Modifier.fillMaxSize().settingsScroll(scroll)
-                                        .padding(horizontal = inset, vertical = 24.dp).testTag("settings_page_${current.name.lowercase()}"),
+                                        .padding(horizontal = inset, vertical = 24.dp).testTag("settings_page_${current.page.name.lowercase()}"),
                                     verticalArrangement = Arrangement.spacedBy(16.dp),
                                 ) {
-                                    content(current, query, ::select)
+                                    content(current, query, ::navigate)
                                 }
                             }
                         }
@@ -306,7 +352,17 @@ private fun SettingsSearch(
 }
 
 @Composable
-private fun SettingsTab(page: SettingsPage, selected: Boolean, hasUpdate: Boolean, short: Boolean, onSelect: () -> Unit) {
+private fun SettingsTab(
+    page: SettingsPage,
+    selected: Boolean,
+    short: Boolean,
+    suffix: String,
+    host: SettingsHost?,
+    nested: Boolean,
+    expandable: Boolean,
+    hasUpdate: Boolean,
+    onSelect: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val bringIntoView = remember { BringIntoViewRequester() }
@@ -315,7 +371,10 @@ private fun SettingsTab(page: SettingsPage, selected: Boolean, hasUpdate: Boolea
     }
     val tint = if (selected) Everforest.CodeGreen else Everforest.Fg
     Row(
-        modifier = Modifier.fillMaxWidth().height(if (short) 34.dp else 38.dp).bringIntoViewRequester(bringIntoView)
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = if (nested) 18.dp else 0.dp)
+            .height(if (short || nested) 33.dp else 38.dp)
+            .bringIntoViewRequester(bringIntoView)
             .clip(RoundedCornerShape(8.dp))
             .background(when {
                 selected -> Everforest.BgGreen
@@ -326,19 +385,33 @@ private fun SettingsTab(page: SettingsPage, selected: Boolean, hasUpdate: Boolea
                 selected = selected, role = Role.Tab, interactionSource = interaction,
                 indication = null, onClick = onSelect,
             )
-            .testTag("settings_tab_${page.name.lowercase()}").padding(horizontal = 12.dp),
+            .testTag("settings_tab_${page.name.lowercase()}$suffix").padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Icon(page.icon, null, tint = tint, modifier = Modifier.size(17.dp))
+        if (host == null) {
+            Icon(page.icon, null, tint = tint, modifier = Modifier.size(if (nested) 15.dp else 17.dp))
+        } else {
+            val (status, color) = when (host.phase) {
+                HostConnectionPhase.CONNECTED -> "已连接" to Everforest.Green
+                HostConnectionPhase.OFFLINE -> "未连接" to Everforest.Grey1
+                else -> "连接中" to Everforest.BoldGold
+            }
+            Box(Modifier.size(17.dp).semantics { contentDescription = status }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(7.dp).background(color, CircleShape))
+            }
+        }
         Text(
-            page.title, color = tint, fontSize = 13.5.sp,
+            host?.name ?: page.title, color = tint, fontSize = 13.5.sp, lineHeight = 17.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
+        if (expandable && !hasUpdate) {
+            Icon(Icons.Rounded.ChevronRight, null, tint = Everforest.Grey2, modifier = Modifier.size(15.dp))
+        }
         if (hasUpdate) {
             Box(Modifier.size(7.dp).background(Everforest.BoldGold, CircleShape)
-                .semantics { contentDescription = "有可用更新或下载正在进行" }.testTag("settings_update_dot"))
+                .semantics { contentDescription = "有可用更新或下载正在进行" }.testTag(if (page == SettingsPage.UPDATES) "settings_update_dot" else "settings_${page.name.lowercase()}_dot$suffix"))
         }
     }
 }
