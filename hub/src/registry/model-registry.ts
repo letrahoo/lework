@@ -583,6 +583,9 @@ export class ModelRegistry {
   }
 
   upsertProfile(profile: ProfileInfo): ProfileInfo[] {
+    if (profile.mode === 'fullAccess') {
+      throw new Error('请在交互式 Codex 会话中开启「完全访问」。')
+    }
     if (profile.mode === 'autoReview' && profile.engineId !== 'codex') {
       throw new Error('「由 Codex 审批」仅适用于 Codex 会话。')
     }

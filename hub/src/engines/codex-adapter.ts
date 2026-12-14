@@ -76,6 +76,8 @@ const modePolicies = {
   acceptEdits: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'untrusted' },
   auto: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'on-request' },
   autoReview: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'on-request' },
+  fullAccess: { sandbox: 'danger-full-access', type: 'dangerFullAccess', approvalPolicy: 'never' },
+  // Existing sessions and automations opted out of prompts, not the sandbox.
   bypassPermissions: { sandbox: 'workspace-write', type: 'workspaceWrite', approvalPolicy: 'never' },
 } as const satisfies Record<SessionMode, object>
 
@@ -279,7 +281,7 @@ class CodexAppServerSession implements EngineSession {
         )) as Record<string, unknown> | null
       } catch (error) {
         // A rejected reviewer override must not silently fork a fresh conversation.
-        if (mode === 'autoReview') throw error
+        if (mode === 'autoReview' || mode === 'fullAccess') throw error
         threadRes = null
       }
     }
@@ -300,6 +302,12 @@ class CodexAppServerSession implements EngineSession {
     if (mode === 'autoReview' && threadRes?.approvalsReviewer !== 'auto_review') {
       await rpc.close()
       throw new Error(reviewUnavailable)
+    }
+    if (mode === 'fullAccess') {
+      const sandbox = threadRes?.sandbox as { type?: string } | undefined
+      if (sandbox?.type !== 'dangerFullAccess' || threadRes?.approvalPolicy !== 'never') {
+        throw new Error('Codex 未启用完全访问，请检查主机的权限设置或选择「由我审批」。')
+      }
     }
     const threadObj =
       threadRes?.thread && typeof threadRes.thread === 'object'
@@ -572,7 +580,7 @@ class CodexAppServerSession implements EngineSession {
       return
     }
     const cancelled = this.cancelled || (this.interruptedTurnId !== null && params.turnId === this.interruptedTurnId)
-    const noApproval = cancelled || this.turnMode === 'plan' || this.turnMode === 'bypassPermissions'
+    const noApproval = cancelled || (this.turnMode && modePolicies[this.turnMode].approvalPolicy === 'never')
     if (msg.kind === 'request' && method === 'item/permissions/requestApproval') {
       // A request sent to the client still needs a human, even in auto-review.
       const requested = params.permissions

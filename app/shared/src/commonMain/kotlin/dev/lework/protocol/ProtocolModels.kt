@@ -179,6 +179,7 @@ enum class SessionMode {
     @SerialName("plan") PLAN,
     @SerialName("auto") AUTO,
     @SerialName("autoReview") AUTO_REVIEW,
+    @SerialName("fullAccess") FULL_ACCESS,
     @SerialName("bypassPermissions") BYPASS_PERMISSIONS,
 }
 
@@ -667,6 +668,7 @@ data class ClientInfo(
     val version: String,
     val platform: String,
     val supportsCodexAutoReview: Boolean = false,
+    val supportsCodexFullAccess: Boolean = false,
     val supportedReasoningEfforts: List<ReasoningEffort> = ReasoningEffort.entries,
 )
 

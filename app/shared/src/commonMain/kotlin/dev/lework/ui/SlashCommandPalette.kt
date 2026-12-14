@@ -33,6 +33,7 @@ import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SlashCommandInfo
 import dev.lework.protocol.SlashCommandSource
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.codexOnly
 
 internal enum class SlashCommandCategory(val label: String) {
     WORKFLOW("协作"),
@@ -166,7 +167,9 @@ internal fun buildAvailableSlashCommands(
         add(
             ResolvedSlashCommand(
                 name = "mode",
-                description = "切换执行模式（$modeNames）",
+                description = if (SessionMode.FULL_ACCESS in state.availableModes) {
+                    "切换审批方式（$modeNames），输入 /mode plan 仅规划"
+                } else "切换执行模式（$modeNames）",
                 category = SlashCommandCategory.LOCAL,
                 isLocal = true,
                 executeImmediatelyOnSelect = true,
@@ -340,8 +343,9 @@ internal fun parseLocalSlashAction(
 }
 
 private fun parseModeArg(raw: String): SessionMode? = when (raw.lowercase()) {
-    "由我审批" -> SessionMode.AUTO
-    "autoreview", "auto-review", "approve-for-me", "由 codex 审批", "自动审批" -> SessionMode.AUTO_REVIEW
+    "由我审批", "ask-for-approval", "ask for approval" -> SessionMode.AUTO
+    "autoreview", "auto-review", "approve-for-me", "approve for me", "由 codex 审批", "自动审批" -> SessionMode.AUTO_REVIEW
+    "fullaccess", "full-access", "full access", "完全访问" -> SessionMode.FULL_ACCESS
     "auto", "自动", "自动模式" -> SessionMode.AUTO
     "plan", "规划", "仅规划" -> SessionMode.PLAN
     "acceptedits", "accept-edits", "accept_edits", "edit", "自动编辑", "自动改码" -> SessionMode.ACCEPT_EDITS
@@ -412,13 +416,19 @@ internal fun executeLocalSlashAction(
         is LocalSlashAction.RenameSession -> onRenameSession(action.newTitle)
         is LocalSlashAction.SwitchMode -> {
             val targetMode = action.mode ?: run {
-                val modes = state.availableModes
+                // Cycling must never escalate to unrestricted host access.
+                val modes = state.availableModes - SessionMode.FULL_ACCESS
+                if (modes.isEmpty()) return
                 val idx = modes.indexOf(state.selectedMode)
                 modes.getOrElse((idx + 1) % modes.size) { SessionMode.AUTO }
             }
             val label = modeDisplayLabel(targetMode, state.selectedEngineId)
-            if (targetMode == SessionMode.AUTO_REVIEW && targetMode !in state.availableModes) {
+            if (targetMode.codexOnly && targetMode !in state.availableModes) {
                 onShowNotice("当前引擎或主机不支持「$label」")
+                return
+            }
+            if (targetMode == SessionMode.FULL_ACCESS) {
+                onShowNotice("请在输入框下方的审批菜单中确认开启「完全访问」")
                 return
             }
             onSelectMode(targetMode)

@@ -36,21 +36,22 @@ class CodexModeSwitchTest {
     @BeforeTest
     fun reset() = JvmPlatformTestHooks.reset()
 
+    private val engine = EngineInfo(
+        id = "codex", displayName = "Codex", kind = EngineKind.SERVER,
+        status = EngineStatus(installed = true, ready = true),
+        capabilities = EngineCapabilities(
+            permissions = true, images = true, modelSwitch = true, modes = true, history = true, cancel = true,
+        ),
+        supportedModes = SessionMode.entries.toList(),
+    )
+
     @Test
     fun runningCodexRequiresExplicitRestartAndProtectsQueuedMessages() = runComposeUiTest {
-        val engine = EngineInfo(
-            id = "codex", displayName = "Codex", kind = EngineKind.SERVER,
-            status = EngineStatus(installed = true, ready = true),
-            capabilities = EngineCapabilities(
-                permissions = true, images = true, modelSwitch = true, modes = true, history = true, cancel = true,
-            ),
-            supportedModes = SessionMode.entries.toList(),
-        )
         val state = ConsoleUiState(
             engines = listOf(engine), sessions = listOf(session), activeSessionId = session.id, selectedEngineId = "codex",
-            connectionStatus = ConnectionStatus.CONNECTED, selectedMode = SessionMode.DEFAULT,
+            connectionStatus = ConnectionStatus.CONNECTED, selectedMode = SessionMode.AUTO_REVIEW,
         )
-        assertEquals("下条 · 逐步确认", state.composerModeLabel())
+        assertEquals("下条 · 由 Codex 审批", state.composerModeLabel())
         assertFalse(state.copy(sessions = listOf(session.copy(queuedPrompts = listOf("keep")))).canRestartCodexTurn)
         assertFalse(state.copy(selectedEngineId = "agy").codexModeForNextMessage)
         assertFalse(state.copy(sessions = listOf(session.copy(state = SessionState.IDLE))).codexModeForNextMessage)
@@ -73,16 +74,17 @@ class CodexModeSwitchTest {
             }
         }
         capture("modes")
-        onNodeWithTag("composer_mode_option_bypass_permissions").performClick()
+        onNodeWithTag("composer_mode_option_full_access").performClick()
         capture("switch")
         assertNull(restart)
         onNodeWithTag("composer_mode_restart").performClick()
-        assertEquals(SessionMode.BYPASS_PERMISSIONS, restart)
+        assertEquals(SessionMode.FULL_ACCESS, restart)
     }
 
     @Test
     fun restartWaitsForCancelAndDoesNotSendDraftOrApproveAnything() = runTest {
         val transport = FakeHubTransport().apply {
+            enginesOverride = listOf(engine)
             sessions.add(session)
             cancelSessionDelayMs = 100
         }
@@ -97,7 +99,7 @@ class CodexModeSwitchTest {
             store.selectMode(SessionMode.AUTO)
             assertTrue(transport.cancelledSessionIds.isEmpty())
             assertTrue(transport.sentPrompts.isEmpty())
-            store.restartCodexTurn(SessionMode.BYPASS_PERMISSIONS)
+            store.restartCodexTurn(SessionMode.FULL_ACCESS)
             store.restartCodexTurn(SessionMode.PLAN)
             assertTrue(transport.sentPrompts.isEmpty())
             testScheduler.advanceTimeBy(101)
@@ -106,9 +108,11 @@ class CodexModeSwitchTest {
             assertTrue(transport.respondedApprovals.isEmpty())
             val prompt = transport.sentPromptParams.single()
             assertEquals(session.id, prompt.sessionId)
-            assertEquals(SessionMode.BYPASS_PERMISSIONS, prompt.mode)
+            assertEquals(SessionMode.FULL_ACCESS, prompt.mode)
             assertFalse(prompt.text.contains("unsent"))
             assertEquals("unsent", store.state.value.activeDraftText)
+            store.startNewDraftSession()
+            assertEquals(SessionMode.AUTO, store.state.value.selectedMode)
         } finally {
             scope.cancel()
         }

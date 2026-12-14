@@ -916,6 +916,7 @@ class HubRpcClient(
                         version = Regex("""\d+\.\d+\.\d+""").find(appVersionLabel())?.value ?: "0.7.0",
                         platform = platformName,
                         supportsCodexAutoReview = true,
+                        supportsCodexFullAccess = true,
                     ),
                 ),
             ),

@@ -36,7 +36,9 @@ internal fun ExecutionModeDropdownMenu(
     onSelectMode: (SessionMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var pendingMode by remember(expanded, state.activeDraftKey, state.canRestartCodexTurn) {
+    val modes = state.availableModes
+    val canRestart = state.canRestartCodexTurn && onRestartWithMode != null
+    var pendingMode by remember(expanded, state.activeDraftKey, canRestart, modes, state.effectiveActiveHostId) {
         mutableStateOf<SessionMode?>(null)
     }
     DropdownMenu(
@@ -50,40 +52,68 @@ internal fun ExecutionModeDropdownMenu(
             .testTag("composer_mode_menu"),
     ) {
         val target = pendingMode
-        if (target != null && onRestartWithMode != null && state.canRestartCodexTurn) {
+        if (target != null) {
+            val fullAccess = target == SessionMode.FULL_ACCESS
             Text(
-                text = "切换到「${modeDisplayLabel(target, state.selectedEngineId)}」",
-                color = Everforest.Fg,
+                text = if (fullAccess) "允许 Codex 完全访问主机？" else "切换到「${modeDisplayLabel(target, state.selectedEngineId)}」",
+                color = if (fullAccess) Everforest.Orange else Everforest.Fg,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             )
+            if (fullAccess) {
+                Text(
+                    text = "在此会话中，Codex 可以直接联网、修改或删除工作区外的文件，无需你批准。",
+                    color = Everforest.Fg, fontSize = 12.sp, lineHeight = 17.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+                HorizontalDivider(color = Everforest.Bg2)
+            }
             DropdownMenuItem(
-                text = { Text("从下一条消息开始，本轮保持原模式", color = Everforest.Fg, fontSize = 13.sp) },
+                text = {
+                    Text(
+                        when {
+                            !state.codexModeForNextMessage -> "开启完全访问"
+                            !state.activeSession?.queuedPrompts.isNullOrEmpty() -> "仅为新消息开启，排队消息保持原模式"
+                            else -> "从下一条消息开始，本轮保持原模式"
+                        },
+                        color = if (fullAccess) Everforest.Orange else Everforest.Fg, fontSize = 13.sp,
+                    )
+                },
                 onClick = {
                     onDismiss()
                     onSelectMode(target)
                 },
                 modifier = Modifier.testTag("composer_mode_next"),
             )
-            HorizontalDivider(color = Everforest.Bg2)
-            DropdownMenuItem(
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("停止本轮并用新模式继续", color = Everforest.BoldGold, fontSize = 13.sp)
-                        Text("取消待处理的审批，保留已完成的改动", color = Everforest.Grey2, fontSize = 12.sp)
-                    }
-                },
-                onClick = {
-                    onDismiss()
-                    onRestartWithMode(target)
-                },
-                modifier = Modifier.testTag("composer_mode_restart"),
-            )
+            if (canRestart) {
+                HorizontalDivider(color = Everforest.Bg2)
+                DropdownMenuItem(
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("停止本轮并用新模式继续", color = Everforest.BoldGold, fontSize = 13.sp)
+                            Text("取消待处理的审批，保留已完成的改动", color = Everforest.Grey2, fontSize = 12.sp)
+                        }
+                    },
+                    onClick = {
+                        onDismiss()
+                        onRestartWithMode(target)
+                    },
+                    modifier = Modifier.testTag("composer_mode_restart"),
+                )
+            }
+            if (fullAccess) {
+                DropdownMenuItem(
+                    text = { Text("返回", color = Everforest.Grey2, fontSize = 13.sp) },
+                    onClick = { pendingMode = null },
+                    modifier = Modifier.testTag("composer_mode_back"),
+                )
+            }
             return@DropdownMenu
         }
         Text(
             text = when {
+                !state.codexModeForNextMessage && SessionMode.FULL_ACCESS in modes -> "如何审批 Codex 的操作？"
                 !state.codexModeForNextMessage -> "执行模式"
                 !state.activeSession?.queuedPrompts.isNullOrEmpty() -> "仅用于新消息，本轮和已排队的消息保持原模式"
                 state.canRestartCodexTurn && onRestartWithMode != null -> "选择模式后可停止本轮并继续"
@@ -95,10 +125,11 @@ internal fun ExecutionModeDropdownMenu(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
         )
         HorizontalDivider(color = Everforest.Bg2)
-        for (mode in state.availableModes) {
+        for (mode in modes) {
             val selected = mode == state.selectedMode
             val accent = modeAccentColor(mode)
             val titleColor = when {
+                mode == SessionMode.FULL_ACCESS -> accent
                 mode == SessionMode.BYPASS_PERMISSIONS -> Everforest.SoftRed
                 selected -> Everforest.Fg
                 else -> Everforest.Fg.copy(alpha = 0.92f)
@@ -116,7 +147,7 @@ internal fun ExecutionModeDropdownMenu(
                             text = modeDescription(mode, state.selectedEngineId),
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
-                            color = Everforest.Grey2,
+                            color = if (mode == SessionMode.FULL_ACCESS) accent else Everforest.Grey2,
                         )
                     }
                 },
@@ -142,7 +173,7 @@ internal fun ExecutionModeDropdownMenu(
                 },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 onClick = {
-                    if (state.canRestartCodexTurn && onRestartWithMode != null) {
+                    if (canRestart || (mode == SessionMode.FULL_ACCESS && !selected)) {
                         pendingMode = mode
                     } else {
                         onDismiss()

@@ -14,7 +14,12 @@ afterEach(() => {
   if (home) fs.rmSync(home, { recursive: true, force: true })
 })
 
-async function open(mode: SessionMode, resume = false, reviewer: string | null = mode === 'autoReview' ? 'auto_review' : 'user') {
+async function open(
+  mode: SessionMode,
+  resume = false,
+  reviewer: string | null = mode === 'autoReview' ? 'auto_review' : 'user',
+  fullAccessGranted = mode === 'fullAccess',
+) {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'lework-codex-mode-'))
   vi.stubEnv('HOME', home)
   vi.stubEnv('CODEX_HOME', path.join(home, '.codex'))
@@ -28,7 +33,10 @@ async function open(mode: SessionMode, resume = false, reviewer: string | null =
   let turn = 0
   const request = vi.spyOn(proto, 'request').mockImplementation(async method => {
     if (method === 'turn/start') return { turn: { id: String(++turn) } }
-    return { thread: { id: 'thread' }, model: 'thread-model', reasoningEffort: 'high', approvalsReviewer: reviewer }
+    return {
+      thread: { id: 'thread' }, model: 'thread-model', reasoningEffort: 'high', approvalsReviewer: reviewer,
+      ...(fullAccessGranted && { sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never' }),
+    }
   })
   const session = await new CodexEngineAdapter({ binary: process.execPath }).openSession({
     sessionId: 'test', cwd: home, mode, resumeNativeId: resume ? 'thread' : undefined,
@@ -52,6 +60,7 @@ const policies = [
   ['default', 'read-only', 'readOnly', 'on-request'],
   ['auto', 'workspace-write', 'workspaceWrite', 'on-request'],
   ['autoReview', 'workspace-write', 'workspaceWrite', 'on-request'],
+  ['fullAccess', 'danger-full-access', 'dangerFullAccess', 'never'],
   ['acceptEdits', 'workspace-write', 'workspaceWrite', 'untrusted'],
   ['plan', 'read-only', 'readOnly', 'never'],
   ['bypassPermissions', 'workspace-write', 'workspaceWrite', 'never'],
@@ -74,6 +83,38 @@ it.each(policies)('advertises and applies %s on resume and turn start', async (m
   complete()
   await done
   await session.close()
+})
+
+it('uses native full access only until a sandboxed mode is selected again', async () => {
+  const { session, request, receive, start, complete, respond, prompts } = await open('fullAccess')
+  expect(request).toHaveBeenLastCalledWith('thread/start', expect.objectContaining({
+    sandbox: 'danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user',
+  }), 20_000)
+  for (const [mode, type, approvalPolicy, approvalsReviewer] of [
+    ['fullAccess', 'dangerFullAccess', 'never', 'user'],
+    ['autoReview', 'workspaceWrite', 'on-request', 'auto_review'],
+    ['fullAccess', 'dangerFullAccess', 'never', 'user'],
+    ['auto', 'workspaceWrite', 'on-request', 'user'],
+  ] as const) {
+    await session.setMode!(mode)
+    const turn = await start()
+    expect(request).toHaveBeenLastCalledWith('turn/start', expect.objectContaining({
+      sandboxPolicy: { type }, approvalPolicy, approvalsReviewer,
+    }), 60_000)
+    if (mode === 'fullAccess') {
+      // A managed policy may still send a request. Do not fake a user approval.
+      receive({ kind: 'request', id: 4, method: 'item/commandExecution/requestApproval', params: {} })
+      expect(respond).toHaveBeenLastCalledWith(4, { decision: 'decline' })
+      expect(prompts()).toHaveLength(0)
+    }
+    complete()
+    await turn.done
+  }
+  await session.close()
+})
+
+it('rejects a downgraded full-access response on resume', async () => {
+  await expect(open('fullAccess', true, 'user', false)).rejects.toThrow('未启用完全访问')
 })
 
 it('routes reviews natively and resets the reviewer on the next manual turn', async () => {
