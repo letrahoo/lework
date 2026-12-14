@@ -1383,6 +1383,7 @@ internal fun DesktopConsoleApp(
                 onClearBrowserFeedback = store::clearBrowserFeedback,
                 onCheckForUpdates = { store.checkForAppUpdates(manual = true) },
                 onOpenAppUpdateDialog = {
+                    autoInstallGlobalCliNonce = 0
                     showSettingsDialog = false
                     store.openAppUpdateDialog()
                 },
@@ -1395,6 +1396,17 @@ internal fun DesktopConsoleApp(
                     store.configureHubAutoUpdate(enabled = enabled)
                 },
                 onSelectThemeMode = store::setThemeMode,
+                sidebarExpanded = sidebarExpanded,
+                onExpandSidebar = { expanded ->
+                    sidebarDragState = null
+                    sidebarExpanded = expanded
+                },
+                onSelectGrouping = store::setSidebarGroupingMode,
+                sidebarWidth = savedSidebarWidthDp,
+                onSetSidebarWidth = { width ->
+                    savedSidebarWidthDp = width
+                    saveDesktopSidebarWidthDp(width)
+                },
                 autoInstallGlobalCliNonce = autoInstallGlobalCliNonce,
                 onLogout = store::logout,
             )

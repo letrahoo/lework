@@ -215,6 +215,8 @@ class MinimizableAppUpdateTest {
 
         // Workspace remains fully interactive while downloading (open Settings and verify live status)
         onNodeWithTag("drawer_btn_settings").performClick()
+        onNodeWithTag("settings_update_dot", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("settings_tab_updates").performClick()
         waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("settings_app_update_section").fetchSemanticsNodes().isNotEmpty()
         }

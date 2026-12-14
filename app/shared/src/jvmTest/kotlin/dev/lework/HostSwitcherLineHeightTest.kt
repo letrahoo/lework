@@ -294,6 +294,7 @@ class HostSwitcherLineHeightTest {
         }
 
         waitForIdle()
+        onNodeWithTag("settings_tab_hosts").performScrollTo().performClick()
         onNodeWithText("默认名称：test.letra.xin", useUnmergedTree = true).performScrollTo()
         waitForIdle()
 

@@ -329,8 +329,10 @@ class AppReleaseUpdateTest {
         onNodeWithTag("app_update_dismiss_version_btn").performClick()
         waitUntil(timeoutMillis = 3_000L) { !store.state.value.appUpdate.hasVisibleBanner }
 
-        // Open Settings -> software update card is immediately surfaced at the top when an update is available
+        // Settings flags the update and exposes its actions in the Updates page
         onNodeWithTag("drawer_btn_settings").performClick()
+        onNodeWithTag("settings_update_dot", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("settings_tab_updates").performClick()
         waitUntil(timeoutMillis = 3_000L) {
             onAllNodesWithTag("settings_app_update_section").fetchSemanticsNodes().isNotEmpty()
         }

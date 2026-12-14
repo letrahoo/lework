@@ -304,6 +304,7 @@ class SlashCommandAndUxPolishTest {
         }
 
         // 1. Clicking logout opens confirmation dialog instead of logging out immediately
+        onNodeWithTag("settings_tab_hosts").performScrollTo().performClick()
         onNodeWithTag("settings_btn_logout").performClick()
         waitForIdle()
         assertEquals(0, logoutCount)
@@ -321,6 +322,7 @@ class SlashCommandAndUxPolishTest {
         assertEquals(listOf("hub_2"), removedHosts)
 
         // 3. Removing external model provider requires confirmation
+        onNodeWithTag("settings_tab_providers").performScrollTo().performClick()
         onNodeWithTag("settings_provider_remove_prov_1").performScrollTo().performClick()
         waitForIdle()
         assertTrue(removedProviders.isEmpty())
