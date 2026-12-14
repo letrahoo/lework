@@ -303,6 +303,7 @@ internal fun LeworkIconActionButton(
     badgeColor: Color = Everforest.BoldGold,
     size: Dp = DesktopControlSize,
     iconSize: Dp = 16.dp,
+    label: String? = null,
     enabled: Boolean = true,
     testTag: String? = null,
     onClick: () -> Unit,
@@ -330,7 +331,8 @@ internal fun LeworkIconActionButton(
     ) {
         Box(
             modifier = Modifier
-                .size(size)
+                .height(size)
+                .let { if (label == null) it.width(size) else it }
                 .let { mod -> if (testTag != null) mod.testTag(testTag) else mod }
                 .clip(RoundedCornerShape(DesktopControlRadius))
                 .background(bgColor)
@@ -347,12 +349,21 @@ internal fun LeworkIconActionButton(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tintColor,
-                modifier = Modifier.size(iconSize),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(size), contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = tintColor, modifier = Modifier.size(iconSize))
+                }
+                if (label != null) {
+                    Text(
+                        text = label,
+                        color = tintColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.padding(end = 10.dp),
+                    )
+                }
+            }
             if (showBadgeDot) {
                 Box(
                     modifier = Modifier

@@ -218,7 +218,8 @@ class UxPrinciplesAndHostSwitcherTest {
         assertEquals(1, pairOtherClicks)
 
         // Clicking disconnect requires confirmation before invoking onLogout
-        onNodeWithTag("drawer_btn_logout").performClick()
+        onNodeWithTag("drawer_btn_settings").performClick()
+        onNodeWithTag("drawer_btn_logout").performScrollTo().performClick()
         waitForIdle()
         assertEquals(0, logoutClicks)
         onNodeWithTag("drawer_confirm_logout_btn").performClick()

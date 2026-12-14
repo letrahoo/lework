@@ -1868,7 +1868,9 @@ internal fun DesktopSidebar(
                             "设置（有新版本 ${state.appUpdate.latestRelease.tagName}）"
                         else -> "设置"
                     },
-                    shortcut = "⌘,",
+                    shortcut = desktopSettingsShortcut(),
+                    label = "设置",
+                    idleTint = Everforest.Fg,
                     subtitle = "${state.engines.count { it.status.ready }} 个引擎在线 · $hostName",
                     showBadgeDot = state.appUpdate.hasUpdate,
                     badgeColor = Everforest.Green,

@@ -203,6 +203,7 @@ internal val shortcutGroups = linkedMapOf(
         "显示 / 隐藏 Lework" to "⇧⌘E",
         "关闭窗口到后台" to "⌘W",
         "打开设置" to "⌘,",
+        "切换全屏" to "双击顶栏空白处",
         "关闭当前弹层" to "Esc",
         "展开 / 收起侧边栏" to "⌘B",
         "显示 / 隐藏终端" to "⌘J  /  Ctrl + `",
