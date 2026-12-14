@@ -915,6 +915,7 @@ class HubRpcClient(
                         name = if (isDesktopPlatform()) "lework-desktop" else "lework-mobile",
                         version = Regex("""\d+\.\d+\.\d+""").find(appVersionLabel())?.value ?: "0.7.0",
                         platform = platformName,
+                        supportsCodexAutoReview = true,
                     ),
                 ),
             ),

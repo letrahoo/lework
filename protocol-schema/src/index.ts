@@ -155,6 +155,7 @@ export const SessionMode = z.enum([
   'acceptEdits',
   'plan',
   'auto',
+  'autoReview',
   'bypassPermissions',
 ])
 export type SessionMode = z.infer<typeof SessionMode>
@@ -764,6 +765,7 @@ export const ClientInfo = z.object({
   name: z.string().max(64),
   version: z.string().max(32),
   platform: z.string().max(32),
+  supportsCodexAutoReview: z.boolean().optional(),
 })
 
 export const PromptImageAttachment = z.object({

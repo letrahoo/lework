@@ -85,6 +85,12 @@ import { HandoffHistory, handoffContext, type TaskRecord } from './storage/task-
 
 const MAX_EVENTS_PER_SESSION = 20_000
 
+function checkModeForEngine(engineId: string | undefined, mode?: SessionMode): void {
+  if (mode === 'autoReview' && engineId !== 'codex') {
+    throw new HubRpcError(ErrorCode.InvalidParams, '「由 Codex 审批」仅适用于 Codex 会话。')
+  }
+}
+
 interface QueuedTurnItem {
   engineId?: string
   turnId: string
@@ -269,7 +275,7 @@ export class SessionManager {
   }): Promise<EngineInfo[]> {
     return Promise.all(
       [...this.adapters.values()].map(async adapter => {
-        const status = await adapter.probe()
+        const [status, supportsAutoReview] = await Promise.all([adapter.probe(), adapter.supportsAutoReview?.()])
         const externalModels = this.registry?.getExternalModelsForEngine(adapter.id) ?? []
         const externalKeys = new Set(externalModels.map(m => `${m.providerId}:${m.id}`))
         const catalog = status.installed
@@ -291,7 +297,7 @@ export class SessionManager {
           }
         }
         const hasExternalRoute = mergedModels.some(m => isExternalProviderId(m.providerId))
-        const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id)
+        const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id, supportsAutoReview)
         const slashCommands = status.installed
           ? discoverEngineSlashCommands(adapter.id, { cwd: this.getWorkspaceRoots()[0] })
           : []
@@ -514,6 +520,7 @@ export class SessionManager {
     viewerRole?: ViewerRole
     tokenKid?: string
   }): Promise<SessionMeta> {
+    checkModeForEngine(params.engineId, params.mode)
     const { adapter, extraEnv } = await this.resolveEngine(params)
     const caps = adapter.capabilities()
     const requiresWorkspace = caps.requiresWorkspace !== false
@@ -752,6 +759,9 @@ export class SessionManager {
   ): Promise<{ turnId: string }> {
     const rawImages = overrides?.images ?? []
     const rawFiles = overrides?.files ?? []
+    if (overrides?.mode === 'autoReview') {
+      checkModeForEngine(overrides.engineId ?? this.getSessionMeta(sessionId)?.engineId, overrides.mode)
+    }
     if (!text.trim() && rawImages.length === 0 && rawFiles.length === 0) {
       throw new HubRpcError(ErrorCode.InvalidParams, 'Prompt text or attachment is required.')
     }
@@ -1889,6 +1899,7 @@ export class SessionManager {
     }
 
     const engineId = managed?.meta.engineId ?? saved?.meta.engineId ?? hostEntry!.meta.engineId
+    checkModeForEngine(engineId, opts?.mode)
     let resolvedEnv: NodeJS.ProcessEnv | undefined
     if (this.registry && cleanProvider !== undefined) {
       try {

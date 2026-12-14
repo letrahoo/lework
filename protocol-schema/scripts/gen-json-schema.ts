@@ -529,6 +529,7 @@ enum class SessionMode {
     @SerialName("acceptEdits") ACCEPT_EDITS,
     @SerialName("plan") PLAN,
     @SerialName("auto") AUTO,
+    @SerialName("autoReview") AUTO_REVIEW,
     @SerialName("bypassPermissions") BYPASS_PERMISSIONS,
 }
 
@@ -1014,6 +1015,7 @@ data class ClientInfo(
     val name: String,
     val version: String,
     val platform: String,
+    val supportsCodexAutoReview: Boolean = false,
 )
 
 @Serializable

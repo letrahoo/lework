@@ -68,6 +68,15 @@ internal fun EngineModelSpec.sourceBadgeLabel(
 internal val EngineInfo.canStartTask: Boolean
     get() = id != "mock" && status.installed && (status.ready || status.authStatus == "unknown")
 
+internal val EngineInfo?.canReviewWithCodex: Boolean
+    get() = this?.id == "codex" && SessionMode.AUTO_REVIEW in supportedModes
+
+// A draft or restored session can outlive a host upgrade or switch engines.
+internal fun SessionMode.forEngine(engine: EngineInfo?): SessionMode =
+    if (this == SessionMode.AUTO_REVIEW && !engine.canReviewWithCodex) {
+        engine?.defaultMode?.takeUnless { it == SessionMode.AUTO_REVIEW } ?: SessionMode.DEFAULT
+    } else this
+
 internal val EngineInfo.readinessLabel: String
     get() = when {
         status.authStatus == "required" && status.ready -> "可用（外部模型服务）"
@@ -356,6 +365,7 @@ internal fun sortedReasoningEfforts(efforts: List<ReasoningEffort>): List<Reason
 
 internal fun parseMode(raw: String): SessionMode = when (raw.lowercase()) {
     "auto" -> SessionMode.AUTO
+    "autoreview" -> SessionMode.AUTO_REVIEW
     "acceptedits", "auto-edit", "auto_edit" -> SessionMode.ACCEPT_EDITS
     "plan" -> SessionMode.PLAN
     "bypasspermissions", "yolo" -> SessionMode.BYPASS_PERMISSIONS
@@ -369,6 +379,7 @@ internal fun modeToWire(m: SessionMode): String = when (m) {
     SessionMode.ACCEPT_EDITS -> "acceptEdits"
     SessionMode.PLAN -> "plan"
     SessionMode.AUTO -> "auto"
+    SessionMode.AUTO_REVIEW -> "autoReview"
     SessionMode.BYPASS_PERMISSIONS -> "bypassPermissions"
 }
 
@@ -1063,8 +1074,11 @@ data class ConsoleUiState(
             ?: listOf(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
 
     val availableModes: List<SessionMode>
-        get() = selectedEngine?.supportedModes?.ifEmpty { null }
-            ?: listOf(SessionMode.AUTO, SessionMode.ACCEPT_EDITS, SessionMode.PLAN, SessionMode.DEFAULT)
+        get() {
+            val modes = selectedEngine?.supportedModes.orEmpty()
+            val available = if (selectedEngineId == "codex") modes else modes - SessionMode.AUTO_REVIEW
+            return available.ifEmpty { listOf(SessionMode.AUTO, SessionMode.ACCEPT_EDITS, SessionMode.PLAN, SessionMode.DEFAULT) }
+        }
 
     val activeWorkspaces: List<String>
         get() {
