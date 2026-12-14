@@ -517,8 +517,6 @@ internal fun DesktopConsoleApp(
                                         store.refreshAutomations()
                                         showAutomationsDialog = true
                                     },
-                                    onOpenPortalItem = store::openPortalItem,
-                                    onRefreshPortals = { store.refreshPortals(true) },
                                     onOpenQuickAction = store::openQuickAction,
                                     onOpenSettings = { showSettingsDialog = true },
                                     onCollapseSidebar = {

@@ -245,8 +245,78 @@ class PluginCapabilitiesUiTest {
             onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
         }
 
+    private val ownerPortals = listOf(
+        PortalItem(
+            id = "monee",
+            title = "Monee",
+            subtitle = "家庭记账",
+            url = "https://monee.test.letra.xin",
+            channel = PortalChannel.CUSTOMTAB,
+            health = PortalHealthState.UNKNOWN,
+        ),
+        PortalItem(
+            id = "cpa-admin",
+            title = "CLI Proxy 管理台",
+            subtitle = "Tailnet 运维面板",
+            url = "https://mac-mini.tail5462c0.ts.net:8446/management.html",
+            channel = PortalChannel.TAILNET,
+            requireBiometric = true,
+            health = PortalHealthState.ONLINE,
+        ),
+    )
+
     @Test
-    fun `Levi Hub as owner renders clean Levi brand, workspace-free layout, TurnGrant picker, biometric portal gate, and QuickAction`() =
+    fun `mobile drawer keeps portals, health refresh and biometric gate`() =
+        runComposeUiTest {
+            JvmPlatformTestHooks.simulateDesktopLayout = false
+            val transport = LeviPluginFakeTransport(
+                engines = listOf(buildLeviEngine()),
+                portalsList = ownerPortals,
+            )
+            lateinit var store: ConsoleStore
+            setContent {
+                val scope = rememberCoroutineScope()
+                store = androidx.compose.runtime.remember { ConsoleStore(scope, transport) }
+                Box(modifier = Modifier.size(width = 420.dp, height = 860.dp)) {
+                    ConsoleApp(externalStore = store)
+                }
+            }
+            waitForIdle()
+            onNodeWithTag("topbar_btn_menu").performClick()
+            waitForIdle()
+            onNodeWithTag("sidebar_portal_header").assertIsDisplayed()
+            onNodeWithTag("sidebar_portal_refresh_btn", useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(1, transport.portalRefreshCalls)
+            onNodeWithTag("sidebar_portal_item_monee").performClick()
+            waitForIdle()
+            assertEquals(listOf("https://monee.test.letra.xin"), JvmPlatformTestHooks.openedUrls.toList())
+
+            JvmPlatformTestHooks.nextBiometricResult = false
+            onNodeWithTag("topbar_btn_menu").performClick()
+            waitForIdle()
+            onNodeWithTag("sidebar_portal_item_cpa-admin").performClick()
+            waitForIdle()
+            assertEquals(1, JvmPlatformTestHooks.biometricAuthRequests.size)
+            assertEquals(listOf("https://monee.test.letra.xin"), JvmPlatformTestHooks.openedUrls.toList())
+            assertTrue(store.state.value.promptNoticeText.orEmpty().contains("未通过身份验证"))
+
+            JvmPlatformTestHooks.nextBiometricResult = true
+            onNodeWithTag("topbar_btn_menu").performClick()
+            waitForIdle()
+            onNodeWithTag("sidebar_portal_item_cpa-admin").performClick()
+            waitForIdle()
+            assertEquals(
+                listOf(
+                    "https://monee.test.letra.xin",
+                    "https://mac-mini.tail5462c0.ts.net:8446/management.html",
+                ),
+                JvmPlatformTestHooks.openedUrls.toList(),
+            )
+        }
+
+    @Test
+    fun `desktop owner keeps workspace-free Levi, TurnGrant picker and QuickAction without portals`() =
         runComposeUiTest {
             JvmPlatformTestHooks.simulateDesktopLayout = true
             val transport = LeviPluginFakeTransport(
@@ -254,25 +324,7 @@ class PluginCapabilitiesUiTest {
                 viewerRole = ViewerRole.OWNER,
                 engines = listOf(buildLeviEngine(includeOwnerOnlyGrants = true)),
                 workspaceList = emptyList(),
-                portalsList = listOf(
-                    PortalItem(
-                        id = "monee",
-                        title = "Monee",
-                        subtitle = "家庭记账",
-                        url = "https://monee.test.letra.xin",
-                        channel = PortalChannel.CUSTOMTAB,
-                        health = PortalHealthState.UNKNOWN,
-                    ),
-                    PortalItem(
-                        id = "cpa-admin",
-                        title = "CLI Proxy 管理台",
-                        subtitle = "Tailnet 运维面板",
-                        url = "https://mac-mini.tail5462c0.ts.net:8446/management.html",
-                        channel = PortalChannel.TAILNET,
-                        requireBiometric = true,
-                        health = PortalHealthState.ONLINE,
-                    ),
-                ),
+                portalsList = ownerPortals,
                 quickActionsList = listOf(
                     QuickActionSpec(
                         id = "levi.thoughts.capture",
@@ -339,28 +391,17 @@ class PluginCapabilitiesUiTest {
             assertEquals(listOf("sandbox", "gmail_readonly", "notes"), sent.grants)
             assertEquals(mapOf("notes" to listOf("goals-2026")), sent.grantSelections)
 
-            // 4. Portal section: normal portal opens immediately; biometric portal blocks on failure & opens on success
-            onNodeWithTag("sidebar_portal_item_monee").performClick()
+            // 4. Desktop only offers quick actions, even when a search matches a portal.
+            assertEquals(ownerPortals, store.state.value.portals)
+            onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
+            onNodeWithTag("sidebar_portal_refresh_btn").assertDoesNotExist()
+            onNodeWithTag("sidebar_portal_item_monee").assertDoesNotExist()
+            onNodeWithTag("sidebar_portal_item_cpa-admin").assertDoesNotExist()
+            runOnIdle { store.setDrawerSearchQuery("Monee") }
             waitForIdle()
-            assertEquals(listOf("https://monee.test.letra.xin"), JvmPlatformTestHooks.openedUrls.toList())
-
-            JvmPlatformTestHooks.nextBiometricResult = false
-            onNodeWithTag("sidebar_portal_item_cpa-admin").performClick()
+            onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
+            runOnIdle { store.setDrawerSearchQuery("") }
             waitForIdle()
-            assertEquals(1, JvmPlatformTestHooks.biometricAuthRequests.size)
-            assertEquals(listOf("https://monee.test.letra.xin"), JvmPlatformTestHooks.openedUrls.toList())
-            assertTrue(store.state.value.promptNoticeText.orEmpty().contains("未通过身份验证"))
-
-            JvmPlatformTestHooks.nextBiometricResult = true
-            onNodeWithTag("sidebar_portal_item_cpa-admin").performClick()
-            waitForIdle()
-            assertEquals(
-                listOf(
-                    "https://monee.test.letra.xin",
-                    "https://mac-mini.tail5462c0.ts.net:8446/management.html",
-                ),
-                JvmPlatformTestHooks.openedUrls.toList(),
-            )
 
             // 5. QuickAction (`随手记`): opens modal, submits form, and displays notice
             onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").performClick()
@@ -391,7 +432,7 @@ class PluginCapabilitiesUiTest {
         }
 
     @Test
-    fun `Levi Hub as family_member folds all developer chrome and owner-only grants on mobile and desktop`() =
+    fun `desktop family member has quick actions without portals, developer chrome or owner-only grants`() =
         runComposeUiTest {
             JvmPlatformTestHooks.simulateDesktopLayout = true
             val transport = LeviPluginFakeTransport(
@@ -450,8 +491,8 @@ class PluginCapabilitiesUiTest {
             onNodeWithTag("topbar_btn_terminal").assertDoesNotExist()
             onNodeWithTag("topbar_btn_inspector").assertDoesNotExist()
 
-            // Shared family portals & QuickAction remain readily accessible
-            onNodeWithTag("sidebar_portal_item_monee").assertExists()
+            onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
+            onNodeWithTag("sidebar_portal_item_monee").assertDoesNotExist()
             onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertExists()
         }
 }
