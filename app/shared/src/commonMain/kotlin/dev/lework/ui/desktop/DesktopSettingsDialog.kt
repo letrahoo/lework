@@ -557,7 +557,7 @@ internal fun DesktopSettingsDialog(
                                                     )
                                                     Column(
                                                         modifier = Modifier.weight(1f),
-                                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp),
                                                     ) {
                                                         val hostVer = formatHubVersionBadge(
                                                             connState?.hub?.version
@@ -571,6 +571,7 @@ internal fun DesktopSettingsDialog(
                                                             Text(
                                                                 text = host.displayName,
                                                                 fontSize = 12.5.sp,
+                                                                lineHeight = 16.sp,
                                                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                                                 color = if (isCurrent) Everforest.Green else Everforest.Fg,
                                                                 maxLines = 1,
@@ -581,6 +582,7 @@ internal fun DesktopSettingsDialog(
                                                                 Text(
                                                                     text = hostVer,
                                                                     fontSize = 10.sp,
+                                                                    lineHeight = 13.sp,
                                                                     fontFamily = FontFamily.Monospace,
                                                                     color = Everforest.Grey1,
                                                                     maxLines = 1,
@@ -596,6 +598,7 @@ internal fun DesktopSettingsDialog(
                                                             Text(
                                                                 text = "默认名称：${host.name}",
                                                                 fontSize = 10.5.sp,
+                                                                lineHeight = 14.sp,
                                                                 color = Everforest.CommentGrey,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis,
@@ -605,6 +608,7 @@ internal fun DesktopSettingsDialog(
                                                             Text(
                                                                 text = ep,
                                                                 fontSize = 10.5.sp,
+                                                                lineHeight = 14.sp,
                                                                 fontFamily = FontFamily.Monospace,
                                                                 color = Everforest.Grey0,
                                                                 maxLines = 1,
@@ -621,12 +625,14 @@ internal fun DesktopSettingsDialog(
                                                         Text(
                                                             text = "当前焦点",
                                                             fontSize = 11.sp,
+                                                            lineHeight = 15.sp,
                                                             color = Everforest.Green,
                                                         )
                                                     } else if (isOnline) {
                                                         Text(
                                                             text = "已连 · 聚焦",
                                                             fontSize = 11.5.sp,
+                                                            lineHeight = 15.sp,
                                                             fontWeight = FontWeight.Medium,
                                                             color = Everforest.Green,
                                                             modifier = Modifier
@@ -641,6 +647,7 @@ internal fun DesktopSettingsDialog(
                                                         Text(
                                                             text = if (isReconnecting) "重连中" else "连接",
                                                             fontSize = 11.5.sp,
+                                                            lineHeight = 15.sp,
                                                             fontWeight = FontWeight.Medium,
                                                             color = if (isReconnecting) Everforest.BoldGold else Everforest.Green,
                                                             modifier = Modifier

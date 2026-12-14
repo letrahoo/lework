@@ -594,10 +594,14 @@ internal fun DesktopAuthScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
                                             Text(
                                                 text = host.displayName,
                                                 fontSize = 13.sp,
+                                                lineHeight = 17.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = Everforest.Fg,
                                                 maxLines = 1,
@@ -607,6 +611,7 @@ internal fun DesktopAuthScreen(
                                                 Text(
                                                     text = ep,
                                                     fontSize = 11.sp,
+                                                    lineHeight = 14.sp,
                                                     color = Everforest.Grey0,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,

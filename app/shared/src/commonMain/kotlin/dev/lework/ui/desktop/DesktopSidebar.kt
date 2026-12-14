@@ -469,6 +469,7 @@ internal fun DesktopSidebar(
                         Text(
                             text = "Lework Hub 主机",
                             fontSize = 11.sp,
+                            lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Everforest.CommentGrey,
                             maxLines = 1,
@@ -496,9 +497,10 @@ internal fun DesktopSidebar(
                                 Text(
                                     text = "＋ 连接其他",
                                     fontSize = 11.sp,
+                                    lineHeight = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = Everforest.BoldGold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                                 )
                             }
                         }
@@ -528,7 +530,7 @@ internal fun DesktopSidebar(
                                 .testTag("host_switcher_filter_all"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 9.dp, end = 8.dp, top = 5.5.dp, bottom = 5.5.dp),
+                                modifier = Modifier.padding(start = 9.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -541,6 +543,7 @@ internal fun DesktopSidebar(
                                 Text(
                                     text = "全部已连主机",
                                     fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
                                     fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (allSelected) Everforest.Green else Everforest.Fg,
                                     modifier = Modifier.weight(1f),
@@ -548,6 +551,7 @@ internal fun DesktopSidebar(
                                 Text(
                                     text = "${state.onlineHostCount} 台在线",
                                     fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
                                     color = if (allSelected) Everforest.Green else Everforest.CommentGrey,
                                 )
                             }
@@ -621,7 +625,7 @@ internal fun DesktopSidebar(
                                 .testTag("host_switcher_item_${host.hubId}"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 9.dp, end = 5.dp, top = 5.5.dp, bottom = 5.5.dp),
+                                modifier = Modifier.padding(start = 9.dp, end = 5.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -631,10 +635,14 @@ internal fun DesktopSidebar(
                                         .clip(CircleShape)
                                         .background(dotColor),
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
                                     Text(
                                         text = host.displayName,
                                         fontSize = 12.5.sp,
+                                        lineHeight = 16.sp,
                                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (isCurrent) Everforest.Green else Everforest.Fg,
                                         maxLines = 1,
@@ -653,6 +661,7 @@ internal fun DesktopSidebar(
                                         Text(
                                             text = metaSub,
                                             fontSize = 10.sp,
+                                            lineHeight = 13.sp,
                                             color = Everforest.Grey0,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -680,6 +689,7 @@ internal fun DesktopSidebar(
                                 Text(
                                     text = statusBadge,
                                     fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
                                     color = when {
                                         isCurrent || isConnected -> Everforest.Green
                                         isReconnecting -> Everforest.BoldGold

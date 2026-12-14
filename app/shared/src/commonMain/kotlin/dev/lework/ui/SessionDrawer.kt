@@ -445,6 +445,7 @@ internal fun TasksSidebarContent(
                         Text(
                             text = "Lework Hub 主机",
                             fontSize = 11.sp,
+                            lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Everforest.CommentGrey,
                             maxLines = 1,
@@ -464,9 +465,10 @@ internal fun TasksSidebarContent(
                             Text(
                                 text = "＋ 连接其他",
                                 fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Everforest.BoldGold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.5.dp),
                             )
                         }
                     }
@@ -488,7 +490,7 @@ internal fun TasksSidebarContent(
                                 .testTag("host_switcher_filter_all"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -501,6 +503,7 @@ internal fun TasksSidebarContent(
                                 Text(
                                     text = "全部已连主机",
                                     fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
                                     fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (allSelected) Everforest.Green else Everforest.Fg,
                                     modifier = Modifier.weight(1f),
@@ -508,6 +511,7 @@ internal fun TasksSidebarContent(
                                 Text(
                                     text = "${state.onlineHostCount} 台在线",
                                     fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
                                     color = if (allSelected) Everforest.Green else Everforest.CommentGrey,
                                 )
                             }
@@ -574,7 +578,7 @@ internal fun TasksSidebarContent(
                                 .testTag("host_switcher_item_${host.hubId}"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.5.dp, bottom = 6.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -584,10 +588,14 @@ internal fun TasksSidebarContent(
                                         .clip(CircleShape)
                                         .background(dotColor),
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
                                     Text(
                                         text = host.displayName,
                                         fontSize = 12.5.sp,
+                                        lineHeight = 16.sp,
                                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (isCurrent) Everforest.Green else Everforest.Fg,
                                         maxLines = 1,
@@ -606,6 +614,7 @@ internal fun TasksSidebarContent(
                                         Text(
                                             text = subLine,
                                             fontSize = 10.sp,
+                                            lineHeight = 13.sp,
                                             color = Everforest.Grey0,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -637,6 +646,7 @@ internal fun TasksSidebarContent(
                                     Text(
                                         text = statusLabel,
                                         fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
                                         color = when {
                                             isReconnecting && !isCurrent -> Everforest.BoldGold
                                             connState != null && !isConnected -> Everforest.Grey0
