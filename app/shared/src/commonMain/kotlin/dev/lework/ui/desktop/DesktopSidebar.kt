@@ -51,6 +51,7 @@ import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.hasLeviHome
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.SessionHostSection
 import dev.lework.store.SessionProjectGroup
@@ -304,6 +305,7 @@ internal fun DesktopSidebar(
     onNewSession: () -> Unit,
     onNewSessionInWorkspace: (String) -> Unit = { onNewSession() },
     onNewSessionInHostWorkspace: (path: String, hostId: String?) -> Unit = { path, _ -> onNewSessionInWorkspace(path) },
+    onOpenPluginHome: () -> Unit = {},
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
     onOpenQuickAction: (QuickActionSpec) -> Unit = {},
@@ -1316,6 +1318,13 @@ internal fun DesktopSidebar(
                 return@LaunchedEffect
             }
             listState.scrollToItem(target.lazyIndex.coerceAtLeast(0))
+        }
+
+        if (state.hasLeviHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
+            dev.lework.ui.PluginHomeButton(state) {
+                showHostSwitcher = false
+                onOpenPluginHome()
+            }
         }
 
         LazyColumn(

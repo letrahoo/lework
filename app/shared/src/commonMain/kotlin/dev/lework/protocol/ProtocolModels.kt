@@ -2209,6 +2209,8 @@ data class QuickActionInvokeResult(
     val ok: Boolean,
     val message: String,
     val url: String? = null,
+    val portalId: String? = null,
+    val portalPath: String? = null,
 )
 
 const val BROWSER_CAPABILITY: String = "browser.v1"

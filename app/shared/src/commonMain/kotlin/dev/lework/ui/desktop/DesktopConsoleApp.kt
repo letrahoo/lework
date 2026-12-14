@@ -509,6 +509,7 @@ internal fun DesktopConsoleApp(
                                         store.startNewDraftInWorkspace(path, hostId)
                                         focusComposerNonce++
                                     },
+                                    onOpenPluginHome = { store.showPluginHome(true) },
                                     onOpenUsage = {
                                         store.refreshUsageDashboard()
                                         showUsageDialog = true
@@ -1460,16 +1461,7 @@ internal fun DesktopConsoleApp(
         )
     }
 
-    val activeQuickAction = state.activeQuickAction
-    if (activeQuickAction != null) {
-        dev.lework.ui.QuickActionModalDialog(
-            spec = activeQuickAction,
-            busy = state.quickActionBusy,
-            errorText = state.quickActionError,
-            onSubmit = { values -> store.submitQuickAction(activeQuickAction.id, values) },
-            onDismiss = store::dismissQuickAction,
-        )
-    }
+    dev.lework.ui.PluginDialogs(state, store)
 
     val renamingTarget = renamingSessionId?.let { targetId ->
         val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }

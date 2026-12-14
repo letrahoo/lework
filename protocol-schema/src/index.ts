@@ -314,6 +314,9 @@ export const QuickActionInvokeResult = z.object({
   ok: z.boolean(),
   message: z.string(),
   url: z.string().max(1024).optional(),
+  portalId: z.string().min(1).max(128).optional(),
+  // Only simple path segments within a portal already visible to this viewer.
+  portalPath: z.string().max(512).regex(/^(?:\/[A-Za-z0-9_-]+)+$/).optional(),
 })
 export type QuickActionInvokeResult = z.infer<typeof QuickActionInvokeResult>
 

@@ -1635,6 +1635,7 @@ class HubRpcClient(
         call(
             "plugin.invokeAction",
             encodeParams(QuickActionInvokeParams(actionId = actionId, values = values)),
+            timeoutMs = if (actionId == "levi.health.sync") 100_000L else 20_000L,
         )
 
     override suspend fun closeTerminal(terminalId: String) {

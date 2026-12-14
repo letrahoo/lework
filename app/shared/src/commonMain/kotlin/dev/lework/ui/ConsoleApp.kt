@@ -168,7 +168,8 @@ private fun MobileConsoleApp(
         showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showAutomationsSheet ||
             showDiffSheet || showGitHubPrSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
             state.inspectedSubagent != null || state.activeFilePreview != null ||
-            state.appUpdate.showUpdateDialog || state.activeQuickAction != null || movingSessionId != null
+            state.appUpdate.showUpdateDialog || state.activeQuickAction != null ||
+                state.pluginPanel.homeOpen || state.pluginPanel.receipt != null || movingSessionId != null
     LaunchedEffect(anyOverlaySheetOpen) {
         if (anyOverlaySheetOpen) {
             dismissKeyboard()
@@ -245,6 +246,10 @@ private fun MobileConsoleApp(
                             onNewSessionInHostWorkspace = { path, hostId ->
                                 store.startNewDraftInWorkspace(path, hostId)
                                 scope.launch { drawerState.close() }
+                            },
+                            onOpenPluginHome = {
+                                scope.launch { drawerState.close() }
+                                store.showPluginHome(true)
                             },
                             onOpenUsage = {
                                 store.refreshUsageDashboard()
@@ -1198,16 +1203,7 @@ private fun MobileConsoleApp(
         )
     }
 
-    val activeQuickAction = state.activeQuickAction
-    if (activeQuickAction != null) {
-        QuickActionModalDialog(
-            spec = activeQuickAction,
-            busy = state.quickActionBusy,
-            errorText = state.quickActionError,
-            onSubmit = { values -> store.submitQuickAction(activeQuickAction.id, values) },
-            onDismiss = store::dismissQuickAction,
-        )
-    }
+    dev.lework.ui.PluginDialogs(state, store)
 
     val renamingTarget = renamingSessionId?.let { targetId ->
         val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }

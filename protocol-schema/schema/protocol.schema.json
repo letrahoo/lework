@@ -959,6 +959,16 @@
         "url": {
           "type": "string",
           "maxLength": 1024
+        },
+        "portalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "portalPath": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
         }
       },
       "required": [
@@ -9417,6 +9427,16 @@
             "url": {
               "type": "string",
               "maxLength": 1024
+            },
+            "portalId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "portalPath": {
+              "type": "string",
+              "maxLength": 512,
+              "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
             }
           },
           "required": [

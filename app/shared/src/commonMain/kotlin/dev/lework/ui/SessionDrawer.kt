@@ -70,6 +70,7 @@ internal fun TasksSidebarContent(
     onNewSession: () -> Unit,
     onNewSessionInWorkspace: (String) -> Unit = { onNewSession() },
     onNewSessionInHostWorkspace: (path: String, hostId: String?) -> Unit = { path, _ -> onNewSessionInWorkspace(path) },
+    onOpenPluginHome: () -> Unit = {},
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
     onOpenPortalItem: (PortalItem) -> Unit = {},
@@ -1114,6 +1115,14 @@ internal fun TasksSidebarContent(
                 },
                 modifier = Modifier.padding(bottom = 6.dp),
             )
+        }
+
+        if (state.hasLeviHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
+            dev.lework.ui.PluginHomeButton(state) {
+                showHostSwitcher = false
+                dismissKeyboard()
+                onOpenPluginHome()
+            }
         }
 
         LazyColumn(
