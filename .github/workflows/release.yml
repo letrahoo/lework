@@ -446,7 +446,7 @@ jobs:
     # Kotlin/Native Release LTO + in-process LLVM codegen (~8-9 GB peak RSS). Standard macos-15-intel
     # provides 14 GB RAM / 4 vCPUs (free on public repos) and cross-compiles iosArm64 cleanly.
     runs-on: macos-15-intel
-    timeout-minutes: 55
+    timeout-minutes: 75
     outputs:
       ios_testflight_uploaded: ${{ steps.upload.outputs.ios_testflight_uploaded || 'false' }}
       ios_bundle_id: ${{ steps.upload.outputs.ios_bundle_id }}
@@ -539,25 +539,30 @@ jobs:
 
       - name: Ensure XcodeGen is installed
         if: steps.config.outputs.enabled == 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
-      - name: Pre-link iOS Release Kotlin/Native framework (14 GB runner)
+      - name: Configure 14 GB Gradle heap & warm iOS klib dependencies
         if: steps.config.outputs.enabled == 'true'
         run: |
           # The Kotlin/Native compiler and LLVM JNI backend run in-process inside the Gradle daemon.
           # On 14 GB macos-15-intel, an 8 GB G1GC heap leaves ~6 GB for OS + LLVM native allocations
-          # without swapping, and retries once on transient Maven Central DNS/network glitches.
+          # without swapping. Warm only :shared:compileKotlinIosArm64 here (with a 1-retry guard for
+          # transient Maven DNS glitches) so :shared:linkReleaseFrameworkIosArm64 runs exactly ONCE
+          # inside Xcode's embedAndSignAppleFrameworkForXcode with the real IPHONEOS_DEPLOYMENT_TARGET.
           mkdir -p "$HOME/.gradle"
           {
             echo "org.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
             echo "org.gradle.workers.max=2"
           } >> "$HOME/.gradle/gradle.properties"
           for attempt in 1 2; do
-            if ./app/gradlew -p ./app :shared:linkReleaseFrameworkIosArm64 --no-daemon; then
+            if ./app/gradlew -p ./app :shared:compileKotlinIosArm64 --no-daemon; then
               exit 0
             fi
             if [[ "$attempt" -eq 1 ]]; then
-              echo "::warning::iOS Release pre-link failed on attempt 1; retrying in 15s (guards against transient Maven DNS failures)..."
+              echo "::warning::iOS klib dependency warmup failed on attempt 1; retrying in 15s (guards against transient Maven DNS failures)..."
               sleep 15
             fi
           done
