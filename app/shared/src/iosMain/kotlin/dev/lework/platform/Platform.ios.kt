@@ -160,6 +160,7 @@ interface IosNativeDelegate {
         title: String,
         url: String,
         useTailnetProxy: Boolean,
+        embeddedOnly: Boolean,
         proxyRulesJson: String,
         reqId: Long,
     )
@@ -1643,6 +1644,7 @@ actual fun openPortalInApp(
         title = request.title,
         url = request.url,
         useTailnetProxy = request.useTailnetProxy,
+        embeddedOnly = request.embeddedOnly,
         proxyRulesJson = rulesJson,
         reqId = reqId,
     )

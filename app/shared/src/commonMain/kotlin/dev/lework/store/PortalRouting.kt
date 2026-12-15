@@ -5,6 +5,18 @@ import dev.lework.platform.PortalProxyRulePayload
 import dev.lework.protocol.PortalChannel
 import dev.lework.protocol.PortalItem
 
+/** The only handoff to the system browser is a same-origin, single-use login ticket. */
+object EmbeddedPortalNavigation {
+    private val ticket = Regex("[A-Za-z0-9_-]{43}")
+
+    fun isAuthentication(entry: String, target: String): Boolean {
+        parseHttpsAuthority(entry) ?: return false
+        val origin = entry.take(8) + entry.drop(8).substringBefore('/').substringBefore('?').substringBefore('#')
+        val prefix = "$origin/auth/begin?ticket="
+        return target.startsWith(prefix) && ticket.matches(target.removePrefix(prefix))
+    }
+}
+
 internal data class ParsedHttpsAuthority(
     val host: String,
     val port: Int,
@@ -99,6 +111,7 @@ internal fun buildPortalProxyRules(
                 dialHost = dialHost,
             )
         }
+        if (portal.embeddedOnly) return
         for (rawCompanion in portal.companionHosts) {
             val comp = parseHostPortToken(rawCompanion, defaultPort = 443) ?: continue
             val key = comp.host to comp.port
@@ -114,7 +127,7 @@ internal fun buildPortalProxyRules(
 
     addPortalRules(item)
     for (sibling in siblingPortals) {
-        if (sibling.id != item.id) {
+        if (!item.embeddedOnly && !sibling.embeddedOnly && sibling.id != item.id) {
             addPortalRules(sibling)
         }
     }
@@ -139,5 +152,6 @@ internal fun buildInAppPortalRequest(
         url = cleanUrl,
         useTailnetProxy = useTailnetProxy,
         proxyRules = rules,
+        embeddedOnly = item.embeddedOnly,
     )
 }

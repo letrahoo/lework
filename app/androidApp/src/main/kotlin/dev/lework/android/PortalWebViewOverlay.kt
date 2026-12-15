@@ -5,6 +5,9 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
 import android.webkit.CookieManager
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import dev.lework.store.EmbeddedPortalNavigation
 import android.webkit.HttpAuthHandler
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -118,6 +121,7 @@ internal fun PortalWebViewOverlay(
     val context = LocalContext.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
 
+    val profileName = remember(request) { "portal-" + java.util.UUID.randomUUID() }
     var setupState by remember(request) { mutableStateOf<PortalProxySetupState>(PortalProxySetupState.Preparing) }
     var webViewRef by remember(request) { mutableStateOf<WebView?>(null) }
     var pageTitle by remember(request) { mutableStateOf(request.title) }
@@ -139,19 +143,23 @@ internal fun PortalWebViewOverlay(
 
     LaunchedEffect(request, retryCounter) {
         pageError = null
+        if (request.embeddedOnly && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            setupState = PortalProxySetupState.Failed("请更新系统 WebView 以使用独立登录窗口")
+            return@LaunchedEffect
+        }
         if (!request.useTailnetProxy) {
             setupState = PortalProxySetupState.Ready(proxyInfo = null, proxyApplied = false)
             return@LaunchedEffect
         }
         setupState = PortalProxySetupState.Preparing
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            setupState = PortalProxySetupState.Failed("当前系统 WebView 版本过低，暂不支持应用内内网代理，请更新系统 WebView 或使用外部浏览器打开")
+            setupState = PortalProxySetupState.Failed("当前系统 WebView 版本过低，暂不支持应用内内网代理，请更新系统 WebView")
             return@LaunchedEffect
         }
         val supportsReverseBypass = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)
         val info = AndroidPlatformRuntime.configurePortalProxy(
             rules = request.proxyRules,
-            allowPublicPassthrough = !supportsReverseBypass,
+            allowPublicPassthrough = !request.embeddedOnly && !supportsReverseBypass,
         )
         if (!info.running || info.port <= 0 || info.username.isNullOrBlank() || info.password.isNullOrBlank()) {
             val detail = info.error?.takeIf { it.isNotBlank() } ?: "本地内网通道未就绪，请先确认内嵌 Tailscale 已连接"
@@ -184,10 +192,16 @@ internal fun PortalWebViewOverlay(
             runCatching {
                 webViewRef?.apply {
                     stopLoading()
+                    if (request.embeddedOnly && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                        runCatching { WebViewCompat.getProfile(this).cookieManager.removeAllCookies(null) }
+                    }
                     destroy()
                 }
             }
             webViewRef = null
+            if (request.embeddedOnly && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                runCatching { ProfileStore.getInstance().deleteProfile(profileName) }
+            }
             if (request.useTailnetProxy && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
                 runCatching {
                     ProxyController.getInstance().clearProxyOverride(mainExecutor) {}
@@ -292,7 +306,7 @@ internal fun PortalWebViewOverlay(
                             webViewRef?.reload()
                         },
                     )
-                    PortalChromeAction(
+                    if (!request.embeddedOnly) PortalChromeAction(
                         label = "↗",
                         contentDescription = "在浏览器中打开",
                         enabled = true,
@@ -345,7 +359,7 @@ internal fun PortalWebViewOverlay(
                         title = "无法打开「${request.title}」",
                         detail = cur.message,
                         onRetry = { retryCounter++ },
-                        onOpenExternal = { onOpenExternal(request.url) },
+                        onOpenExternal = if (request.embeddedOnly) null else ({ onOpenExternal(request.url) }),
                     )
                 }
                 is PortalProxySetupState.Ready -> {
@@ -355,6 +369,15 @@ internal fun PortalWebViewOverlay(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    if (request.embeddedOnly) {
+                                        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||
+                                            runCatching { WebViewCompat.setProfile(this, profileName) }.isFailure
+                                        ) {
+                                            post { setupState = PortalProxySetupState.Failed("独立登录窗口创建失败，请重试") }
+                                            return@apply
+                                        }
+                                        setOnLongClickListener { true }
+                                    }
                                     setBackgroundColor(android.graphics.Color.parseColor("#1E2326"))
                                     settings.apply {
                                         javaScriptEnabled = true
@@ -362,15 +385,18 @@ internal fun PortalWebViewOverlay(
                                         allowFileAccess = false
                                         allowContentAccess = false
                                         setSupportMultipleWindows(true)
-                                        javaScriptCanOpenWindowsAutomatically = true
+                                        javaScriptCanOpenWindowsAutomatically = !request.embeddedOnly
                                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                         useWideViewPort = true
                                         loadWithOverviewMode = true
                                     }
                                     val currentWebView = this
-                                    CookieManager.getInstance().apply {
+                                    val cookies = if (request.embeddedOnly) {
+                                        WebViewCompat.getProfile(this).cookieManager
+                                    } else CookieManager.getInstance()
+                                    cookies.apply {
                                         setAcceptCookie(true)
-                                        setAcceptThirdPartyCookies(currentWebView, true)
+                                        setAcceptThirdPartyCookies(currentWebView, !request.embeddedOnly)
                                     }
 
                                     var proxyAuthRetries = 0
@@ -380,6 +406,15 @@ internal fun PortalWebViewOverlay(
                                             req: WebResourceRequest,
                                         ): Boolean {
                                             val uri = req.url ?: return true
+                                            if (request.embeddedOnly) {
+                                                if (!req.isForMainFrame || req.method != "GET") return true
+                                                val target = uri.toString()
+                                                if (target == request.url) return false
+                                                if (EmbeddedPortalNavigation.isAuthentication(request.url, target)) {
+                                                    onOpenExternal(target)
+                                                }
+                                                return true
+                                            }
                                             val scheme = uri.scheme?.lowercase().orEmpty()
                                             if (scheme == "https") {
                                                 return false
@@ -468,6 +503,7 @@ internal fun PortalWebViewOverlay(
                                             isUserGesture: Boolean,
                                             resultMsg: Message?,
                                         ): Boolean {
+                                            if (request.embeddedOnly) return false
                                             val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                                             val probe = WebView(view.context)
                                             probe.webViewClient = object : WebViewClient() {
@@ -515,7 +551,7 @@ internal fun PortalWebViewOverlay(
                                     pageError = null
                                     webViewRef?.reload() ?: run { retryCounter++ }
                                 },
-                                onOpenExternal = { onOpenExternal(currentUrl.ifBlank { request.url }) },
+                                onOpenExternal = if (request.embeddedOnly) null else ({ onOpenExternal(currentUrl.ifBlank { request.url }) }),
                             )
                         }
                     }
@@ -553,7 +589,7 @@ private fun BoxScope.PortalErrorPane(
     title: String,
     detail: String,
     onRetry: () -> Unit,
-    onOpenExternal: () -> Unit,
+    onOpenExternal: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier
@@ -583,7 +619,7 @@ private fun BoxScope.PortalErrorPane(
             ) {
                 Text("重试", fontWeight = FontWeight.SemiBold)
             }
-            OutlinedButton(
+            if (onOpenExternal != null) OutlinedButton(
                 onClick = onOpenExternal,
                 border = BorderStroke(1.dp, PortalBorder),
             ) {

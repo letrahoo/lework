@@ -6,6 +6,7 @@ import dev.lework.platform.PortalProxyRulePayload
 import dev.lework.protocol.PortalChannel
 import dev.lework.protocol.PortalItem
 import dev.lework.store.ConsoleStore
+import dev.lework.store.EmbeddedPortalNavigation
 import dev.lework.store.buildInAppPortalRequest
 import dev.lework.store.buildPortalProxyRules
 import dev.lework.store.parseHttpsAuthority
@@ -36,6 +37,29 @@ class PortalWebViewRoutingTest {
     @AfterTest
     fun tearDown() {
         JvmPlatformTestHooks.reset()
+    }
+
+    @Test
+    fun protectedLedgerOnlyPermitsSameOriginLoginTicketsAndOwnProxyRule() {
+        val origin = "https://ledger.example"
+        val entry = "$origin/?portal=lework"
+        val ticket = "x".repeat(43)
+        val path = "/auth/begin?ticket=$ticket"
+        assertTrue(EmbeddedPortalNavigation.isAuthentication(entry, origin + path))
+        for (bad in listOf(
+            "$origin.evil$path", "$origin@evil$path", "http://ledger.example$path",
+            "$origin:444$path", origin + path + "#x", origin + path + "&next=evil",
+            origin + path.dropLast(1), "$origin/auth/result", "mailto:test", entry,
+        )) assertFalse(EmbeddedPortalNavigation.isAuthentication(entry, bad))
+        val ledger = PortalItem(
+            id = "ledger", title = "Ledger", url = entry, channel = PortalChannel.TAILNET,
+            embeddedOnly = true, companionHosts = listOf("ignore.example"),
+        )
+        val sibling = ledger.copy(id = "other", url = "https://other.example", embeddedOnly = false, companionHosts = emptyList())
+        val request = assertNotNull(buildInAppPortalRequest(ledger, listOf(sibling)))
+        assertTrue(request.embeddedOnly)
+        assertEquals(listOf("ledger.example"), request.proxyRules.map { it.host })
+        assertEquals(listOf("other.example"), buildPortalProxyRules(sibling, listOf(ledger)).map { it.host })
     }
 
     @Test

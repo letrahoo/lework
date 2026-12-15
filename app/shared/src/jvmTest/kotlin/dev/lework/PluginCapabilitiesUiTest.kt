@@ -267,6 +267,31 @@ class PluginCapabilitiesUiTest {
     )
 
     @Test
+    fun `embedded portal never falls back to the external browser`() = runComposeUiTest {
+        val item = ownerPortals.first().copy(
+            url = "https://ledger.example/?portal=lework",
+            channel = PortalChannel.TAILNET,
+            embeddedOnly = true,
+        )
+        val transport = LeviPluginFakeTransport(engines = listOf(buildLeviEngine()), portalsList = listOf(item))
+        lateinit var store: ConsoleStore
+        setContent {
+            val scope = rememberCoroutineScope()
+            store = androidx.compose.runtime.remember { ConsoleStore(scope, transport) }
+            ConsoleApp(externalStore = store)
+        }
+        waitForIdle()
+        JvmPlatformTestHooks.inAppPortalBrowserSupported = false
+        store.openPortalItem(item)
+        store.openPortalItem(item.copy(embeddedOnly = false, channel = PortalChannel.CUSTOMTAB))
+        assertTrue(JvmPlatformTestHooks.openedUrls.isEmpty())
+        JvmPlatformTestHooks.inAppPortalBrowserSupported = true
+        store.openPortalItem(item)
+        assertTrue(JvmPlatformTestHooks.openedInAppPortals.single().embeddedOnly)
+        assertTrue(JvmPlatformTestHooks.openedUrls.isEmpty())
+    }
+
+    @Test
     fun `mobile drawer keeps portals, health refresh and biometric gate`() =
         runComposeUiTest {
             JvmPlatformTestHooks.simulateDesktopLayout = false

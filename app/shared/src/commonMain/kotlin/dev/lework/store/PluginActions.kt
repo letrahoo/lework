@@ -38,6 +38,7 @@ internal fun ConsoleUiState.receiptTarget(result: QuickActionInvokeResult): Port
     val item = visiblePortal(result.portalId) ?: return null
     if (!isSafeExternalLink(item.url)) return null
     val path = result.portalPath ?: return item
+    if (item.embeddedOnly) return null
     if (path.length > 512 || !resultPath.matches(path)) return null
     val origin = portalOrigin.find(item.url)?.value ?: return null
     return item.copy(url = origin + path)

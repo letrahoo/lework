@@ -669,6 +669,7 @@ data class ClientInfo(
     val platform: String,
     val supportsCodexAutoReview: Boolean = false,
     val supportsCodexFullAccess: Boolean = false,
+    val supportsEmbeddedPortals: Boolean = false,
     val supportedReasoningEfforts: List<ReasoningEffort> = ReasoningEffort.entries,
 )
 
@@ -2152,6 +2153,7 @@ data class PortalItem(
     val roles: List<ViewerRole> = emptyList(),
     val companionHosts: List<String> = emptyList(),
     val tailnetDialHost: String? = null,
+    val embeddedOnly: Boolean = false,
 )
 
 @Serializable

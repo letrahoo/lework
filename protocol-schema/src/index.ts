@@ -261,6 +261,7 @@ export const PortalItem = z.object({
   roles: z.array(ViewerRole).max(8).optional(),
   companionHosts: z.array(z.string().min(1).max(253)).max(8).optional(),
   tailnetDialHost: z.string().min(1).max(253).optional(),
+  embeddedOnly: z.boolean().optional(),
 })
 export type PortalItem = z.infer<typeof PortalItem>
 
@@ -772,6 +773,7 @@ export const ClientInfo = z.object({
   platform: z.string().max(32),
   supportsCodexAutoReview: z.boolean().optional(),
   supportsCodexFullAccess: z.boolean().optional(),
+  supportsEmbeddedPortals: z.boolean().optional(),
   supportedReasoningEfforts: z.array(z.string().max(32)).max(32).optional(),
 })
 
