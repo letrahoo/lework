@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 /**
  * Real end-to-end check of TLS + certificate pinning + token-bound attestation between the Kotlin
  * client (OkHttp engine) and the TypeScript Hub. Spawns `hub/test/fixtures/tls-it-hub.ts` (a
- * genuine Hub and an impostor Hub). Skipped automatically when Node / tsx is unavailable.
+ * genuine Hub and an impostor Hub). Optional locally without tsx. CI requires the live fixture.
  */
 class HubTlsPinningIntegrationTest {
     private val token = "it-genuine-token-0123456789"
@@ -37,7 +37,7 @@ class HubTlsPinningIntegrationTest {
         if (!tsx.exists()) return
         val p = ProcessBuilder(tsx.path, "test/fixtures/tls-it-hub.ts")
             .directory(File(repoRoot, "hub"))
-            .redirectErrorStream(false)
+            .redirectError(ProcessBuilder.Redirect.INHERIT)
             .apply { environment()["LEWORK_IT_TOKEN"] = token }
             .start()
         proc = p
@@ -56,7 +56,12 @@ class HubTlsPinningIntegrationTest {
 
     @Test
     fun tokenIsOnlyEverSentToTheAttestedPinnedHub() = runBlocking {
-        if (genuinePort == 0) return@runBlocking // Node toolchain unavailable — skip
+        if (genuinePort == 0) {
+            check(System.getenv("LEWORK_REQUIRE_TLS_IT") != "1") {
+                "TLS integration fixture did not start. Check hub/node_modules/.bin/tsx and the Hub startup log."
+            }
+            return@runBlocking
+        }
         println("[tls-it] genuine=$genuinePort impostor=$impostorPort fp=${fingerprint.take(16)}")
         val genuine = "https://127.0.0.1:$genuinePort"
         val impostor = "https://127.0.0.1:$impostorPort"

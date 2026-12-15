@@ -1,0 +1,75 @@
+name: Build or restore embedded tsnet
+description: Cache exact Go target outputs, always testing mesh and PTY on the host.
+inputs:
+  target:
+    description: host, ios or android
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: tsnet-bridge/go.mod
+        cache-dependency-path: tsnet-bridge/go.sum
+    - id: config
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        case "$TARGET" in
+          host) paths=tsnet-bridge/bin/lework-tsnet ;;
+          ios) paths=tsnet-bridge/build ;;
+          android) paths=app/androidApp/src/main/jniLibs ;;
+          *) exit 1 ;;
+        esac
+        toolchain=$(
+          {
+            go version
+            echo "${ImageOS:-$RUNNER_OS} ${ImageVersion:-unknown}"
+            if [[ "$TARGET" == ios ]]; then
+              xcodebuild -version
+              xcrun --sdk iphoneos --show-sdk-version
+              xcrun --sdk iphonesimulator --show-sdk-version
+            elif [[ "$TARGET" == android ]]; then
+              echo "${ANDROID_NDK_HOME:-} ${ANDROID_NDK_LATEST_HOME:-}"
+              cat "$ANDROID_HOME"/ndk/*/source.properties
+            fi
+          } | shasum -a 256 | cut -d' ' -f1
+        )
+        echo "paths=$paths" >> "$GITHUB_OUTPUT"
+        echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.config.outputs.paths }}
+        key: tsnet-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ steps.config.outputs.toolchain }}-${{ hashFiles('tsnet-bridge/**', 'scripts/build-tsnet.sh', '.github/actions/tsnet/action.yml') }}
+    - shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        if [[ "$HIT" == true ]]; then
+          (cd tsnet-bridge && go test ./internal/mesh/... ./internal/pty/...)
+        else
+          GO_BIN="$(command -v go)" ./scripts/build-tsnet.sh "--$TARGET"
+        fi
+        case "$TARGET" in
+          host)
+            test -s tsnet-bridge/bin/lework-tsnet
+            test -x tsnet-bridge/bin/lework-tsnet ;;
+          ios)
+            for arch in ios-device ios-sim; do
+              lib="tsnet-bridge/build/$arch/libtsnetbridge"
+              test -s "$lib.a"
+              test -s "$lib.h"
+              # ios-install.sh uses mtime to invalidate local builds. This exact
+              # key already covers every source file, SDK and compiler version.
+              touch "$lib.a"
+            done ;;
+          android)
+            for arch in arm64-v8a x86_64; do
+              test -s "app/androidApp/src/main/jniLibs/$arch/libtsnetbridge.so"
+            done ;;
+        esac

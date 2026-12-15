@@ -1,0 +1,221 @@
+name: iOS TestFlight
+
+on:
+  workflow_run:
+    workflows: ['Release Android & Desktop']
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      upload: ${{ steps.scope.outputs.upload }}
+      version: ${{ steps.scope.outputs.version }}
+      build: ${{ steps.scope.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/testflight.mjs
+
+  build-ios-testflight:
+    needs: plan
+    if: needs.plan.outputs.upload == 'true'
+    concurrency:
+      group: testflight-main
+      cancel-in-progress: false
+    # Standard macos-15 (ARM64) only provides 7 GB RAM, which causes severe swap thrashing during
+    # Kotlin/Native Release LTO + in-process LLVM codegen (~8-9 GB peak RSS). Standard macos-15-intel
+    # provides 14 GB RAM / 4 vCPUs (free on public repos) and cross-compiles iosArm64 cleanly.
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - name: Check iOS TestFlight signing configuration
+        id: config
+        env:
+          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
+          IOS_DIST_CERT_B64: ${{ secrets.LEWORK_IOS_DIST_CERT_BASE64 }}
+          IOS_DIST_CERT_PW: ${{ secrets.LEWORK_IOS_DIST_CERT_PASSWORD }}
+        run: |
+          HAS_API=0
+          [[ -n "$APPLE_API_KEY_B64" ]] && HAS_API=$((HAS_API + 1))
+          [[ -n "$APPLE_API_KEY_ID" ]] && HAS_API=$((HAS_API + 1))
+          [[ -n "$APPLE_API_ISSUER_ID" ]] && HAS_API=$((HAS_API + 1))
+
+          HAS_TEAM=0
+          [[ -n "$APPLE_TEAM_ID" ]] && HAS_TEAM=1
+
+          HAS_IOS_CERT=0
+          [[ -n "$IOS_DIST_CERT_B64" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
+          [[ -n "$IOS_DIST_CERT_PW" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
+
+          if [[ "$HAS_IOS_CERT" -eq 1 ]]; then
+            echo "Error: Incomplete iOS distribution certificate secrets (provide both LEWORK_IOS_DIST_CERT_BASE64 and LEWORK_IOS_DIST_CERT_PASSWORD)." >&2
+            exit 1
+          fi
+          if [[ "$HAS_API" -gt 0 && "$HAS_API" -lt 3 ]]; then
+            echo "Error: Incomplete App Store Connect API Key secrets (got $HAS_API/3)." >&2
+            exit 1
+          fi
+          if [[ "$HAS_IOS_CERT" -eq 2 && ( "$HAS_API" -lt 3 || "$HAS_TEAM" -eq 0 ) ]]; then
+            echo "Error: iOS distribution certificate is configured, but App Store Connect API Key (LEWORK_APPLE_API_KEY_BASE64/ID/ISSUER_ID) and LEWORK_APPLE_TEAM_ID are required for TestFlight upload." >&2
+            exit 1
+          fi
+
+          if [[ "$HAS_API" -eq 3 && "$HAS_TEAM" -eq 1 ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            if [[ "$HAS_IOS_CERT" -eq 2 ]]; then
+              echo "has_ios_cert=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "has_ios_cert=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::notice::iOS TestFlight auto-upload skipped: configure LEWORK_APPLE_API_KEY_BASE64, LEWORK_APPLE_API_KEY_ID, LEWORK_APPLE_API_ISSUER_ID, and LEWORK_APPLE_TEAM_ID to enable automatic TestFlight uploads on release."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "has_ios_cert=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup JDK 17
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: ./.github/actions/tsnet
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          target: ios
+
+      - name: Setup Gradle cache
+        if: steps.config.outputs.enabled == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Kotlin/Native toolchain & stdlib (~/.konan)
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: ${{ runner.os }}-${{ runner.arch }}-konan-v1-${{ hashFiles('app/gradle/libs.versions.toml', 'app/gradle.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-konan-v1-
+
+      - name: Ensure XcodeGen is installed
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Configure 8 GB Gradle heap & warm iOS klib dependencies
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          # The Kotlin/Native compiler and LLVM JNI backend run in-process inside the Gradle daemon.
+          # On 14 GB macos-15-intel, an 8 GB G1GC heap leaves ~6 GB for OS + LLVM native allocations
+          # without swapping. Warm only :shared:compileKotlinIosArm64 here (with a 1-retry guard for
+          # transient Maven DNS glitches) so :shared:linkReleaseFrameworkIosArm64 runs exactly ONCE
+          # inside Xcode's embedAndSignAppleFrameworkForXcode with the real IPHONEOS_DEPLOYMENT_TARGET.
+          mkdir -p "$HOME/.gradle"
+          {
+            echo "org.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            echo "org.gradle.workers.max=2"
+          } >> "$HOME/.gradle/gradle.properties"
+          for attempt in 1 2; do
+            if ./app/gradlew -p ./app :shared:compileKotlinIosArm64 --no-daemon; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 1 ]]; then
+              echo "::warning::iOS klib dependency warmup failed on attempt 1; retrying in 15s (guards against transient Maven DNS failures)..."
+              sleep 15
+            fi
+          done
+          exit 1
+
+      - name: Upload TestFlight ${{ github.event.workflow_run.head_sha }}
+        id: upload
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          LEWORK_IOS_VERSION: ${{ needs.plan.outputs.version }}
+          LEWORK_IOS_BUILD_VERSION: ${{ needs.plan.outputs.build }}
+          LEWORK_IOS_DISPLAY_VERSION: ${{ needs.plan.outputs.version }}
+          LEWORK_BUILD_CHANNEL: release
+          LEWORK_IOS_CONFIGURATION: Release
+          LEWORK_IOS_BUNDLE_ID: com.letra.lework
+          LEWORK_IOS_GRADLE_ARGS: --no-daemon
+          APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
+          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
+          HAS_IOS_CERT: ${{ steps.config.outputs.has_ios_cert }}
+          IOS_DIST_CERT_B64: ${{ secrets.LEWORK_IOS_DIST_CERT_BASE64 }}
+          IOS_DIST_CERT_PW: ${{ secrets.LEWORK_IOS_DIST_CERT_PASSWORD }}
+        run: |
+          SIGN_KEYCHAIN="$RUNNER_TEMP/lework-ios-signing.keychain-db"
+          IOS_P12="$RUNNER_TEMP/ios-dist.p12"
+          API_KEY_FILE="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+
+          cleanup_ios_release() {
+            security delete-keychain "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
+            rm -f "$IOS_P12" "$API_KEY_FILE"
+          }
+          trap cleanup_ios_release EXIT
+
+          if [[ "$HAS_IOS_CERT" == "true" ]]; then
+            KEYCHAIN_PASS="$(openssl rand -base64 24 | tr -d '\r\n')"
+            printf '%s' "$IOS_DIST_CERT_B64" | tr -d '\r\n ' | base64 --decode > "$IOS_P12"
+            chmod 600 "$IOS_P12"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$SIGN_KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+            security import "$IOS_P12" -P "$IOS_DIST_CERT_PW" -A -t cert -f pkcs12 -k "$SIGN_KEYCHAIN"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
+            security list-keychains -d user -s "$SIGN_KEYCHAIN" login.keychain-db
+            export LEWORK_IOS_KEYCHAIN="$SIGN_KEYCHAIN"
+          fi
+
+          printf '%s' "$APPLE_API_KEY_B64" | tr -d '\r\n ' | base64 --decode > "$API_KEY_FILE"
+          chmod 600 "$API_KEY_FILE"
+          export APPLE_API_KEY_PATH="$API_KEY_FILE"
+
+          ./scripts/ios-install.sh --testflight
+
+          echo "ios_testflight_uploaded=true" >> "$GITHUB_OUTPUT"
+          echo "ios_bundle_id=$LEWORK_IOS_BUNDLE_ID" >> "$GITHUB_OUTPUT"
+          echo "ios_build_version=$LEWORK_IOS_BUILD_VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### iOS TestFlight Upload Complete"
+            echo "- **Bundle ID**: \`${LEWORK_IOS_BUNDLE_ID}\`"
+            echo "- **Version**: \`v${LEWORK_IOS_VERSION}\` (Build \`${LEWORK_IOS_BUILD_VERSION}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

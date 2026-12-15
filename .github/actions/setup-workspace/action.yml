@@ -1,0 +1,14 @@
+name: Set up workspace
+description: Install the locked TypeScript workspace, including the live TLS test fixture.
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 10
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: pnpm
+    - shell: bash
+      run: pnpm install --frozen-lockfile

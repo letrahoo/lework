@@ -4,11 +4,6 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
     inputs:
       bump:
@@ -33,7 +28,8 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 concurrency:
   group: release-main
@@ -46,14 +42,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       should_release: ${{ steps.resolve.outputs.should_release }}
-      skip_reason: ${{ steps.resolve.outputs.skip_reason }}
-      strategy: ${{ steps.resolve.outputs.strategy }}
+      force_full: ${{ steps.resolve.outputs.force_full }}
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
       android_version_code: ${{ steps.resolve.outputs.android_version_code }}
       desktop_package_version: ${{ steps.resolve.outputs.desktop_package_version }}
-      ios_build_version: ${{ steps.resolve.outputs.ios_build_version }}
-      ios_app_changed: ${{ steps.resolve.outputs.ios_app_changed }}
     steps:
       - name: Checkout full history & tags
         uses: actions/checkout@v4
@@ -68,37 +61,21 @@ jobs:
 
       - name: Compute next cross-platform version
         id: resolve
-        run: |
-          ARGS=(--next --github-output)
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            ARGS+=(--force)
-            if [[ -n "${{ inputs.version }}" ]]; then
-              ARGS+=(--version "${{ inputs.version }}")
-            elif [[ -n "${{ inputs.bump }}" ]]; then
-              ARGS+=(--bump "${{ inputs.bump }}")
-            fi
-          fi
-          node scripts/resolve-version.mjs "${ARGS[@]}"
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+        run: node scripts/ci/plan.mjs release
 
-          IOS_APP_CHANGED="true"
-          if [[ "${{ github.event_name }}" != "workflow_dispatch" ]]; then
-            LATEST_TAG="$(git tag --merged HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
-            if [[ -n "$LATEST_TAG" ]]; then
-              CHANGED_FILES="$(git diff --name-only "${LATEST_TAG}..HEAD" || true)"
-              if printf '%s\n' "$CHANGED_FILES" | grep -qE '^(app/(shared|iosApp|gradle|build\.gradle\.kts|settings\.gradle\.kts)|protocol-schema/|tsnet-bridge/|package\.json$|scripts/(ios-install\.sh|apple-ensure-profile\.mjs|build-tsnet\.sh|resolve-version\.mjs)$|\.github/workflows/release\.yml$)'; then
-                IOS_APP_CHANGED="true"
-              else
-                IOS_APP_CHANGED="false"
-                echo "::notice::No iOS/shared App changes since ${LATEST_TAG}; skipping iOS TestFlight upload for this release."
-              fi
-            fi
-          fi
-          echo "ios_app_changed=${IOS_APP_CHANGED}" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      force_full: ${{ needs.version.outputs.force_full == 'true' }}
 
   build-android:
     name: Build Android APK
-    needs: version
-    if: needs.version.outputs.should_release == 'true'
+    needs: [version, verify]
+    if: success() && needs.verify.result == 'success' && needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -109,23 +86,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
+      - uses: ./.github/actions/setup-gradle
+      - uses: ./.github/actions/tsnet
         with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: tsnet-bridge/go.mod
-          cache-dependency-path: tsnet-bridge/go.sum
-
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build Android embedded tsnet binaries
-        run: ./scripts/build-tsnet.sh --android
+          target: android
 
       - name: Assemble Android APK (signed Release when keystore secrets configured, installable Debug fallback)
         id: build
@@ -203,8 +167,8 @@ jobs:
 
   build-desktop-macos:
     name: Build macOS Desktop DMG (Apple Silicon)
-    needs: version
-    if: needs.version.outputs.should_release == 'true'
+    needs: [version, verify]
+    if: success() && needs.verify.result == 'success' && needs.version.outputs.should_release == 'true'
     runs-on: macos-15
     timeout-minutes: 35
     outputs:
@@ -215,23 +179,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
+      - uses: ./.github/actions/setup-gradle
+      - uses: ./.github/actions/tsnet
         with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: tsnet-bridge/go.mod
-          cache-dependency-path: tsnet-bridge/go.sum
-
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build macOS embedded tsnet binary
-        run: ./scripts/build-tsnet.sh --host
+          target: host
 
       - name: Package macOS Desktop DMG (signed & notarized when Apple Developer secrets configured)
         id: build
@@ -392,32 +343,21 @@ jobs:
 
   build-hub-bundles:
     name: Build Zero-Source Hub Runtime Bundles (macOS & Linux)
-    needs: version
-    if: needs.version.outputs.should_release == 'true'
+    needs: [version, verify]
+    if: success() && needs.verify.result == 'success' && needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
+      - uses: ./.github/actions/setup-workspace
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: tsnet-bridge/go.mod
           cache-dependency-path: tsnet-bridge/go.sum
-
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Package cross-platform Hub runtime bundles
         env:
@@ -438,198 +378,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build-ios-testflight:
-    name: Build & Upload iOS TestFlight
-    needs: version
-    if: needs.version.outputs.should_release == 'true' && needs.version.outputs.ios_app_changed == 'true'
-    # Standard macos-15 (ARM64) only provides 7 GB RAM, which causes severe swap thrashing during
-    # Kotlin/Native Release LTO + in-process LLVM codegen (~8-9 GB peak RSS). Standard macos-15-intel
-    # provides 14 GB RAM / 4 vCPUs (free on public repos) and cross-compiles iosArm64 cleanly.
-    runs-on: macos-15-intel
-    timeout-minutes: 75
-    outputs:
-      ios_testflight_uploaded: ${{ steps.upload.outputs.ios_testflight_uploaded || 'false' }}
-      ios_bundle_id: ${{ steps.upload.outputs.ios_bundle_id }}
-      ios_build_version: ${{ steps.upload.outputs.ios_build_version }}
-    steps:
-      - name: Check iOS TestFlight signing configuration
-        id: config
-        env:
-          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
-          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
-          APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
-          IOS_DIST_CERT_B64: ${{ secrets.LEWORK_IOS_DIST_CERT_BASE64 }}
-          IOS_DIST_CERT_PW: ${{ secrets.LEWORK_IOS_DIST_CERT_PASSWORD }}
-        run: |
-          HAS_API=0
-          [[ -n "$APPLE_API_KEY_B64" ]] && HAS_API=$((HAS_API + 1))
-          [[ -n "$APPLE_API_KEY_ID" ]] && HAS_API=$((HAS_API + 1))
-          [[ -n "$APPLE_API_ISSUER_ID" ]] && HAS_API=$((HAS_API + 1))
-
-          HAS_TEAM=0
-          [[ -n "$APPLE_TEAM_ID" ]] && HAS_TEAM=1
-
-          HAS_IOS_CERT=0
-          [[ -n "$IOS_DIST_CERT_B64" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
-          [[ -n "$IOS_DIST_CERT_PW" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
-
-          if [[ "$HAS_IOS_CERT" -eq 1 ]]; then
-            echo "Error: Incomplete iOS distribution certificate secrets (provide both LEWORK_IOS_DIST_CERT_BASE64 and LEWORK_IOS_DIST_CERT_PASSWORD)." >&2
-            exit 1
-          fi
-          if [[ "$HAS_API" -gt 0 && "$HAS_API" -lt 3 ]]; then
-            echo "Error: Incomplete App Store Connect API Key secrets (got $HAS_API/3)." >&2
-            exit 1
-          fi
-          if [[ "$HAS_IOS_CERT" -eq 2 && ( "$HAS_API" -lt 3 || "$HAS_TEAM" -eq 0 ) ]]; then
-            echo "Error: iOS distribution certificate is configured, but App Store Connect API Key (LEWORK_APPLE_API_KEY_BASE64/ID/ISSUER_ID) and LEWORK_APPLE_TEAM_ID are required for TestFlight upload." >&2
-            exit 1
-          fi
-
-          if [[ "$HAS_API" -eq 3 && "$HAS_TEAM" -eq 1 ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            if [[ "$HAS_IOS_CERT" -eq 2 ]]; then
-              echo "has_ios_cert=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "has_ios_cert=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "::notice::iOS TestFlight auto-upload skipped: configure LEWORK_APPLE_API_KEY_BASE64, LEWORK_APPLE_API_KEY_ID, LEWORK_APPLE_API_ISSUER_ID, and LEWORK_APPLE_TEAM_ID to enable automatic TestFlight uploads on release."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "has_ios_cert=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout repository
-        if: steps.config.outputs.enabled == 'true'
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        if: steps.config.outputs.enabled == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Setup JDK 17
-        if: steps.config.outputs.enabled == 'true'
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Go
-        if: steps.config.outputs.enabled == 'true'
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: tsnet-bridge/go.mod
-          cache-dependency-path: tsnet-bridge/go.sum
-
-      - name: Setup Gradle cache
-        if: steps.config.outputs.enabled == 'true'
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Cache Kotlin/Native toolchain & stdlib (~/.konan)
-        if: steps.config.outputs.enabled == 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.konan
-          key: ${{ runner.os }}-${{ runner.arch }}-konan-v1-${{ hashFiles('app/gradle/libs.versions.toml', 'app/gradle.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-konan-v1-
-
-      - name: Ensure XcodeGen is installed
-        if: steps.config.outputs.enabled == 'true'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
-        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
-
-      - name: Configure 14 GB Gradle heap & warm iOS klib dependencies
-        if: steps.config.outputs.enabled == 'true'
-        run: |
-          # The Kotlin/Native compiler and LLVM JNI backend run in-process inside the Gradle daemon.
-          # On 14 GB macos-15-intel, an 8 GB G1GC heap leaves ~6 GB for OS + LLVM native allocations
-          # without swapping. Warm only :shared:compileKotlinIosArm64 here (with a 1-retry guard for
-          # transient Maven DNS glitches) so :shared:linkReleaseFrameworkIosArm64 runs exactly ONCE
-          # inside Xcode's embedAndSignAppleFrameworkForXcode with the real IPHONEOS_DEPLOYMENT_TARGET.
-          mkdir -p "$HOME/.gradle"
-          {
-            echo "org.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
-            echo "org.gradle.workers.max=2"
-          } >> "$HOME/.gradle/gradle.properties"
-          for attempt in 1 2; do
-            if ./app/gradlew -p ./app :shared:compileKotlinIosArm64 --no-daemon; then
-              exit 0
-            fi
-            if [[ "$attempt" -eq 1 ]]; then
-              echo "::warning::iOS klib dependency warmup failed on attempt 1; retrying in 15s (guards against transient Maven DNS failures)..."
-              sleep 15
-            fi
-          done
-          exit 1
-
-      - name: Archive, sign & upload iOS build to TestFlight
-        id: upload
-        if: steps.config.outputs.enabled == 'true'
-        env:
-          LEWORK_IOS_VERSION: ${{ needs.version.outputs.version }}
-          LEWORK_IOS_BUILD_VERSION: ${{ needs.version.outputs.ios_build_version }}
-          LEWORK_IOS_DISPLAY_VERSION: ${{ needs.version.outputs.version }}
-          LEWORK_BUILD_CHANNEL: release
-          LEWORK_IOS_CONFIGURATION: Release
-          LEWORK_IOS_BUNDLE_ID: com.letra.lework
-          LEWORK_IOS_GRADLE_ARGS: --no-daemon
-          APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
-          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
-          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
-          HAS_IOS_CERT: ${{ steps.config.outputs.has_ios_cert }}
-          IOS_DIST_CERT_B64: ${{ secrets.LEWORK_IOS_DIST_CERT_BASE64 }}
-          IOS_DIST_CERT_PW: ${{ secrets.LEWORK_IOS_DIST_CERT_PASSWORD }}
-        run: |
-          SIGN_KEYCHAIN="$RUNNER_TEMP/lework-ios-signing.keychain-db"
-          IOS_P12="$RUNNER_TEMP/ios-dist.p12"
-          API_KEY_FILE="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
-
-          cleanup_ios_release() {
-            security delete-keychain "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
-            rm -f "$IOS_P12" "$API_KEY_FILE"
-          }
-          trap cleanup_ios_release EXIT
-
-          if [[ "$HAS_IOS_CERT" == "true" ]]; then
-            KEYCHAIN_PASS="$(openssl rand -base64 24 | tr -d '\r\n')"
-            printf '%s' "$IOS_DIST_CERT_B64" | tr -d '\r\n ' | base64 --decode > "$IOS_P12"
-            chmod 600 "$IOS_P12"
-
-            security create-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
-            security set-keychain-settings -lut 21600 "$SIGN_KEYCHAIN"
-            security unlock-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
-            security import "$IOS_P12" -P "$IOS_DIST_CERT_PW" -A -t cert -f pkcs12 -k "$SIGN_KEYCHAIN"
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
-            security list-keychains -d user -s "$SIGN_KEYCHAIN" login.keychain-db
-            export LEWORK_IOS_KEYCHAIN="$SIGN_KEYCHAIN"
-          fi
-
-          printf '%s' "$APPLE_API_KEY_B64" | tr -d '\r\n ' | base64 --decode > "$API_KEY_FILE"
-          chmod 600 "$API_KEY_FILE"
-          export APPLE_API_KEY_PATH="$API_KEY_FILE"
-
-          ./scripts/ios-install.sh --testflight
-
-          echo "ios_testflight_uploaded=true" >> "$GITHUB_OUTPUT"
-          echo "ios_bundle_id=$LEWORK_IOS_BUNDLE_ID" >> "$GITHUB_OUTPUT"
-          echo "ios_build_version=$LEWORK_IOS_BUILD_VERSION" >> "$GITHUB_OUTPUT"
-          {
-            echo "### iOS TestFlight Upload Complete"
-            echo "- **Bundle ID**: \`${LEWORK_IOS_BUNDLE_ID}\`"
-            echo "- **Version**: \`v${LEWORK_IOS_VERSION}\` (Build \`${LEWORK_IOS_BUILD_VERSION}\`)"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   publish-release:
     name: Publish GitHub Release
-    needs: [version, build-android, build-desktop-macos, build-hub-bundles]
-    if: needs.version.outputs.should_release == 'true'
+    permissions:
+      contents: write
+    needs: [version, verify, build-android, build-desktop-macos, build-hub-bundles]
+    if: success() && needs.verify.result == 'success' && needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -643,15 +397,25 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release-assets
+          pattern: release-*
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
+          shopt -s nullglob
+          apk=(*.apk)
+          dmg=(*.dmg)
+          bundles=(*.tar.gz)
+          [[ ${#apk[@]} == 1 && ${#dmg[@]} == 1 && ${#bundles[@]} == 4 ]]
+          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
+            test -s "lework-hub-${{ needs.version.outputs.tag }}-$platform.tar.gz"
+          done
           sha256sum *.apk *.dmg *.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create GitHub Release with Android APK & macOS DMG
+      # The successful step identifies the exact version for the TestFlight workflow.
+      - name: Publish ${{ needs.version.outputs.tag }} (${{ needs.version.outputs.force_full == 'true' && 'full' || 'patch' }})
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
@@ -720,6 +484,7 @@ jobs:
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
+            [[ "$(git rev-parse "$TAG^{commit}")" == "$GITHUB_SHA" ]] || { echo "Tag points to another commit"; exit 1; }
             gh release upload "$TAG" release-assets/*.apk release-assets/*.dmg release-assets/*.tar.gz release-assets/SHA256SUMS.txt --clobber
           else
             gh release create "${RELEASE_ARGS[@]}"
