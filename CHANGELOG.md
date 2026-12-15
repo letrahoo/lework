@@ -12,6 +12,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.12.1] - 2026-12-15
+
+### Added
+- **支持仅在应用内打开的独立登录窗口（LEV-72）** ([#160](https://github.com/letrahoo/lework/pull/160))
+
+---
+
 ## [v0.12.0] - 2026-12-15
 
 ### Added
@@ -904,7 +911,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.1...HEAD
+[v0.12.1]: https://github.com/letrahoo/lework/compare/v0.12.0...v0.12.1
 [v0.12.0]: https://github.com/letrahoo/lework/compare/v0.11.11...v0.12.0
 [v0.11.11]: https://github.com/letrahoo/lework/compare/v0.11.10...v0.11.11
 [v0.11.10]: https://github.com/letrahoo/lework/compare/v0.11.9...v0.11.10
