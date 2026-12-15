@@ -41,6 +41,12 @@ function api(path, body) {
 const apps = await api('apps?filter[bundleId]=com.letra.lework')
 const app = apps.data.find(a => a.attributes.bundleId === 'com.letra.lework')
 if (!app) throw Error('App not found')
+if (process.argv[2] === '--check-previous') {
+  const previous = await api('builds?filter[app]=' + app.id + '&filter[version]=' + BUILD)
+  if (previous.data.some(v => v.attributes.version === BUILD)) throw Error('Previous build exists. Check Apple status before proceeding.')
+  console.log('Previous build absent on Apple', BUILD)
+  process.exit(0)
+}
 let assigned = false
 for (let i = 0; i < 60; i++) {
   if (i > 0) await new Promise(r => setTimeout(r, 20000))

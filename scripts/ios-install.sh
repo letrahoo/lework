@@ -416,18 +416,22 @@ if [[ "$MODE" == "--testflight" ]]; then
 </plist>
 EOF
 
+    echo "TF stage: verifying distribution signature"
     codesign --verify --deep --strict "$ARCHIVE_PATH/Products/Applications/iosApp.app"
-    codesign -d --entitlements - "$ARCHIVE_PATH/Products/Applications/iosApp.app" 2>/dev/null | python3 -c '
+    echo "TF stage: verifying HealthKit and background delivery"
+    codesign -d --entitlements - --xml "$ARCHIVE_PATH/Products/Applications/iosApp.app" 2>/dev/null | python3 -c '
 import plistlib, sys
 e=plistlib.loads(sys.stdin.buffer.read())
 if not all(e.get(k) is True for k in ["com.apple.developer.healthkit", "com.apple.developer.healthkit.background-delivery"]):
     sys.exit("Error: HealthKit entitlements are incomplete")
+print("TF stage: both signed HealthKit entitlements verified")
 '
     if [[ "$EXPORT_ONLY" -eq 1 ]]; then
       echo "==> Exporting signed App Store / TestFlight IPA..."
     else
       echo "==> Uploading Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD) to App Store Connect / TestFlight..."
     fi
+    echo "TF stage: exporting to Apple"
     xcodebuild \
       -exportArchive \
       -archivePath "$ARCHIVE_PATH" \
@@ -476,18 +480,22 @@ if not all(e.get(k) is True for k in ["com.apple.developer.healthkit", "com.appl
 </plist>
 EOF
 
+    echo "TF stage: verifying distribution signature"
     codesign --verify --deep --strict "$ARCHIVE_PATH/Products/Applications/iosApp.app"
-    codesign -d --entitlements - "$ARCHIVE_PATH/Products/Applications/iosApp.app" 2>/dev/null | python3 -c '
+    echo "TF stage: verifying HealthKit and background delivery"
+    codesign -d --entitlements - --xml "$ARCHIVE_PATH/Products/Applications/iosApp.app" 2>/dev/null | python3 -c '
 import plistlib, sys
 e=plistlib.loads(sys.stdin.buffer.read())
 if not all(e.get(k) is True for k in ["com.apple.developer.healthkit", "com.apple.developer.healthkit.background-delivery"]):
     sys.exit("Error: HealthKit entitlements are incomplete")
+print("TF stage: both signed HealthKit entitlements verified")
 '
     if [[ "$EXPORT_ONLY" -eq 1 ]]; then
       echo "==> Exporting signed App Store / TestFlight IPA..."
     else
       echo "==> Signing & uploading Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD) to App Store Connect / TestFlight..."
     fi
+    echo "TF stage: exporting to Apple"
     xcodebuild \
       -exportArchive \
       -archivePath "$ARCHIVE_PATH" \
