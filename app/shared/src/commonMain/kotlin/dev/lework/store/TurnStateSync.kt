@@ -4,6 +4,16 @@ import dev.lework.protocol.AgentEvent
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 
+// Permission events may already belong to a newer turn on the other flow.
+// Terminal prompts are synthetic and do not participate in sequence replay.
+internal fun SessionTranscript.clearFinishedPermissions(meta: SessionMeta): SessionTranscript {
+    if (!meta.state.isInactiveTurnState() || pendingPermissions.isEmpty()) return this
+    val kept = pendingPermissions.filterNot {
+        it.sessionId == meta.id && (it.seq <= meta.lastSeq || it.requestId.startsWith("tty_perm_"))
+    }
+    return if (kept.size == pendingPermissions.size) this else copy(pendingPermissions = kept)
+}
+
 // The session and event streams are collected separately. A live lifecycle
 // event can repair a lost notification, but must never rewind newer metadata.
 internal fun SessionMeta.applyTurnEvent(event: AgentEvent): SessionMeta {

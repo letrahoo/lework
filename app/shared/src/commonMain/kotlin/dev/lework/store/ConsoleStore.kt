@@ -465,7 +465,8 @@ class ConsoleStore(
                             }
                             cur
                         }
-                        s.copy(transcripts = storeTranscriptWithLru(activeHubId, sid, nextTranscript, s))
+                        val cleaned = nextTranscript.clearFinishedPermissions(snap.session)
+                        s.copy(transcripts = storeTranscriptWithLru(activeHubId, sid, cleaned, s))
                     }
                 }.onFailure {
                     warmSubscribedSessionIds.remove(sid)
@@ -1102,18 +1103,8 @@ class ConsoleStore(
                 if (changed) unreadPrefsChanged = true
                 val prevTranscript = transcriptsByHostSession[HostSessionKey(realHubId, updated.id)]
                 if (prevTranscript != null) {
-                    val withLifecycle = prevTranscript.syncPlanLifecycleWithSessionState(updated.state)
-                    val cleaned = if (updated.state.isInactiveTurnState() &&
-                        withLifecycle.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }
-                    ) {
-                        withLifecycle.copy(
-                            pendingPermissions = withLifecycle.pendingPermissions.filterNot {
-                                it.requestId.startsWith("tty_perm_")
-                            },
-                        )
-                    } else {
-                        withLifecycle
-                    }
+                    val cleaned = prevTranscript.syncPlanLifecycleWithSessionState(updated.state)
+                        .clearFinishedPermissions(updated)
                     if (cleaned !== prevTranscript) {
                         transcriptsByHostSession[HostSessionKey(realHubId, updated.id)] = cleaned
                     }
@@ -1217,20 +1208,8 @@ class ConsoleStore(
                 s.inspectedSubagent
             }
             val prevTranscript = cachedTranscriptFor(realHubId, mergedUpdated.id, s)
-            val syncedTranscript = prevTranscript?.let { t ->
-                val withLifecycle = t.syncPlanLifecycleWithSessionState(mergedUpdated.state)
-                if (mergedUpdated.state.isInactiveTurnState() &&
-                    withLifecycle.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }
-                ) {
-                    withLifecycle.copy(
-                        pendingPermissions = withLifecycle.pendingPermissions.filterNot {
-                            it.requestId.startsWith("tty_perm_")
-                        },
-                    )
-                } else {
-                    withLifecycle
-                }
-            }
+            val syncedTranscript = prevTranscript?.syncPlanLifecycleWithSessionState(mergedUpdated.state)
+                ?.clearFinishedPermissions(mergedUpdated)
             val nextTranscripts = if (syncedTranscript != null && syncedTranscript !== prevTranscript) {
                 storeTranscriptWithLru(realHubId, mergedUpdated.id, syncedTranscript, s)
             } else {
@@ -8775,7 +8754,9 @@ class ConsoleStore(
                 selectedEffort = if (pendingHandoff) s.selectedEffort else effectiveSession.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort,
                 selectedWorkspacePath = effectiveSession.cwd,
                 currentBrowsePath = effectiveSession.cwd,
-                transcripts = storeTranscriptWithLru(effectiveHubId, sessionId, nextTranscript, s),
+                transcripts = storeTranscriptWithLru(
+                    effectiveHubId, sessionId, nextTranscript.clearFinishedPermissions(effectiveSession), s,
+                ),
                 turnRecoveryBanner = nextBanner,
                 inspectedSubagent = syncedSubagent,
             )

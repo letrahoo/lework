@@ -115,6 +115,10 @@ class TurnStateSyncTest {
     @Test
     fun cancelledAndCompletedHistoryNeverKeepsAnOldApproval() {
         val request = AgentEvent.PermissionRequested(3, sid, 230L, "perm_old", title = "Test", options = emptyList())
+        val concurrent = request.copy(seq = 6, requestId = "perm_next")
+        val pending = SessionTranscript(pendingPermissions = listOf(request, concurrent))
+        assertEquals(listOf(concurrent), pending.clearFinishedPermissions(idle.applyTurnEvent(done)).pendingPermissions)
+        assertEquals(pending, pending.clearFinishedPermissions(idle.applyTurnEvent(start)))
         for (end in listOf(done, done.copy(stopReason = "cancelled"), start.copy(seq = 4, state = SessionState.IDLE))) {
             val events = listOf(start, request, end, start.copy(seq = 5, ts = 500L))
             assertTrue(reduceTranscriptBatch(SessionTranscript(), events).pendingPermissions.isEmpty())
