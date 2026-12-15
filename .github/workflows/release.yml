@@ -43,6 +43,7 @@ jobs:
     outputs:
       should_release: ${{ steps.resolve.outputs.should_release }}
       force_full: ${{ steps.resolve.outputs.force_full }}
+      verified_base: ${{ steps.resolve.outputs.verified_base }}
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
       android_version_code: ${{ steps.resolve.outputs.android_version_code }}
@@ -62,6 +63,7 @@ jobs:
       - name: Compute next cross-platform version
         id: resolve
         env:
+          GH_TOKEN: ${{ github.token }}
           BUMP: ${{ inputs.bump }}
           VERSION: ${{ inputs.version }}
         run: node scripts/ci/plan.mjs release
@@ -70,6 +72,7 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
     with:
+      verified_base: ${{ needs.version.outputs.verified_base }}
       force_full: ${{ needs.version.outputs.force_full == 'true' }}
 
   build-android:
@@ -402,17 +405,9 @@ jobs:
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
-        run: |
-          shopt -s nullglob
-          apk=(*.apk)
-          dmg=(*.dmg)
-          bundles=(*.tar.gz)
-          [[ ${#apk[@]} == 1 && ${#dmg[@]} == 1 && ${#bundles[@]} == 4 ]]
-          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
-            test -s "lework-hub-${{ needs.version.outputs.tag }}-$platform.tar.gz"
-          done
-          sha256sum *.apk *.dmg *.tar.gz > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/release-assets.sh" "$TAG"
 
       # The successful step identifies the exact version for the TestFlight workflow.
       - name: Publish ${{ needs.version.outputs.tag }} (${{ needs.version.outputs.force_full == 'true' && 'full' || 'patch' }})

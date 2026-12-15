@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 // Exercise the same CLI, git boundaries and GITHUB_OUTPUT contract as Actions.
 // All commits, including a cross-platform rename, are confined to this fixture.
@@ -51,6 +52,8 @@ test('PR, cancellation, release and TestFlight end to end', t => {
   git('tag', 'v0.11.0')
   write('docs/a.md', 'docs')
   const docs = commit('docs only')
+  const mockMain = sha => writeFileSync(join(cwd, 'gh'), '#!/bin/sh\necho ' + sha + '\n', { mode: 0o755 })
+  mockMain(initial)
   assert.ok(Object.values(pr(initial)).every(v => v === 'false'))
   assert.equal(call('release', 'push', {}).should_release, 'false')
   assert.equal(call('release', 'workflow_dispatch', {}, { BUMP: 'minor' }).version, '0.12.0')
@@ -65,8 +68,11 @@ test('PR, cancellation, release and TestFlight end to end', t => {
   git('mv', 'app/shared/src/jvmMain/Original.kt', 'app/shared/src/iosMain/line\nbreak.kt')
   const moved = commit('move file')
   assert.deepEqual(pr(hub), { ...all, hub: 'false', android: 'false' })
-  writeFileSync(join(cwd, 'gh'), '#!/bin/sh\necho ' + docs + '\n', { mode: 0o755 })
-  assert.deepEqual(call('checks', 'push', { before: hub }), { ...all, android: 'false' })
+  mockMain(docs)
+  const pending = call('release', 'push', {})
+  assert.equal(pending.verified_base, docs)
+  assert.deepEqual(call('checks', 'push', { before: hub }, { VERIFIED_BASE: pending.verified_base }), { ...all, android: 'false' })
+  assert.deepEqual(call('checks', 'push', { before: hub }), all)
   git('tag', 'v0.11.1')
   const releaseJob = { name: 'Publish GitHub Release', conclusion: 'success',
     steps: [{ name: 'Publish v0.11.1 (patch)', conclusion: 'success' }] }
@@ -83,8 +89,43 @@ test('PR, cancellation, release and TestFlight end to end', t => {
   assert.equal(ios(moved, 'success').upload, undefined)
   assert.equal(ios(moved, 'skipped').upload, 'true')
   assert.equal(ios(hub, 'success').upload, 'true')
+  write('hub/src/new.ts', 'deliberately not published')
+  const held = commit('change [skip release]')
+  mockMain(moved)
+  assert.equal(call('release', 'push', {}).should_release, 'false')
+  mockMain(held)
+  write('docs/note.md', 'documentation')
+  commit('docs')
+  assert.equal(call('release', 'push', {}).should_release, 'false')
   write('docs/x.md', 'milestone')
   commit('feat: milestone [minor]')
   assert.deepEqual(pr(moved), all)
   assert.equal(call('release', 'push', {}).force_full, 'true')
+})
+
+test('checksums require exactly six nonempty assets for the requested release', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'lework-assets-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const verify = () => execFileSync('bash', [fileURLToPath(new URL('./release-assets.sh', import.meta.url)), 'v0.12.0'], {
+    cwd, encoding: 'utf8', stdio: 'pipe',
+  })
+  const apk = join(cwd, 'lework-v0.12.0-android-release.apk')
+  const debug = join(cwd, 'lework-v0.12.0-android-debug.apk')
+  const dmg = join(cwd, 'Lework-v0.12.0-macos-arm64.dmg')
+  for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']) {
+    writeFileSync(join(cwd, 'lework-hub-v0.12.0-' + platform + '.tar.gz'), platform)
+  }
+  writeFileSync(dmg, 'dmg')
+  assert.throws(verify)
+  writeFileSync(apk, '')
+  assert.throws(verify)
+  writeFileSync(apk, 'apk')
+  assert.equal(verify().trim().split('\n').length, 6)
+  writeFileSync(debug, 'debug')
+  assert.throws(verify)
+  rmSync(apk)
+  assert.match(verify(), /android-debug.apk/)
+  rmSync(dmg)
+  writeFileSync(join(cwd, 'Lework-v0.11.0-macos-arm64.dmg'), 'wrong release')
+  assert.throws(verify)
 })

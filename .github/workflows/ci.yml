@@ -9,6 +9,9 @@ on:
   # main and release dispatches use this same suite before any signing job.
   workflow_call:
     inputs:
+      verified_base:
+        type: string
+        default: ''
       force_full:
         type: boolean
         default: false
@@ -48,7 +51,7 @@ jobs:
           node scripts/update-changelog.mjs --check
       - id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERIFIED_BASE: ${{ inputs.verified_base }}
           FORCE_FULL: ${{ inputs.force_full }}
           CI_SHADOW: ${{ vars.CI_SHADOW }}
         run: node scripts/ci/plan.mjs

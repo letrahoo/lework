@@ -39,7 +39,7 @@ function checks() {
   } else {
     try {
       const next = resolveNext({})
-      const base = pr ? pr.base.sha : previousMain()
+      const base = pr ? pr.base.sha : env.VERIFIED_BASE
       const head = pr ? pr.head.sha : env.GITHUB_SHA
       if (!base || !head) throw new Error('No verified baseline')
       const messages = git('log', '--format=%B', base + '..' + head)
@@ -68,15 +68,30 @@ function release() {
     force: manual,
   })
   const full = manual || milestone(next.latestTag, next.version)
+  let verifiedBase = ''
+  if (!full) {
+    try {
+      const previous = previousMain()
+      if (previous) {
+        git('merge-base', '--is-ancestor', previous, 'HEAD')
+        verifiedBase = previous
+      }
+    } catch (err) {
+      console.warn('No verified main baseline. Running full CI.', err.message)
+    }
+  }
   let publish = next.shouldRelease
   if (publish && !full) {
     // Use the entire unpublished interval, even when the last push was cancelled.
     // A git error here must stop publication rather than guess a release version.
     publish = changedFiles(next.latestTag).some(productChange)
+    // Don't turn a previous [skip release] into a release on the next docs-only push.
+    if (publish && verifiedBase) publish = changedFiles(verifiedBase).some(productChange)
   }
   summary('### ' + next.tag + ' — ' + (publish ? next.strategy : next.skipReason || 'no product changes'))
   output({
     should_release: publish,
+    verified_base: verifiedBase,
     force_full: full,
     version: next.version,
     tag: next.tag,
