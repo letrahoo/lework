@@ -23,6 +23,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class CodexMessageBoundariesTest {
@@ -55,7 +56,7 @@ class CodexMessageBoundariesTest {
         assertEquals(markdown, answer.text)
         assertEquals(final, answer.phase)
         val copyable = buildConversationSelectableDoc(live.items).messages.filter { it.includeInCrossMessageRange }
-        assertEquals(listOf(markdown), copyable.map { it.rawMarkdown })
+        assertEquals((1..10).map { "核对第 $it 项" } + markdown, copyable.map { it.rawMarkdown })
         for (cut in 1 until events.size) {
             val older = reduceTranscriptBatch(SessionTranscript(), events.take(cut))
             val newer = reduceTranscriptBatch(SessionTranscript(), events.drop(cut))
@@ -80,25 +81,27 @@ class CodexMessageBoundariesTest {
     }
 
     @Test
-    fun desktopShowsLatestProgressThenFoldsItAwayFromFinalAnswer() = exerciseTimeline(true)
+    fun desktopAppendsProgressAndRetainsItAfterFinalAnswer() = exerciseTimeline(true)
 
     @Test
-    fun mobileShowsLatestProgressThenFoldsItAwayFromFinalAnswer() = exerciseTimeline(false)
+    fun mobileAppendsProgressAndRetainsItAfterFinalAnswer() = exerciseTimeline(false)
 
     private fun exerciseTimeline(desktop: Boolean) = runComposeUiTest {
         JvmPlatformTestHooks.simulateDesktopLayout = desktop
         val now = epochMillis()
         val session = SessionMeta(
             id = "test", engineId = "codex", cwd = "/test", title = "Codex",
-            state = SessionState.RUNNING, createdAt = now, updatedAt = now, lastSeq = 3,
+            state = SessionState.RUNNING, createdAt = now, updatedAt = now, lastSeq = 4,
             turnStartedAt = now - 15_000,
         )
         val events = listOf(
-            delta(0, "first", "我会先核对提交。", progress),
-            AgentEvent.ReasoningDelta(1, "test", 1001, "step", "检查构建状态"),
-            delta(2, "second", "构建已完成，正在核对测试结果。", progress),
+            delta(0, "first", "我会先核对提交。", progress).copy(ts = now - 15_000),
+            AgentEvent.ReasoningDelta(1, "test", now - 10_000, "step", "检查构建状态"),
+            delta(2, "second", "构建已完成，").copy(ts = now - 6_000),
+            delta(3, "second", "正在核对测试结果。", progress).copy(ts = now - 5_000),
+            delta(4, "answer", markdown, final).copy(ts = now),
         )
-        var transcript by mutableStateOf(reduceTranscriptBatch(SessionTranscript(), events))
+        var transcript by mutableStateOf(reduceTranscript(SessionTranscript(), events.first()))
         var running by mutableStateOf(true)
         var highlighted by mutableStateOf<Int?>(null)
         setContent {
@@ -120,23 +123,41 @@ class CodexMessageBoundariesTest {
                 java.io.File(dir, "codex_${if (desktop) "desktop" else "mobile"}_$name.png").writeBytes(it.bytes)
             }
         }
-        fun progressNode(id: String) = onNodeWithTag("progress_message_$id", useUnmergedTree = true)
-        progressNode("first").assertDoesNotExist()
-        progressNode("second").assertIsDisplayed()
+        fun message(id: String) = onNodeWithTag("msg_copy_assistant_$id", useUnmergedTree = true)
+        val trace = onNodeWithTag("process_trace_toggle_step", useUnmergedTree = true)
+        fun assertProgress() {
+            onNodeWithText("我会先核对提交。", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("构建已完成，正在核对测试结果。", useUnmergedTree = true).assertIsDisplayed()
+            val first = message("first").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val between = trace.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val second = message("second").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(first.bottom <= between.top && between.bottom <= second.top)
+        }
+        message("first").assertIsDisplayed()
+        for (event in events.subList(1, events.lastIndex)) {
+            runOnIdle { transcript = reduceTranscript(transcript, event) }
+            message("first").assertIsDisplayed()
+        }
+        assertProgress()
         capture("live")
-        runOnIdle { transcript = reduceTranscript(transcript, delta(3, "answer", markdown, final)) }
-        progressNode("second").assertDoesNotExist()
+        runOnIdle { transcript = reduceTranscript(transcript, events.last()) }
+        assertProgress()
         runOnIdle { running = false }
-        onNodeWithTag("msg_copy_assistant_answer", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithTag("msg_copy_assistant_first", useUnmergedTree = true).assertDoesNotExist()
+        assertProgress()
+        val answer = message("answer").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(message("second").fetchSemanticsNode().boundsInRoot.bottom <= answer.top)
+        onNodeWithTag("msg_time_assistant_second", useUnmergedTree = true)
+            .assertTextContains("进度", substring = true)
+        onNodeWithTag("msg_time_assistant_answer", useUnmergedTree = true)
+            .assertTextContains("回复", substring = true)
         capture("final")
-        onNodeWithTag("process_trace_toggle_first", useUnmergedTree = true).performClick()
-        progressNode("first").assertIsDisplayed()
-        progressNode("second").assertIsDisplayed()
+        trace.performClick()
+        assertProgress()
         capture("expanded")
-        onNodeWithTag("process_trace_toggle_first", useUnmergedTree = true).performClick()
-        progressNode("second").assertDoesNotExist()
+        trace.performClick()
+        assertProgress()
         runOnIdle { highlighted = 2 }
-        progressNode("second").assertIsDisplayed()
+        onNodeWithTag("timeline_highlighted_segment_2", useUnmergedTree = true).assertIsDisplayed()
+        assertProgress()
     }
 }
