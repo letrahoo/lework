@@ -22,6 +22,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,8 +56,9 @@ internal fun ComposerTurnGrantBar(
             imageVector = Icons.Rounded.VerifiedUser,
             contentDescription = "本轮能力授权",
             tint = Everforest.CommentGrey,
-            modifier = Modifier.size(13.5.dp),
+            modifier = Modifier.size(16.dp),
         )
+        Text("仅本轮", color = Everforest.Fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         for (spec in grantSpecs) {
             val hasOptions = spec.options.isNotEmpty()
             val selectedIds = grantSelections[spec.id].orEmpty()
@@ -73,7 +76,8 @@ internal fun ComposerTurnGrantBar(
                     if (enabled) Everforest.Green.copy(alpha = 0.55f) else Everforest.Bg3,
                 ),
                 modifier = Modifier
-                    .height(25.dp)
+                    .heightIn(min = 36.dp)
+                    .semantics { stateDescription = if (enabled) "本轮已授权" else "未授权" }
                     .clip(RoundedCornerShape(999.dp))
                     .clickable {
                         if (hasOptions) {
@@ -97,8 +101,8 @@ internal fun ComposerTurnGrantBar(
                     )
                     Text(
                         text = chipLabel,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (enabled) Everforest.Green else Everforest.Grey2,
                         maxLines = 1,
@@ -339,7 +343,7 @@ internal fun SidebarPluginSection(
                         color = Everforest.BgGreen,
                         border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.45f)),
                         modifier = Modifier
-                            .height(28.dp)
+                            .heightIn(min = 36.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onOpenQuickAction(action) }
                             .testTag("sidebar_quick_action_${action.id}"),
@@ -350,7 +354,7 @@ internal fun SidebarPluginSection(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.EditNote,
+                                imageVector = if (action.id == "levi.health.sync") Icons.Rounded.Refresh else Icons.Rounded.EditNote,
                                 contentDescription = null,
                                 tint = Everforest.Green,
                                 modifier = Modifier.size(14.dp),
@@ -620,7 +624,7 @@ internal fun QuickActionModalDialog(
                                                 fontSize = 12.sp,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                 color = if (selected) Everforest.Green else Everforest.Fg,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                             )
                                         }
                                     }

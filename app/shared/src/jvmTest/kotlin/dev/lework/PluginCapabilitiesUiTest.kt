@@ -53,6 +53,7 @@ class PluginCapabilitiesUiTest {
         val recordedGrantPrompts = mutableListOf<RecordedGrantPrompt>()
         val invokedQuickActions = mutableListOf<Pair<String, Map<String, String>>>()
         var portalRefreshCalls: Int = 0
+        var actionResult: QuickActionInvokeResult? = null
 
         override suspend fun connectAndHello(
             wsUrl: String,
@@ -149,7 +150,7 @@ class PluginCapabilitiesUiTest {
             values: Map<String, String>,
         ): QuickActionInvokeResult {
             invokedQuickActions.add(actionId to values)
-            return QuickActionInvokeResult(
+            return actionResult ?: QuickActionInvokeResult(
                 ok = true,
                 message = "已私密记入思考流：${values["content"].orEmpty()}",
             )
@@ -284,6 +285,7 @@ class PluginCapabilitiesUiTest {
             waitForIdle()
             onNodeWithTag("topbar_btn_menu").performClick()
             waitForIdle()
+            onNodeWithTag("levi_home_button").assertIsDisplayed()
             onNodeWithTag("sidebar_portal_header").assertIsDisplayed()
             onNodeWithTag("sidebar_portal_refresh_btn", useUnmergedTree = true).performClick()
             waitForIdle()
@@ -391,6 +393,19 @@ class PluginCapabilitiesUiTest {
             assertEquals(listOf("sandbox", "gmail_readonly", "notes"), sent.grants)
             assertEquals(mapOf("notes" to listOf("goals-2026")), sent.grantSelections)
 
+            assertTrue(store.state.value.enabledTurnGrantsByDraft.isEmpty())
+            assertTrue(store.state.value.turnGrantSelectionsByDraft.isEmpty())
+            runOnIdle {
+                store.toggleTurnGrant("gmail_readonly")
+                store.sendPrompt("测试本轮授权")
+            }
+            waitForIdle()
+            assertTrue("gmail_readonly" in transport.recordedGrantPrompts.last().grants.orEmpty())
+            assertFalse("gmail_readonly" in store.state.value.effectiveEnabledTurnGrants)
+            runOnIdle { store.sendPrompt("下一条消息") }
+            waitForIdle()
+            assertFalse("gmail_readonly" in transport.recordedGrantPrompts.last().grants.orEmpty())
+
             // 4. Desktop only offers quick actions, even when a search matches a portal.
             assertEquals(ownerPortals, store.state.value.portals)
             onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
@@ -418,6 +433,39 @@ class PluginCapabilitiesUiTest {
             )
             onNodeWithTag("quick_action_modal_levi.thoughts.capture").assertDoesNotExist()
             assertTrue(store.state.value.promptNoticeText.orEmpty().contains("周六带布布和年年洗澡"))
+
+            // Explicit home entry, scoped portal resolution and a reversible trip back to the draft.
+            runOnIdle {
+                store.updateSessionDraft("尚未发送")
+                transport.actionResult = QuickActionInvokeResult(
+                    ok = true, message = "已记录", portalId = "cpa-admin", portalPath = "/t/abc123",
+                )
+            }
+            onNodeWithTag("levi_home_button").performClick()
+            waitForIdle()
+            onNodeWithTag("levi_home").assertIsDisplayed()
+            onNodeWithTag("pin_monee").performClick()
+            waitForIdle()
+            assertEquals(setOf("monee"), store.state.value.pluginPanel.pinned)
+            onNodeWithTag("home_action_levi.thoughts.capture").performClick()
+            onNodeWithTag("quick_action_input_content").performTextInput("一条私密内容")
+            onNodeWithTag("quick_action_submit_btn").performClick()
+            waitForIdle()
+            onNodeWithTag("action_receipt").assertIsDisplayed()
+            assertTrue(JvmPlatformTestHooks.openedUrls.isEmpty())
+            JvmPlatformTestHooks.nextBiometricResult = false
+            onNodeWithTag("receipt_open").performClick()
+            waitForIdle()
+            assertTrue(JvmPlatformTestHooks.openedUrls.isEmpty())
+            JvmPlatformTestHooks.nextBiometricResult = true
+            onNodeWithTag("receipt_open").performClick()
+            waitForIdle()
+            assertEquals("https://mac-mini.tail5462c0.ts.net:8446/t/abc123", JvmPlatformTestHooks.openedUrls.single())
+            onNodeWithTag("receipt_to_draft").performClick()
+            waitForIdle()
+            assertEquals("尚未发送\n【随手记】已记录", store.state.value.activeDraftText)
+            assertFalse(store.state.value.pluginPanel.homeOpen)
+            assertEquals(3, transport.recordedGrantPrompts.size)
 
             // Custom host rename still overrides brand title if user explicitly renames the host
             val hubId = store.state.value.hub!!.id

@@ -642,6 +642,7 @@ data class ConsoleUiState(
     val activeQuickAction: QuickActionSpec? = null,
     val quickActionBusy: Boolean = false,
     val quickActionError: String? = null,
+    val pluginPanel: PluginPanel = PluginPanel(),
     val enabledTurnGrantsByDraft: Map<String, Set<String>> = emptyMap(),
     val turnGrantSelectionsByDraft: Map<String, Map<String, List<String>>> = emptyMap(),
 ) {
@@ -976,7 +977,7 @@ data class ConsoleUiState(
             val specs = activeGrantSpecs
             if (specs.isEmpty()) return emptySet()
             val validIds = specs.map { it.id }.toSet()
-            val saved = enabledTurnGrantsByDraft[activeDraftKey]
+            val saved = enabledTurnGrantsByDraft[grantKeyFor(activeSessionId)]
             return if (saved != null) {
                 saved.intersect(validIds)
             } else {
@@ -985,7 +986,7 @@ data class ConsoleUiState(
         }
 
     val activeTurnGrantSelections: Map<String, List<String>>
-        get() = turnGrantSelectionsByDraft[activeDraftKey].orEmpty()
+        get() = turnGrantSelectionsByDraft[grantKeyFor(activeSessionId)].orEmpty()
 
     val activeSession: SessionMeta?
         get() = sessions.firstOrNull { it.id == activeSessionId }

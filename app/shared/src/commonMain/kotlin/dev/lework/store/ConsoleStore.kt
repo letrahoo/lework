@@ -1544,6 +1544,8 @@ class ConsoleStore(
                 viewerRole = freshTarget.viewerRole,
                 portals = freshTarget.portals,
                 quickActions = freshTarget.quickActions,
+                portalsRefreshing = false,
+                pluginPanel = PluginPanel(),
                 activeQuickAction = null,
                 quickActionBusy = false,
                 quickActionError = null,
@@ -4067,6 +4069,14 @@ class ConsoleStore(
                 pairedHosts = emptyList(),
                 activeHostId = null,
                 activeSessionHostId = null,
+                pluginPanel = PluginPanel(),
+                activeQuickAction = null,
+                quickActionBusy = false,
+                quickActionError = null,
+                portals = emptyList(),
+                quickActions = emptyList(),
+                enabledTurnGrantsByDraft = emptyMap(),
+                turnGrantSelectionsByDraft = emptyMap(),
                 topLevelWorkspaceHostId = null,
                 workspaces = emptyList(),
                 sessions = emptyList(),
@@ -4297,6 +4307,8 @@ class ConsoleStore(
                 "connected ok hubId=${status.hub.id} hubName=${status.hub.name} sessions=${sessions.size} engines=${status.engines.size} activeSid=${resolvedActiveId ?: "none"}",
             )
             _state.update {
+                val resetPlugins = switchedDifferentHost || it.effectiveActiveHostId != status.hub.id ||
+                    it.viewerRole != resolvedViewerRole
                 val nextConnected = it.connectedHosts + (status.hub.id to hostEntry)
                 val prevHostSessions = if (switchedDifferentHost) {
                     it.connectedHosts[status.hub.id]?.sessions.orEmpty()
@@ -4336,9 +4348,12 @@ class ConsoleStore(
                     portals = status.portals,
                     portalsRefreshing = false,
                     quickActions = status.quickActions,
-                    activeQuickAction = if (switchedDifferentHost) null else it.activeQuickAction,
-                    quickActionBusy = if (switchedDifferentHost) false else it.quickActionBusy,
-                    quickActionError = if (switchedDifferentHost) null else it.quickActionError,
+                    pluginPanel = if (resetPlugins) PluginPanel() else it.pluginPanel,
+                    enabledTurnGrantsByDraft = if (resetPlugins) emptyMap() else it.enabledTurnGrantsByDraft,
+                    turnGrantSelectionsByDraft = if (resetPlugins) emptyMap() else it.turnGrantSelectionsByDraft,
+                    activeQuickAction = if (resetPlugins) null else it.activeQuickAction,
+                    quickActionBusy = !resetPlugins && it.quickActionBusy,
+                    quickActionError = if (resetPlugins) null else it.quickActionError,
                     activeHostId = status.hub.id,
                     activeSessionHostId = status.hub.id,
                     topLevelWorkspaceHostId = status.hub.id,
@@ -6755,7 +6770,7 @@ class ConsoleStore(
         val requiresWs = engineInfo?.capabilities?.requiresWorkspace != false
         val engineGrantSpecs = engineInfo?.grantSpecs.orEmpty()
             .let { specs -> if (state.isFamilyMemberRole) specs.filterNot { it.ownerOnly } else specs }
-        val draftLookupKey = state.draftKeyFor(targetSessionId, state.effectiveActiveHostId)
+        val draftLookupKey = state.grantKeyFor(targetSessionId)
         val resolvedGrants: List<String>? = if (engineGrantSpecs.isEmpty()) {
             null
         } else {
@@ -6976,6 +6991,9 @@ class ConsoleStore(
         mentionJob?.cancel()
         _state.update {
             it.copy(
+                // Only this dispatch (including its reconnect retry) owns the captured grants.
+                enabledTurnGrantsByDraft = it.enabledTurnGrantsByDraft - s.grantKeyFor(originatingSessionId),
+                turnGrantSelectionsByDraft = it.turnGrantSelectionsByDraft - s.grantKeyFor(originatingSessionId),
                 sessionDrafts = it.sessionDrafts - originatingDraftKeys,
                 sessionAttachedImages = it.sessionAttachedImages - originatingDraftKeys,
                 sessionAttachedFiles = it.sessionAttachedFiles - originatingDraftKeys,
@@ -7091,7 +7109,9 @@ class ConsoleStore(
         val failedImages = banner?.failedImages.orEmpty()
         val failedFiles = banner?.failedFiles.orEmpty()
         val hasUnsentPrompt = failedText.isNotEmpty() || failedImages.isNotEmpty() || failedFiles.isNotEmpty()
-        val dispatchSnapshot = capturePromptDispatchSnapshot(snap, targetSid)
+        // A manual recovery must not borrow permissions prepared for the next draft.
+        val captured = capturePromptDispatchSnapshot(snap, targetSid)
+        val dispatchSnapshot = captured.copy(grants = captured.grants?.let { emptyList() }, grantSelections = null)
 
         _state.update { it.copy(retryingTurn = true, promptErrorText = null) }
         scope.launch {
@@ -11887,7 +11907,7 @@ class ConsoleStore(
         _state.update { s ->
             val specs = s.activeGrantSpecs
             if (specs.none { it.id == cleanId }) return@update s
-            val draftKey = s.activeDraftKey
+            val draftKey = s.grantKeyFor(s.activeSessionId)
             val currentEnabled = s.effectiveEnabledTurnGrants
             val nextEnabled = if (cleanId in currentEnabled) {
                 currentEnabled - cleanId
@@ -11912,7 +11932,7 @@ class ConsoleStore(
                 .filter { it.isNotEmpty() && (validOptionIds.isEmpty() || it in validOptionIds) }
                 .distinct()
                 .take(maxSel.coerceAtLeast(1))
-            val draftKey = s.activeDraftKey
+            val draftKey = s.grantKeyFor(s.activeSessionId)
             val prevForDraft = s.turnGrantSelectionsByDraft[draftKey].orEmpty()
             val nextForDraft = if (cleaned.isEmpty()) {
                 prevForDraft - cleanId
@@ -11929,14 +11949,15 @@ class ConsoleStore(
     }
 
     fun refreshPortals(refreshHealth: Boolean = true) {
-        if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        val hostId = _state.value.effectiveActiveHostId
+        val initial = _state.value
+        if (initial.connectionStatus != ConnectionStatus.CONNECTED || initial.portalsRefreshing) return
+        val hostId = initial.effectiveActiveHostId
         val targetTransport = transportForHost(hostId)
-        _state.update { it.copy(portalsRefreshing = true) }
+        _state.update { it.copy(portalsRefreshing = true, pluginPanel = it.pluginPanel.copy(refreshFailed = false)) }
         scope.launch {
             val fetched = runCatching { targetTransport.listPortals(refreshHealth = refreshHealth) }.getOrNull()
             _state.update { s ->
-                val sameHost = hostId == null || s.effectiveActiveHostId == hostId
+                if (s.effectiveActiveHostId != hostId || s.viewerRole != initial.viewerRole) return@update s
                 val updatedPortals = fetched ?: s.portals
                 val updatedHosts = if (fetched != null && hostId != null && hostId in s.connectedHosts) {
                     val cur = s.connectedHosts[hostId]
@@ -11945,7 +11966,8 @@ class ConsoleStore(
                     s.connectedHosts
                 }
                 s.copy(
-                    portals = if (sameHost) updatedPortals else s.portals,
+                    portals = updatedPortals,
+                    pluginPanel = s.pluginPanel.copy(refreshFailed = fetched == null),
                     portalsRefreshing = false,
                     connectedHosts = updatedHosts,
                 )
@@ -11959,8 +11981,15 @@ class ConsoleStore(
             showPromptNotice("该应用入口地址不受信任，已阻止打开")
             return
         }
+        val initial = _state.value
         val launch = {
-            launchVerifiedPortalItem(item, url)
+            val current = _state.value
+            if (initial.effectiveActiveHostId == current.effectiveActiveHostId &&
+                initial.viewerRole == current.viewerRole && initial.visiblePortal(item.id) == current.visiblePortal(item.id)
+            ) {
+                _state.update { it.copy(pluginPanel = it.pluginPanel.recordVisit(item.id)) }
+                launchVerifiedPortalItem(item, url)
+            }
         }
         if (item.requireBiometric) {
             requestBiometricAuth("打开「${item.title}」前请验证身份") { passed ->
@@ -11992,7 +12021,10 @@ class ConsoleStore(
                     }.getOrElse { _state.value.tsnetStatus }
                     _state.update { it.copy(tsnetStatus = refreshed) }
                     if (refreshed.backendState == "Running") {
-                        dispatchInAppPortal(item, url)
+                        val current = _state.value
+                        if (current.effectiveActiveHostId == stateSnap.effectiveActiveHostId &&
+                            current.viewerRole == stateSnap.viewerRole && current.visiblePortal(item.id) == stateSnap.visiblePortal(item.id)
+                        ) dispatchInAppPortal(item, url)
                     } else {
                         val hint = if (refreshed.backendState == "Starting") {
                             "内嵌 Tailscale 正在连接，请稍候再打开「${item.title}」"
@@ -12029,68 +12061,104 @@ class ConsoleStore(
         }
     }
 
+    fun showPluginHome(show: Boolean) {
+        _state.update { s -> s.copy(pluginPanel = s.pluginPanel.copy(homeOpen = show && s.hasLeviHome)) }
+    }
+
+    fun togglePinnedPortal(id: String) {
+        _state.update { s ->
+            if (s.visiblePortal(id) == null) s else s.copy(pluginPanel = s.pluginPanel.togglePin(id))
+        }
+    }
+
+    fun dismissActionReceipt() {
+        _state.update { it.copy(pluginPanel = it.pluginPanel.copy(receipt = null)) }
+    }
+
+    fun openReceiptTarget() {
+        val s = _state.value
+        val result = s.pluginPanel.receipt?.result ?: return
+        val target = s.receiptTarget(result)
+        if (target != null) {
+            openPortalItem(target)
+        } else if (result.portalId == null && result.portalPath == null) {
+            result.url?.trim()?.takeIf(::isSafeExternalLink)?.let { openExternalUrl(it) }
+        }
+    }
+
+    fun addReceiptToDraft() {
+        val s = _state.value
+        val receipt = s.pluginPanel.receipt ?: return
+        val note = "【${receipt.title}】${receipt.result.message.trim()}"
+        val draft = if (s.activeDraftText.isBlank()) note else s.activeDraftText + "\n" + note
+        updateSessionDraft(draft, updateMentions = false, expectedDraftKey = s.activeDraftKey)
+        dismissActionReceipt()
+    }
+
     fun openQuickAction(spec: QuickActionSpec) {
         _state.update {
-            it.copy(
-                activeQuickAction = spec,
-                quickActionBusy = false,
-                quickActionError = null,
-            )
+            if (it.quickActionBusy || spec !in it.quickActions ||
+                (spec.roles.isNotEmpty() && it.viewerRole !in spec.roles)
+            ) return@update it
+            it.copy(activeQuickAction = spec, quickActionError = null)
         }
     }
 
     fun dismissQuickAction() {
         _state.update {
-            it.copy(
-                activeQuickAction = null,
-                quickActionBusy = false,
-                quickActionError = null,
-            )
+            if (it.quickActionBusy) it else it.copy(activeQuickAction = null, quickActionError = null)
         }
     }
 
     fun submitQuickAction(actionId: String, values: Map<String, String>) {
-        val spec = _state.value.activeQuickAction?.takeIf { it.id == actionId } ?: return
+        val initial = _state.value
+        val spec = initial.activeQuickAction?.takeIf { it.id == actionId } ?: return
+        if (initial.quickActionBusy || spec !in initial.quickActions) return
         for (field in spec.fields) {
             if (field.required && values[field.id]?.trim().isNullOrEmpty()) {
                 _state.update { it.copy(quickActionError = "请填写「${field.label}」") }
                 return
             }
         }
-        val hostId = _state.value.effectiveActiveHostId
+        val hostId = initial.effectiveActiveHostId
         val targetTransport = transportForHost(hostId)
-        _state.update { it.copy(quickActionBusy = true, quickActionError = null) }
+        val ticket = Any()
+        _state.update {
+            if (it.quickActionBusy || it.activeQuickAction !== spec || it.effectiveActiveHostId != hostId ||
+                it.viewerRole != initial.viewerRole
+            ) it else it.copy(
+                quickActionBusy = true,
+                quickActionError = null,
+                pluginPanel = it.pluginPanel.copy(submitting = ticket),
+            )
+        }
+        if (_state.value.pluginPanel.submitting !== ticket) return
         scope.launch {
-            runCatching {
+            val result = runCatching {
                 targetTransport.invokeQuickAction(actionId = actionId, values = values)
-            }.onSuccess { res ->
-                if (res.ok) {
-                    val msg = res.message.trim().takeIf { it.isNotEmpty() } ?: "已完成「${spec.title}」"
-                    _state.update {
-                        it.copy(
-                            activeQuickAction = null,
-                            quickActionBusy = false,
-                            quickActionError = null,
-                        )
-                    }
-                    showPromptNotice(msg)
-                    res.url?.trim()?.takeIf { isSafeExternalLink(it) }?.let { openExternalUrl(it) }
-                } else {
-                    _state.update {
-                        it.copy(
-                            quickActionBusy = false,
-                            quickActionError = res.message.trim().takeIf { m -> m.isNotEmpty() } ?: "执行失败，请稍后重试",
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(
-                        quickActionBusy = false,
-                        quickActionError = err.message?.trim()?.takeIf { m -> m.isNotEmpty() } ?: "请求失败，请检查与主机的连接",
-                    )
-                }
+            }.getOrElse { err ->
+                QuickActionInvokeResult(ok = false, message = err.message?.trim().orEmpty().ifBlank { "请求失败，请检查与主机的连接" })
             }
+            val message = result.message.trim().ifBlank { if (result.ok) "已完成「${spec.title}」" else "执行失败，请稍后重试" }
+            val hasReceipt = result.ok && (result.portalId != null || result.url?.let(::isSafeExternalLink) == true)
+            var notify = false
+            _state.update { s ->
+                notify = false
+                if (s.pluginPanel.submitting !== ticket || s.effectiveActiveHostId != hostId ||
+                    s.viewerRole != initial.viewerRole
+                ) return@update s
+                notify = result.ok && !hasReceipt
+                s.copy(
+                    activeQuickAction = if (result.ok) null else spec,
+                    quickActionBusy = false,
+                    quickActionError = if (result.ok) null else message,
+                    pluginPanel = s.pluginPanel.copy(
+                        submitting = null,
+                        receipt = if (hasReceipt) ActionReceipt(spec.title, result.copy(message = message)) else null,
+                    ),
+                )
+            }
+            if (notify) showPromptNotice(message)
         }
     }
 }

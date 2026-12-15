@@ -1691,6 +1691,18 @@ export class HubServer {
           grantSelections?: Record<string, string[]>
         }
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        // Owner connections can also open a family member's conversation. Its transcript
+        // stays visible to family, so owner-only data must never enter this turn.
+        const sharedWithFamily = this.sessionManager.canViewerAccessSession(p.sessionId, 'family_member')
+        const turnRole = sharedWithFamily ? 'family_member' : conn.viewerRole
+        if (sharedWithFamily && (p.grants?.length || p.grantSelections)) {
+          const engineId = p.engineId || this.sessionManager.getSessionMeta(p.sessionId)?.engineId
+          const requested = new Set([...(p.grants ?? []), ...Object.keys(p.grantSelections ?? {})])
+          if (engineId && this.pluginRegistry.getGrantSpecsForEngine(engineId)
+            .some(spec => spec.ownerOnly && requested.has(spec.id))) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '请在主人的私密会话中使用这项授权')
+          }
+        }
         if (conn.viewerRole !== 'owner' && p.engineId) {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
@@ -1715,7 +1727,7 @@ export class HubServer {
           reasoningEffort: p.reasoningEffort,
           mode: legacyFullAccess ? 'auto' : p.mode,
           turnContext: {
-            viewerRole: conn.viewerRole,
+            viewerRole: turnRole,
             tokenKid: conn.tokenKid ?? undefined,
             grants: p.grants,
             grantSelections: p.grantSelections,

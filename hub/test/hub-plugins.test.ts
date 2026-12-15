@@ -403,6 +403,15 @@ export default plugins
       })
       expect(familySess.session.engineId).toBe('levi')
 
+      // The owner may visit the conversation, but cannot put private data in its shared history.
+      for (const selection of [{ grants: ['gmail_readonly'] }, { grantSelections: { notes: ['private'] } }]) {
+        await expect(owner.call('session.prompt', {
+          sessionId: familySess.session.id,
+          text: 'private data',
+          ...selection,
+        })).rejects.toMatchObject({ code: ErrorCode.Unauthorized })
+      }
+
       await expect(
         family.call('session.prompt', {
           sessionId: familySess.session.id,
