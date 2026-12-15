@@ -1,3 +1,4 @@
+import HealthKit
 import Network
 import SwiftUI
 import UIKit
@@ -59,6 +60,7 @@ struct PortalWebViewSheet: View {
     let presentation: PortalBrowserPresentation
     let onDismiss: () -> Void
 
+    @State private var showHealth = false
     @StateObject private var model: PortalWebViewModel
 
     private let bgDim = Color(red: 30.0 / 255.0, green: 35.0 / 255.0, blue: 38.0 / 255.0)
@@ -161,6 +163,20 @@ struct PortalWebViewSheet: View {
                         .background(bg2)
                 }
 
+                if let destination = ArchiveDestination(presentation), HKHealthStore.isHealthDataAvailable(),
+                   HealthSync.shared.destination == nil || HealthSync.shared.destination == destination {
+                    Button {
+                        showHealth = true
+                    } label: {
+                        Label("同步 Apple 健康", systemImage: "heart.text.square")
+                            .font(.headline).foregroundColor(green)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .onAppear { HealthSync.shared.attach(presentation) }
+                    .sheet(isPresented: $showHealth, onDismiss: { model.reload() }) {
+                        HealthSettings(portal: presentation, sync: HealthSync.shared)
+                    }
+                }
                 Divider().background(border)
             }
 
