@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import dev.lework.platform.JvmPlatformTestHooks
+import dev.lework.platform.MobileTsnetStatus
 import dev.lework.platform.PairedHost
 import dev.lework.protocol.*
 import dev.lework.store.ConsoleStore
@@ -267,6 +268,65 @@ class PluginCapabilitiesUiTest {
     )
 
     @Test
+    fun `Levi home closes when a portal opens and stays available for retries`() = runComposeUiTest {
+        JvmPlatformTestHooks.simulateDesktopLayout = false
+        JvmPlatformTestHooks.inAppPortalBrowserSupported = true
+        JvmPlatformTestHooks.tsnetAvailable = true
+        JvmPlatformTestHooks.tsnetEnabled = true
+        JvmPlatformTestHooks.tsnetStatus = MobileTsnetStatus(available = true, backendState = "Starting")
+        val health = PortalItem(
+            id = "health-dashboard", title = "身体健康",
+            url = "https://host.example.ts.net:8451/body-dashboard.html", channel = PortalChannel.TAILNET,
+        )
+        // A catalog of six or more applications enables home search.
+        val extras = List(3) { health.copy(id = "extra-$it", title = "App $it") }
+        val transport = LeviPluginFakeTransport(
+            engines = listOf(buildLeviEngine()), portalsList = ownerPortals + health + extras,
+        )
+        lateinit var store: ConsoleStore
+        setContent {
+            val scope = rememberCoroutineScope()
+            store = androidx.compose.runtime.remember { ConsoleStore(scope, transport) }
+            Box(Modifier.size(420.dp, 860.dp)) { ConsoleApp(externalStore = store) }
+        }
+        waitForIdle()
+        onNodeWithTag("topbar_btn_menu").performClick()
+        onNodeWithTag("levi_home_button").performClick()
+        onNodeWithTag("home_portal_health-dashboard").performClick()
+        waitForIdle()
+        onNodeWithTag("levi_home").assertIsDisplayed()
+        assertTrue(JvmPlatformTestHooks.openedInAppPortals.isEmpty())
+        assertTrue(store.state.value.promptNoticeText.orEmpty().contains("正在连接"))
+        assertTrue(store.state.value.pluginPanel.recent.isEmpty())
+
+        JvmPlatformTestHooks.tsnetStatus = MobileTsnetStatus(available = true, backendState = "Running")
+        onNodeWithTag("home_portal_health-dashboard").performClick()
+        waitForIdle()
+        assertEquals(health.url, JvmPlatformTestHooks.openedInAppPortals.single().url)
+        assertEquals(listOf(health.id), store.state.value.pluginPanel.recent)
+        onNodeWithTag("levi_home").assertDoesNotExist()
+
+        runOnIdle { store.showPluginHome(true) }
+        onNodeWithTag("home_search").performTextInput("身体")
+        onNodeWithText("最近打开").assertIsDisplayed()
+        onNodeWithTag("home_portal_health-dashboard").performClick()
+        waitForIdle()
+        assertEquals(2, JvmPlatformTestHooks.openedInAppPortals.size)
+        onNodeWithTag("levi_home").assertDoesNotExist()
+
+        runOnIdle { store.showPluginHome(true) }
+        JvmPlatformTestHooks.nextBiometricResult = false
+        onNodeWithTag("home_portal_cpa-admin").performClick()
+        onNodeWithTag("levi_home").assertIsDisplayed()
+        onNodeWithTag("pin_monee").performClick()
+        onNodeWithTag("home_portal_monee").performClick()
+        waitForIdle()
+        assertEquals(ownerPortals.first().url, JvmPlatformTestHooks.openedUrls.single())
+        assertEquals(setOf("monee"), store.state.value.pluginPanel.pinned)
+        onNodeWithTag("levi_home").assertDoesNotExist()
+    }
+
+    @Test
     fun `embedded portal never falls back to the external browser`() = runComposeUiTest {
         val item = ownerPortals.first().copy(
             url = "https://ledger.example/?portal=lework",
@@ -282,11 +342,15 @@ class PluginCapabilitiesUiTest {
         }
         waitForIdle()
         JvmPlatformTestHooks.inAppPortalBrowserSupported = false
+        store.showPluginHome(true)
         store.openPortalItem(item)
         store.openPortalItem(item.copy(embeddedOnly = false, channel = PortalChannel.CUSTOMTAB))
         assertTrue(JvmPlatformTestHooks.openedUrls.isEmpty())
+        assertTrue(store.state.value.pluginPanel.homeOpen)
+        assertTrue(store.state.value.pluginPanel.recent.isEmpty())
         JvmPlatformTestHooks.inAppPortalBrowserSupported = true
         store.openPortalItem(item)
+        assertFalse(store.state.value.pluginPanel.homeOpen)
         assertTrue(JvmPlatformTestHooks.openedInAppPortals.single().embeddedOnly)
         assertTrue(JvmPlatformTestHooks.openedUrls.isEmpty())
     }
@@ -486,6 +550,7 @@ class PluginCapabilitiesUiTest {
             onNodeWithTag("receipt_open").performClick()
             waitForIdle()
             assertEquals("https://mac-mini.tail5462c0.ts.net:8446/t/abc123", JvmPlatformTestHooks.openedUrls.single())
+            assertFalse(store.state.value.pluginPanel.homeOpen)
             onNodeWithTag("receipt_to_draft").performClick()
             waitForIdle()
             assertEquals("尚未发送\n【随手记】已记录", store.state.value.activeDraftText)

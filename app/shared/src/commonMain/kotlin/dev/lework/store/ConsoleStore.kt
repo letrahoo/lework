@@ -11992,7 +11992,6 @@ class ConsoleStore(
             if (initial.effectiveActiveHostId == current.effectiveActiveHostId &&
                 initial.viewerRole == current.viewerRole && initial.visiblePortal(item.id) == current.visiblePortal(item.id)
             ) {
-                _state.update { it.copy(pluginPanel = it.pluginPanel.recordVisit(item.id)) }
                 launchVerifiedPortalItem(item, url)
             }
         }
@@ -12009,11 +12008,16 @@ class ConsoleStore(
         }
     }
 
+    private fun onPortalOpened(id: String) {
+        _state.update { it.copy(pluginPanel = it.pluginPanel.recordVisit(id).copy(homeOpen = false)) }
+    }
+
     private fun portalFallback(item: PortalItem, url: String) {
         if (item.embeddedOnly) {
             showPromptNotice("「${item.title}」仅支持在应用内打开，请检查客户端与内网连接")
         } else {
             openExternalUrl(url)
+            onPortalOpened(item.id)
         }
     }
 
@@ -12074,7 +12078,9 @@ class ConsoleStore(
                 ?: "无法在应用内打开「${item.title}」"
             showPromptNotice(clean)
         }
-        if (!launched) {
+        if (launched) {
+            onPortalOpened(item.id)
+        } else {
             portalFallback(item, url)
         }
     }
