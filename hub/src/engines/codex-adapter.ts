@@ -660,21 +660,26 @@ class CodexAppServerSession implements EngineSession {
         return
       }
       const requestId = `perm_${crypto.randomUUID()}`
+      const isFileChange = method === 'item/fileChange/requestApproval'
+      const header = isFileChange ? 'Codex 请求修改文件' : 'Codex 请求执行命令'
       const cmd = Array.isArray(params.command)
-        ? params.command.join(' ')
+        ? params.command.join(' ').trim()
         : typeof params.command === 'string'
-          ? params.command
-          : method
+          ? params.command.trim()
+          : ''
+      const reason = typeof params.reason === 'string' ? params.reason.trim() : ''
+      const detail = [reason, cmd].filter(Boolean).join('\n')
+      const title = detail ? `${header}\n${detail}` : header
       const options: PermissionOption[] = [
         { id: 'allow', name: '允许一次 (Approve)', kind: 'allow_once' },
         { id: 'reject', name: '拒绝 (Deny)', kind: 'reject_once' },
       ]
       this.pendingApprovals.set(requestId, { upstreamId: msg.id, options })
-      this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: cmd })
+      this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: cmd || reason || header })
       this.init.emit({
         type: 'permission.requested',
         requestId,
-        title: `Codex 请求执行: ${cmd}`,
+        title,
         options,
       })
       return

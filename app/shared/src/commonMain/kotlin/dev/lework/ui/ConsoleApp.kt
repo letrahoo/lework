@@ -1949,7 +1949,9 @@ private fun MobileActiveConversationSection(
     val activeKey = state.activeSessionId ?: "draft"
     val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val approvalMaxHeight = computeInlineApprovalMaxHeight(maxHeight)
+        Column(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -2080,6 +2082,7 @@ private fun MobileActiveConversationSection(
                 onCustomAnswer = { reqId, customInput, sessId ->
                     store.respondApproval(reqId, "__custom__", sessId, customInput)
                 },
+                maxHeight = approvalMaxHeight,
             )
         }
 
@@ -2093,6 +2096,7 @@ private fun MobileActiveConversationSection(
                     onOpenUsageSheet()
                 },
             )
+        }
         }
     }
 }

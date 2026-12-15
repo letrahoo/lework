@@ -1780,7 +1780,9 @@ private fun DesktopActiveConversationSection(
     val transcript by store.activeTranscript.collectAsState()
     val activeKey = state.activeSessionId ?: "draft"
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val approvalMaxHeight = computeInlineApprovalMaxHeight(maxHeight)
+        Column(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1930,6 +1932,7 @@ private fun DesktopActiveConversationSection(
                 onCustomAnswer = { reqId, customInput, sessId ->
                     store.respondApproval(reqId, "__custom__", sessId, customInput)
                 },
+                maxHeight = approvalMaxHeight,
             )
         }
 
@@ -1940,6 +1943,7 @@ private fun DesktopActiveConversationSection(
                 fallbackOutputTokens = transcript.outputTokens,
                 onClick = onOpenUsageDialog,
             )
+        }
         }
     }
 }
