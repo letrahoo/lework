@@ -138,7 +138,7 @@ class ConsoleStore(
     private var networkHandoffJob: Job? = null
     private var activeTurnSyncJob: Job? = null
     private var reconnectRetryJob: Job? = null
-    private var lastRealtimeActivityMs: Long = 0L
+    private var lastActiveTurnActivityMs: Long = 0L
     private var subscribedSessionId: String? = null
     private var subscribedHostId: String? = null
     private val warmSubscribedSessionIds = mutableSetOf<String>()
@@ -465,7 +465,8 @@ class ConsoleStore(
                             }
                             cur
                         }
-                        s.copy(transcripts = storeTranscriptWithLru(activeHubId, sid, nextTranscript, s))
+                        val cleaned = nextTranscript.clearFinishedPermissions(snap.session)
+                        s.copy(transcripts = storeTranscriptWithLru(activeHubId, sid, cleaned, s))
                     }
                 }.onFailure {
                     warmSubscribedSessionIds.remove(sid)
@@ -699,15 +700,17 @@ class ConsoleStore(
                                     break
                                 }
                                 if (!observeAppForeground().value) continue
-                                if (epochMillis() - lastRealtimeActivityMs < 4_000L) continue
+                                if (epochMillis() - lastActiveTurnActivityMs < 4_000L) continue
+                                val target = subscribeSeqToken
                                 try {
-                                    withTimeout(4_000L) {
+                                    withTimeoutOrNull(4_000L) {
                                         subscribeAndCatchUp(sid)
-                                    }
-                                    lastRealtimeActivityMs = epochMillis()
+                                    } ?: error("Active session sync timed out")
+                                    lastActiveTurnActivityMs = epochMillis()
                                 } catch (ce: CancellationException) {
                                     throw ce
                                 } catch (t: Throwable) {
+                                    if (target != subscribeSeqToken || _state.value.activeSessionId != sid) continue
                                     // Dead / half-open zombie WebSocket detected during long turn: reconnect immediately!
                                     logRuntimeEvent("WATCHDOG", "turn catch-up failed sid=$sid err=${t::class.simpleName}:${t.message}; reconnecting")
                                     runCatching { rpc.disconnect() }
@@ -774,8 +777,8 @@ class ConsoleStore(
         if (event.sessionId.isBlank()) return
         val nowMs = epochMillis()
         val realHubId = resolveRealHubId(hubId, _state.value)
-        if (isActiveHostEvent(hubId, _state.value)) {
-            lastRealtimeActivityMs = nowMs
+        if (isActiveHostEvent(hubId, _state.value) && event.sessionId == _state.value.activeSessionId) {
+            lastActiveTurnActivityMs = nowMs
         }
         val batchKey = hostScopedKey(realHubId, event.sessionId)
         val immediate = deltaThrottler.accept(batchKey, event, nowMs)
@@ -890,6 +893,20 @@ class ConsoleStore(
     private fun recordSessionDispatchedPrompt(hostId: String?, sessionId: String) {
         if (sessionId.isBlank()) return
         val cur = _state.value
+        // If both start notifications were missed, the running-only watchdog
+        // cannot start. Reconcile once after acknowledgement; never resend.
+        if (cur.isActiveSession(sessionId, hostId) && cur.activeSession?.state == SessionState.IDLE) {
+            val subscription = subscribeSeqToken
+            scope.launch {
+                delay(500L)
+                val latest = _state.value
+                if (subscription == subscribeSeqToken && latest.isActiveSession(sessionId, hostId) &&
+                    latest.connectionStatus == ConnectionStatus.CONNECTED && latest.activeSession?.state == SessionState.IDLE
+                ) {
+                    runCatching { subscribeAndCatchUp(sessionId, hostId) }
+                }
+            }
+        }
         val keys = matchingTrackingKeys(hostId, sessionId, cur)
         val canonical = sessionTrackingKey(hostId, sessionId)
         manuallyCancelledSessionKeys.update { it - keys }
@@ -1056,8 +1073,11 @@ class ConsoleStore(
         val curState = _state.value
         val realHubId = resolveRealHubId(hubId, curState)
         val isActiveHost = isActiveHostEvent(hubId, curState)
-        if (isActiveHost) {
-            lastRealtimeActivityMs = nowMs
+        val previous = if (isActiveHost) curState.sessions else curState.connectedHosts[realHubId]?.sessions
+        val known = previous?.firstOrNull { it.id == updated.id }
+        if (known != null && updated.lastSeq < known.lastSeq && updated.updatedAt <= known.updatedAt) return
+        if (isActiveHost && updated.id == curState.activeSessionId) {
+            lastActiveTurnActivityMs = nowMs
         }
 
         if (!isActiveHost) {
@@ -1083,18 +1103,8 @@ class ConsoleStore(
                 if (changed) unreadPrefsChanged = true
                 val prevTranscript = transcriptsByHostSession[HostSessionKey(realHubId, updated.id)]
                 if (prevTranscript != null) {
-                    val withLifecycle = prevTranscript.syncPlanLifecycleWithSessionState(updated.state)
-                    val cleaned = if (updated.state.isInactiveTurnState() &&
-                        withLifecycle.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }
-                    ) {
-                        withLifecycle.copy(
-                            pendingPermissions = withLifecycle.pendingPermissions.filterNot {
-                                it.requestId.startsWith("tty_perm_")
-                            },
-                        )
-                    } else {
-                        withLifecycle
-                    }
+                    val cleaned = prevTranscript.syncPlanLifecycleWithSessionState(updated.state)
+                        .clearFinishedPermissions(updated)
                     if (cleaned !== prevTranscript) {
                         transcriptsByHostSession[HostSessionKey(realHubId, updated.id)] = cleaned
                     }
@@ -1198,20 +1208,8 @@ class ConsoleStore(
                 s.inspectedSubagent
             }
             val prevTranscript = cachedTranscriptFor(realHubId, mergedUpdated.id, s)
-            val syncedTranscript = prevTranscript?.let { t ->
-                val withLifecycle = t.syncPlanLifecycleWithSessionState(mergedUpdated.state)
-                if (mergedUpdated.state.isInactiveTurnState() &&
-                    withLifecycle.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }
-                ) {
-                    withLifecycle.copy(
-                        pendingPermissions = withLifecycle.pendingPermissions.filterNot {
-                            it.requestId.startsWith("tty_perm_")
-                        },
-                    )
-                } else {
-                    withLifecycle
-                }
-            }
+            val syncedTranscript = prevTranscript?.syncPlanLifecycleWithSessionState(mergedUpdated.state)
+                ?.clearFinishedPermissions(mergedUpdated)
             val nextTranscripts = if (syncedTranscript != null && syncedTranscript !== prevTranscript) {
                 storeTranscriptWithLru(realHubId, mergedUpdated.id, syncedTranscript, s)
             } else {
@@ -1255,7 +1253,6 @@ class ConsoleStore(
         val cur = _state.value
         val realHubId = resolveRealHubId(hubId, cur)
         val isActiveHost = isActiveHostEvent(hubId, cur)
-        if (isActiveHost) lastRealtimeActivityMs = nowMs
         _state.update { s ->
             val nextConnected = s.connectedHosts[realHubId]?.let { host ->
                 s.connectedHosts + (
@@ -1287,7 +1284,6 @@ class ConsoleStore(
         val cur = _state.value
         val realHubId = resolveRealHubId(hubId, cur)
         val isActiveHost = isActiveHostEvent(hubId, cur)
-        if (isActiveHost) lastRealtimeActivityMs = nowMs
         _state.update { s ->
             val baseRuns = if (isActiveHost) s.automationRuns else s.connectedHosts[realHubId]?.automationRuns.orEmpty()
             val existingIdx = baseRuns.indexOfFirst { it.id == updated.run.id }
@@ -1326,7 +1322,6 @@ class ConsoleStore(
         val cur = _state.value
         val realHubId = resolveRealHubId(hubId, cur)
         val isActiveHost = isActiveHostEvent(hubId, cur)
-        if (isActiveHost) lastRealtimeActivityMs = nowMs
         _state.update { s ->
             val nextConnected = s.connectedHosts[realHubId]?.let { host ->
                 s.connectedHosts + (
@@ -4253,7 +4248,7 @@ class ConsoleStore(
             consecutiveReconnectFailures = 0
             consecutiveBonjourAutoRetries = 0
             lastBonjourAutoRetryMs = 0L
-            lastRealtimeActivityMs = connectedNow
+            lastActiveTurnActivityMs = connectedNow
             val shortFp = observedFp?.let { HubAttestation.shortFingerprint(it) }
                 ?: pinnedFp?.let { HubAttestation.shortFingerprint(it) }
             val resolvedBrand = status.brand ?: hello.brand
@@ -4556,13 +4551,15 @@ class ConsoleStore(
                         var nextConnected = s.connectedHosts
                         var nextActiveSessions = s.sessions
                         var nextUnread = s.unreadSessionKeys
-                        for ((hid, list) in fetchedByHost) {
-                            if (list == null) continue
+                        for ((hid, fetched) in fetchedByHost) {
+                            if (fetched == null) continue
                             val prevList = if (hid == s.effectiveActiveHostId) {
                                 s.sessions
                             } else {
                                 nextConnected[hid]?.sessions.orEmpty()
                             }
+                            val original = if (hid == activeHubId) cur.sessions else cur.connectedHosts[hid]?.sessions.orEmpty()
+                            val list = fetched.reconcileSnapshots(original, prevList)
                             val (reconciled, changed) = reconcileSessionListUnread(
                                 state = s.copy(unreadSessionKeys = nextUnread),
                                 hostId = hid,
@@ -4597,10 +4594,12 @@ class ConsoleStore(
                         persistCurrentPrefs()
                     }
                 } else {
-                    val sessions = rpc.listSessions()
+                    val fetched = rpc.listSessions()
                     val nowMs = epochMillis()
                     var unreadChanged = false
                     _state.update { s ->
+                        if (s.effectiveActiveHostId != activeHubId) return@update s
+                        val sessions = fetched.reconcileSnapshots(cur.sessions, s.sessions)
                         val (nextUnread, changed) = reconcileSessionListUnread(
                             state = s,
                             hostId = activeHubId,
@@ -8573,6 +8572,7 @@ class ConsoleStore(
         val effectiveHubId = targetHostId?.takeIf { it.isNotBlank() } ?: currentEffectiveHubId()
         val targetTransport = transportForHost(targetHostId)
         val existing = cachedTranscriptFor(effectiveHubId, sessionId)
+        val beforeSubscribe = _state.value.activeSession
         val existingLastSeq = existing?.lastSeq
         val initialAfterSeq = if (existingLastSeq == null || existingLastSeq < 0 || existing.hasMoreAfter) {
             -1
@@ -8621,15 +8621,16 @@ class ConsoleStore(
         _state.update { s ->
             if (s.activeSessionId != sessionId || currentEffectiveHubId(s) != effectiveHubId) return@update s
             val pendingOverride = pendingModelSwitchBySession[snap.session.id]?.second
+            val incoming = snap.session.reconcileSnapshot(beforeSubscribe, s.activeSession)
             val effectiveSession = if (pendingOverride != null) {
-                snap.session.copy(
-                    providerId = pendingOverride.providerId ?: snap.session.providerId,
+                incoming.copy(
+                    providerId = pendingOverride.providerId ?: incoming.providerId,
                     model = pendingOverride.modelId,
                     reasoningEffort = pendingOverride.effort,
                     mode = pendingOverride.mode,
                 )
             } else {
-                snap.session
+                incoming
             }
             val updatedSessions = if (s.sessions.any { it.id == effectiveSession.id }) {
                 s.sessions.map { item ->
@@ -8753,7 +8754,9 @@ class ConsoleStore(
                 selectedEffort = if (pendingHandoff) s.selectedEffort else effectiveSession.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort,
                 selectedWorkspacePath = effectiveSession.cwd,
                 currentBrowsePath = effectiveSession.cwd,
-                transcripts = storeTranscriptWithLru(effectiveHubId, sessionId, nextTranscript, s),
+                transcripts = storeTranscriptWithLru(
+                    effectiveHubId, sessionId, nextTranscript.clearFinishedPermissions(effectiveSession), s,
+                ),
                 turnRecoveryBanner = nextBanner,
                 inspectedSubagent = syncedSubagent,
             )
@@ -8914,7 +8917,13 @@ class ConsoleStore(
                     }
                 }
             }
-            s.copy(
+            val lifecycle = events.lastOrNull {
+                it.seq > prev.lastSeq && (it is AgentEvent.SessionStateChanged || it is AgentEvent.TurnDone)
+            }
+            val synced = if (lifecycle == null) s else {
+                updateSessionMetaOnHost(s, s.effectiveActiveHostId, sessionId) { it.applyTurnEvent(lifecycle) }
+            }
+            synced.copy(
                 approvalErrorText = clearErr,
                 promptErrorText = nextPromptError,
                 turnRecoveryBanner = nextBanner,
