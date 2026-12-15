@@ -61,12 +61,28 @@ export interface CodexAdapterOptions {
 interface PendingCodexApproval {
   upstreamId: string | number
   options: PermissionOption[]
+  elicitation?: { timer: NodeJS.Timeout }
   permissions?: Record<string, unknown>
   question?: {
     id: string
     labels: string[]
     answers: Map<string, { answers: string[] }>
   }
+}
+
+// Only expire the unanswered connector prompt, never the model turn itself.
+const connectorApprovalMinutes = 10
+
+function elicitationResult(action: 'accept' | 'decline' | 'cancel') {
+  return { action, content: action === 'accept' ? {} : null, _meta: null }
+}
+
+function isConfirmationSchema(schema: unknown): boolean {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  const { type, properties, required } = schema as Record<string, unknown>
+  return type === 'object' && !!properties && typeof properties === 'object' &&
+    !Array.isArray(properties) && Object.keys(properties).length === 0 &&
+    (required === undefined || (Array.isArray(required) && required.length === 0))
 }
 
 // Codex accepts different sandbox representations on thread and turn requests.
@@ -183,6 +199,7 @@ class CodexAppServerSession implements EngineSession {
   private assistantMessages?: CodexMessageStream
   private readonly seenTools = new Set<string>()
   private readonly pendingApprovals = new Map<string, PendingCodexApproval>()
+  private readonly earlyConfirmations = new Map<string | number, Record<string, unknown>>()
   private turnWaiter: {
     resolve: () => void
     reject: (err: Error) => void
@@ -421,6 +438,11 @@ class CodexAppServerSession implements EngineSession {
         this.activeTurnId = turnObj.id
       }
 
+      for (const [id, params] of this.earlyConfirmations) {
+        this.earlyConfirmations.delete(id)
+        this.requestConnectorConfirmation(id, params)
+      }
+
       await completionPromise
       this.clearPendingApprovals()
       this.activeTurnId = null
@@ -473,8 +495,11 @@ class CodexAppServerSession implements EngineSession {
   }
 
   private clearPendingApprovals(upstreamId?: string | number): void {
+    if (upstreamId === undefined) this.earlyConfirmations.clear()
+    else this.earlyConfirmations.delete(upstreamId)
     for (const [requestId, pending] of this.pendingApprovals) {
       if (upstreamId !== undefined && pending.upstreamId !== upstreamId) continue
+      if (pending.elicitation) clearTimeout(pending.elicitation.timer)
       this.pendingApprovals.delete(requestId)
       this.init.emit({ type: 'permission.resolved', requestId, optionId: null, outcome: 'cancelled' })
     }
@@ -486,7 +511,13 @@ class CodexAppServerSession implements EngineSession {
       throw new Error(`No pending Codex approval with id "${requestId}"`)
     }
     const optionIndex = pending.options.findIndex(option => option.id === optionId)
-    if (pending.question) {
+    if (pending.elicitation) {
+      if (optionId !== null && optionIndex < 0) throw new Error('无效的连接器确认选项')
+      if (this.cancelled || this.closed || !this.turnWaiter) throw new Error('本次确认已失效')
+      const action = optionId === null ? 'cancel' : optionId === 'allow' ? 'accept' : 'decline'
+      this.rpc.respond(pending.upstreamId, elicitationResult(action))
+      clearTimeout(pending.elicitation.timer)
+    } else if (pending.question) {
       const { id, labels, answers } = pending.question
       if (optionId === null) {
         this.rpc.respond(pending.upstreamId, { answers: {} })
@@ -535,10 +566,49 @@ class CodexAppServerSession implements EngineSession {
 
   async close(): Promise<void> {
     this.closed = true
+    this.clearPendingApprovals()
     this.turnWaiter?.resolve()
     this.turnWaiter = null
     await this.rpc?.close()
     this.rpc = null
+  }
+
+  private requestConnectorConfirmation(upstreamId: string | number, params: Record<string, unknown>): void {
+    const rpc = this.rpc
+    if (!rpc) return
+    if (!this.turnWaiter || this.cancelled || this.closed || params.threadId !== this.threadId ||
+        (params.turnId != null && params.turnId !== this.activeTurnId)) {
+      rpc.respond(upstreamId, elicitationResult('cancel'))
+      return
+    }
+
+    // The existing permission card can answer a yes/no prompt, not collect fields,
+    // handle credentials or navigate an authorization URL. Never invent answers.
+    const message = typeof params.message === 'string' ? params.message.trim() : ''
+    const server = typeof params.serverName === 'string' ? params.serverName.trim() : ''
+    if ((this.turnMode && modePolicies[this.turnMode].approvalPolicy === 'never') ||
+        params.mode !== 'form' || !message || !server || !isConfirmationSchema(params.requestedSchema)) {
+      rpc.respond(upstreamId, elicitationResult('decline'))
+      return
+    }
+
+    const requestId = `perm_${crypto.randomUUID()}`
+    const options: PermissionOption[] = [
+      { id: 'allow', name: '仅允许这一次', kind: 'allow_once' },
+      { id: 'reject', name: '拒绝', kind: 'reject_once' },
+    ]
+    const timer = setTimeout(() => {
+      if (!this.pendingApprovals.has(requestId) || this.rpc !== rpc) return
+      void this.respondPermission(requestId, null).catch(error => this.turnWaiter?.reject(error))
+    }, connectorApprovalMinutes * 60_000)
+    timer.unref()
+    this.pendingApprovals.set(requestId, { upstreamId, options, elicitation: { timer } })
+    const detail = `等待确认连接器操作（${server}）`
+    this.init.emit({ type: 'session.state', state: 'waiting_permission', detail })
+    this.init.emit({
+      type: 'permission.requested', requestId, options,
+      title: `${detail}\n${message}\n${connectorApprovalMinutes} 分钟内未确认将自动取消本次操作。`,
+    })
   }
 
   // Plan can ask the user for decisions. These are answers, never command approvals.
@@ -599,6 +669,16 @@ class CodexAppServerSession implements EngineSession {
       this.pendingApprovals.set(requestId, { upstreamId: msg.id, options, permissions })
       this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: reason })
       this.init.emit({ type: 'permission.requested', requestId, title, options })
+      return
+    }
+    if (msg.kind === 'request' && method === 'mcpServer/elicitation/request') {
+      // The turn/start result and a request can share a single stdout chunk.
+      // Wait for the native id before checking the request's turn.
+      if (this.startingTurn && this.turnWaiter && !this.cancelled) {
+        this.earlyConfirmations.set(msg.id, params)
+        return
+      }
+      this.requestConnectorConfirmation(msg.id, params)
       return
     }
     if (msg.kind === 'request' && method === 'item/tool/requestUserInput') {
@@ -682,6 +762,12 @@ class CodexAppServerSession implements EngineSession {
         title,
         options,
       })
+      return
+    }
+
+    if (msg.kind === 'request') {
+      // Codex waits for a reply even when the client does not implement the method.
+      this.rpc?.respondError(msg.id, -32601, 'Unsupported Codex server request')
       return
     }
 
