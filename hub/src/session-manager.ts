@@ -1532,6 +1532,7 @@ export class SessionManager {
       req.meta.state === 'running' ||
       req.meta.state === 'waiting_permission'
     const turnIdToCancel = req.activeTurnId ?? `cancel_${Date.now()}`
+    const seqBeforeCancel = req.meta.lastSeq
     req.cancelled = true
     const cancelGen = ++req.turnGeneration
     req.queuedTurns = []
@@ -1554,8 +1555,12 @@ export class SessionManager {
             stopReason: 'cancelled',
           })
         }
-        const lastEv = req.events[req.events.length - 1]
-        if (!lastEv || lastEv.type !== 'session.state' || lastEv.state !== 'idle') {
+        // Closing a pending tool can append tool.update after the adapter's
+        // idle event. Only synthesize idle if this cancellation still needs it.
+        const alreadyIdle = req.meta.state === 'idle' && req.events.some(
+          ev => ev.seq > seqBeforeCancel && ev.type === 'session.state' && ev.state === 'idle',
+        )
+        if (!alreadyIdle) {
           this.appendEvent(req, { type: 'session.state', state: 'idle' })
         } else {
           req.meta.state = 'idle'

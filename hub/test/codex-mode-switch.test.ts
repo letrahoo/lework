@@ -56,6 +56,55 @@ async function open(
   return { session, events, receive, request, respond, start, complete, prompts }
 }
 
+it('keeps the next turn running through late completions, stale failures and retryable errors', async () => {
+  const { session, start, complete, receive, request, events } = await open('auto')
+  const first = await start()
+  await session.cancel()
+  await first.done
+  const second = await start()
+  await session.cancel()
+  await second.done
+
+  let reply!: (value: unknown) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+  const third = session.prompt('third', 'continue')
+  await vi.waitFor(() => expect(reply).toBeTypeOf('function'), { interval: 1 })
+  // Both interrupts have returned. The oldest completion races the new turn/start response.
+  complete('1')
+  reply({ turn: { id: '3' } })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(events.at(-1)).toMatchObject({ type: 'session.state', state: 'running' })
+  const failures = [
+    { method: 'turn/failed', params: { turn: { id: '2' }, error: 'interrupted' } },
+    { method: 'error', params: { turnId: '1', error: 'stale failure' } },
+    { method: 'error', params: { turnId: '3', willRetry: true, error: 'retrying' } },
+  ]
+  for (const failure of failures) receive({ kind: 'notification', ...failure })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(events.at(-1)).toMatchObject({ type: 'session.state', state: 'running' })
+  complete('3')
+  await third
+  expect(events.filter(e => e.type === 'turn.done').map(e => e.stopReason))
+    .toEqual(['cancelled', 'cancelled', 'end_turn'])
+  await session.close()
+})
+
+it('accepts a fast completion before turn/start returns and still reports a real failure', async () => {
+  const { session, start, complete, receive, request, events } = await open('auto')
+  request.mockImplementationOnce(async () => {
+    await Promise.resolve()
+    complete('fast')
+    return { turn: { id: 'fast' } }
+  })
+  await session.prompt('fast', 'test')
+  const next = await start()
+  receive({ kind: 'notification', method: 'error', params: { turnId: '1', willRetry: false, error: 'failed' } })
+  await next.done
+  expect(events.filter(e => e.type === 'turn.done').map(e => e.stopReason)).toEqual(['end_turn', 'error'])
+  expect(events.at(-1)).toMatchObject({ type: 'session.state', state: 'idle' })
+  await session.close()
+})
+
 const policies = [
   ['default', 'read-only', 'readOnly', 'on-request'],
   ['auto', 'workspace-write', 'workspaceWrite', 'on-request'],

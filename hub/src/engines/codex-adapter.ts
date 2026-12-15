@@ -172,6 +172,7 @@ class CodexAppServerSession implements EngineSession {
   private lastThreadId: string | undefined
   private activeTurnId: string | null = null
   private startingTurn: Promise<unknown> | null = null
+  private readonly earlyTurnResults: JsonRpcInbound[] = []
   private interruptedTurnId: string | null = null
   private turnMode: SessionMode | undefined
   private threadModel: string | undefined
@@ -219,13 +220,14 @@ class CodexAppServerSession implements EngineSession {
           ? { [CODEX_BROWSER_MCP_TOKEN_ENV]: this.init.browserMcp.token }
           : {}),
       }),
-      onInbound: msg => this.handleInbound(msg),
+      onInbound: msg => {
+        if (this.rpc === rpc && !this.closed) this.handleInbound(msg)
+      },
       onExit: (code, signal) => {
+        if (this.rpc !== rpc || this.closed) return
         this.clearPendingApprovals()
         this.activeTurnId = null
-        if (this.rpc === rpc) {
-          this.threadId = null
-        }
+        this.threadId = null
         const detail = formatEngineTurnError(
           new Error(`Codex app-server exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`),
           rpc.getStderrTail(),
@@ -384,6 +386,8 @@ class CodexAppServerSession implements EngineSession {
       const completionPromise = new Promise<void>((resolve, reject) => {
         this.turnWaiter = { resolve, reject }
       })
+      // A process exit can reject both the start RPC and the completion waiter.
+      void completionPromise.catch(() => {})
 
       // Approval policy cannot be changed by turn/settings/update. Keep this turn's
       // policy independent from changes to the next-message picker.
@@ -420,6 +424,10 @@ class CodexAppServerSession implements EngineSession {
       if (typeof turnObj?.id === 'string') {
         this.activeTurnId = turnObj.id
       }
+      for (const result of this.earlyTurnResults.splice(0)) {
+        if (!this.turnWaiter) break
+        this.handleInbound(result)
+      }
 
       await completionPromise
       this.clearPendingApprovals()
@@ -441,6 +449,7 @@ class CodexAppServerSession implements EngineSession {
         this.init.emit({ type: 'session.state', state: 'idle' })
       }
     } finally {
+      this.earlyTurnResults.length = 0
       this.activeTurn = false
       this.assistantMessages = undefined
       this.turnMode = undefined
@@ -579,7 +588,23 @@ class CodexAppServerSession implements EngineSession {
       }
       return
     }
-    const cancelled = this.cancelled || (this.interruptedTurnId !== null && params.turnId === this.interruptedTurnId)
+    const turnObj = params.turn && typeof params.turn === 'object'
+      ? params.turn as Record<string, unknown>
+      : undefined
+    const nativeId = turnObj?.id ?? params.turnId
+    const staleTurn = typeof nativeId === 'string' &&
+      (nativeId === this.interruptedTurnId || (this.activeTurnId !== null && nativeId !== this.activeTurnId))
+    if (method === 'error' && params.willRetry === true) return
+    if (method === 'turn/completed' || method === 'turn/failed' || method === 'error') {
+      if (staleTurn || (nativeId && !this.turnWaiter)) return
+      // A late result from a cancelled turn may race turn/start. Wait for the
+      // native ID before deciding; a genuine fast completion must not be lost.
+      if (this.turnWaiter && !this.activeTurnId && this.startingTurn) {
+        this.earlyTurnResults.push(msg)
+        return
+      }
+    }
+    const cancelled = this.cancelled || staleTurn
     const noApproval = cancelled || (this.turnMode && modePolicies[this.turnMode].approvalPolicy === 'never')
     if (msg.kind === 'request' && method === 'item/permissions/requestApproval') {
       // A request sent to the client still needs a human, even in auto-review.
@@ -720,12 +745,6 @@ class CodexAppServerSession implements EngineSession {
     }
 
     if (method === 'turn/completed') {
-      const turnObj =
-        params.turn && typeof params.turn === 'object'
-          ? (params.turn as Record<string, unknown>)
-          : undefined
-      if (turnObj?.id && (turnObj.id === this.interruptedTurnId ||
-          (this.activeTurnId && turnObj.id !== this.activeTurnId))) return
       const w = this.turnWaiter
       this.turnWaiter = null
       const errRaw = extractCodexErrorText(params.error ?? turnObj?.error)

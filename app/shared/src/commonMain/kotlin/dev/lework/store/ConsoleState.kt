@@ -1771,10 +1771,12 @@ fun reduceTranscript(current: SessionTranscript, event: AgentEvent): SessionTran
         }
         is AgentEvent.SessionStateChanged -> {
             if (event.state.isInactiveTurnState()) {
+                perms.clear()
                 planHygiene.onTurnEnded()
             }
         }
         is AgentEvent.TurnDone -> {
+            perms.clear()
             planHygiene.onTurnEnded()
             if (event.stopReason == "cancelled") {
                 appendOrDedupCancelledNotice(items, event)
@@ -1947,10 +1949,12 @@ fun reduceTranscriptBatch(initial: SessionTranscript, events: List<AgentEvent>):
             }
             is AgentEvent.SessionStateChanged -> {
                 if (event.state.isInactiveTurnState()) {
+                    perms.clear()
                     planHygiene.onTurnEnded()
                 }
             }
             is AgentEvent.TurnDone -> {
+                perms.clear()
                 planHygiene.onTurnEnded()
                 if (event.stopReason == "cancelled") {
                     appendOrDedupCancelledNotice(items, event)
