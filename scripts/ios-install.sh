@@ -391,6 +391,8 @@ if [[ "$MODE" == "--testflight" ]]; then
 <dict>
 	<key>destination</key>
 	<string>${EXPORT_DESTINATION}</string>
+	<key>testFlightInternalTestingOnly</key>
+	<true/>
 	<key>manageAppVersionAndBuildNumber</key>
 	<false/>
 	<key>method</key>
@@ -414,6 +416,13 @@ if [[ "$MODE" == "--testflight" ]]; then
 </plist>
 EOF
 
+    codesign --verify --deep --strict "$ARCHIVE_PATH/Products/Applications/iosApp.app"
+    codesign -d --entitlements - "$ARCHIVE_PATH/Products/Applications/iosApp.app" 2>/dev/null | python3 -c '
+import plistlib, sys
+e=plistlib.loads(sys.stdin.buffer.read())
+if not all(e.get(k) is True for k in ["com.apple.developer.healthkit", "com.apple.developer.healthkit.background-delivery"]):
+    sys.exit("Error: HealthKit entitlements are incomplete")
+'
     if [[ "$EXPORT_ONLY" -eq 1 ]]; then
       echo "==> Exporting signed App Store / TestFlight IPA..."
     else
@@ -449,6 +458,8 @@ EOF
 <dict>
 	<key>destination</key>
 	<string>${EXPORT_DESTINATION}</string>
+	<key>testFlightInternalTestingOnly</key>
+	<true/>
 	<key>manageAppVersionAndBuildNumber</key>
 	<false/>
 	<key>method</key>
@@ -465,6 +476,13 @@ EOF
 </plist>
 EOF
 
+    codesign --verify --deep --strict "$ARCHIVE_PATH/Products/Applications/iosApp.app"
+    codesign -d --entitlements - "$ARCHIVE_PATH/Products/Applications/iosApp.app" 2>/dev/null | python3 -c '
+import plistlib, sys
+e=plistlib.loads(sys.stdin.buffer.read())
+if not all(e.get(k) is True for k in ["com.apple.developer.healthkit", "com.apple.developer.healthkit.background-delivery"]):
+    sys.exit("Error: HealthKit entitlements are incomplete")
+'
     if [[ "$EXPORT_ONLY" -eq 1 ]]; then
       echo "==> Exporting signed App Store / TestFlight IPA..."
     else

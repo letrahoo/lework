@@ -1,452 +1,20 @@
-name: Release Android & Desktop
-
+name: Lework HealthKit internal TestFlight
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
-    inputs:
-      bump:
-        description: 'Version bump mode (auto uses package.json milestone or next patch from latest tag)'
-        required: false
-        default: 'auto'
-        type: choice
-        options:
-          - auto
-          - patch
-          - minor
-          - major
-      version:
-        description: 'Optional explicit SemVer override (e.g. 0.8.0 or 1.0.0)'
-        required: false
-        default: ''
-        type: string
-      prerelease:
-        description: 'Mark GitHub Release as pre-release'
-        required: false
-        default: false
-        type: boolean
-
 permissions:
-  contents: write
-
+  contents: read
 concurrency:
-  group: release-main
+  group: healthkit-internal-tf
   cancel-in-progress: false
-
 jobs:
-  version:
-    name: Resolve Release Version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      should_release: ${{ steps.resolve.outputs.should_release }}
-      skip_reason: ${{ steps.resolve.outputs.skip_reason }}
-      strategy: ${{ steps.resolve.outputs.strategy }}
-      version: ${{ steps.resolve.outputs.version }}
-      tag: ${{ steps.resolve.outputs.tag }}
-      android_version_code: ${{ steps.resolve.outputs.android_version_code }}
-      desktop_package_version: ${{ steps.resolve.outputs.desktop_package_version }}
-      ios_build_version: ${{ steps.resolve.outputs.ios_build_version }}
-      ios_app_changed: ${{ steps.resolve.outputs.ios_app_changed }}
-    steps:
-      - name: Checkout full history & tags
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Compute next cross-platform version
-        id: resolve
-        run: |
-          ARGS=(--next --github-output)
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            ARGS+=(--force)
-            if [[ -n "${{ inputs.version }}" ]]; then
-              ARGS+=(--version "${{ inputs.version }}")
-            elif [[ -n "${{ inputs.bump }}" ]]; then
-              ARGS+=(--bump "${{ inputs.bump }}")
-            fi
-          fi
-          node scripts/resolve-version.mjs "${ARGS[@]}"
-
-          IOS_APP_CHANGED="true"
-          if [[ "${{ github.event_name }}" != "workflow_dispatch" ]]; then
-            LATEST_TAG="$(git tag --merged HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
-            if [[ -n "$LATEST_TAG" ]]; then
-              CHANGED_FILES="$(git diff --name-only "${LATEST_TAG}..HEAD" || true)"
-              if printf '%s\n' "$CHANGED_FILES" | grep -qE '^(app/(shared|iosApp|gradle|build\.gradle\.kts|settings\.gradle\.kts)|protocol-schema/|tsnet-bridge/|package\.json$|scripts/(ios-install\.sh|apple-ensure-profile\.mjs|build-tsnet\.sh|resolve-version\.mjs)$|\.github/workflows/release\.yml$)'; then
-                IOS_APP_CHANGED="true"
-              else
-                IOS_APP_CHANGED="false"
-                echo "::notice::No iOS/shared App changes since ${LATEST_TAG}; skipping iOS TestFlight upload for this release."
-              fi
-            fi
-          fi
-          echo "ios_app_changed=${IOS_APP_CHANGED}" >> "$GITHUB_OUTPUT"
-
-  build-android:
-    name: Build Android APK
-    needs: version
-    if: needs.version.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    outputs:
-      apk_name: ${{ steps.build.outputs.apk_name }}
-      apk_signed_release: ${{ steps.build.outputs.apk_signed_release }}
-      apk_cert_sha256: ${{ steps.build.outputs.apk_cert_sha256 }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: tsnet-bridge/go.mod
-          cache-dependency-path: tsnet-bridge/go.sum
-
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build Android embedded tsnet binaries
-        run: ./scripts/build-tsnet.sh --android
-
-      - name: Assemble Android APK (signed Release when keystore secrets configured, installable Debug fallback)
-        id: build
-        env:
-          KEYSTORE_B64: ${{ secrets.LEWORK_ANDROID_KEYSTORE_BASE64 }}
-          LEWORK_KEYSTORE_PASSWORD: ${{ secrets.LEWORK_KEYSTORE_PASSWORD }}
-          LEWORK_KEY_ALIAS: ${{ secrets.LEWORK_KEY_ALIAS }}
-          LEWORK_KEY_PASSWORD: ${{ secrets.LEWORK_KEY_PASSWORD }}
-          LEWORK_VERSION: ${{ needs.version.outputs.version }}
-          LEWORK_VERSION_CODE: ${{ needs.version.outputs.android_version_code }}
-        run: |
-          mkdir -p dist-android
-          cleanup_keystore() {
-            rm -f "$RUNNER_TEMP/android-release.jks"
-          }
-          trap cleanup_keystore EXIT
-
-          HAS_KS=0
-          HAS_PW=0
-          HAS_ALIAS=0
-          [[ -n "$KEYSTORE_B64" ]] && HAS_KS=1
-          [[ -n "$LEWORK_KEYSTORE_PASSWORD" ]] && HAS_PW=1
-          [[ -n "$LEWORK_KEY_ALIAS" ]] && HAS_ALIAS=1
-
-          if [[ $((HAS_KS + HAS_PW + HAS_ALIAS)) -eq 3 ]]; then
-            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/android-release.jks"
-            chmod 600 "$RUNNER_TEMP/android-release.jks"
-            export LEWORK_KEYSTORE_FILE="$RUNNER_TEMP/android-release.jks"
-            ./app/gradlew -p ./app :androidApp:assembleRelease \
-              -PleworkVersion="$LEWORK_VERSION" \
-              -PleworkVersionCode="$LEWORK_VERSION_CODE" \
-              -PleworkBuildChannel=release \
-              --no-daemon
-            APK_SRC="$(find app/androidApp/build/outputs/apk/release -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)"
-            if [[ -z "$APK_SRC" ]]; then
-              echo "Error: Signed Release APK not found after :androidApp:assembleRelease" >&2
-              exit 1
-            fi
-            CERT_SHA256="$(keytool -printcert -jarfile "$APK_SRC" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1)"
-            if [[ -z "$CERT_SHA256" ]]; then
-              echo "Error: Failed to verify signing certificate on $APK_SRC" >&2
-              exit 1
-            fi
-            echo "Verified signed Release APK certificate SHA-256: $CERT_SHA256"
-            APK_NAME="lework-v${LEWORK_VERSION}-android-release.apk"
-            cp "$APK_SRC" "dist-android/$APK_NAME"
-            echo "apk_signed_release=true" >> "$GITHUB_OUTPUT"
-            echo "apk_cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
-          elif [[ $((HAS_KS + HAS_PW + HAS_ALIAS)) -gt 0 ]]; then
-            echo "Error: Incomplete Android release signing secrets (keystore=$HAS_KS, password=$HAS_PW, alias=$HAS_ALIAS). Refusing to fall back to an incompatible ephemeral Debug signature." >&2
-            exit 1
-          else
-            echo "::notice::Android release signing secrets (LEWORK_ANDROID_KEYSTORE_BASE64 / LEWORK_KEYSTORE_PASSWORD / LEWORK_KEY_ALIAS) are not configured; building installable Debug APK."
-            ./app/gradlew -p ./app :androidApp:assembleDebug \
-              -PleworkVersion="$LEWORK_VERSION" \
-              -PleworkVersionCode="$LEWORK_VERSION_CODE" \
-              -PleworkBuildChannel=release \
-              --no-daemon
-            APK_SRC="$(find app/androidApp/build/outputs/apk/debug -name '*.apk' | head -n 1)"
-            APK_NAME="lework-v${LEWORK_VERSION}-android-debug.apk"
-            cp "$APK_SRC" "dist-android/$APK_NAME"
-            echo "apk_signed_release=false" >> "$GITHUB_OUTPUT"
-            echo "apk_cert_sha256=" >> "$GITHUB_OUTPUT"
-          fi
-          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
-          ls -lh "dist-android/$APK_NAME"
-
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-android-apk
-          path: dist-android/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-  build-desktop-macos:
-    name: Build macOS Desktop DMG (Apple Silicon)
-    needs: version
-    if: needs.version.outputs.should_release == 'true'
-    runs-on: macos-15
-    timeout-minutes: 35
-    outputs:
-      dmg_name: ${{ steps.build.outputs.dmg_name }}
-      dmg_signed: ${{ steps.build.outputs.dmg_signed }}
-      dmg_notarized: ${{ steps.build.outputs.dmg_notarized }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: tsnet-bridge/go.mod
-          cache-dependency-path: tsnet-bridge/go.sum
-
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build macOS embedded tsnet binary
-        run: ./scripts/build-tsnet.sh --host
-
-      - name: Package macOS Desktop DMG (signed & notarized when Apple Developer secrets configured)
-        id: build
-        env:
-          LEWORK_VERSION: ${{ needs.version.outputs.version }}
-          LEWORK_DESKTOP_PACKAGE_VERSION: ${{ needs.version.outputs.desktop_package_version }}
-          LEWORK_BUILD_CHANNEL: release
-          MACOS_CERT_B64: ${{ secrets.LEWORK_MACOS_CERT_BASE64 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.LEWORK_MACOS_CERT_PASSWORD }}
-          MACOS_SIGN_IDENTITY: ${{ secrets.LEWORK_MACOS_SIGN_IDENTITY }}
-          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
-          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
-          APPLE_ID: ${{ secrets.LEWORK_APPLE_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.LEWORK_APPLE_APP_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.LEWORK_APPLE_TEAM_ID }}
-        run: |
-          mkdir -p dist-desktop
-          DMG_NAME="Lework-v${LEWORK_VERSION}-macos-arm64.dmg"
-          DMG_OUT="dist-desktop/$DMG_NAME"
-          SIGN_KEYCHAIN="$RUNNER_TEMP/lework-signing.keychain-db"
-          SIGN_P12="$RUNNER_TEMP/macos-dev-id.p12"
-          API_KEY_FILE="$RUNNER_TEMP/AuthKey.p8"
-          MOUNT_DIR=""
-
-          cleanup_macos_release() {
-            if [[ -n "$MOUNT_DIR" ]]; then
-              hdiutil detach "$MOUNT_DIR" -quiet >/dev/null 2>&1 || true
-              rm -rf "$MOUNT_DIR"
-            fi
-            security delete-keychain "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
-            rm -f "$SIGN_P12" "$API_KEY_FILE"
-          }
-          trap cleanup_macos_release EXIT
-
-          HAS_CERT=0
-          HAS_CERT_PW=0
-          [[ -n "$MACOS_CERT_B64" ]] && HAS_CERT=1
-          [[ -n "$MACOS_CERT_PASSWORD" ]] && HAS_CERT_PW=1
-
-          HAS_API_KEY_COUNT=0
-          [[ -n "$APPLE_API_KEY_B64" ]] && HAS_API_KEY_COUNT=$((HAS_API_KEY_COUNT + 1))
-          [[ -n "$APPLE_API_KEY_ID" ]] && HAS_API_KEY_COUNT=$((HAS_API_KEY_COUNT + 1))
-          [[ -n "$APPLE_API_ISSUER_ID" ]] && HAS_API_KEY_COUNT=$((HAS_API_KEY_COUNT + 1))
-
-          HAS_APPLE_ID_COUNT=0
-          [[ -n "$APPLE_ID" ]] && HAS_APPLE_ID_COUNT=$((HAS_APPLE_ID_COUNT + 1))
-          [[ -n "$APPLE_APP_PASSWORD" ]] && HAS_APPLE_ID_COUNT=$((HAS_APPLE_ID_COUNT + 1))
-          [[ -n "$APPLE_TEAM_ID" ]] && HAS_APPLE_ID_COUNT=$((HAS_APPLE_ID_COUNT + 1))
-
-          if [[ $((HAS_CERT + HAS_CERT_PW)) -eq 1 ]]; then
-            echo "Error: Incomplete macOS signing secrets (LEWORK_MACOS_CERT_BASE64=$HAS_CERT, LEWORK_MACOS_CERT_PASSWORD=$HAS_CERT_PW)." >&2
-            exit 1
-          fi
-          if [[ "$HAS_API_KEY_COUNT" -gt 0 && "$HAS_API_KEY_COUNT" -lt 3 ]]; then
-            echo "Error: Incomplete App Store Connect API Key notarization secrets (got $HAS_API_KEY_COUNT/3)." >&2
-            exit 1
-          fi
-          if [[ (-n "$APPLE_ID" || -n "$APPLE_APP_PASSWORD") && "$HAS_APPLE_ID_COUNT" -lt 3 ]]; then
-            echo "Error: Incomplete Apple ID notarization secrets (got $HAS_APPLE_ID_COUNT/3; need LEWORK_APPLE_ID, LEWORK_APPLE_APP_PASSWORD, and LEWORK_APPLE_TEAM_ID)." >&2
-            exit 1
-          fi
-
-          DMG_SIGNED=false
-          DMG_NOTARIZED=false
-          DMG_TEAM_ID=""
-
-          if [[ $((HAS_CERT + HAS_CERT_PW)) -eq 2 ]]; then
-            KEYCHAIN_PASS="$(openssl rand -base64 24 | tr -d '\r\n')"
-            printf '%s' "$MACOS_CERT_B64" | tr -d '\r\n ' | base64 --decode > "$SIGN_P12"
-            chmod 600 "$SIGN_P12"
-
-            security create-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
-            security set-keychain-settings -lut 21600 "$SIGN_KEYCHAIN"
-            security unlock-keychain -p "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
-            security import "$SIGN_P12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$SIGN_KEYCHAIN"
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$SIGN_KEYCHAIN"
-            security list-keychains -d user -s "$SIGN_KEYCHAIN" login.keychain-db
-
-            ./app/gradlew -p ./app :desktopApp:createDistributable \
-              -PleworkVersion="$LEWORK_VERSION" \
-              -PleworkDesktopPackageVersion="$LEWORK_DESKTOP_PACKAGE_VERSION" \
-              -PleworkBuildChannel=release \
-              --no-daemon
-
-            APP_SRC="app/desktopApp/build/compose/binaries/main/app/Lework.app"
-            if [[ ! -d "$APP_SRC" ]]; then
-              echo "Error: Lework.app not found after :desktopApp:createDistributable" >&2
-              exit 1
-            fi
-
-            SIGN_ARGS=(
-              --app "$APP_SRC"
-              --create-dmg "$DMG_OUT"
-              --keychain "$SIGN_KEYCHAIN"
-              --require-signing
-            )
-            if [[ -n "$MACOS_SIGN_IDENTITY" ]]; then
-              SIGN_ARGS+=(--identity "$MACOS_SIGN_IDENTITY")
-            fi
-
-            if [[ "$HAS_API_KEY_COUNT" -eq 3 ]]; then
-              printf '%s' "$APPLE_API_KEY_B64" | tr -d '\r\n ' | base64 --decode > "$API_KEY_FILE"
-              chmod 600 "$API_KEY_FILE"
-              export APPLE_API_KEY_PATH="$API_KEY_FILE"
-              SIGN_ARGS+=(--notarize)
-              DMG_NOTARIZED=true
-            elif [[ "$HAS_APPLE_ID_COUNT" -eq 3 ]]; then
-              SIGN_ARGS+=(--notarize)
-              DMG_NOTARIZED=true
-            else
-              echo "::notice::macOS Developer ID signing enabled without notarization secrets; configure LEWORK_APPLE_API_KEY_BASE64/ID/ISSUER_ID (or LEWORK_APPLE_ID/APP_PASSWORD/TEAM_ID) to enable Apple Notarization."
-            fi
-
-            ./scripts/macos-sign-and-notarize.sh "${SIGN_ARGS[@]}"
-            DMG_SIGNED=true
-            DMG_TEAM_ID="$(codesign -dvv "$APP_SRC" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -n 1 || true)"
-          else
-            echo "::notice::macOS Developer ID signing secrets (LEWORK_MACOS_CERT_BASE64 / LEWORK_MACOS_CERT_PASSWORD) are not configured; building ad-hoc signed DMG."
-            ./app/gradlew -p ./app :desktopApp:packageDmg \
-              -PleworkVersion="$LEWORK_VERSION" \
-              -PleworkDesktopPackageVersion="$LEWORK_DESKTOP_PACKAGE_VERSION" \
-              -PleworkBuildChannel=release \
-              --no-daemon
-            DMG_SRC="$(find app/desktopApp/build/compose/binaries/main/dmg -name '*.dmg' | head -n 1)"
-            if [[ -z "$DMG_SRC" ]]; then
-              echo "Error: No .dmg generated by :desktopApp:packageDmg" >&2
-              exit 1
-            fi
-            cp "$DMG_SRC" "$DMG_OUT"
-          fi
-
-          MOUNT_DIR="$(mktemp -d)"
-          hdiutil attach "$DMG_OUT" -nobrowse -readonly -mountpoint "$MOUNT_DIR" >/dev/null
-          BUNDLED_TSNET="$MOUNT_DIR/Lework.app/Contents/app/resources/lework-tsnet"
-          if [[ ! -x "$BUNDLED_TSNET" ]]; then
-            echo "Error: Embedded macOS tsnet binary missing or not executable inside DMG at $BUNDLED_TSNET" >&2
-            exit 1
-          fi
-          if [[ "$DMG_SIGNED" == "true" ]]; then
-            codesign --verify --deep --strict "$MOUNT_DIR/Lework.app"
-          fi
-          ls -lh "$BUNDLED_TSNET"
-          file "$BUNDLED_TSNET"
-
-          echo "dmg_name=$DMG_NAME" >> "$GITHUB_OUTPUT"
-          echo "dmg_signed=$DMG_SIGNED" >> "$GITHUB_OUTPUT"
-          echo "dmg_notarized=$DMG_NOTARIZED" >> "$GITHUB_OUTPUT"
-          ls -lh "$DMG_OUT"
-
-      - name: Upload macOS DMG artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-desktop-macos-dmg
-          path: dist-desktop/*.dmg
-          if-no-files-found: error
-          retention-days: 14
-
-  build-hub-bundles:
-    name: Build Zero-Source Hub Runtime Bundles (macOS & Linux)
-    needs: version
-    if: needs.version.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: tsnet-bridge/go.mod
-          cache-dependency-path: tsnet-bridge/go.sum
-
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Package cross-platform Hub runtime bundles
-        env:
-          LEWORK_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          node scripts/package-hub-bundle.mjs \
-            --targets darwin-arm64,darwin-x64,linux-x64,linux-arm64 \
-            --version "$LEWORK_VERSION" \
-            --commit "${{ github.sha }}" \
-            --out-dir dist-hub
-          ls -lh dist-hub/*.tar.gz
-
-      - name: Upload Hub runtime bundle artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-hub-bundles
-          path: dist-hub/*.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-
   build-ios-testflight:
     name: Build & Upload iOS TestFlight
-    needs: version
-    if: needs.version.outputs.should_release == 'true' && needs.version.outputs.ios_app_changed == 'true'
+    if: github.ref == 'refs/heads/ops/healthkit-tf-1215' && github.repository == 'letrahoo/lework'
     # Standard macos-15 (ARM64) only provides 7 GB RAM, which causes severe swap thrashing during
     # Kotlin/Native Release LTO + in-process LLVM codegen (~8-9 GB peak RSS). Standard macos-15-intel
     # provides 14 GB RAM / 4 vCPUs (free on public repos) and cross-compiles iosArm64 cleanly.
     runs-on: macos-15-intel
-    timeout-minutes: 75
+    timeout-minutes: 100
     outputs:
       ios_testflight_uploaded: ${{ steps.upload.outputs.ios_testflight_uploaded || 'false' }}
       ios_bundle_id: ${{ steps.upload.outputs.ios_bundle_id }}
@@ -474,6 +42,10 @@ jobs:
           [[ -n "$IOS_DIST_CERT_B64" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
           [[ -n "$IOS_DIST_CERT_PW" ]] && HAS_IOS_CERT=$((HAS_IOS_CERT + 1))
 
+          if [[ "$HAS_IOS_CERT" -ne 2 || "$HAS_API" -ne 3 || "$HAS_TEAM" -ne 1 ]]; then
+            echo "::error::Internal TestFlight requires the existing App Store signing configuration"
+            exit 1
+          fi
           if [[ "$HAS_IOS_CERT" -eq 1 ]]; then
             echo "Error: Incomplete iOS distribution certificate secrets (provide both LEWORK_IOS_DIST_CERT_BASE64 and LEWORK_IOS_DIST_CERT_PASSWORD)." >&2
             exit 1
@@ -503,6 +75,12 @@ jobs:
       - name: Checkout repository
         if: steps.config.outputs.enabled == 'true'
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact HealthKit PR source
+        run: |
+          git diff --exit-code 023634c625d3254996f269d1613cf7aed7f24c97 HEAD -- app hub protocol-schema tsnet-bridge package.json
 
       - name: Setup Node.js
         if: steps.config.outputs.enabled == 'true'
@@ -572,9 +150,8 @@ jobs:
         id: upload
         if: steps.config.outputs.enabled == 'true'
         env:
-          LEWORK_IOS_VERSION: ${{ needs.version.outputs.version }}
-          LEWORK_IOS_BUILD_VERSION: ${{ needs.version.outputs.ios_build_version }}
-          LEWORK_IOS_DISPLAY_VERSION: ${{ needs.version.outputs.version }}
+          LEWORK_IOS_VERSION: '0.11.12'
+          LEWORK_IOS_DISPLAY_VERSION: '0.11.12'
           LEWORK_BUILD_CHANNEL: release
           LEWORK_IOS_CONFIGURATION: Release
           LEWORK_IOS_BUNDLE_ID: com.letra.lework
@@ -615,7 +192,13 @@ jobs:
           chmod 600 "$API_KEY_FILE"
           export APPLE_API_KEY_PATH="$API_KEY_FILE"
 
-          ./scripts/ios-install.sh --testflight
+          export LEWORK_IOS_BUILD_VERSION="$(date -u +%Y%m%d%H%M)"
+          echo "Internal build $LEWORK_IOS_VERSION ($LEWORK_IOS_BUILD_VERSION)"
+          umask 077
+          if ! ./scripts/ios-install.sh --testflight > "$RUNNER_TEMP/tf-build.log" 2>&1; then
+            grep -E 'error:|^Error:|^FAILURE:|^e: |^\* What went wrong|^> Task .*FAILED|^\*\*.*FAILED' "$RUNNER_TEMP/tf-build.log" | tail -25 || true
+            exit 1
+          fi
 
           echo "ios_testflight_uploaded=true" >> "$GITHUB_OUTPUT"
           echo "ios_bundle_id=$LEWORK_IOS_BUNDLE_ID" >> "$GITHUB_OUTPUT"
@@ -626,101 +209,11 @@ jobs:
             echo "- **Version**: \`v${LEWORK_IOS_VERSION}\` (Build \`${LEWORK_IOS_BUILD_VERSION}\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  publish-release:
-    name: Publish GitHub Release
-    needs: [version, build-android, build-desktop-macos, build-hub-bundles]
-    if: needs.version.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
 
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-assets
-        run: |
-          sha256sum *.apk *.dmg *.tar.gz > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Create GitHub Release with Android APK & macOS DMG
+      - name: Verify Apple processing and internal testing
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          VERSION: ${{ needs.version.outputs.version }}
-          ANDROID_CODE: ${{ needs.version.outputs.android_version_code }}
-          DESKTOP_PKG_VER: ${{ needs.version.outputs.desktop_package_version }}
-          APK_NAME: ${{ needs.build-android.outputs.apk_name }}
-          APK_SIGNED: ${{ needs.build-android.outputs.apk_signed_release }}
-          APK_CERT_SHA256: ${{ needs.build-android.outputs.apk_cert_sha256 }}
-          DMG_NAME: ${{ needs.build-desktop-macos.outputs.dmg_name }}
-          DMG_SIGNED: ${{ needs.build-desktop-macos.outputs.dmg_signed }}
-          DMG_NOTARIZED: ${{ needs.build-desktop-macos.outputs.dmg_notarized }}
-          IS_PRERELEASE: ${{ inputs.prerelease || false }}
-        run: |
-          if [[ -z "$APK_NAME" ]]; then
-            APK_FILE="$(find release-assets -maxdepth 1 -name '*.apk' | head -n 1)"
-            [[ -n "$APK_FILE" ]] && APK_NAME="$(basename "$APK_FILE")"
-          fi
-          if [[ -z "$DMG_NAME" ]]; then
-            DMG_FILE="$(find release-assets -maxdepth 1 -name '*.dmg' | head -n 1)"
-            [[ -n "$DMG_FILE" ]] && DMG_NAME="$(basename "$DMG_FILE")"
-          fi
-
-          SIGN_NOTES=""
-          if [[ "$DMG_SIGNED" == "true" && "$DMG_NOTARIZED" == "true" ]]; then
-            SIGN_NOTES+="> macOS DMG & \`Lework.app\` are signed with Apple Developer ID and **notarized + stapled** by Apple Gatekeeper."$'\n'
-          elif [[ "$DMG_SIGNED" == "true" ]]; then
-            SIGN_NOTES+="> macOS DMG & \`Lework.app\` are signed with Apple Developer ID (Hardened Runtime). Configure notarization secrets to also staple Apple Notary tickets."$'\n'
-          else
-            SIGN_NOTES+="> Note: macOS DMG in this build uses ad-hoc signing because \`LEWORK_MACOS_CERT_BASE64\` / \`LEWORK_MACOS_CERT_PASSWORD\` are not yet configured."$'\n'
-          fi
-
-          if [[ "$APK_SIGNED" == "true" ]]; then
-            SIGN_NOTES+="> Android APK is signed with the pinned Lework release certificate (SHA-256: \`${APK_CERT_SHA256}\`) for seamless in-place upgrades preserving local \`tsnet\` identity and paired hosts."$'\n'
-          else
-            SIGN_NOTES+="> Note: Android APK in this build uses Debug signing because repository release keystore secrets (\`LEWORK_ANDROID_KEYSTORE_BASE64\`, \`LEWORK_KEYSTORE_PASSWORD\`, \`LEWORK_KEY_ALIAS\`) are not yet configured. It is directly installable; configure those secrets to automatically switch CI to R8-minified signed Release APKs."$'\n'
-          fi
-
-          cat > release-notes.md <<EOF
-          ### Build Artifacts (\`${TAG}\`)
-
-          | Platform | Artifact | Version Metadata |
-          | --- | --- | --- |
-          | **macOS Desktop (Apple Silicon)** | \`${DMG_NAME}\` | App \`v${VERSION}\` (DMG bundle \`${DESKTOP_PKG_VER}\`) |
-          | **Android** | \`${APK_NAME}\` | \`versionName=${VERSION}\`, \`versionCode=${ANDROID_CODE}\` |
-          | **Host Hub (macOS arm64 / x64)** | \`lework-hub-${TAG}-darwin-{arm64,x64}.tar.gz\` | Zero-source runtime + embedded \`lework-tsnet\` |
-          | **Host Hub (Linux x64 / arm64)** | \`lework-hub-${TAG}-linux-{x64,arm64}.tar.gz\` | Zero-source runtime + embedded \`lework-tsnet\` |
-          | **Checksums** | \`SHA256SUMS.txt\` | SHA-256 verification digests |
-
-          ${SIGN_NOTES}
-          EOF
-
-          RELEASE_ARGS=(
-            "$TAG"
-            release-assets/*.apk
-            release-assets/*.dmg
-            release-assets/*.tar.gz
-            release-assets/SHA256SUMS.txt
-            --target "${{ github.sha }}"
-            --title "Lework ${TAG}"
-            --notes-file release-notes.md
-            --generate-notes
-          )
-          if [[ "$IS_PRERELEASE" == "true" ]]; then
-            RELEASE_ARGS+=(--prerelease)
-          fi
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/*.apk release-assets/*.dmg release-assets/*.tar.gz release-assets/SHA256SUMS.txt --clobber
-          else
-            gh release create "${RELEASE_ARGS[@]}"
-          fi
+          APPLE_API_KEY_B64: ${{ secrets.LEWORK_APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.LEWORK_APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.LEWORK_APPLE_API_ISSUER_ID }}
+          BUILD: ${{ steps.upload.outputs.ios_build_version }}
+        run: node scripts/tf-internal.mjs

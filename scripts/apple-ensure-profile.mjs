@@ -103,7 +103,7 @@ async function ascRequest(jwt, method, apiPath, body) {
     data = text ? JSON.parse(text) : null
   } catch {}
   if (!res.ok) {
-    throw new Error(`App Store Connect ${method} ${apiPath} failed (${res.status}): ${text.slice(0, 500)}`)
+    throw new Error(`App Store Connect ${method} ${apiPath} failed (${res.status}): ${data?.errors?.[0]?.code || 'Request failed'}`)
   }
   return data
 }
@@ -138,6 +138,21 @@ async function main() {
     throw new Error(`Bundle ID "${opts.bundleId}" is not registered in Apple Developer Portal.`)
   }
 
+  if (opts.bundleId !== 'com.letra.lework') throw new Error('Unexpected app id')
+  const caps = await ascRequest(jwt, 'GET', `/v1/bundleIds/${bundleRecord.id}/bundleIdCapabilities`)
+  if (!caps.data.some(c => c.attributes?.capabilityType === 'HEALTHKIT')) {
+    await ascRequest(jwt, 'POST', '/v1/bundleIdCapabilities', { data: {
+      type: 'bundleIdCapabilities',
+      attributes: { capabilityType: 'HEALTHKIT' },
+      relationships: { bundleId: { data: { type: 'bundleIds', id: bundleRecord.id } } },
+    } })
+  }
+  function hasHealth(p) {
+    if (!p.attributes?.profileContent) return false
+    const xml = Buffer.from(p.attributes.profileContent, 'base64').toString('latin1')
+    return xml.includes('<key>com.apple.developer.healthkit</key>') &&
+      xml.includes('<key>com.apple.developer.healthkit.background-delivery</key>')
+  }
   const profilesRes = await ascRequest(
     jwt,
     'GET',
@@ -146,7 +161,7 @@ async function main() {
   const existingProfiles = profilesRes.data || []
 
   let selectedProfile = existingProfiles.find(p => {
-    if (p.attributes?.profileState !== 'ACTIVE') return false
+    if (p.attributes?.profileState !== 'ACTIVE' || !hasHealth(p)) return false
     const pBundleId = p.relationships?.bundleId?.data?.id
     const pCertIds = (p.relationships?.certificates?.data || []).map(c => c.id)
     return pBundleId === bundleRecord.id && pCertIds.includes(matchingCert.id)
@@ -154,12 +169,8 @@ async function main() {
 
   let created = false
   if (!selectedProfile) {
-    // Remove any stale/invalid profile occupying the exact target name before creating a fresh one.
-    const sameNameProfiles = existingProfiles.filter(p => p.attributes?.name === opts.profileName)
-    for (const stale of sameNameProfiles) {
-      await ascRequest(jwt, 'DELETE', `/v1/profiles/${stale.id}`)
-    }
-
+    // Use a new name and preserve all existing profiles.
+    opts.profileName = 'Lework HealthKit ' + process.env.GITHUB_RUN_ID + '-' + process.env.GITHUB_RUN_ATTEMPT
     const createRes = await ascRequest(jwt, 'POST', '/v1/profiles', {
       data: {
         type: 'profiles',
@@ -178,6 +189,7 @@ async function main() {
       },
     })
     selectedProfile = createRes.data
+    if (!hasHealth(selectedProfile)) console.error('Verifying new entitlement set with Xcode')
     created = true
   }
 
