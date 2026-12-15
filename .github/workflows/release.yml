@@ -10,16 +10,21 @@ jobs:
   build-ios-testflight:
     name: Build & Upload iOS TestFlight
     if: github.ref == 'refs/heads/ops/healthkit-tf-1215' && github.repository == 'letrahoo/lework'
-    # Standard macos-15 (ARM64) only provides 7 GB RAM, which causes severe swap thrashing during
-    # Kotlin/Native Release LTO + in-process LLVM codegen (~8-9 GB peak RSS). Standard macos-15-intel
-    # provides 14 GB RAM / 4 vCPUs (free on public repos) and cross-compiles iosArm64 cleanly.
-    runs-on: macos-15-intel
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 100
     outputs:
       ios_testflight_uploaded: ${{ steps.upload.outputs.ios_testflight_uploaded || 'false' }}
       ios_bundle_id: ${{ steps.upload.outputs.ios_bundle_id }}
       ios_build_version: ${{ steps.upload.outputs.ios_build_version }}
     steps:
+      - name: Verify iOS SDK before signing
+        run: |
+          xcodebuild -version
+          SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK $SDK"
+          test "${SDK%%.*}" -ge 26
       - name: Check iOS TestFlight signing configuration
         id: config
         env:
@@ -122,17 +127,15 @@ jobs:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
-      - name: Configure 14 GB Gradle heap & warm iOS klib dependencies
+      - name: Configure internal build and warm iOS klib dependencies
         if: steps.config.outputs.enabled == 'true'
         run: |
-          # The Kotlin/Native compiler and LLVM JNI backend run in-process inside the Gradle daemon.
-          # On 14 GB macos-15-intel, an 8 GB G1GC heap leaves ~6 GB for OS + LLVM native allocations
-          # without swapping. Warm only :shared:compileKotlinIosArm64 here (with a 1-retry guard for
-          # transient Maven DNS glitches) so :shared:linkReleaseFrameworkIosArm64 runs exactly ONCE
-          # inside Xcode's embedAndSignAppleFrameworkForXcode with the real IPHONEOS_DEPLOYMENT_TARGET.
+          # Internal functional test only. Release configuration and signing, without K/N LTO.
+          sed -i '' 's/            isStatic = true/            isStatic = true; optimized = false/' app/shared/build.gradle.kts
+          grep -q 'optimized = false' app/shared/build.gradle.kts
           mkdir -p "$HOME/.gradle"
           {
-            echo "org.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
             echo "org.gradle.workers.max=2"
           } >> "$HOME/.gradle/gradle.properties"
           for attempt in 1 2; do
@@ -196,7 +199,7 @@ jobs:
           echo "Internal build $LEWORK_IOS_VERSION ($LEWORK_IOS_BUILD_VERSION)"
           umask 077
           if ! ./scripts/ios-install.sh --testflight > "$RUNNER_TEMP/tf-build.log" 2>&1; then
-            grep -E 'error:|^Error:|^FAILURE:|^e: |^\* What went wrong|^> Task .*FAILED|^\*\*.*FAILED' "$RUNNER_TEMP/tf-build.log" | tail -25 || true
+            grep -E 'error:|^Error:|^FAILURE:|^e: |^\* What went wrong|^> Task .*FAILED|^\*\*.*FAILED|^> Task .*linkRelease|^> .*failed|^> Could not|^> Execution|^> Cannot|^> This version'  "$RUNNER_TEMP/tf-build.log" | tail -25 || true
             exit 1
           fi
 
