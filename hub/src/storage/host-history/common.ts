@@ -43,7 +43,7 @@ export interface ParsedHostTranscript {
 export function collectRecentFiles(
   rootDir: string,
   predicate: (p: string) => boolean,
-  limit: number,
+  limit?: number,
 ): Array<{ path: string; mtimeMs: number; birthtimeMs: number }> {
   const found: Array<{ path: string; mtimeMs: number; birthtimeMs: number }> = []
   const stack = [rootDir]
@@ -70,21 +70,23 @@ export function collectRecentFiles(
     }
   }
   found.sort((a, b) => b.mtimeMs - a.mtimeMs)
-  return found.slice(0, limit)
+  return limit === undefined ? found : found.slice(0, limit)
 }
 
 export function readFirstAndLastLines(
   filePath: string,
   firstCount: number,
   lastCount: number,
+  maxBytes = 48 * 1024,
 ): { first: string[]; last: string[] } {
   const st = fs.statSync(filePath)
-  const chunkSize = Math.min(st.size, 48 * 1024)
+  const chunkSize = Math.min(st.size, maxBytes)
   const fd = fs.openSync(filePath, 'r')
   try {
     const headBuf = Buffer.alloc(chunkSize)
     fs.readSync(fd, headBuf, 0, chunkSize, 0)
     const first = headBuf.toString('utf8').split('\n').filter(Boolean).slice(0, firstCount)
+    if (lastCount === 0) return { first, last: [] }
 
     if (st.size <= chunkSize) {
       const all = headBuf.toString('utf8').split('\n').filter(Boolean)

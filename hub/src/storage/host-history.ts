@@ -28,7 +28,7 @@ import {
   resolveClaudeSubagentEntry,
   scanClaudeSessions,
 } from './host-history/claude-history.ts'
-import { parseCodexTranscript, scanCodexSessions } from './host-history/codex-history.ts'
+import { parseCodexTranscript, scanCodexSessions, shouldSkipCodexRollout } from './host-history/codex-history.ts'
 import {
   classifyRawToolCall,
   isFilesystemRoot,
@@ -374,6 +374,7 @@ export class HostTaskInspector {
       for (const { sessionId, record } of this.metaStore.pinnedHostEntries()) {
         if (next.has(sessionId)) continue
         if (record.filePath && record.snapshotMeta && fs.existsSync(record.filePath)) {
+          if (record.snapshotMeta.engineId === 'codex' && shouldSkipCodexRollout(record.filePath)) continue
           const fallbackNativeId =
             record.nativeId ?? sessionId.split(':').slice(2).join(':')
           next.set(sessionId, {

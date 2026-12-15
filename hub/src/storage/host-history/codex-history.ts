@@ -32,6 +32,32 @@ function readTurnSettings(payload: { model?: unknown; effort?: unknown }): Codex
   }
 }
 
+// Guardian uses normal user/assistant messages in a private approval thread.
+// Only its session metadata distinguishes it from a conversation about Guardian.
+export function shouldSkipCodexRollout(filePath: string, firstLine?: string): boolean {
+  try {
+    const line = firstLine ?? readFirstAndLastLines(filePath, 1, 0).first[0]
+    if (!line) return true
+    if (!line.includes('"session_meta"')) return false
+    let header
+    try {
+      header = JSON.parse(line)
+    } catch {
+      // Long base instructions can push session_meta past the 48 KiB sample.
+      const extended = readFirstAndLastLines(filePath, 1, 0, 1024 * 1024).first[0]
+      if (!extended || extended === line) return true
+      header = JSON.parse(extended)
+    }
+    return header?.type === 'session_meta' && (
+      header.payload?.thread_source === 'guardian_review' ||
+      header.payload?.source?.subagent?.other === 'guardian'
+    )
+  } catch {
+    // A rollout can disappear or still be writing its header. Retry on the next scan.
+    return true
+  }
+}
+
 export function scanCodexSessions(
   homeDir: string,
   out: Map<string, HostTranscriptEntry>,
@@ -67,14 +93,16 @@ export function scanCodexSessions(
     }
   }
 
-  const rolloutFiles = collectRecentFiles(sessionsDir, isNonEmptyJsonl, 20)
+  const rolloutFiles = collectRecentFiles(sessionsDir, isNonEmptyJsonl)
   const codexDefaults = readCodexLocalSettings(homeDir)
+  let visible = 0
   for (const f of rolloutFiles) {
     try {
       const idMatch = path.basename(f.path).match(/([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i)
       const nativeId = idMatch?.[1] ?? path.basename(f.path, '.jsonl')
       const sessionId = `host:codex:${nativeId}`
       const headAndTail = readFirstAndLastLines(f.path, 10, 10)
+      if (shouldSkipCodexRollout(f.path, headAndTail.first[0])) continue
       const wsCandidates: string[] = []
       let firstCreatedAt: number | undefined
       let validJsonLines = 0
@@ -139,6 +167,7 @@ export function scanCodexSessions(
           source: 'host',
         },
       })
+      if (++visible === 20) break
     } catch {
       // ignore
     }
@@ -219,6 +248,7 @@ export function parseCodexTranscript(
   sessionId: string,
   filePath: string,
 ): ParsedHostTranscript {
+  if (shouldSkipCodexRollout(filePath)) return { events: [], workspaces: [], isRunning: false }
   const events: AgentEvent[] = []
   const workspaces: string[] = []
   const openTools = new Set<string>()
