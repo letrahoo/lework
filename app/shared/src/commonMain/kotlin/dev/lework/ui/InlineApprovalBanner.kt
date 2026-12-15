@@ -7,11 +7,13 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.protocol.AgentEvent
@@ -60,6 +63,73 @@ import dev.lework.protocol.PermissionOptionKind
 private val OPTION_INDEX_PREFIX_RE = Regex("^(\\d+\\.\\s+)(.*)$")
 private val HEADER_REASON_PREFIX_RE = Regex("^(Reason:|原因[:：])\\s*(.*)$", RegexOption.IGNORE_CASE)
 private val QUOTED_COMMAND_SNIPPET_RE = Regex("('[^']{2,}'|`[^`]{2,}`)")
+private val INLINE_COMMAND_PREFIX_RE = Regex(
+    "^([^\\n:：]{2,40}?(?:请求执行(?:命令)?|请求修改文件|请求运行|requests?\\s+to\\s+(?:run|execute)))\\s*[:：]\\s*(.+)$",
+    RegexOption.IGNORE_CASE,
+)
+private const val MAX_INLINE_HEADER_CHARS = 120
+
+internal data class ParsedApprovalContent(
+    val headerTitle: String,
+    val detailPreview: String?,
+)
+
+internal fun parseApprovalContent(rawTitle: String, isQuestion: Boolean): ParsedApprovalContent {
+    val lines = rawTitle.lines()
+        .dropWhile { it.isBlank() }
+        .dropLastWhile { it.isBlank() }
+    val fallbackHeader = if (isQuestion) "需要你的确认" else "需要执行审批"
+    val firstLine = lines.firstOrNull()?.trim().orEmpty()
+    if (firstLine.isEmpty()) {
+        return ParsedApprovalContent(headerTitle = fallbackHeader, detailPreview = null)
+    }
+
+    val restDetail = lines.drop(1)
+        .dropWhile { it.isBlank() }
+        .dropLastWhile { it.isBlank() }
+        .joinToString("\n")
+        .takeIf { it.isNotBlank() }
+
+    if (!isQuestion) {
+        val inlineMatch = INLINE_COMMAND_PREFIX_RE.matchEntire(firstLine)
+        if (inlineMatch != null) {
+            val prefixHeader = inlineMatch.groupValues[1].trim()
+            val inlineCommand = inlineMatch.groupValues[2].trim()
+            val combinedDetail = listOfNotNull(
+                inlineCommand.takeIf { it.isNotBlank() },
+                restDetail,
+            ).joinToString("\n").takeIf { it.isNotBlank() }
+            if (prefixHeader.isNotEmpty() && combinedDetail != null) {
+                return ParsedApprovalContent(
+                    headerTitle = prefixHeader,
+                    detailPreview = combinedDetail,
+                )
+            }
+        }
+    }
+
+    if (firstLine.length > MAX_INLINE_HEADER_CHARS) {
+        val combinedDetail = listOfNotNull(firstLine, restDetail).joinToString("\n")
+        return ParsedApprovalContent(
+            headerTitle = fallbackHeader,
+            detailPreview = combinedDetail,
+        )
+    }
+
+    return ParsedApprovalContent(
+        headerTitle = firstLine,
+        detailPreview = restDetail,
+    )
+}
+
+internal fun computeInlineApprovalMaxHeight(availableHeight: Dp): Dp {
+    if (availableHeight == Dp.Unspecified || availableHeight == Dp.Infinity) return 440.dp
+    val maxWithoutClippingSiblings = (availableHeight - 40.dp).coerceAtLeast(120.dp)
+    return (availableHeight * 0.62f)
+        .coerceAtLeast(220.dp)
+        .coerceAtMost(440.dp)
+        .coerceAtMost(maxWithoutClippingSiblings)
+}
 
 private enum class ApprovalOptionTone {
     PRIMARY,
@@ -185,6 +255,7 @@ private fun approvalOptionIcon(tone: ApprovalOptionTone): ImageVector = when (to
     ApprovalOptionTone.REJECT -> Icons.Rounded.Close
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun InlineApprovalBanner(
     permission: AgentEvent.PermissionRequested,
@@ -193,6 +264,8 @@ internal fun InlineApprovalBanner(
     onRefresh: (() -> Unit)? = null,
     onDecision: (requestId: String, optionId: String?, sessionId: String) -> Unit,
     onCustomAnswer: ((requestId: String, customInput: String, sessionId: String) -> Unit)? = null,
+    maxHeight: Dp = 440.dp,
+    modifier: Modifier = Modifier,
 ) {
     val isQuestion = remember(permission.interactionKind, permission.requestId) {
         isQuestionInteraction(permission)
@@ -200,16 +273,12 @@ internal fun InlineApprovalBanner(
     val canCustomInput = permission.allowCustomInput == true && onCustomAnswer != null
     var customAnswerField by remember(permission.requestId) { mutableStateOf(TextFieldValue("")) }
 
-    val lines = remember(permission.title) { permission.title.lines().dropWhile { it.isBlank() } }
-    val headerTitle = lines.firstOrNull()?.trim() ?: if (isQuestion) "需要你的确认" else "需要执行审批"
-    val formattedHeaderTitle = remember(headerTitle) { formatApprovalHeaderTitle(headerTitle) }
-    val detailPreview = remember(lines) {
-        lines.drop(1)
-            .dropWhile { it.isBlank() }
-            .dropLastWhile { it.isBlank() }
-            .joinToString("\n")
-            .takeIf { it.isNotBlank() }
+    val parsedContent = remember(permission.title, isQuestion) {
+        parseApprovalContent(permission.title, isQuestion)
     }
+    val headerTitle = parsedContent.headerTitle
+    val formattedHeaderTitle = remember(headerTitle) { formatApprovalHeaderTitle(headerTitle) }
+    val detailPreview = parsedContent.detailPreview
     val hasBodyContent = !detailPreview.isNullOrBlank() ||
         !errorText.isNullOrBlank() ||
         permission.options.isNotEmpty() ||
@@ -225,8 +294,9 @@ internal fun InlineApprovalBanner(
     val accentColor = if (isQuestion) Everforest.Aqua else Everforest.BoldGold
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .heightIn(max = maxHeight)
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .testTag(if (isQuestion) "inline_question_banner" else "inline_approval_banner"),
         shape = RoundedCornerShape(12.dp),
@@ -248,25 +318,36 @@ internal fun InlineApprovalBanner(
 
             if (hasBodyContent) {
                 HorizontalDivider(thickness = 1.dp, color = Everforest.Bg2)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (!detailPreview.isNullOrBlank()) {
-                        ApprovalCommandPreview(
-                            cmdPreview = detailPreview,
-                            isFallbackPlainText = isQuestion || permission.options.isEmpty(),
-                        )
-                    }
+                val hasScrollableDetail = !detailPreview.isNullOrBlank() || !errorText.isNullOrBlank()
+                val hasCompactFooter = (permission.options.isNotEmpty() && !useVerticalOptions) || canCustomInput
 
-                    if (!errorText.isNullOrBlank()) {
-                        ApprovalErrorNotice(errorText = errorText)
-                    }
+                if (useVerticalOptions) {
+                    val bodyScroll = rememberScrollState()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(bodyScroll)
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 10.dp,
+                                bottom = if (canCustomInput) 6.dp else 10.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!detailPreview.isNullOrBlank()) {
+                            ApprovalCommandPreview(
+                                cmdPreview = detailPreview,
+                                isFallbackPlainText = isQuestion || permission.options.isEmpty(),
+                            )
+                        }
 
-                    if (permission.options.isNotEmpty()) {
-                        if (useVerticalOptions) {
+                        if (!errorText.isNullOrBlank()) {
+                            ApprovalErrorNotice(errorText = errorText)
+                        }
+
+                        if (permission.options.isNotEmpty()) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -295,46 +376,111 @@ internal fun InlineApprovalBanner(
                                     )
                                 }
                             }
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("inline_approval_compact_options"),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                for (opt in permission.options) {
-                                    val tone = resolveApprovalOptionTone(
-                                        option = opt,
-                                        isFirstAllowOption = opt.id == firstAllowOptionId,
-                                    )
-                                    val displayOpt = opt.copy(name = localizeApprovalOptionName(opt.name, opt.kind))
-                                    ApprovalCompactOptionButton(
-                                        option = displayOpt,
-                                        tone = tone,
-                                        enabled = !isSubmitting,
-                                        onClick = {
-                                            onDecision(permission.requestId, opt.id, permission.sessionId)
-                                        },
-                                    )
-                                }
-                            }
                         }
                     }
 
                     if (canCustomInput) {
                         val customSubmit = requireNotNull(onCustomAnswer)
-                        QuestionCustomAnswerBar(
-                            value = customAnswerField,
-                            enabled = !isSubmitting,
-                            onValueChange = { customAnswerField = it },
-                            onSubmit = {
-                                val clean = customAnswerField.text.trim()
-                                if (clean.isNotEmpty()) {
-                                    customSubmit(permission.requestId, clean, permission.sessionId)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
+                        ) {
+                            QuestionCustomAnswerBar(
+                                value = customAnswerField,
+                                enabled = !isSubmitting,
+                                onValueChange = { customAnswerField = it },
+                                onSubmit = {
+                                    val clean = customAnswerField.text.trim()
+                                    if (clean.isNotEmpty()) {
+                                        customSubmit(permission.requestId, clean, permission.sessionId)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    if (hasScrollableDetail) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 10.dp,
+                                    bottom = if (hasCompactFooter) 6.dp else 10.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!detailPreview.isNullOrBlank()) {
+                                ApprovalCommandPreview(
+                                    cmdPreview = detailPreview,
+                                    isFallbackPlainText = isQuestion || permission.options.isEmpty(),
+                                    boundedByParent = true,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+
+                            if (!errorText.isNullOrBlank()) {
+                                ApprovalErrorNotice(errorText = errorText)
+                            }
+                        }
+                    }
+
+                    if (hasCompactFooter) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = if (hasScrollableDetail) 4.dp else 10.dp,
+                                    bottom = 10.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (permission.options.isNotEmpty()) {
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("inline_approval_compact_options"),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    for (opt in permission.options) {
+                                        val tone = resolveApprovalOptionTone(
+                                            option = opt,
+                                            isFirstAllowOption = opt.id == firstAllowOptionId,
+                                        )
+                                        val displayOpt = opt.copy(name = localizeApprovalOptionName(opt.name, opt.kind))
+                                        ApprovalCompactOptionButton(
+                                            option = displayOpt,
+                                            tone = tone,
+                                            enabled = !isSubmitting,
+                                            onClick = {
+                                                onDecision(permission.requestId, opt.id, permission.sessionId)
+                                            },
+                                        )
+                                    }
                                 }
-                            },
-                        )
+                            }
+
+                            if (canCustomInput) {
+                                val customSubmit = requireNotNull(onCustomAnswer)
+                                QuestionCustomAnswerBar(
+                                    value = customAnswerField,
+                                    enabled = !isSubmitting,
+                                    onValueChange = { customAnswerField = it },
+                                    onSubmit = {
+                                        val clean = customAnswerField.text.trim()
+                                        if (clean.isNotEmpty()) {
+                                            customSubmit(permission.requestId, clean, permission.sessionId)
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -492,6 +638,8 @@ private fun ApprovalBannerHeader(
                 lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
                 color = Everforest.BoldFg,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -588,37 +736,86 @@ private fun ApprovalHeaderGhostAction(
 private fun ApprovalCommandPreview(
     cmdPreview: String,
     isFallbackPlainText: Boolean,
+    previewMaxHeight: Dp = 132.dp,
+    boundedByParent: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
+    val scrollState = rememberScrollState(0)
     if (isFallbackPlainText) {
-        SelectionContainer {
-            Text(
-                text = cmdPreview,
-                fontSize = 12.sp,
-                lineHeight = 17.5.sp,
-                color = Everforest.Fg,
-            )
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(max = previewMaxHeight)
+                .verticalScroll(scrollState)
+                .testTag("approval_detail_preview"),
+        ) {
+            SelectionContainer {
+                Text(
+                    text = cmdPreview,
+                    fontSize = 12.sp,
+                    lineHeight = 17.5.sp,
+                    color = Everforest.Fg,
+                )
+            }
         }
         return
     }
     val palette = Everforest.activePalette
     val highlightedCmd = remember(cmdPreview, palette) { highlightEverforestCode(cmdPreview, "zsh") }
+    var expanded by remember(cmdPreview) { mutableStateOf(false) }
+    val effectiveMaxHeight = if (expanded) previewMaxHeight * 2 else previewMaxHeight
+    val hasOverflow = scrollState.maxValue > 0 && scrollState.maxValue != Int.MAX_VALUE
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = Everforest.BgDim,
         border = BorderStroke(1.dp, Everforest.Bg3),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("approval_command_preview"),
     ) {
-        SelectionContainer {
-            Text(
-                text = highlightedCmd,
-                fontSize = 11.5.sp,
-                lineHeight = 16.5.sp,
-                fontFamily = FontFamily.Monospace,
-                color = Everforest.Fg,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (boundedByParent) Modifier.weight(1f, fill = false) else Modifier)
+                    .heightIn(max = effectiveMaxHeight)
+                    .verticalScroll(scrollState),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = highlightedCmd,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Everforest.Fg,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            if (hasOverflow || expanded) {
+                HorizontalDivider(thickness = 1.dp, color = Everforest.Bg2.copy(alpha = 0.8f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("approval_command_expand_toggle"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (expanded) "可上下滑动查看完整内容" else "内容较长，可滑动或展开查看",
+                        fontSize = 10.5.sp,
+                        color = Everforest.CommentGrey,
+                    )
+                    Text(
+                        text = if (expanded) "收起" else "展开",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.Aqua,
+                    )
+                }
+            }
         }
     }
 }
