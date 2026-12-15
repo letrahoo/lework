@@ -12,6 +12,134 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.12.0] - 2026-12-15
+
+### Added
+- **Levi 首页、单轮授权、家庭隔离与操作回执** ([#153](https://github.com/letrahoo/lework/pull/153))
+- **在健康门户原生同步 Apple 健康历史与增量** ([#157](https://github.com/letrahoo/lework/pull/157))
+
+### Changed
+- **常规 PR 默认开启 auto-merge（merge 方式），高风险改动保留手动合并** ([#152](https://github.com/letrahoo/lework/pull/152))
+- **按端执行检查，大版本全量验证，独立 TestFlight 并保护发布** ([#158](https://github.com/letrahoo/lework/pull/158))
+
+### Fixed
+- **防止超长 Codex 命令把审批按钮顶出屏幕** ([#151](https://github.com/letrahoo/lework/pull/151))
+- **显示连接器确认，避免会话一直停在「思考中」** ([#154](https://github.com/letrahoo/lework/pull/154))
+- **修复 Codex 继续执行时状态消失、结束后仍显示思考中** ([#155](https://github.com/letrahoo/lework/pull/155))
+- **隐藏会话列表和历史回放中的 Guardian 内部审批记录** ([#156](https://github.com/letrahoo/lework/pull/156))
+- **让 Codex 进度逐条追加到正文，保留每条消息** ([#159](https://github.com/letrahoo/lework/pull/159))
+
+---
+
+## [v0.11.11] - 2026-12-15
+
+### Fixed
+- **avoid duplicate iOS Release framework link and skip brew auto-update** ([#150](https://github.com/letrahoo/lework/pull/150))
+
+---
+
+## [v0.11.10] - 2026-12-14
+
+### Fixed
+- **Mac 侧栏隐藏「应用与服务」，保留插件快捷操作** ([#148](https://github.com/letrahoo/lework/pull/148))
+- **对齐设置搜索框的图标、文字与光标** ([#149](https://github.com/letrahoo/lework/pull/149))
+
+---
+
+## [v0.11.9] - 2026-12-14
+
+### Added
+- **精简手机与桌面设置入口，支持双击顶栏切换全屏** ([#145](https://github.com/letrahoo/lework/pull/145))
+
+---
+
+## [v0.11.8] - 2026-12-14
+
+### Added
+- **按主机管理浏览器、模型服务和 Hub 更新** ([#146](https://github.com/letrahoo/lework/pull/146))
+
+### Changed
+- **默认创建正式 PR，CI 全绿后自动合并** ([#144](https://github.com/letrahoo/lework/pull/144))
+
+### Fixed
+- **按模型显示推理等级，支持 GPT-6.3 Astra 七档选择** ([#143](https://github.com/letrahoo/lework/pull/143))
+- **对齐三档审批方式，支持会话完全访问** ([#147](https://github.com/letrahoo/lework/pull/147))
+
+---
+
+## [v0.11.7] - 2026-12-14
+
+### Changed
+- **drop materialIconsExtended, move TestFlight CI to 14GB runner, and gate on App changes** ([#141](https://github.com/letrahoo/lework/pull/141))
+
+### Fixed
+- **在手机和桌面查看 Lework Hub 主机上的图片** ([#142](https://github.com/letrahoo/lework/pull/142))
+
+---
+
+## [v0.11.6] - 2026-12-14
+
+### Added
+- **新增「由 Codex 审批」，保留免审批的权限边界** ([#140](https://github.com/letrahoo/lework/pull/140))
+
+---
+
+## [v0.11.5] - 2026-12-14
+
+### Added
+- **全部主机侧边栏按主机分块隔离项目列表** ([#137](https://github.com/letrahoo/lework/pull/137))
+- **将设置改为可搜索的左侧分类导航** ([#139](https://github.com/letrahoo/lework/pull/139))
+
+### Fixed
+- **分开显示进度和最终答复，统一实时消息与历史回放** ([#138](https://github.com/letrahoo/lework/pull/138))
+
+---
+
+## [v0.11.4] - 2026-12-14
+
+### Fixed
+- **收紧主机切换面板与已配对主机列表的行高间距** ([#136](https://github.com/letrahoo/lework/pull/136))
+
+---
+
+## [v0.11.3] - 2026-12-14
+
+### Fixed
+- **明确模式生效时机，支持停止本轮后按新模式继续** ([#135](https://github.com/letrahoo/lework/pull/135))
+
+---
+
+## [v0.11.2] - 2026-12-14
+
+### Fixed
+- **give in-process Kotlin/Native iOS Release link a 5 GB Gradle heap** ([#134](https://github.com/letrahoo/lework/pull/134))
+
+---
+
+## [v0.11.1] - 2026-12-12
+
+### Added
+- **add mobile in-app portal WebView over embedded tsnet CONNECT proxy** ([#133](https://github.com/letrahoo/lework/pull/133))
+
+---
+
+## [v0.11.0] - 2026-12-12
+
+### Changed
+- **bump unified version baseline to 0.11.0** ([#132](https://github.com/letrahoo/lework/pull/132))
+
+---
+
+## [v0.10.22] - 2026-12-11
+
+### Fixed
+- **sync IOS_APP_STORE provisioning profile via ASC API to avoid CI cert leaks** ([#128](https://github.com/letrahoo/lework/pull/128))
+- **keep hourly and daily usage time labels on a single line** ([#129](https://github.com/letrahoo/lework/pull/129))
+- **tune iOS TestFlight release memory/cache and decouple publish-release** ([#130](https://github.com/letrahoo/lework/pull/130))
+- **restore managed session token usage metrics and fix Ego Lite MCP screenshot/reuse** ([#131](https://github.com/letrahoo/lework/pull/131))
+
+---
+
 ## [v0.10.21] - 2026-12-11
 
 ### Added
@@ -776,7 +904,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.10.21...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.0...HEAD
+[v0.12.0]: https://github.com/letrahoo/lework/compare/v0.11.11...v0.12.0
+[v0.11.11]: https://github.com/letrahoo/lework/compare/v0.11.10...v0.11.11
+[v0.11.10]: https://github.com/letrahoo/lework/compare/v0.11.9...v0.11.10
+[v0.11.9]: https://github.com/letrahoo/lework/compare/v0.11.8...v0.11.9
+[v0.11.8]: https://github.com/letrahoo/lework/compare/v0.11.7...v0.11.8
+[v0.11.7]: https://github.com/letrahoo/lework/compare/v0.11.6...v0.11.7
+[v0.11.6]: https://github.com/letrahoo/lework/compare/v0.11.5...v0.11.6
+[v0.11.5]: https://github.com/letrahoo/lework/compare/v0.11.4...v0.11.5
+[v0.11.4]: https://github.com/letrahoo/lework/compare/v0.11.3...v0.11.4
+[v0.11.3]: https://github.com/letrahoo/lework/compare/v0.11.2...v0.11.3
+[v0.11.2]: https://github.com/letrahoo/lework/compare/v0.11.1...v0.11.2
+[v0.11.1]: https://github.com/letrahoo/lework/compare/v0.11.0...v0.11.1
+[v0.11.0]: https://github.com/letrahoo/lework/compare/v0.10.22...v0.11.0
+[v0.10.22]: https://github.com/letrahoo/lework/compare/v0.10.21...v0.10.22
 [v0.10.21]: https://github.com/letrahoo/lework/compare/v0.10.20...v0.10.21
 [v0.10.20]: https://github.com/letrahoo/lework/compare/v0.10.19...v0.10.20
 [v0.10.19]: https://github.com/letrahoo/lework/compare/v0.10.18...v0.10.19
