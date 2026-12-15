@@ -161,6 +161,7 @@ interface ClientConn {
   clientVersion: string | null
   enumFilter?: ReturnType<typeof clientEnumFilter>
   supportsCodexFullAccess?: boolean
+  supportsEmbeddedPortals?: boolean
   protocolVersion: number | null
   authenticated: boolean
   viewerRole: ViewerRole
@@ -635,7 +636,7 @@ export class HubServer {
     })
   }
 
-  async buildStatus(viewerRole: ViewerRole = 'owner') {
+  async buildStatus(viewerRole: ViewerRole = 'owner', supportsEmbeddedPortals = false) {
     await this.ensurePluginsLoaded()
     await this.registry.refreshProviders()
     const allEngines = await this.sessionManager.listEngines({
@@ -668,7 +669,7 @@ export class HubServer {
     }
     const slaves = viewerRole === 'owner' ? [selfSlave, ...this.remoteSlaves.values()] : [selfSlave]
     const brand = this.pluginRegistry.getBrand()
-    const portals = await this.pluginRegistry.listPortals({ viewerRole, refreshHealth: false })
+    const portals = await this.pluginRegistry.listPortals({ viewerRole, refreshHealth: false, supportsEmbeddedPortals })
     const quickActions = this.pluginRegistry.listQuickActions(viewerRole)
     const browser = viewerRole === 'owner' ? await this.browserManager.getState() : undefined
     return {
@@ -1395,6 +1396,7 @@ export class HubServer {
         conn.clientPlatform = cPlatform
         conn.clientVersion = cVer
         conn.enumFilter = clientEnumFilter(p.client)
+        conn.supportsEmbeddedPortals = p.client?.supportsEmbeddedPortals === true
         conn.supportsCodexFullAccess = p.client?.supportsCodexFullAccess === true
         conn.protocolVersion = p.protocolVersion
         conn.lastActiveAtMs = Date.now()
@@ -1447,12 +1449,13 @@ export class HubServer {
         }
       }
       case 'hub.status':
-        return await this.buildStatus(conn.viewerRole)
+        return await this.buildStatus(conn.viewerRole, conn.supportsEmbeddedPortals)
       case 'portal.list': {
         const p = (params ?? {}) as { refreshHealth?: boolean }
         const portals = await this.pluginRegistry.listPortals({
           viewerRole: conn.viewerRole,
           refreshHealth: p.refreshHealth === true,
+          supportsEmbeddedPortals: conn.supportsEmbeddedPortals,
         })
         return { portals }
       }
@@ -1553,7 +1556,7 @@ export class HubServer {
       }
       case 'engine.list': {
         await this.registry.refreshProviders()
-        const status = await this.buildStatus(conn.viewerRole)
+        const status = await this.buildStatus(conn.viewerRole, conn.supportsEmbeddedPortals)
         return { engines: status.engines }
       }
       case 'workspace.list': {

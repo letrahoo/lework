@@ -259,6 +259,7 @@ export class PluginRegistry {
   async listPortals(opts: {
     viewerRole: ViewerRole
     refreshHealth?: boolean
+    supportsEmbeddedPortals?: boolean
   }): Promise<PortalItem[]> {
     if (this.portalProviders.length === 0) return []
     const byId = new Map<string, PortalItem>()
@@ -266,9 +267,11 @@ export class PluginRegistry {
       const items = await provider.listPortals({
         viewerRole: opts.viewerRole,
         refreshHealth: opts.refreshHealth,
+        supportsEmbeddedPortals: opts.supportsEmbeddedPortals === true,
       })
       for (const rawItem of items) {
         const parsed = PortalItem.parse(rawItem)
+        if (parsed.embeddedOnly && !opts.supportsEmbeddedPortals) continue
         if (parsed.roles && parsed.roles.length > 0 && !parsed.roles.includes(opts.viewerRole)) {
           continue
         }

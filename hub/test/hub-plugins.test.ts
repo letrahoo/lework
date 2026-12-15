@@ -49,7 +49,7 @@ function httpsJson<T>(
   })
 }
 
-async function openRpcClient(port: number, token: string) {
+async function openRpcClient(port: number, token: string, supportsEmbeddedPortals?: boolean) {
   const ws = new WebSocket(`wss://127.0.0.1:${port}/v1/ws`, { rejectUnauthorized: false })
   await new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve())
@@ -90,7 +90,7 @@ async function openRpcClient(port: number, token: string) {
   const hello = await call('hub.hello', {
     protocolVersion: PROTOCOL_VERSION,
     token,
-    client: { name: 'PluginTestClient', version: '0.10.14', platform: 'ios' },
+    client: { name: 'PluginTestClient', version: '0.10.14', platform: 'ios', supportsEmbeddedPortals },
   })
 
   return {
@@ -206,13 +206,15 @@ export const plugins = [
       ])
       ctx.registerPortalProvider({
         id: 'levi.portal',
-        listPortals({ viewerRole, refreshHealth }) {
+        listPortals({ viewerRole, refreshHealth, supportsEmbeddedPortals }) {
           return [
             {
               id: 'monee',
               title: 'Monee',
               url: 'https://monee.test.letra.xin',
-              channel: 'customtab',
+              channel: 'tailnet',
+              embeddedOnly: true,
+              subtitle: supportsEmbeddedPortals ? 'internal' : 'legacy',
               health: refreshHealth ? 'online' : 'unknown',
               roles: ['owner', 'family_member'],
             },
@@ -290,7 +292,8 @@ export default plugins
       const ownerLevi = ownerStatus.engines.find((e: any) => e.id === 'levi')
       expect(ownerLevi.capabilities.requiresWorkspace).toBe(false)
       expect(ownerLevi.grantSpecs.map((g: any) => g.id)).toEqual(['sandbox', 'gmail_readonly', 'notes'])
-      expect(ownerStatus.portals.map((p: any) => p.id)).toEqual(['monee', 'cpa-admin'])
+      expect(ownerStatus.portals.map((p: any) => p.id)).toEqual(['cpa-admin'])
+      expect((await owner.call('portal.list', {})).portals.map((p: any) => p.id)).toEqual(['cpa-admin'])
       expect(ownerStatus.quickActions.map((q: any) => q.id)).toEqual(['levi.thoughts.capture'])
 
       // Owner creates a workspace coding session AND a workspace-free Levi session with grants
@@ -351,7 +354,7 @@ export default plugins
       expect(redeemRes.data.user.name).toContain('黎宝')
 
       // 3. Connect as `family_member` (黎宝)
-      const family = await openRpcClient(port, redeemRes.data.accessToken)
+      const family = await openRpcClient(port, redeemRes.data.accessToken, true)
       expect(family.hello.brand).toEqual({ title: 'Levi' })
       expect(family.hello.viewerRole).toBe('family_member')
 
@@ -361,6 +364,7 @@ export default plugins
       expect(familyStatus.engines.map((e: any) => e.id)).toEqual(['levi'])
       expect(familyStatus.engines[0].grantSpecs.map((g: any) => g.id)).toEqual(['sandbox'])
       expect(familyStatus.portals.map((p: any) => p.id)).toEqual(['monee'])
+      expect(familyStatus.portals[0]).toMatchObject({ embeddedOnly: true, subtitle: 'internal' })
       expect(familyStatus.providers).toEqual([])
 
       // Portal health refresh works for family_member

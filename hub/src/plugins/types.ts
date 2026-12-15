@@ -20,6 +20,7 @@ export interface PortalProvider {
   listPortals(ctx: {
     viewerRole: ViewerRole
     refreshHealth?: boolean
+    supportsEmbeddedPortals?: boolean
   }): Promise<PortalItem[]> | PortalItem[]
 }
 

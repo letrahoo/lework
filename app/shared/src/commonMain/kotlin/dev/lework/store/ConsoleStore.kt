@@ -11982,6 +11982,11 @@ class ConsoleStore(
             return
         }
         val initial = _state.value
+        val catalogItem = initial.visiblePortal(item.id)
+        if ((item.embeddedOnly || catalogItem?.embeddedOnly == true) && item != catalogItem) {
+            showPromptNotice("应用入口已变更，请刷新后重新打开")
+            return
+        }
         val launch = {
             val current = _state.value
             if (initial.effectiveActiveHostId == current.effectiveActiveHostId &&
@@ -12004,10 +12009,18 @@ class ConsoleStore(
         }
     }
 
+    private fun portalFallback(item: PortalItem, url: String) {
+        if (item.embeddedOnly) {
+            showPromptNotice("「${item.title}」仅支持在应用内打开，请检查客户端与内网连接")
+        } else {
+            openExternalUrl(url)
+        }
+    }
+
     private fun launchVerifiedPortalItem(item: PortalItem, url: String) {
         val useInApp = supportsInAppPortalBrowser() && item.channel != PortalChannel.CUSTOMTAB
         if (!useInApp) {
-            openExternalUrl(url)
+            portalFallback(item, url)
             return
         }
         val stateSnap = _state.value
@@ -12036,7 +12049,12 @@ class ConsoleStore(
                 }
                 return
             }
-            openExternalUrl(url)
+            if (item.embeddedOnly) {
+                // The OS may already have a private route. Still use the isolated in-app view.
+                dispatchInAppPortal(item.copy(channel = PortalChannel.DIRECT), url)
+            } else {
+                portalFallback(item, url)
+            }
             return
         }
         dispatchInAppPortal(item, url)
@@ -12048,7 +12066,7 @@ class ConsoleStore(
             siblingPortals = _state.value.portals,
         )
         if (request == null) {
-            openExternalUrl(url)
+            portalFallback(item, url)
             return
         }
         val launched = openPortalInApp(request) { errMsg ->
@@ -12057,7 +12075,7 @@ class ConsoleStore(
             showPromptNotice(clean)
         }
         if (!launched) {
-            openExternalUrl(url)
+            portalFallback(item, url)
         }
     }
 

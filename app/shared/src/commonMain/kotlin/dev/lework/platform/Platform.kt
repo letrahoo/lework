@@ -387,6 +387,7 @@ data class InAppPortalRequest(
     val url: String,
     val useTailnetProxy: Boolean = false,
     val proxyRules: List<PortalProxyRulePayload> = emptyList(),
+    val embeddedOnly: Boolean = false,
 )
 
 // Mobile in-app portal browser (backed by embedded tsnet CONNECT proxy on Android & iOS)

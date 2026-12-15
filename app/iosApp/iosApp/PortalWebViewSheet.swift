@@ -3,6 +3,7 @@ import Network
 import SwiftUI
 import UIKit
 import WebKit
+import Shared
 
 struct PortalBrowserPresentation: Identifiable, Equatable {
     let id = UUID()
@@ -10,6 +11,7 @@ struct PortalBrowserPresentation: Identifiable, Equatable {
     let title: String
     let url: String
     let useTailnetProxy: Bool
+    let embeddedOnly: Bool
     let proxyPort: Int?
     let proxyUsername: String?
     let proxyPassword: String?
@@ -145,11 +147,13 @@ struct PortalWebViewSheet: View {
                             .frame(width: 32, height: 34)
                     }
 
-                    Button(action: model.openInSystemBrowser) {
-                        Image(systemName: "safari")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(fg)
-                            .frame(width: 34, height: 34)
+                    if !presentation.embeddedOnly {
+                        Button(action: model.openInSystemBrowser) {
+                            Image(systemName: "safari")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundColor(fg)
+                                .frame(width: 34, height: 34)
+                        }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -205,17 +209,19 @@ struct PortalWebViewSheet: View {
                             .foregroundColor(bgDim)
                             .cornerRadius(8)
 
-                            Button("系统浏览器打开") {
-                                model.openInSystemBrowser()
+                            if !presentation.embeddedOnly {
+                                Button("系统浏览器打开") {
+                                    model.openInSystemBrowser()
+                                }
+                                .font(.system(size: 14, weight: .medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .foregroundColor(fg)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(border, lineWidth: 1)
+                                )
                             }
-                            .font(.system(size: 14, weight: .medium))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .foregroundColor(fg)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(border, lineWidth: 1)
-                            )
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -237,11 +243,12 @@ private struct PortalWKWebViewContainer: UIViewRepresentable {
     @ObservedObject var model: PortalWebViewModel
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+        Coordinator(model: model, protectedEntry: presentation.embeddedOnly ? presentation.url : nil)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        if presentation.embeddedOnly { config.websiteDataStore = .nonPersistent() }
         config.allowsInlineMediaPlayback = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
@@ -255,12 +262,13 @@ private struct PortalWKWebViewContainer: UIViewRepresentable {
             let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: nwPort)
             let proxyConfig = ProxyConfiguration(httpCONNECTProxy: endpoint)
             proxyConfig.applyCredential(username: username, password: password)
-            let store = WKWebsiteDataStore(forIdentifier: Self.tailnetStoreId)
+            let store = presentation.embeddedOnly ? config.websiteDataStore : WKWebsiteDataStore(forIdentifier: Self.tailnetStoreId)
             store.proxyConfigurations = [proxyConfig]
             config.websiteDataStore = store
         }
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        if presentation.embeddedOnly { webView.allowsLinkPreview = false }
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 30.0 / 255.0, green: 35.0 / 255.0, blue: 38.0 / 255.0, alpha: 1.0)
         webView.scrollView.backgroundColor = webView.backgroundColor
@@ -290,7 +298,10 @@ private struct PortalWKWebViewContainer: UIViewRepresentable {
         private let model: PortalWebViewModel
         private var observations: [NSKeyValueObservation] = []
 
-        init(model: PortalWebViewModel) {
+        private let protectedEntry: String?
+
+        init(model: PortalWebViewModel, protectedEntry: String?) {
+            self.protectedEntry = protectedEntry
             self.model = model
         }
 
@@ -340,6 +351,22 @@ private struct PortalWKWebViewContainer: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            if let entry = protectedEntry {
+                guard navigationAction.targetFrame?.isMainFrame == true,
+                      navigationAction.request.httpMethod == "GET" else {
+                    decisionHandler(.cancel)
+                    return
+                }
+                if url.absoluteString == entry {
+                    decisionHandler(.allow)
+                    return
+                }
+                decisionHandler(.cancel)
+                if EmbeddedPortalNavigation.shared.isAuthentication(entry: entry, target: url.absoluteString) {
+                    UIApplication.shared.open(url)
+                }
+                return
+            }
             let scheme = (url.scheme ?? "").lowercased()
             if scheme == "https" || scheme == "about" {
                 decisionHandler(.allow)
@@ -383,6 +410,7 @@ private struct PortalWKWebViewContainer: UIViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
+            guard protectedEntry == nil else { return nil }
             if navigationAction.targetFrame == nil,
                let url = navigationAction.request.url,
                (url.scheme ?? "").lowercased() == "https"

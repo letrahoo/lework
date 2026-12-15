@@ -595,6 +595,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 253
+        },
+        "embeddedOnly": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -902,6 +905,9 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 253
+              },
+              "embeddedOnly": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -8191,6 +8197,9 @@
                 "supportsCodexFullAccess": {
                   "type": "boolean"
                 },
+                "supportsEmbeddedPortals": {
+                  "type": "boolean"
+                },
                 "supportedReasoningEfforts": {
                   "maxItems": 32,
                   "type": "array",
@@ -9029,6 +9038,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 253
+                  },
+                  "embeddedOnly": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -9368,6 +9380,9 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 253
+                  },
+                  "embeddedOnly": {
+                    "type": "boolean"
                   }
                 },
                 "required": [

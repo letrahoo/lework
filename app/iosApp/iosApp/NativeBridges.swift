@@ -218,6 +218,7 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
         title: String,
         url: String,
         useTailnetProxy: Bool,
+        embeddedOnly: Bool,
         proxyRulesJson: String,
         reqId: Int64
     ) {
@@ -233,7 +234,7 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                 guard let self else { return }
                 let trimmedRules = proxyRulesJson.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rulesArrayLiteral = trimmedRules.isEmpty ? "[]" : trimmedRules
-                let configPayload = "{\"rules\":\(rulesArrayLiteral),\"allowPublicPassthrough\":true}"
+                let configPayload = "{\"rules\":\(rulesArrayLiteral),\"allowPublicPassthrough\":\(!embeddedOnly)}"
                 let cConfig = strdup(configPayload)
                 defer { free(cConfig) }
                 let rawJson = self.consumeGoCString(LeworkTsnetConfigurePortalProxy(cConfig))
@@ -257,6 +258,7 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                     title: title,
                     url: url,
                     useTailnetProxy: true,
+                    embeddedOnly: embeddedOnly,
                     proxyPort: info.port,
                     proxyUsername: username,
                     proxyPassword: password
@@ -277,6 +279,7 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                 title: title,
                 url: url,
                 useTailnetProxy: false,
+                embeddedOnly: embeddedOnly,
                 proxyPort: nil,
                 proxyUsername: nil,
                 proxyPassword: nil

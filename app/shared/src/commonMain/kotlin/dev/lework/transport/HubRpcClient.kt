@@ -917,6 +917,7 @@ class HubRpcClient(
                         platform = platformName,
                         supportsCodexAutoReview = true,
                         supportsCodexFullAccess = true,
+                        supportsEmbeddedPortals = !isDesktopPlatform() && dev.lework.platform.supportsInAppPortalBrowser(),
                     ),
                 ),
             ),
