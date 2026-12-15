@@ -54,13 +54,19 @@ Lework 经常由多个 AI 会话或 git worktree 并行迭代。**开工前**与
 - **尾部追加热点测试**：`app/shared/src/jvmTest/kotlin/dev/lework/UiAutomationStressTest.kt`、`ConsoleStoreStateTest.kt`、`protocol-schema/test/protocol.test.ts`
   - **防冲突最佳实践**：独立新功能的单测 / UI 测试**优先新建独立测试文件**（如 `hub/test/artifacts.test.ts`、`app/shared/src/jvmTest/kotlin/dev/lework/SubagentInspectorTest.kt`），减少往巨型测试文件末尾集中追加。
 
-### 2.4 直接提正式 PR，CI 全绿后自动合并
+### 2.4 直接提正式 PR，常规改动自动开启 auto-merge
 
 除非用户明确另有要求，所有会话都按以下流程交付自己负责的 Lework PR。
 
 1. **直接提正式 PR**。完成巡检和本地验证后，提交并推送工作分支，使用 `gh pr create` 创建正式 PR（Ready for review），不加 `--draft`。若本次负责的 PR 已是草稿，验证通过后用 `gh pr ready <pr>` 转为正式 PR。描述中列明基线提交、功能查重与冲突预演结论、本地验证结果。
-2. **跟进全部 CI 检查**。每次创建或更新 PR 后，记录本次推送的提交 SHA，后台运行 `gh pr checks <pr> --watch --interval 15`。若检查失败，用 `gh run view <run-id> --log-failed` 定位并修复，推送后重新等待。检查尚未上报、仍在运行或已取消时不得视为全绿。
-3. **全绿即自动合并，无需再次确认**。核实 PR 最新提交与已验证的 SHA 一致、全部 CI 通过、无冲突且满足仓库评审与分支保护要求后，执行 `gh pr merge <pr> --merge --match-head-commit <sha>`。若提交变化，重新验证。禁止用 `--admin` 绕过保护。确认 PR 状态为 `MERGED` 后报告合并结果并按下节收尾。
+2. **区分常规 PR 与高风险改动**：
+   - **常规功能 / 修复 / 文档 PR**：创建 PR 后**立即开启 GitHub 原生 auto-merge**（统一使用 `merge commit`，不用 `squash`）：
+     ```bash
+     gh pr merge <pr> --auto --merge --match-head-commit <sha>
+     ```
+     这样即使会话结束或重启，全部必需 CI 通过后也会自动合入 `main`。
+   - **高风险改动（保留手动合并）**：凡涉及发版/签名与 CI 发布流、协议破坏性变更、核心鉴权/安全边界、或破坏性迁移/运维脚本的 PR，**不要**开启 auto-merge；应在 PR 描述与回复中明确列出风险点与验收项，交由用户手动确认合并。
+3. **跟进全部 CI 检查**。每次创建或更新 PR 后，记录本次推送的提交 SHA，后台运行 `gh pr checks <pr> --watch --interval 15`。若检查失败，用 `gh run view <run-id> --log-failed` 定位并修复，推送后重新校验并更新 auto-merge 锁定的 SHA。检查尚未上报、仍在运行或已取消时不得视为全绿；禁止用 `--admin` 绕过保护。确认 PR 状态为 `MERGED` 后报告合并结果并按下节收尾。
 
 ### 2.5 Worktree 合入后清理与保护红线
 - **合入即收尾**：通过独立同级 worktree（如 `../lework-<feature>`）开发的 PR 合入 `main` 后，应在确认发版/收尾阶段执行 `git worktree remove <path>` 并删除对应本地分支，防止 `node_modules` / Gradle 缓存长期堆积（每个约 0.5–1.4 GB）。
