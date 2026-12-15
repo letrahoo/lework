@@ -109,6 +109,7 @@ private sealed interface TimelineSegment {
         val messageId: String,
         val blockIndex: Int,
         val fullText: String,
+        val isProgress: Boolean,
         val timestampMs: Long,
         override val seq: Int,
         val block: MdBlock,
@@ -152,9 +153,8 @@ private fun groupTimelineSegments(
         if (item is ChatTimelineItem.Tool && isSubagentDispatchTool(item)) {
             flushProcess()
             out.add(TimelineSegment.Single(item))
-        } else if (item is ChatTimelineItem.Tool || item is ChatTimelineItem.Reasoning ||
-            (item is ChatTimelineItem.Assistant && item.isProgress)
-        ) {
+        } else if (item is ChatTimelineItem.Tool || item is ChatTimelineItem.Reasoning) {
+            // Assistant updates are conversation messages and end the current group of steps.
             pendingProcess.add(item)
         } else if (item is ChatTimelineItem.Assistant &&
             (item.text.length > virtualizeMinChars || item.text.count { it == '\n' } >= maxInlineBlocks)
@@ -169,6 +169,7 @@ private fun groupTimelineSegments(
                             messageId = item.id,
                             blockIndex = idx,
                             fullText = item.text,
+                            isProgress = item.isProgress,
                             timestampMs = item.ts,
                             seq = item.seq,
                             block = block,
@@ -972,7 +973,6 @@ internal fun ConversationStreamView(
                         is TimelineSegment.ProcessTrace -> ClaudeProcessTraceView(
                             steps = segment.steps,
                             isSessionRunning = isSessionRunning,
-                            showLatestProgress = isSessionRunning && segment === reversedSegments.firstOrNull(),
                             highlightedSeq = highlightedSeq.takeIf { isHighlighted },
                         )
                         is TimelineSegment.AssistantBlock -> {
@@ -1001,7 +1001,7 @@ internal fun ConversationStreamView(
                                     Column(modifier = Modifier.fillMaxWidth().then(blockModifier)) {
                                         MarkdownBlockItemView(segment.block, wrapInSelectionContainer = true)
                                         MessageTimestampCaption(
-                                            prefix = "回复",
+                                            prefix = if (segment.isProgress) "进度" else "回复",
                                             timestampMs = segment.timestampMs,
                                             nowMs = nowMs,
                                             alignEnd = false,
@@ -2032,7 +2032,7 @@ private fun MessageTimelineRow(
                         modifier = Modifier.padding(vertical = 2.dp),
                     )
                     MessageTimestampCaption(
-                        prefix = "回复",
+                        prefix = if (item.isProgress) "进度" else "回复",
                         timestampMs = item.ts,
                         nowMs = nowMs,
                         alignEnd = false,

@@ -187,10 +187,6 @@ internal data class ParsedCliTool(
 internal sealed interface CondensedStep {
     val key: String
 
-    data class Progress(val message: ChatTimelineItem.Assistant) : CondensedStep {
-        override val key: String = "progress_${message.id}"
-    }
-
     data class Thought(
         override val key: String,
         val combinedText: String,
@@ -215,7 +211,7 @@ private val lenientJson = Json {
 
 /**
  * Unified Progressive-Disclosure Process Trace:
- * - Level 0 (Default): Folds ALL interleaved Thinking + Skill + Bash + Read/Edit steps of a turn
+ * - Level 0 (Default): Folds consecutive Thinking + Skill + Bash + Read/Edit steps
  *   into ONE single quiet, high-signal line surfacing key facts (Skills used, files modified, Bash intents).
  * - Level 1 (Tap): Unfolds a compact 1-line-per-step trace.
  * - Level 2 (Tap a specific Bash/Skill row): Unfolds the Zsh-highlighted command & scrollable stdout.
@@ -224,22 +220,12 @@ private val lenientJson = Json {
 internal fun ClaudeProcessTraceView(
     steps: List<ChatTimelineItem>,
     isSessionRunning: Boolean = false,
-    showLatestProgress: Boolean = false,
     highlightedSeq: Int? = null,
 ) {
     if (steps.isEmpty()) return
 
     var traceExpanded by remember { mutableStateOf(false) }
     var showAllExpandedSteps by remember { mutableStateOf(false) }
-    val latestProgress = if (showLatestProgress) {
-        steps.lastOrNull { it is ChatTimelineItem.Assistant && it.isProgress } as? ChatTimelineItem.Assistant
-    } else {
-        null
-    }
-    if (latestProgress != null && steps.size == 1) {
-        ProgressMessage(latestProgress)
-        return
-    }
     LaunchedEffect(highlightedSeq) {
         if (highlightedSeq != null) {
             traceExpanded = true
@@ -320,10 +306,6 @@ internal fun ClaudeProcessTraceView(
             }
         }
 
-        if (!traceExpanded && latestProgress != null) {
-            ProgressMessage(latestProgress)
-        }
-
         // Only build the detailed timeline when expanded.
         AnimatedVisibility(visible = traceExpanded) {
             val condensed = remember(steps) { condenseTraceSteps(steps) }
@@ -362,7 +344,6 @@ internal fun ClaudeProcessTraceView(
                     for (step in visibleSteps) {
                         key(step.key) {
                             when (step) {
-                                is CondensedStep.Progress -> ProgressMessage(step.message)
                                 is CondensedStep.Thought -> CompactThoughtStepRow(step.combinedText)
                                 is CondensedStep.ReadCluster -> CompactReadClusterRow(step.entries)
                                 is CondensedStep.SingleTool -> ClaudeCliToolCallRow(
@@ -376,18 +357,6 @@ internal fun ClaudeProcessTraceView(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ProgressMessage(message: ChatTimelineItem.Assistant) {
-    CompositionLocalProvider(
-        LocalMarkdownSelectionScope provides MarkdownSelectionScope(messageId = message.id, blockIndexOffset = 0),
-    ) {
-        EverforestMarkdownContent(
-            markdown = message.text,
-            modifier = Modifier.padding(vertical = 3.dp).testTag("progress_message_${message.id}"),
-        )
     }
 }
 
@@ -420,11 +389,6 @@ internal fun condenseTraceSteps(steps: List<ChatTimelineItem>): List<CondensedSt
 
     for (s in steps) {
         when (s) {
-            is ChatTimelineItem.Assistant -> if (s.isProgress) {
-                flushThoughts()
-                flushReads()
-                out.add(CondensedStep.Progress(s))
-            }
             is ChatTimelineItem.Reasoning -> {
                 flushReads()
                 thoughtBuf.add(s)
@@ -455,14 +419,6 @@ internal fun buildProcessHeadline(
     activeTool: Pair<ChatTimelineItem.Tool, ParsedCliTool>?,
     hasFailure: Boolean,
 ): AnnotatedString = buildAnnotatedString {
-    val progressCount = steps.count { it is ChatTimelineItem.Assistant && it.isProgress }
-    if (progressCount > 0) {
-        withStyle(SpanStyle(color = Everforest.Grey2)) {
-            append("$progressCount 条进度更新")
-            if (tools.isNotEmpty()) append(" · ")
-        }
-        if (tools.isEmpty()) return@buildAnnotatedString
-    }
     // Active live state
     if (activeTool != null) {
         val p = activeTool.second
