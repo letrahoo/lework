@@ -140,7 +140,10 @@ function bumpSemver(v, mode) {
 function inferAutoBumpFromCommits(sinceTag) {
   const range = sinceTag ? `${sinceTag}..HEAD` : 'HEAD'
   const log = git(['log', range, '--format=%s%n%b%n---COMMIT---'])
-  if (!log) return 'patch'
+  return inferBump(log)
+}
+
+export function inferBump(log) {
   if (/(^|\n)\s*BREAKING CHANGE:/i.test(log) || /\[major\]/i.test(log) || /^[a-z]+(\([^)]+\))?!:/m.test(log)) {
     return 'major'
   }
@@ -150,7 +153,7 @@ function inferAutoBumpFromCommits(sinceTag) {
   return 'patch'
 }
 
-function resolveNext({ bump = 'auto', explicitVersion = '', force = false }) {
+export function resolveNext({ bump = 'auto', explicitVersion = '', force = false }) {
   const baseRaw = readJsonVersion('package.json')
   const baseSemver = parseSemver(baseRaw)
   if (!baseSemver) {

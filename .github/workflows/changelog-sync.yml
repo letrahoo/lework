@@ -6,9 +6,11 @@ on:
       - 'Release Android & Desktop'
     types:
       - completed
+    branches: [main]
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: write
   pull-requests: write
 
@@ -19,11 +21,24 @@ concurrency:
 jobs:
   sync:
     name: Update CHANGELOG.md & CHANGELOG.zh-CN.md
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Ignore successful verification without a release
+        id: published
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          published=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+            --jq 'any(.jobs[]; .name == "Publish GitHub Release" and .conclusion == "success")')
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
       - name: Checkout latest main with full history & tags
+        if: github.event_name == 'workflow_dispatch' || steps.published.outputs.published == 'true'
+        id: checkout
         uses: actions/checkout@v4
         with:
           ref: main
@@ -32,11 +47,13 @@ jobs:
           token: ${{ secrets.CHANGELOG_PR_TOKEN || github.token }}
 
       - name: Setup Node.js
+        if: steps.checkout.outcome == 'success'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
       - name: Sync missing release tags into bilingual changelogs
+        if: steps.checkout.outcome == 'success'
         id: sync
         env:
           GH_TOKEN: ${{ secrets.CHANGELOG_PR_TOKEN || github.token }}
