@@ -27,7 +27,10 @@ import io.ktor.websocket.send
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -465,11 +468,16 @@ class HubRpcClient(
 ) : HubTransport {
     private val oauthVerifiers = mutableMapOf<String, String>()
 
-    private var wsSession: DefaultClientWebSocketSession? = null
+    // A cancelled reader can finish after its replacement has already sent hub.hello.
+    // Keep its waiters local so late EOF/cancellation cannot fail calls on the new socket.
+    private class Connection(val session: DefaultClientWebSocketSession) {
+        val pending = mutableMapOf<Int, CompletableDeferred<JsonElement?>>()
+    }
+
+    private var connection: Connection? = null
     private var readerJob: Job? = null
     private var nextId: Int = 1
     private val pendingMutex = Mutex()
-    private val pending = mutableMapOf<Int, CompletableDeferred<JsonElement?>>()
 
     private val _events = MutableSharedFlow<AgentEvent>(
         replay = 0,
@@ -546,7 +554,9 @@ class HubRpcClient(
         dynamicCandidates: StateFlow<List<String>>?,
         waitWindowMs: Long,
         preferredHubId: String?,
-    ): DiscoveredEndpoint? {
+    ): DiscoveredEndpoint? = coroutineScope {
+        // Network handoffs can cancel an in-flight resume. Its Bonjour collector and
+        // probes must end with that attempt, even if no endpoint answered yet.
         val winner = CompletableDeferred<DiscoveredEndpoint?>()
         // Prefer endpoints presenting an already-pinned certificate (or a verified same-account
         // Tailscale node); an unpinned responder is only used as fallback and must pass attestation.
@@ -579,7 +589,7 @@ class HubRpcClient(
             // blacklisting them for the entire waitWindowMs!
             val maxAttempts = if (dynamicCandidates != null && normalized != "https://127.0.0.1:64450") 3 else 1
 
-            val job = scope.launch {
+            val job = launch {
                 try {
                     for (attempt in 0 until maxAttempts) {
                         if (winner.isCompleted) break
@@ -641,22 +651,16 @@ class HubRpcClient(
             candidates.forEach { launchProbeIfNew(it) }
         }
 
-        val dynamicCollector = if (!winner.isCompleted) {
-            dynamicCandidates?.let { flow ->
-                scope.launch {
-                    flow.collect { urls ->
-                        for (u in urls) {
-                            launchProbeIfNew(u)
-                        }
-                    }
+        if (dynamicCandidates != null && !winner.isCompleted) {
+            launch {
+                dynamicCandidates.collect { urls ->
+                    for (u in urls) launchProbeIfNew(u)
                 }
             }
-        } else {
-            null
         }
 
         if (dynamicCandidates == null) {
-            scope.launch {
+            launch {
                 val snapshot = probedMutex.withLock { jobs.toList() }
                 snapshot.forEach { it.join() }
                 if (!winner.isCompleted) winner.complete(probedMutex.withLock { firstUnpinned })
@@ -666,9 +670,7 @@ class HubRpcClient(
         val result = withTimeoutOrNull(waitWindowMs) {
             winner.await()
         } ?: probedMutex.withLock { firstUnpinned }
-        dynamicCollector?.cancel()
-        val allJobs = probedMutex.withLock { jobs.toList() }
-        allJobs.forEach { it.cancel() }
+        coroutineContext.cancelChildren()
         logRuntimeEvent(
             "DISCOVER",
             if (result != null) {
@@ -677,7 +679,7 @@ class HubRpcClient(
                 "done winner=null preferredHubId=${preferredHubId ?: "any"}"
             },
         )
-        return result
+        result
     }
 
     override suspend fun probeDirectEndpoint(
@@ -900,10 +902,10 @@ class HubRpcClient(
         disconnect()
         val targetWs = hubWsUrlOf(wsUrl)
         logRuntimeEvent("WS", "connecting url=${redactUrlForLog(targetWs)} platform=$platformName")
-        val session = secureClient.webSocketSession(urlString = targetWs)
-        wsSession = session
+        val opened = Connection(secureClient.webSocketSession(urlString = targetWs))
+        connection = opened
         readerJob = scope.launch {
-            readLoop(session)
+            readLoop(opened)
         }
         val hello = call<HubHelloResult>(
             method = "hub.hello",
@@ -1671,15 +1673,20 @@ class HubRpcClient(
         )
 
     override suspend fun disconnect() {
-        val s = wsSession
-        if (s != null) {
-            logRuntimeEvent("WS", "disconnect requested (closing active socket)")
-        }
-        wsSession = null
+        val old = connection
+        connection = null
         readerJob?.cancel()
         readerJob = null
-        runCatching { s?.close() }
-        failAllPending("Disconnected")
+        if (old != null) {
+            logRuntimeEvent("WS", "disconnect requested (closing active socket)")
+            old.failPending("Disconnected")
+            old.closeSocket()
+        }
+    }
+
+    private suspend fun Connection.closeSocket() {
+        // An unreachable peer may have a full outgoing channel, including for the close frame.
+        runCatching { withTimeout(500L) { session.close() } }.onFailure { session.cancel() }
     }
 
     private suspend inline fun <reified R> call(
@@ -1687,31 +1694,33 @@ class HubRpcClient(
         params: JsonElement? = null,
         timeoutMs: Long = 20_000L,
     ): R {
-        val session = wsSession ?: error("Not connected to Hub")
+        val current = connection ?: error("Not connected to Hub")
         val deferred = CompletableDeferred<JsonElement?>()
         val id = pendingMutex.withLock {
             val allocated = nextId++
-            pending[allocated] = deferred
+            current.pending[allocated] = deferred
             allocated
         }
         val payload = encodeRpcRequest(id = id, method = method, params = params)
         val resultElem = try {
-            session.send(Frame.Text(payload))
-            withTimeout(timeoutMs) { deferred.await() }
+            withTimeout(timeoutMs) {
+                current.session.send(Frame.Text(payload))
+                deferred.await()
+            }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             // Ktor's WebSocket channels throw `CancellationException("Channel was cancelled")` when the
             // underlying socket closes even while the caller coroutine is still active.
             if (!currentCoroutineContext().isActive) {
-                pendingMutex.withLock { pending.remove(id) }
+                pendingMutex.withLock { current.pending.remove(id) }
                 throw ce
             }
-            handleCallTransportFailure(session, id, method, ce)
+            handleCallTransportFailure(current, id, method, ce)
         } catch (e: RpcCallException) {
-            pendingMutex.withLock { pending.remove(id) }
+            pendingMutex.withLock { current.pending.remove(id) }
             logRuntimeEvent("RPC", "error method=$method code=${e.code} msg=${e.message}")
             throw e
         } catch (t: Throwable) {
-            handleCallTransportFailure(session, id, method, t)
+            handleCallTransportFailure(current, id, method, t)
         }
         // Decode outside the transport-failure block so a response schema mismatch or parse error
         // NEVER kills a healthy WebSocket or triggers a reconnect storm.
@@ -1727,33 +1736,35 @@ class HubRpcClient(
     }
 
     private suspend fun handleCallTransportFailure(
-        session: DefaultClientWebSocketSession,
+        current: Connection,
         id: Int,
         method: String,
         t: Throwable,
     ): Nothing {
-        pendingMutex.withLock { pending.remove(id) }
-        if (wsSession === session) {
+        pendingMutex.withLock { current.pending.remove(id) }
+        if (connection === current) {
             logRuntimeEvent(
                 "WS",
                 "transport error method=$method err=${t::class.simpleName}:${t.message}; closing socket",
             )
-            wsSession = null
-            runCatching { session.close() }
+            connection = null
             _disconnected.tryEmit(t.message ?: "Connection interrupted")
+            current.failPending("Connection interrupted")
+            current.closeSocket()
             throw IllegalStateException("连接已中断，正在自动重连", t)
         }
         throw t
     }
 
-    private suspend fun readLoop(session: DefaultClientWebSocketSession) {
+    private suspend fun readLoop(current: Connection) {
         try {
-            for (frame in session.incoming) {
+            for (frame in current.session.incoming) {
+                if (connection !== current) return
                 if (frame is Frame.Text) {
                     val decoded = decodeIncomingRpcFrame(frame.readText())
                     when (decoded) {
                         is IncomingRpcFrame.Response -> {
-                            val waiter = pendingMutex.withLock { pending.remove(decoded.id) }
+                            val waiter = pendingMutex.withLock { current.pending.remove(decoded.id) }
                             if (waiter != null) {
                                 if (decoded.error != null) {
                                     waiter.completeExceptionally(
@@ -1795,31 +1806,31 @@ class HubRpcClient(
                     }
                 }
             }
-            failAllPending("Connection closed by Hub")
-            if (wsSession === session) {
+            current.failPending("Connection closed by Hub")
+            if (connection === current) {
                 logRuntimeEvent("WS", "readLoop ended (EOF from Hub); emitting disconnected")
-                wsSession = null
+                connection = null
                 _disconnected.tryEmit("Connection closed")
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
-            failAllPending("Connection interrupted")
-            if (wsSession === session) {
+            current.failPending("Connection interrupted")
+            if (connection === current) {
                 logRuntimeEvent("WS", "readLoop cancelled err=${ce.message}; emitting disconnected")
-                wsSession = null
+                connection = null
                 _disconnected.tryEmit(ce.message ?: "Connection interrupted")
             }
             throw ce
         } catch (t: Throwable) {
-            failAllPending(t.message ?: "WebSocket error")
-            if (wsSession === session) {
+            current.failPending(t.message ?: "WebSocket error")
+            if (connection === current) {
                 logRuntimeEvent("WS", "readLoop failed err=${t::class.simpleName}:${t.message}; emitting disconnected")
-                wsSession = null
+                connection = null
                 _disconnected.tryEmit(t.message ?: "Disconnected")
             }
         }
     }
 
-    private suspend fun failAllPending(reason: String) {
+    private suspend fun Connection.failPending(reason: String) {
         val items = pendingMutex.withLock {
             val copy = pending.values.toList()
             pending.clear()

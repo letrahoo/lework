@@ -11,6 +11,7 @@ import dev.lework.security.hubWsUrlOf
 import dev.lework.security.isSafeExternalLink
 import dev.lework.security.isTrustedOAuthUrl
 import dev.lework.security.normalizeHubBaseUrl
+import dev.lework.transport.DiscoveredEndpoint
 import dev.lework.transport.HubRpcClient
 import dev.lework.transport.HubTransport
 import dev.lework.transport.HubTrustException
@@ -24,14 +25,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 class ConsoleStore(
@@ -49,6 +52,8 @@ class ConsoleStore(
         internal const val MAX_CONSECUTIVE_BONJOUR_AUTO_RETRIES = 3
         internal const val DESKTOP_MIN_UNFOCUSED_MS_FOR_RESUME = 1_500L
         internal const val FOREGROUND_RESUME_COOLDOWN_MS = 2_000L
+        private const val MOBILE_RESUME_PROBE_MS = 2_000L
+        private const val RESUME_HANDSHAKE_MS = 8_000L
         internal const val OAUTH_EXPIRED_RETRY_DELAY_MS = 1_500L
         internal const val MAX_CONSECUTIVE_OAUTH_EXPIRED_RESTARTS = 4
         const val APP_UPDATE_CHECK_INTERVAL_MS = 2L * 60L * 60L * 1_000L
@@ -1497,6 +1502,7 @@ class ConsoleStore(
         }
 
         if (switchingHost) {
+            resumeJob?.cancel()
             switchSubscriptionTo(targetSessionId, nextHostId = targetHubId)
         }
         val targetMeta = targetSessionId?.let { sid -> targetHost.sessions.firstOrNull { it.id == sid } }
@@ -3619,12 +3625,7 @@ class ConsoleStore(
         bootstrapOrConnect()
     }
 
-    /**
-     * Triggered when returning to foreground on iOS after a lock-screen or background suspension.
-     * Silently verifies token permission & Hub reachability:
-     * - Pass: resumes the active Session context seamlessly and catches up missed events (`afterSeq`).
-     * - Fail: transitions back to the reconnect / auth screen (`hasEnteredWorkspace = false`).
-     */
+    /** Reuse a live socket and replay missed events. Transient failures stay in the workspace. */
     fun verifyAndResumeForegroundSession(fromNetworkHandoff: Boolean = false) {
         if (resumeJob?.isActive == true) {
             logRuntimeEvent("RESUME", "skip duplicate verifyAndResumeForegroundSession (already active)")
@@ -3635,6 +3636,7 @@ class ConsoleStore(
             "start fromNetworkHandoff=$fromNetworkHandoff status=${_state.value.connectionStatus} base=${redactUrlForLog(_state.value.discoveredBaseUrl)}",
         )
         resumeJob = scope.launch {
+            val preferredId = _state.value.effectiveActiveHostId ?: loadActiveHostId()
             val cachedToken = loadSavedAccessToken()
             if (cachedToken.isNullOrBlank()) {
                 logRuntimeEvent("RESUME", "no cached token -> NEEDS_AUTH")
@@ -3663,30 +3665,36 @@ class ConsoleStore(
                 normalizedCurrentBase.startsWith("https://127.0.0.1:") &&
                     normalizedCurrentBase != "https://127.0.0.1:64450" &&
                     (!isDesktopPlatform() || isKnownTsnetProxy)
-            var shouldUpgradeToLan = false
-            if (fromNetworkHandoff && isEmbeddedTsnetProxy) {
+            var lanEndpoint: DiscoveredEndpoint? = null
+            if (fromNetworkHandoff && isEmbeddedTsnetProxy && _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
                 val lanCandidates = candidateHubHttpUrls().filterNot {
                     it.startsWith("https://127.0.0.1:") || it.startsWith("https://10.0.2.2:") || it.startsWith("https://100.")
                 }
                 if (lanCandidates.isNotEmpty()) {
-                    val preferredId = _state.value.hub?.id ?: loadActiveHostId()
                     val lanHit = rpc.discoverIntranetHub(
                         candidates = lanCandidates,
                         waitWindowMs = 800L,
                         preferredHubId = preferredId,
                     )
-                    if (lanHit != null) {
+                    if (lanHit != null && (preferredId == null || lanHit.discover.hub.id == preferredId)) {
                         logRuntimeEvent("RESUME", "upgrading embedded tsnet proxy to LAN ${redactUrlForLog(lanHit.baseUrl)}")
-                        shouldUpgradeToLan = true
+                        lanEndpoint = lanHit
                     }
                 }
             }
 
             // Fast-path: if WebSocket remained alive across a brief lock or same-interface refresh, verify & catch up in place
-            if (!shouldUpgradeToLan && _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
-                val fastProbeTimeoutMs = if (fromNetworkHandoff) 1_200L else 3_500L
+            if (lanEndpoint == null && _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                val fastProbeTimeoutMs = when {
+                    fromNetworkHandoff -> 1_200L
+                    isDesktopPlatform() -> 3_500L
+                    else -> MOBILE_RESUME_PROBE_MS
+                }
                 try {
-                    val liveSessions = withTimeout(fastProbeTimeoutMs) { rpc.listSessions() }
+                    // A local probe timeout must fall through to rediscovery. Cancellation
+                    // by logout or a host switch must still stop this job completely.
+                    val liveSessions = withTimeoutOrNull(fastProbeTimeoutMs) { rpc.listSessions() }
+                        ?: error("Hub probe timed out after ${fastProbeTimeoutMs}ms")
                     consecutiveReconnectFailures = 0
                     logRuntimeEvent("RESUME", "fast-path ok sessions=${liveSessions.size}")
                     var unreadChanged = false
@@ -3745,33 +3753,37 @@ class ConsoleStore(
                     }
                     // Other RPC / zombie-socket failure falls through to full discovery & reconnect
                 } catch (ce: CancellationException) {
-                    throw ce
+                    if (!isActive) throw ce
+                    logRuntimeEvent("RESUME", "fast-path channel cancelled; full reconnect")
                 } catch (t: Throwable) {
                     logRuntimeEvent("RESUME", "fast-path failed err=${t::class.simpleName}:${t.message}; full reconnect")
                     // Dead socket after network handoff or sleep — fall through to reconnect
                 }
             }
 
-            runCatching { rpc.disconnect() }
+            currentCoroutineContext().ensureActive()
             _state.update {
                 it.copy(
                     connectionStatus = ConnectionStatus.RECONNECTING,
                     connectionError = null,
                 )
             }
-            startBonjourDiscovery()
-            val preferredId = _state.value.hub?.id ?: loadActiveHostId()
-            val tsnetActive = isMobileTsnetAvailable() && loadSavedTsnetEnabled()
-            val feederJob = launchTsnetDiscoveryFeeder()
-            val found = try {
-                rpc.discoverIntranetHub(
-                    candidates = candidateHubHttpUrls(),
-                    dynamicCandidates = observeBonjourHubUrls(),
-                    waitWindowMs = if (tsnetActive) 12_000L else 6_000L,
-                    preferredHubId = preferredId,
-                )
-            } finally {
-                feederJob?.cancel()
+            runCatching { rpc.disconnect() }
+            currentCoroutineContext().ensureActive()
+            val found = lanEndpoint ?: run {
+                startBonjourDiscovery()
+                val tsnetActive = isMobileTsnetAvailable() && loadSavedTsnetEnabled()
+                val feederJob = launchTsnetDiscoveryFeeder()
+                try {
+                    rpc.discoverIntranetHub(
+                        candidates = (candidateHubHttpUrls() + currentBase).filter { it.isNotBlank() }.distinct(),
+                        dynamicCandidates = observeBonjourHubUrls(),
+                        waitWindowMs = if (tsnetActive) 12_000L else 6_000L,
+                        preferredHubId = preferredId,
+                    )?.takeIf { preferredId == null || it.discover.hub.id == preferredId }
+                } finally {
+                    feederJob?.cancel()
+                }
             }
             if (found == null) {
                 logRuntimeEvent("RESUME", "discover returned null failures=${consecutiveReconnectFailures + 1}")
@@ -4148,11 +4160,14 @@ class ConsoleStore(
                     connectionStatus = ConnectionStatus.RECONNECTING,
                 )
             }
-            val hello = activeTransport.connectAndHello(
-                wsUrl = wsUrl,
-                token = token,
-                platformName = platformName(),
-            )
+            // A stalled WebSocket upgrade otherwise holds resumeJob forever and blocks every retry tick.
+            val hello = if (isForegroundResume) {
+                withTimeoutOrNull(RESUME_HANDSHAKE_MS) {
+                    activeTransport.connectAndHello(wsUrl, token, platformName())
+                } ?: error("连接主机超时，正在重试")
+            } else {
+                activeTransport.connectAndHello(wsUrl, token, platformName())
+            }
             // Authenticated: now it is safe to remember this address and the Hub's relays.
             if (!baseUrl.contains("127.0.0.1")) saveLastGoodHubUrl(baseUrl)
             val learned = (hello.relayUrls + if (baseUrl.contains("127.0.0.1")) emptyList() else listOf(baseUrl))
@@ -4160,9 +4175,12 @@ class ConsoleStore(
             if (learned.isNotEmpty()) {
                 saveRelayUrls((loadSavedRelayUrls().map { normalizeHubBaseUrl(it) } + learned).distinct().take(8))
             }
-            val status = activeTransport.fetchStatus()
-            val workspaces = activeTransport.listWorkspaces()
-            val sessions = activeTransport.listSessions()
+            val (status, workspaces, sessions) = coroutineScope {
+                val status = async { activeTransport.fetchStatus() }
+                val workspaces = async { activeTransport.listWorkspaces() }
+                val sessions = activeTransport.listSessions()
+                Triple(status.await(), workspaces.await(), sessions)
+            }
             val connectedNow = epochMillis()
             hostPool.registerExisting(
                 hubId = status.hub.id,
@@ -6717,6 +6735,16 @@ class ConsoleStore(
         activeUserSendOrRetryDepth++
         try {
             val cur = _state.value
+            // Sending during wake-up must not open a competing socket and abort the in-flight hello.
+            if (cur.connectionStatus == ConnectionStatus.RECONNECTING && resumeJob?.isActive == true) {
+                val restored = withTimeoutOrNull(RESUME_HANDSHAKE_MS) {
+                    state.first {
+                        it.connectionStatus != ConnectionStatus.RECONNECTING || it.effectiveActiveHostId != cur.effectiveActiveHostId
+                    }
+                }
+                return restored?.connectionStatus == ConnectionStatus.CONNECTED &&
+                    restored.effectiveActiveHostId == cur.effectiveActiveHostId
+            }
             val wsUrl = cur.discoveredWsUrl
             val hubId = cur.hub?.id ?: loadActiveHostId()
             val token = (hubId?.let { loadHostAccessToken(it) } ?: loadSavedAccessToken()).orEmpty()
