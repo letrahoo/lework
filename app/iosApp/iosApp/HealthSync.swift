@@ -1,13 +1,7 @@
 import Foundation
 import HealthKit
 import SwiftUI
-
-private struct ArchiveState: Codable {
-    let target: ArchiveDestination
-    let groups: Set<String>
-    var cursors: [String: Data] = [:]
-    var lastUpload: Date?
-}
+import UIKit
 
 @MainActor
 final class HealthSync: ObservableObject {
@@ -26,11 +20,22 @@ final class HealthSync: ObservableObject {
         HealthMetric.catalog.filter { state?.groups.contains($0.group) == true }
     }
     @Published private(set) var busy = false
-    @Published private(set) var message = "尚未开启同步"
+    @Published private(set) var message = "自动接续历史记录，按类型补缺"
     @Published private(set) var backgroundNotice = ""
     @Published private(set) var lastUpload: Date?
     @Published private(set) var destination: ArchiveDestination?
-    var selected: Set<String> { state?.groups ?? Set(HealthMetric.groups.map(\.0)) }
+    @Published private(set) var progress = ""
+    var window: HealthDays? { state?.window }
+    var suggestion: HealthDays? {
+        state?.suggestion(for: Set(metrics.map(\.key)))
+    }
+    var completedAt: Date? { suggestion == nil ? nil : state?.completedAt }
+    var paused: Bool { state?.paused == true }
+    var selected: Set<String> {
+        let initial: Set<String> = ["恢复与睡眠", "体成分", "活动与训练"]
+        if let state { return state.groups }
+        return initial
+    }
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -38,15 +43,23 @@ final class HealthSync: ObservableObject {
         restore()
     }
 
+    private func publish(_ value: ArchiveState) {
+        state = value
+        destination = value.target
+        lastUpload = value.lastUpload
+        progress = value.sent == nil ? "" :
+            "升级后累计 · 已传 \(value.sent ?? 0) 条 · 已跳过 \(value.skipped ?? 0) 条"
+    }
+
     private func restore() {
         guard state == nil, HKHealthStore.isHealthDataAvailable(),
               let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode(ArchiveState.self, from: data) else { return }
-        state = saved
-        destination = saved.target
-        lastUpload = saved.lastUpload
-        message = "已开启，有新记录时自动同步"
-        observe()
+        publish(saved)
+        if saved.enabled {
+            message = "已接续上次进度"
+            observe()
+        } else { message = "已暂停，点继续同步可恢复" }
     }
 
     private func save(_ value: ArchiveState) throws {
@@ -56,26 +69,36 @@ final class HealthSync: ObservableObject {
         keys.isExcludedFromBackup = true
         try folder.setResourceValues(keys)
         try JSONEncoder().encode(value).write(to: file, options: [.atomic, .completeFileProtection])
-        state = value
-        destination = value.target
-        lastUpload = value.lastUpload
+        publish(value)
     }
 
     func attach(_ presentation: PortalBrowserPresentation) {
+        restore()
         guard let target = ArchiveDestination(presentation), destination == nil || target == destination else { return }
-        if portal?.id != presentation.id && worker != nil { cancel() }
+        if portal?.id != presentation.id && worker != nil { stopWorker() }
         portal = presentation
         if !busy { resume() }
     }
 
     func resume() {
         restore()
-        if state != nil && !busy { schedule(Set(metrics.map(\.key))) }
+        guard state?.enabled == true, !busy || worker != nil else { return }
+        if observers.isEmpty { observe() }
+        schedule(Set(metrics.map(\.key)))
     }
 
-    func enable(_ presentation: PortalBrowserPresentation, groups: Set<String>) async {
-        guard !busy, let target = ArchiveDestination(presentation),
-              destination == nil || target == destination, !groups.isEmpty else { return }
+    func continueSync() {
+        guard !busy, var next = state else { return }
+        next.paused = false
+        do { try save(next); resume() }
+        catch { message = "请解锁后重试。" }
+    }
+
+    func enable(_ presentation: PortalBrowserPresentation, groups: Set<String>, range: HealthDays?) async {
+        restore()
+        if let range, range.first > range.last || range.last > HealthDays.day(Date()) { return }
+        guard !busy, let target = ArchiveDestination(presentation), destination == nil || target == destination,
+              !groups.isEmpty else { return }
         busy = true
         let id = generation
         message = "正在请求只读权限…"
@@ -83,14 +106,11 @@ final class HealthSync: ObservableObject {
         do {
             try await store.requestAuthorization(toShare: [], read: Set(requested.map(\.type)))
             guard id == generation else { return }
-            // iOS deliberately doesn't disclose which read permissions were denied.
-            let next = ArchiveState(target: target, groups: groups, lastUpload: lastUpload)
+            var next = state ?? ArchiveState(target: target, groups: groups)
+            next.apply(range, groups: groups)
             try save(next)
-            stopObservers()
-            if id == generation { generation = UUID() }
+            stopWorker()
             portal = presentation
-            observe()
-            busy = false
             resume()
         } catch {
             guard id == generation else { return }
@@ -99,21 +119,29 @@ final class HealthSync: ObservableObject {
         }
     }
 
-    func cancel() {
+    private func stopWorker() {
         generation = UUID()
         worker?.cancel()
         worker = nil
         upload?.stop()
         upload = nil
         pending.removeAll()
+        observers.forEach { store.stop($0) }
+        observers.removeAll()
         finishCallbacks()
         busy = false
-        message = "本次已暂停，下次将从已确认的位置继续"
+    }
+
+    func pause() {
+        stopWorker()
+        guard var next = state else { message = "已取消"; return }
+        next.paused = true
+        do { try save(next); message = "已暂停。点继续同步可从上次进度恢复。" }
+        catch { publish(next); message = "只暂停了本次运行。请解锁后再暂停。" }
     }
 
     func disable() {
-        cancel()
-        stopObservers()
+        stopWorker()
         store.disableAllBackgroundDelivery { _, _ in }
         do {
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
@@ -121,6 +149,7 @@ final class HealthSync: ObservableObject {
             destination = nil
             lastUpload = nil
             portal = nil
+            progress = ""
             backgroundNotice = ""
             message = "已停止同步。已归档的记录保留在私人主机。"
         } catch {
@@ -128,18 +157,15 @@ final class HealthSync: ObservableObject {
         }
     }
 
-    private func stopObservers() {
-        observers.forEach { store.stop($0) }
-        observers.removeAll()
-    }
-
     private func observe() {
+        guard state?.enabled == true else { return }
         backgroundNotice = ""
         let id = generation
         for metric in metrics {
-            let query = HKObserverQuery(sampleType: metric.type, predicate: nil) { [weak self] _, done, error in
+            let filter = window.map { predicate(metric, $0.first, $0.last) }
+            let query = HKObserverQuery(sampleType: metric.type, predicate: filter) { [weak self] _, done, error in
                 Task { @MainActor in
-                    guard error == nil, let self, self.metrics.contains(where: { $0.key == metric.key }) else {
+                    guard error == nil, let self, self.generation == id, self.state?.enabled == true else {
                         done()
                         return
                     }
@@ -165,14 +191,12 @@ final class HealthSync: ObservableObject {
     }
 
     private func schedule(_ keys: Set<String>) {
-        guard !busy || worker != nil else { finishCallbacks(); return }
+        guard state?.enabled == true, !busy || worker != nil else { finishCallbacks(); return }
         pending.formUnion(keys)
         guard worker == nil, let target = state?.target else { return }
         let id = generation
         busy = true
         worker = Task {
-            var count = 0
-            var skipped = false
             defer {
                 if id == generation {
                     upload?.stop()
@@ -186,55 +210,141 @@ final class HealthSync: ObservableObject {
                 guard id == generation else { return }
                 let client = try HealthUpload(target, portal: portal)
                 upload = client
+                var changed = 0
+                var unavailable = false
+                let catalog = metrics
+                let expected = Set(catalog.map(\.key))
+                var drained = Set<String>()
                 while !pending.isEmpty {
                     let keys = pending
                     pending.removeAll()
-                    // Round robin so a long heart-rate history can't starve other types.
-                    for metric in metrics where keys.contains(metric.key) {
+                    for metric in catalog where keys.contains(metric.key) {
                         try Task.checkCancellation()
-                        let callbacks = completions.removeValue(forKey: metric.key) ?? []
-                        defer { callbacks.forEach { $0() } }
-                        message = "正在同步" + metric.group + " · 已确认 " + String(count) + " 条"
-                        let result: (ArchivePage, HKQueryAnchor)
+                        drained.remove(metric.key)
                         do {
-                            result = try await read(metric)
-                        } catch {
-                            skipped = true
-                            continue
+                            if let range = window {
+                                changed += try await scan(metric, range: range, client: client)
+                            } else if let sent = try await changePage(metric, client: client) {
+                                changed += sent
+                                pending.insert(metric.key)
+                                continue
+                            } else {
+                                drained.insert(metric.key)
+                            }
+                        } catch ArchiveIssue.unavailable {
+                            unavailable = true
                         }
-                        let (page, anchor) = result
                         try Task.checkCancellation()
-                        if page.count > 0 { try await client.send(page) }
-                        try Task.checkCancellation()
-                        guard id == generation, var next = state else { return }
-                        next.cursors[metric.key] = try NSKeyedArchiver.archivedData(
-                            withRootObject: anchor, requiringSecureCoding: true)
-                        if page.count > 0 {
-                            next.lastUpload = Date()
-                            pending.insert(metric.key)
+                        if !pending.contains(metric.key) {
+                            completions.removeValue(forKey: metric.key)?.forEach { $0() }
                         }
-                        if page.count > 0 || state?.cursors[metric.key] != next.cursors[metric.key] {
-                            try save(next)
-                        }
-                        count += page.count
                     }
                 }
-                message = count > 0 ? "已确认 " + String(count) + " 条变更" : "没有可读取的新记录。可在「健康」中检查授权。"
-                if skipped { message += " 部分类别暂时不可读，将稍后重试。" }
+                guard id == generation else { return }
+                if !unavailable, var next = state, window == nil, UIApplication.shared.isProtectedDataAvailable {
+                    next.finishChecks(expected: expected, drained: drained)
+                    if next.completedAt != state?.completedAt { try save(next) }
+                }
+                message = changed > 0 ? "本次补齐 \(changed) 条变更" : "没有可同步的新记录。"
+                if unavailable { message = "部分项目暂时无法读取。已保留进度，请解锁后继续。" }
             } catch {
                 if id == generation {
-                    message = "本次同步尚未完成。请解锁并确认私人主机已连接，再点「继续同步」。"
+                    message = "进度已保留。请解锁并确认私人主机已连接，再点继续同步。"
                 }
             }
         }
     }
 
-    private func read(_ metric: HealthMetric) async throws -> (ArchivePage, HKQueryAnchor) {
-        let anchor = state?.cursors[metric.key].flatMap {
+    // Automatic mode uses v1 anchors with the identical predicate. A timestamp
+    // cannot represent a partial day, a late edit, or an undated deletion.
+    // Return nil only after HealthKit has drained this type.
+    private func changePage(_ metric: HealthMetric, client: HealthUpload) async throws -> Int? {
+        let (page, anchor) = try await read(metric, day: nil)
+        try Task.checkCancellation()
+        guard !page.samples.isEmpty || !page.deleted.isEmpty else { return nil }
+        let sleep = metric.key == "SleepAnalysis"
+        let dates = page.samples.map { HealthDays.day($0.start, sleep: sleep) }
+        let label: String
+        if let first = dates.min(), let last = dates.max() {
+            label = HealthDays(first: first, last: last).description
+        } else { label = "删除变更" }
+        message = "自动补缺 · " + metric.group + " · " + label
+        let sent = try await client.sendMissing(page, day: nil)
+        try Task.checkCancellation()
+        guard var next = state, next.enabled, next.window == nil else { throw ArchiveIssue.changed }
+        let cursor = try NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true)
+        next.confirm(kind: metric.key, day: nil, cursor: cursor, count: page.count, uploaded: sent)
+        try save(next)
+        return sent
+    }
+
+    private func predicate(_ metric: HealthMetric, _ first: Int, _ last: Int) -> NSPredicate {
+        let sleep = metric.key == "SleepAnalysis"
+        return HKQuery.predicateForSamples(withStart: HealthDays.start(first, sleep: sleep),
+            end: HealthDays.start(last + 1, sleep: sleep), options: .strictStartDate)
+    }
+
+    // Jump across empty dates with one local lookup. Only the start date is used.
+    private func latest(_ metric: HealthMetric, _ first: Int, _ last: Int) async throws -> Int? {
+        try await withCheckedThrowingContinuation { continuation in
+            let order = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
+            let query = HKSampleQuery(sampleType: metric.type, predicate: predicate(metric, first, last),
+                                      limit: 1, sortDescriptors: [order]) { _, rows, error in
+                if error != nil { continuation.resume(throwing: ArchiveIssue.unavailable); return }
+                continuation.resume(returning: rows?.first.map {
+                    HealthDays.day($0.startDate, sleep: metric.key == "SleepAnalysis")
+                })
+            }
+            store.execute(query)
+        }
+    }
+
+    private func scan(_ metric: HealthMetric, range: HealthDays, client: HealthUpload) async throws -> Int {
+        let key = metric.key
+        var count = 0
+        let saved = state?.resumeDay?[key] ?? range.last
+        var upper = (range.first...range.last).contains(saved) ? saved : range.last
+        while upper >= range.first {
+            try Task.checkCancellation()
+            var day = upper
+            if state?.days?[key]?[upper] == nil && upper > range.first {
+                let found = try await latest(metric, range.first, upper)
+                let anchors = state?.days?[key] ?? [:]
+                guard let candidate = range.nextDay(through: upper, latest: found, saved: anchors.keys) else { break }
+                day = candidate
+            }
+            try Task.checkCancellation()
+            message = "正在核对 " + HealthDays.label(day) + " · " + metric.group
+            while true {
+                let (page, anchor) = try await read(metric, day: day)
+                try Task.checkCancellation()
+                guard page.count > 0 else { break }
+                let sent = try await client.sendMissing(page, day: day)
+                try Task.checkCancellation()
+                guard var next = state, next.enabled else { throw ArchiveIssue.changed }
+                let cursor = try NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true)
+                next.confirm(kind: key, day: day, cursor: cursor, count: page.count, uploaded: sent)
+                try save(next)
+                count += sent
+            }
+            upper = day - 1
+        }
+        try Task.checkCancellation()
+        if var next = state, next.resumeDay?.removeValue(forKey: key) != nil { try save(next) }
+        if saved < range.last { pending.insert(key) } // catch newer days after resuming
+        return count
+    }
+
+    private func read(_ metric: HealthMetric, day: Int?) async throws -> (ArchivePage, HKQueryAnchor) {
+        let data: Data?
+        if let day { data = state?.days?[metric.key]?[day] }
+        else { data = state?.cursors?[metric.key] }
+        let anchor = data.flatMap {
             try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
         }
         return try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(type: metric.type, predicate: nil, anchor: anchor, limit: 400) {
+            let query = HKAnchoredObjectQuery(type: metric.type, predicate: day.map { predicate(metric, $0, $0) },
+                                              anchor: anchor, limit: 400) {
                 _, samples, removed, next, error in
                 guard error == nil, let next, let samples, let removed else {
                     continuation.resume(throwing: ArchiveIssue.unavailable)
