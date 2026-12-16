@@ -90,7 +90,7 @@ function createJwt(privateKeyPem, keyId, issuerId) {
 
 async function ascRequest(jwt, method, apiPath, body) {
   const res = await fetch(`https://api.appstoreconnect.apple.com${apiPath}`, {
-    method,
+    method, redirect: "error", signal: AbortSignal.timeout(30000),
     headers: {
       Authorization: `Bearer ${jwt}`,
       ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -103,7 +103,7 @@ async function ascRequest(jwt, method, apiPath, body) {
     data = text ? JSON.parse(text) : null
   } catch {}
   if (!res.ok) {
-    throw new Error(`App Store Connect ${method} ${apiPath} failed (${res.status}): ${text.slice(0, 500)}`)
+    throw new Error(`App Store Connect ${method} ${apiPath} failed (${res.status}): ${data?.errors?.[0]?.code || 'Request failed'}`)
   }
   return data
 }
@@ -138,6 +138,13 @@ async function main() {
     throw new Error(`Bundle ID "${opts.bundleId}" is not registered in Apple Developer Portal.`)
   }
 
+  if (opts.bundleId !== 'com.letra.lework') throw new Error('Unexpected app id')
+  function hasHealth(p) {
+    if (!p.attributes?.profileContent) return false
+    const xml = Buffer.from(p.attributes.profileContent, 'base64').toString('latin1')
+    return xml.includes('<key>com.apple.developer.healthkit</key>') &&
+      xml.includes('<key>com.apple.developer.healthkit.background-delivery</key>')
+  }
   const profilesRes = await ascRequest(
     jwt,
     'GET',
@@ -146,40 +153,14 @@ async function main() {
   const existingProfiles = profilesRes.data || []
 
   let selectedProfile = existingProfiles.find(p => {
-    if (p.attributes?.profileState !== 'ACTIVE') return false
+    if (p.attributes?.profileState !== 'ACTIVE' || !hasHealth(p)) return false
     const pBundleId = p.relationships?.bundleId?.data?.id
     const pCertIds = (p.relationships?.certificates?.data || []).map(c => c.id)
     return pBundleId === bundleRecord.id && pCertIds.includes(matchingCert.id)
   })
 
-  let created = false
-  if (!selectedProfile) {
-    // Remove any stale/invalid profile occupying the exact target name before creating a fresh one.
-    const sameNameProfiles = existingProfiles.filter(p => p.attributes?.name === opts.profileName)
-    for (const stale of sameNameProfiles) {
-      await ascRequest(jwt, 'DELETE', `/v1/profiles/${stale.id}`)
-    }
-
-    const createRes = await ascRequest(jwt, 'POST', '/v1/profiles', {
-      data: {
-        type: 'profiles',
-        attributes: {
-          name: opts.profileName,
-          profileType: 'IOS_APP_STORE',
-        },
-        relationships: {
-          bundleId: {
-            data: { type: 'bundleIds', id: bundleRecord.id },
-          },
-          certificates: {
-            data: [{ type: 'certificates', id: matchingCert.id }],
-          },
-        },
-      },
-    })
-    selectedProfile = createRes.data
-    created = true
-  }
+  const created = false
+  if (!selectedProfile) throw Error('No matching active distribution profile with HealthKit permissions')
 
   const uuid = selectedProfile.attributes?.uuid
   const name = selectedProfile.attributes?.name

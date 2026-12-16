@@ -365,7 +365,9 @@ if [[ "$MODE" == "--testflight" ]]; then
     USE_MANUAL_DIST_PROFILE=1
   fi
 
+  [[ "$USE_MANUAL_DIST_PROFILE" -eq 1 ]] || { echo "Error: expected existing distribution profile"; exit 1; }
   echo "==> Archiving Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD, $IOS_BUILD_CONFIG) for TestFlight (Team $TEAM_ID, $BUNDLE_ID)..."
+  [[ "$USE_MANUAL_DIST_PROFILE" -eq 1 ]] || { echo "Error: Missing distribution profile"; exit 1; }
   if [[ "$USE_MANUAL_DIST_PROFILE" -eq 1 ]]; then
     xcodebuild \
       -project "$IOS_DIR/iosApp.xcodeproj" \
@@ -391,6 +393,8 @@ if [[ "$MODE" == "--testflight" ]]; then
 <dict>
 	<key>destination</key>
 	<string>${EXPORT_DESTINATION}</string>
+	<key>testFlightInternalTestingOnly</key>
+	<true/>
 	<key>manageAppVersionAndBuildNumber</key>
 	<false/>
 	<key>method</key>
@@ -414,6 +418,23 @@ if [[ "$MODE" == "--testflight" ]]; then
 </plist>
 EOF
 
+    APP_PATH="$ARCHIVE_PATH/Products/Applications/iosApp.app"
+    codesign --verify --deep --strict "$APP_PATH"
+    test "$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")" = com.letra.lework
+    test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = 0.12.2
+    test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "$EFFECTIVE_IOS_BUILD"
+    test "$(plutil -extract NSHealthUpdateUsageDescription raw "$APP_PATH/Info.plist")" = "用于个人 Agent 健康数据记录，生成健康报表。"
+    test -n "$(plutil -extract NSHealthShareUsageDescription raw "$APP_PATH/Info.plist")"
+    echo "TF stage: verified signed app, bundle ID, version, build and HealthKit usage strings"
+    codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null | python3 -c '
+import plistlib, sys
+e=plistlib.loads(sys.stdin.buffer.read())
+if not all(e.get(k) is True for k in ["com.apple.developer.healthkit", "com.apple.developer.healthkit.background-delivery"]):
+    sys.exit("Error: HealthKit entitlements are incomplete")
+print("TF stage: both signed HealthKit entitlements verified")
+'
+    node "$REPO_ROOT/scripts/check-testflight-0122.mjs" --check-previous
+    echo "TF stage: exporting to Apple"
     if [[ "$EXPORT_ONLY" -eq 1 ]]; then
       echo "==> Exporting signed App Store / TestFlight IPA..."
     else
@@ -449,6 +470,8 @@ EOF
 <dict>
 	<key>destination</key>
 	<string>${EXPORT_DESTINATION}</string>
+	<key>testFlightInternalTestingOnly</key>
+	<true/>
 	<key>manageAppVersionAndBuildNumber</key>
 	<false/>
 	<key>method</key>
