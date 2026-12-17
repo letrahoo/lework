@@ -12136,7 +12136,8 @@ class ConsoleStore(
         }
         _state.update { s ->
             val hostMatches = cleanHostId == null || s.effectiveActiveHostId == cleanHostId
-            s.copy(pluginPanel = s.pluginPanel.copy(homeOpen = show && hostMatches && s.hasLeviHome))
+            val allowed = show && s.hasEnteredWorkspace && s.hasMatchingTopLevelHost() && hostMatches && s.hasLeviHome
+            s.copy(pluginPanel = s.pluginPanel.copy(homeOpen = allowed))
         }
     }
 
@@ -12201,7 +12202,8 @@ class ConsoleStore(
 
     fun openQuickAction(spec: QuickActionSpec) {
         _state.update {
-            if (it.quickActionBusy || spec !in it.quickActions ||
+            if (!it.hasEnteredWorkspace || !it.hasMatchingTopLevelHost() ||
+                it.quickActionBusy || spec !in it.quickActions ||
                 (spec.roles.isNotEmpty() && it.viewerRole !in spec.roles)
             ) return@update it
             it.copy(activeQuickAction = spec, quickActionError = null)

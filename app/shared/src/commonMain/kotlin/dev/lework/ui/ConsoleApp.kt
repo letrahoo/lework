@@ -236,7 +236,7 @@ private fun MobileConsoleApp(
                         TasksSidebarContent(
                             state = state,
                             onNewSession = {
-                                store.startNewDraftSession()
+                                store.startNewDraftSession(hostId = store.state.value.sidebarHostFilterId)
                                 scope.launch { drawerState.close() }
                             },
                             onNewSessionInWorkspace = { path ->
@@ -277,7 +277,10 @@ private fun MobileConsoleApp(
                             onOpenQuickAction = { spec ->
                                 scope.launch { drawerState.close() }
                                 val hostId = store.state.value.sidebarPluginScope().hostId
-                                if (store.focusPluginHost(hostId) { spec in it.quickActions }) {
+                                if (store.focusPluginHost(hostId) { h ->
+                                        spec in h.quickActions && (spec.roles.isEmpty() || h.viewerRole in spec.roles)
+                                    }
+                                ) {
                                     store.openQuickAction(spec)
                                 }
                             },

@@ -19,6 +19,7 @@ import dev.lework.protocol.EngineInfo
 import dev.lework.protocol.EngineKind
 import dev.lework.protocol.EngineModelSpec
 import dev.lework.protocol.EngineStatus
+import dev.lework.protocol.GrantSpec
 import dev.lework.protocol.HUB_PLUGINS_CAPABILITY
 import dev.lework.protocol.HubBrand
 import dev.lework.protocol.HubHelloResult
@@ -31,6 +32,7 @@ import dev.lework.protocol.PortalHealthState
 import dev.lework.protocol.PortalItem
 import dev.lework.protocol.QuickActionField
 import dev.lework.protocol.QuickActionFieldKind
+import dev.lework.protocol.QuickActionFieldOption
 import dev.lework.protocol.QuickActionSpec
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
@@ -86,6 +88,10 @@ class MultiHostPluginHomeScopeTest {
         ),
         models = listOf(EngineModelSpec(id = "gpt-5.4-mini", name = "GPT-5.4 Mini")),
         defaultModel = "gpt-5.4-mini",
+        grantSpecs = listOf(
+            GrantSpec(id = "sandbox", label = "Docker 沙盒"),
+            GrantSpec(id = "health_sync", label = "同步训记", ownerOnly = true),
+        ),
     )
 
     private val codingEngine = EngineInfo(
@@ -114,11 +120,29 @@ class MultiHostPluginHomeScopeTest {
         ),
     )
 
+    private val healthSyncAction = QuickActionSpec(
+        id = "levi.health.sync",
+        title = "同步训记",
+        submitLabel = "开始同步",
+        roles = listOf(ViewerRole.OWNER),
+        fields = listOf(
+            QuickActionField(
+                id = "days",
+                label = "训练回溯范围",
+                kind = QuickActionFieldKind.SELECT,
+                required = true,
+                defaultValue = "14",
+                options = listOf(QuickActionFieldOption(value = "14", label = "近 14 天")),
+            ),
+        ),
+    )
+
     private val leviQuickActions = listOf(
         QuickActionSpec(
             id = "levi.thoughts.capture",
             title = "随手记",
             submitLabel = "记下",
+            roles = listOf(ViewerRole.OWNER, ViewerRole.FAMILY_MEMBER),
             fields = listOf(
                 QuickActionField(
                     id = "content",
@@ -128,6 +152,7 @@ class MultiHostPluginHomeScopeTest {
                 ),
             ),
         ),
+        healthSyncAction,
     )
 
     private class PluginHostTransport(
@@ -252,8 +277,10 @@ class MultiHostPluginHomeScopeTest {
         waitForIdle()
         onNodeWithTag("levi_home_button").assertIsDisplayed()
         onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertExists()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertExists()
+        onNodeWithTag("turn_grant_chip_health_sync").assertExists()
 
-        // Filter sidebar to the non-Levi laptop: active session stays on Mac mini, Levi entry disappears.
+        // Filter sidebar to the non-Levi laptop: active session stays on Mac mini, Levi & health sync hide.
         onNodeWithTag("drawer_host_switcher_btn").performClick()
         waitForIdle()
         onNodeWithTag("host_switcher_item_${laptopHub.id}").performClick()
@@ -263,6 +290,12 @@ class MultiHostPluginHomeScopeTest {
         assertEquals(laptopHub.id, store.state.value.sidebarHostFilterId)
         onNodeWithTag("levi_home_button").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        runOnIdle { store.setDrawerSearchQuery("训记") }
+        waitForIdle()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        runOnIdle { store.setDrawerSearchQuery("") }
+        waitForIdle()
 
         // Direct open request targeting a non-Levi host neither switches hosts nor opens Levi home.
         runOnIdle { store.showPluginHome(true, hostId = laptopHub.id) }
@@ -271,7 +304,19 @@ class MultiHostPluginHomeScopeTest {
         assertFalse(store.state.value.pluginPanel.homeOpen)
         onNodeWithTag("levi_home").assertDoesNotExist()
 
-        // Switch active session to the laptop under All Hosts: Levi entry remains hidden.
+        // Starting a new session from the filtered laptop sidebar switches to the laptop and drops health_sync grant.
+        onNodeWithTag("drawer_btn_new_session").performClick()
+        waitForIdle()
+        assertEquals(laptopHub.id, store.state.value.effectiveActiveHostId)
+        assertNull(store.state.value.activeSessionId)
+        onNodeWithTag("turn_grant_chip_health_sync").assertDoesNotExist()
+        onNodeWithTag("composer_turn_grant_bar").assertDoesNotExist()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        runOnIdle { store.openQuickAction(healthSyncAction) }
+        waitForIdle()
+        assertNull(store.state.value.activeQuickAction)
+
+        // Switch active session to the laptop under All Hosts: Levi & health sync remain hidden.
         runOnIdle {
             store.selectSession(laptopSession.id, laptopHub.id)
             store.setSidebarHostFilter(null)
@@ -280,6 +325,8 @@ class MultiHostPluginHomeScopeTest {
         assertEquals(laptopHub.id, store.state.value.effectiveActiveHostId)
         onNodeWithTag("levi_home_button").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        onNodeWithTag("turn_grant_chip_health_sync").assertDoesNotExist()
 
         // Filter sidebar to Mac mini while laptop session stays active: Levi entry shows waiting badge & opens.
         runOnIdle { store.setSidebarHostFilter(leviHub.id) }
@@ -288,6 +335,7 @@ class MultiHostPluginHomeScopeTest {
         onNodeWithTag("levi_home_button")
             .assertIsDisplayed()
             .assertTextContains("1 待确认", substring = true)
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertExists()
         onNodeWithTag("levi_home_button").performClick()
         waitForIdle()
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
@@ -295,16 +343,16 @@ class MultiHostPluginHomeScopeTest {
         onNodeWithTag("levi_home_close").performClick()
         waitForIdle()
 
-        // Clicking a quick action while filtered to Mac mini focuses Mac mini and opens the modal.
+        // Clicking a quick action (同步训记) while filtered to Mac mini focuses Mac mini and opens the modal.
         runOnIdle {
             store.selectSession(laptopSession.id, laptopHub.id)
             store.setSidebarHostFilter(leviHub.id)
         }
         waitForIdle()
-        onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").performClick()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").performClick()
         waitForIdle()
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
-        onNodeWithTag("quick_action_modal_levi.thoughts.capture").assertIsDisplayed()
+        onNodeWithTag("quick_action_modal_levi.health.sync").assertIsDisplayed()
     }
 
     @Test
@@ -341,6 +389,7 @@ class MultiHostPluginHomeScopeTest {
         onNodeWithTag("topbar_btn_menu").performClick()
         waitForIdle()
         onNodeWithTag("levi_home_button").assertIsDisplayed()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertIsDisplayed()
         onNodeWithTag("sidebar_portal_header").assertIsDisplayed()
 
         // Filter mobile drawer to Devbox while Mac mini session remains open.
@@ -349,16 +398,26 @@ class MultiHostPluginHomeScopeTest {
         onNodeWithTag("host_switcher_item_${devboxHub.id}").performClick()
         waitForIdle()
         onNodeWithTag("levi_home_button").assertDoesNotExist()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
         onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
         onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
 
-        // Switch to Devbox session and All Hosts -> stays hidden.
+        // Tap New Session from the filtered Devbox drawer -> switches to Devbox and drops health_sync grant.
+        onNodeWithTag("drawer_btn_new_session").performClick()
+        waitForIdle()
+        assertEquals(devboxHub.id, store.state.value.effectiveActiveHostId)
+        onNodeWithTag("turn_grant_chip_health_sync").assertDoesNotExist()
+
+        // Re-open drawer under All Hosts -> stays hidden.
+        onNodeWithTag("topbar_btn_menu").performClick()
+        waitForIdle()
         runOnIdle {
             store.selectSession(devSession.id, devboxHub.id)
             store.setSidebarHostFilter(null)
         }
         waitForIdle()
         onNodeWithTag("levi_home_button").assertDoesNotExist()
+        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
 
         // Filter back to Mac mini while Devbox session is open -> Levi home & portal return and open.
         runOnIdle { store.setSidebarHostFilter(leviHub.id) }
@@ -420,8 +479,12 @@ class MultiHostPluginHomeScopeTest {
         assertNull(switching.sidebarHostFilterId)
         assertTrue(switching.portals.isEmpty())
         assertTrue(switching.quickActions.isEmpty())
+        assertTrue(switching.activeGrantSpecs.isEmpty())
         assertFalse(switching.pluginPanel.homeOpen)
         assertFalse(switching.sidebarPluginScope().hasLeviHome)
+        runOnIdle { store.openQuickAction(healthSyncAction) }
+        waitForIdle()
+        assertNull(store.state.value.activeQuickAction)
         onNodeWithTag("levi_home").assertDoesNotExist()
 
         // Re-bootstrap Mac mini and verify logout also clears plugin state and closes Levi home.
@@ -441,8 +504,12 @@ class MultiHostPluginHomeScopeTest {
         assertNull(loggedOut.hubBrand)
         assertTrue(loggedOut.portals.isEmpty())
         assertTrue(loggedOut.quickActions.isEmpty())
+        assertTrue(loggedOut.activeGrantSpecs.isEmpty())
         assertFalse(loggedOut.pluginPanel.homeOpen)
         assertFalse(loggedOut.sidebarPluginScope().hasLeviHome)
+        runOnIdle { store.openQuickAction(healthSyncAction) }
+        waitForIdle()
+        assertNull(store.state.value.activeQuickAction)
         onNodeWithTag("levi_home").assertDoesNotExist()
     }
 
@@ -455,6 +522,7 @@ class MultiHostPluginHomeScopeTest {
             activeHostId = leviHub.id,
             activeSessionHostId = leviHub.id,
             topLevelWorkspaceHostId = leviHub.id,
+            selectedEngineId = leviEngine.id,
             engines = listOf(leviEngine),
             portals = leviPortals,
             quickActions = leviQuickActions,
@@ -494,6 +562,12 @@ class MultiHostPluginHomeScopeTest {
             ),
         )
         assertFalse(staleLeviTopLevelOnLaptop.sidebarPluginScope().hasLeviHome)
+        assertTrue(staleLeviTopLevelOnLaptop.sidebarPluginScope().quickActions.isEmpty())
+        assertTrue(staleLeviTopLevelOnLaptop.activeGrantSpecs.isEmpty())
+
+        val familyOnLevi = base.copy(viewerRole = ViewerRole.FAMILY_MEMBER)
+        assertEquals(listOf("levi.thoughts.capture"), familyOnLevi.sidebarPluginScope().quickActions.map { it.id })
+        assertEquals(listOf("sandbox"), familyOnLevi.activeGrantSpecs.map { it.id })
 
         val mismatchedActive = base.copy(activeSessionHostId = laptopHub.id, topLevelWorkspaceHostId = null)
         assertFalse(mismatchedActive.sidebarPluginScope().hasLeviHome)

@@ -69,6 +69,15 @@ internal fun ConsoleUiState.withoutPluginState(): ConsoleUiState = copy(
     turnGrantSelectionsByDraft = emptyMap(),
 )
 
+internal fun ConsoleUiState.hasMatchingTopLevelHost(): Boolean {
+    val activeId = effectiveActiveHostId
+    val ownerId = topLevelWorkspaceHostId?.trim()?.takeIf { it.isNotEmpty() }
+    if (ownerId != null && activeId != null && ownerId != activeId) return false
+    if (hub != null && activeId != null && hub.id != activeId) return false
+    if (hub != null && ownerId != null && hub.id != ownerId) return false
+    return true
+}
+
 /**
  * Resolves plugin entries (Levi home, quick actions, portals) for the host currently displayed in
  * the sidebar so filtering to a non-plugin host while keeping a plugin-host session open never
@@ -78,16 +87,13 @@ internal fun ConsoleUiState.sidebarPluginScope(): SidebarPluginScope {
     val activeId = effectiveActiveHostId
     val filter = sidebarHostFilterId?.trim()?.takeIf { it.isNotEmpty() }
     val targetId = filter ?: activeId
-    val ownerId = topLevelWorkspaceHostId?.trim()?.takeIf { it.isNotEmpty() }
-    val topLevelMatchesTarget = targetId == activeId &&
-        (ownerId == null || activeId == null || ownerId == activeId) &&
-        (hub == null || targetId == null || hub.id == targetId)
-    if (topLevelMatchesTarget) {
+    if (targetId == activeId && hasMatchingTopLevelHost()) {
+        val role = viewerRole
         return SidebarPluginScope(
             hostId = targetId,
             hasLeviHome = hasLeviHome,
-            portals = portals,
-            quickActions = quickActions,
+            portals = portals.filter { it.roles.isEmpty() || role in it.roles },
+            quickActions = quickActions.filter { it.roles.isEmpty() || role in it.roles },
             sessions = sessions,
             portalsRefreshing = portalsRefreshing,
         )
@@ -96,11 +102,12 @@ internal fun ConsoleUiState.sidebarPluginScope(): SidebarPluginScope {
     val host = effectiveSidebarHosts.firstOrNull { it.hubId == targetId }
         ?: connectedHosts[targetId]
         ?: return emptySidebarPluginScope(targetId)
+    val role = host.viewerRole
     return SidebarPluginScope(
         hostId = host.hubId,
         hasLeviHome = hasLeviHomeCapabilities(host.engines, host.quickActions, host.portals),
-        portals = host.portals,
-        quickActions = host.quickActions,
+        portals = host.portals.filter { it.roles.isEmpty() || role in it.roles },
+        quickActions = host.quickActions.filter { it.roles.isEmpty() || role in it.roles },
         sessions = host.sessions,
         portalsRefreshing = false,
     )
