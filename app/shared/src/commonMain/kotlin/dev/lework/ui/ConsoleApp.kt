@@ -236,7 +236,7 @@ private fun MobileConsoleApp(
                         TasksSidebarContent(
                             state = state,
                             onNewSession = {
-                                store.startNewDraftSession()
+                                store.startNewDraftSession(hostId = store.state.value.sidebarHostFilterId)
                                 scope.launch { drawerState.close() }
                             },
                             onNewSessionInWorkspace = { path ->
@@ -249,7 +249,7 @@ private fun MobileConsoleApp(
                             },
                             onOpenPluginHome = {
                                 scope.launch { drawerState.close() }
-                                store.showPluginHome(true)
+                                store.showPluginHome(true, hostId = store.state.value.sidebarPluginScope().hostId)
                             },
                             onOpenUsage = {
                                 store.refreshUsageDashboard()
@@ -263,12 +263,26 @@ private fun MobileConsoleApp(
                             },
                             onOpenPortalItem = { item ->
                                 scope.launch { drawerState.close() }
-                                store.openPortalItem(item)
+                                val hostId = store.state.value.sidebarPluginScope().hostId
+                                if (store.focusPluginHost(hostId) { h -> h.portals.any { it.id == item.id } }) {
+                                    store.openPortalItem(item)
+                                }
                             },
-                            onRefreshPortals = { store.refreshPortals(true) },
+                            onRefreshPortals = {
+                                val hostId = store.state.value.sidebarPluginScope().hostId
+                                if (store.focusPluginHost(hostId) { it.portals.isNotEmpty() }) {
+                                    store.refreshPortals(true)
+                                }
+                            },
                             onOpenQuickAction = { spec ->
                                 scope.launch { drawerState.close() }
-                                store.openQuickAction(spec)
+                                val hostId = store.state.value.sidebarPluginScope().hostId
+                                if (store.focusPluginHost(hostId) { h ->
+                                        spec in h.quickActions && (spec.roles.isEmpty() || h.viewerRole in spec.roles)
+                                    }
+                                ) {
+                                    store.openQuickAction(spec)
+                                }
                             },
                             onSelectFilter = store::setDrawerEngineFilter,
                             onSelectSession = { sid ->

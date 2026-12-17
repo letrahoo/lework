@@ -1117,7 +1117,8 @@ internal fun TasksSidebarContent(
             )
         }
 
-        if (state.hasLeviHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
+        val pluginScope = state.sidebarPluginScope()
+        if (pluginScope.hasLeviHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
             dev.lework.ui.PluginHomeButton(state) {
                 showHostSwitcher = false
                 dismissKeyboard()
@@ -1752,12 +1753,12 @@ internal fun TasksSidebarContent(
                     }
                 }
             }
-            if (state.portals.isNotEmpty() || state.quickActions.isNotEmpty()) {
+            if (pluginScope.portals.isNotEmpty() || pluginScope.quickActions.isNotEmpty()) {
                 item(key = "plugin_portals_section") {
                     SidebarPluginSection(
-                        portals = state.portals,
-                        quickActions = state.quickActions,
-                        portalsRefreshing = state.portalsRefreshing,
+                        portals = pluginScope.portals,
+                        quickActions = pluginScope.quickActions,
+                        portalsRefreshing = pluginScope.portalsRefreshing,
                         searchQuery = state.drawerSearchQuery,
                         onOpenPortal = { item ->
                             showHostSwitcher = false

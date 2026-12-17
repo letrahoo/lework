@@ -498,7 +498,7 @@ internal fun DesktopConsoleApp(
                                     showCollapseButton = false,
                                     topPadding = 2.dp,
                                     onNewSession = {
-                                        store.startNewDraftSession()
+                                        store.startNewDraftSession(hostId = store.state.value.sidebarHostFilterId)
                                         focusComposerNonce++
                                     },
                                     onNewSessionInWorkspace = { path ->
@@ -509,7 +509,9 @@ internal fun DesktopConsoleApp(
                                         store.startNewDraftInWorkspace(path, hostId)
                                         focusComposerNonce++
                                     },
-                                    onOpenPluginHome = { store.showPluginHome(true) },
+                                    onOpenPluginHome = {
+                                        store.showPluginHome(true, hostId = store.state.value.sidebarPluginScope().hostId)
+                                    },
                                     onOpenUsage = {
                                         store.refreshUsageDashboard()
                                         showUsageDialog = true
@@ -518,7 +520,16 @@ internal fun DesktopConsoleApp(
                                         store.refreshAutomations()
                                         showAutomationsDialog = true
                                     },
-                                    onOpenQuickAction = store::openQuickAction,
+                                    onOpenQuickAction = { spec ->
+                                        val hostId = store.state.value.sidebarPluginScope().hostId
+                                        if (store.focusPluginHost(hostId) { h ->
+                                                spec in h.quickActions &&
+                                                    (spec.roles.isEmpty() || h.viewerRole in spec.roles)
+                                            }
+                                        ) {
+                                            store.openQuickAction(spec)
+                                        }
+                                    },
                                     onOpenSettings = { showSettingsDialog = true },
                                     onCollapseSidebar = {
                                         sidebarDragState = null

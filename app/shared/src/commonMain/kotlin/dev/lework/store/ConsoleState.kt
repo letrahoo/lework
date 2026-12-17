@@ -969,6 +969,7 @@ data class ConsoleUiState(
 
     val activeGrantSpecs: List<GrantSpec>
         get() {
+            if (!hasEnteredWorkspace || !hasMatchingTopLevelHost()) return emptyList()
             val targetEngineId = activeSession?.engineId ?: selectedEngineId
             val specs = engines.firstOrNull { it.id == targetEngineId }?.grantSpecs.orEmpty()
             return if (isFamilyMemberRole) specs.filterNot { it.ownerOnly } else specs
