@@ -12,6 +12,13 @@
 
 ---
 
+## [v0.12.5] - 2026-12-17
+
+### 修复
+- **按当前主机隔离 Levi 首页、快捷操作与单轮授权**（[#168](https://github.com/letrahoo/lework/pull/168)）
+
+---
+
 ## [v0.12.4] - 2026-12-17
 
 ### 变更
@@ -938,7 +945,8 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.4...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.5...HEAD
+[v0.12.5]: https://github.com/letrahoo/lework/compare/v0.12.4...v0.12.5
 [v0.12.4]: https://github.com/letrahoo/lework/compare/v0.12.3...v0.12.4
 [v0.12.3]: https://github.com/letrahoo/lework/compare/v0.12.2...v0.12.3
 [v0.12.2]: https://github.com/letrahoo/lework/compare/v0.12.1...v0.12.2
