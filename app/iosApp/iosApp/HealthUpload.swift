@@ -76,15 +76,26 @@ final class HealthUpload {
         return response
     }
 
-    func send(_ page: ArchivePage) async throws {
+    func sendMissing(_ page: ArchivePage, day: Int?) async throws -> Int {
+        guard page.count > 0 else { return 0 }
+        guard page.count <= 400, day == nil || page.samples.allSatisfy({
+            HealthDays.day($0.start, sleep: page.kind == "SleepAnalysis") == day
+        }) else { throw ArchiveIssue.changed }
         if Date() >= renew {
             let reply = try await post("/api/v1/healthkit/session")
             ticket = try JSONDecoder().decode(Ticket.self, from: reply).ticket
             renew = Date().addingTimeInterval(720)
         }
-        let data = try await post("/api/v1/ingest/apple-health", body: page.encoded())
-        guard try JSONDecoder().decode(ArchiveAck.self, from: data).confirms(page) else {
+        let query = ArchiveSelection(kind: page.kind, day: day.map(HealthDays.label) ?? "changes",
+                                     samples: page.samples.map(\.id), deleted: page.deleted)
+        let answer = try await post("/api/v1/healthkit/missing", body: JSONEncoder().encode(query))
+        let plan = try JSONDecoder().decode(ArchivePlan.self, from: answer)
+        let needed = try plan.needed(page, for: query.day)
+        guard needed.count > 0 else { return 0 }
+        let data = try await post("/api/v1/ingest/apple-health", body: needed.encoded())
+        guard try JSONDecoder().decode(ArchiveAck.self, from: data).confirms(needed) else {
             throw ArchiveIssue.unconfirmed
         }
+        return needed.count
     }
 }
