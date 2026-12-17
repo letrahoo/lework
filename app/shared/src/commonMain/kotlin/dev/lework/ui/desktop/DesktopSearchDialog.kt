@@ -52,8 +52,10 @@ import dev.lework.protocol.SessionSearchMatch
 import dev.lework.store.ConsoleUiState
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
+import dev.lework.ui.ExternalTextSelectionMode
 import dev.lework.ui.engineAccentColor
 import dev.lework.ui.highlightPlainTextForSearch
+import dev.lework.ui.rememberImeSafeTextFieldSync
 import dev.lework.ui.shortEngineLabel
 
 private data class FlattenedSearchRow(
@@ -80,24 +82,12 @@ internal fun DesktopSearchDialog(
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     val nowMs = remember(state.searchHits) { epochMillis() }
-    var queryFieldValue by remember {
-        mutableStateOf(
-            TextFieldValue(
-                text = state.searchQuery,
-                selection = TextRange(0, state.searchQuery.length),
-            ),
-        )
-    }
-    var lastSyncedExternalQuery by remember { mutableStateOf(state.searchQuery) }
-    if (state.searchQuery != lastSyncedExternalQuery) {
-        lastSyncedExternalQuery = state.searchQuery
-        if (queryFieldValue.text != state.searchQuery) {
-            queryFieldValue = TextFieldValue(
-                text = state.searchQuery,
-                selection = TextRange(0, state.searchQuery.length),
-            )
-        }
-    }
+    val querySync = rememberImeSafeTextFieldSync(
+        externalText = state.searchQuery,
+        initialSelectionMode = ExternalTextSelectionMode.SelectAll,
+        externalSelectionMode = ExternalTextSelectionMode.SelectAll,
+    )
+    val queryFieldValue = querySync.fieldValue
 
     val flatRows = remember(state.searchHits) {
         buildList {
@@ -114,11 +104,9 @@ internal fun DesktopSearchDialog(
     LaunchedEffect(openNonce) {
         withFrameNanos {}
         runCatching { focusRequester.requestFocus() }
-        if (queryFieldValue.text.isNotEmpty()) {
+        if (querySync.fieldValue.text.isNotEmpty()) {
             withFrameNanos {}
-            queryFieldValue = queryFieldValue.copy(
-                selection = TextRange(0, queryFieldValue.text.length),
-            )
+            querySync.updateSelection(TextRange(0, querySync.fieldValue.text.length))
         }
     }
 
@@ -137,7 +125,10 @@ internal fun DesktopSearchDialog(
     val activeWorkspacePath = state.activeSession?.cwd?.takeIf { it.isNotBlank() }
         ?: state.selectedWorkspacePath.takeIf { it.isNotBlank() }
 
-    dev.lework.ui.ModalEscapeEffect(onDismiss = onDismiss)
+    dev.lework.ui.ModalEscapeEffect(
+        enabled = queryFieldValue.composition == null,
+        onDismiss = onDismiss,
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -154,7 +145,9 @@ internal fun DesktopSearchDialog(
                 .heightIn(min = 380.dp, max = 600.dp)
                 .testTag("desktop_global_search_dialog")
                 .onPreviewKeyEvent { ev ->
-                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (ev.type != KeyEventType.KeyDown || querySync.fieldValue.composition != null) {
+                        return@onPreviewKeyEvent false
+                    }
                     when (ev.key) {
                         Key.Escape -> {
                             onDismiss()
@@ -177,9 +170,9 @@ internal fun DesktopSearchDialog(
                             if (chosen != null) {
                                 onDismiss()
                                 onJumpToHit(chosen.hit.sessionId, chosen.match.seq)
-                            } else if (state.searchQuery.isNotBlank()) {
+                            } else if (querySync.fieldValue.text.isNotBlank()) {
                                 onSearch(
-                                    state.searchQuery,
+                                    querySync.fieldValue.text,
                                     state.searchEngineFilter,
                                     state.searchRoleFilter,
                                     state.searchScopeCurrentWorkspace,
@@ -212,7 +205,7 @@ internal fun DesktopSearchDialog(
                         modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (state.searchQuery.isEmpty()) {
+                        if (queryFieldValue.text.isEmpty()) {
                             Text(
                                 text = "搜索所有历史对话内容、提问或工作区（空格分隔多词）…",
                                 fontSize = 13.5.sp,
@@ -224,9 +217,7 @@ internal fun DesktopSearchDialog(
                         BasicTextField(
                             value = queryFieldValue,
                             onValueChange = { next ->
-                                val textChanged = next.text != queryFieldValue.text
-                                queryFieldValue = next
-                                if (textChanged) {
+                                if (querySync.onLocalValueChange(next)) {
                                     onSearch(
                                         next.text,
                                         state.searchEngineFilter,
@@ -275,7 +266,7 @@ internal fun DesktopSearchDialog(
                             color = Everforest.CommentGrey,
                         )
                     }
-                    if (state.searchQuery.isNotEmpty()) {
+                    if (queryFieldValue.text.isNotEmpty()) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "清空",
@@ -284,7 +275,7 @@ internal fun DesktopSearchDialog(
                                 .size(16.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable {
-                                    queryFieldValue = TextFieldValue("")
+                                    querySync.applyProgrammaticEdit(TextFieldValue(""))
                                     onSearch(
                                         "",
                                         state.searchEngineFilter,

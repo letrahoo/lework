@@ -39,6 +39,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -73,6 +74,7 @@ import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
 import dev.lework.ui.SidebarPluginSection
+import dev.lework.ui.rememberImeSafeTextFieldSync
 import dev.lework.ui.SidebarRunningFilterPill
 import dev.lework.ui.SidebarSessionLeadingIndicator
 import dev.lework.ui.SidebarUnreadDot
@@ -812,13 +814,15 @@ internal fun DesktopSidebar(
                         tint = if (searchFocused) Everforest.Green else Everforest.CommentGrey,
                         modifier = Modifier.size(14.dp),
                     )
+                    val searchSync = rememberImeSafeTextFieldSync(externalText = state.drawerSearchQuery)
+                    val searchFieldValue = searchSync.fieldValue
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (state.drawerSearchQuery.isEmpty()) {
+                        if (searchFieldValue.text.isEmpty()) {
                             Text(
                                 text = "搜索会话或工作区…",
                                 fontSize = 12.sp,
@@ -829,15 +833,20 @@ internal fun DesktopSidebar(
                             )
                         }
                         BasicTextField(
-                            value = state.drawerSearchQuery,
-                            onValueChange = onSearchQueryChange,
+                            value = searchFieldValue,
+                            onValueChange = { next ->
+                                if (searchSync.onLocalValueChange(next)) {
+                                    onSearchQueryChange(next.text)
+                                }
+                            },
                             interactionSource = searchInteraction,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
-                                    if (state.drawerSearchQuery.trim().isNotEmpty()) {
-                                        onOpenGlobalSearch(state.drawerSearchQuery.trim())
+                                    val trimmed = searchSync.fieldValue.text.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        onOpenGlobalSearch(trimmed)
                                     }
                                 },
                             ),
@@ -852,7 +861,7 @@ internal fun DesktopSidebar(
                                 .testTag("drawer_search_input"),
                         )
                     }
-                    if (state.drawerSearchQuery.isNotEmpty()) {
+                    if (searchFieldValue.text.isNotEmpty()) {
                         LeworkTooltip(label = "清空搜索") {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -860,7 +869,10 @@ internal fun DesktopSidebar(
                                 tint = Everforest.CommentGrey,
                                 modifier = Modifier
                                     .size(13.5.dp)
-                                    .clickable { onSearchQueryChange("") },
+                                    .clickable {
+                                        searchSync.applyProgrammaticEdit(TextFieldValue(""))
+                                        onSearchQueryChange("")
+                                    },
                             )
                         }
                     }

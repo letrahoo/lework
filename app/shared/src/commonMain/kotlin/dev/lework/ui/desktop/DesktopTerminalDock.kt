@@ -37,11 +37,9 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,8 +55,10 @@ import dev.lework.terminal.TerminalTabItem
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.ExternalAppOpenerButton
+import dev.lework.ui.ExternalTextSelectionMode
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.isLocalHubHost
+import dev.lework.ui.rememberImeSafeTextFieldSync
 import dev.lework.ui.shortEngineLabel
 
 @Composable
@@ -592,20 +592,12 @@ private fun DesktopTerminalFindBar(
     modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
-    var fieldValue by remember {
-        mutableStateOf(
-            TextFieldValue(
-                text = query,
-                selection = TextRange(0, query.length),
-            ),
-        )
-    }
-    if (query != fieldValue.text) {
-        fieldValue = TextFieldValue(
-            text = query,
-            selection = TextRange(query.length),
-        )
-    }
+    val findSync = rememberImeSafeTextFieldSync(
+        externalText = query,
+        initialSelectionMode = ExternalTextSelectionMode.SelectAll,
+        externalSelectionMode = ExternalTextSelectionMode.CursorAtEnd,
+    )
+    val fieldValue = findSync.fieldValue
 
     LaunchedEffect(Unit) {
         withFrameNanos {}
@@ -623,7 +615,9 @@ private fun DesktopTerminalFindBar(
             .widthIn(min = 280.dp, max = 360.dp)
             .testTag("desktop_terminal_find_bar")
             .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (ev.type != KeyEventType.KeyDown || findSync.fieldValue.composition != null) {
+                    return@onPreviewKeyEvent false
+                }
                 when (ev.key) {
                     Key.Escape -> {
                         onClose()
@@ -665,9 +659,9 @@ private fun DesktopTerminalFindBar(
                 BasicTextField(
                     value = fieldValue,
                     onValueChange = { next ->
-                        val changed = next.text != fieldValue.text
-                        fieldValue = next
-                        if (changed) onQueryChange(next.text)
+                        if (findSync.onLocalValueChange(next)) {
+                            onQueryChange(next.text)
+                        }
                     },
                     singleLine = true,
                     textStyle = TextStyle(
