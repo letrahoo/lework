@@ -275,6 +275,9 @@ export class PluginRegistry {
         if (parsed.roles && parsed.roles.length > 0 && !parsed.roles.includes(opts.viewerRole)) {
           continue
         }
+        if (parsed.healthArchive && opts.viewerRole !== 'owner') {
+          delete parsed.healthArchive
+        }
         byId.set(parsed.id, parsed)
       }
     }

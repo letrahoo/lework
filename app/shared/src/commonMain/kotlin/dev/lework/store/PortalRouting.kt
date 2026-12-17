@@ -4,6 +4,7 @@ import dev.lework.platform.InAppPortalRequest
 import dev.lework.platform.PortalProxyRulePayload
 import dev.lework.protocol.PortalChannel
 import dev.lework.protocol.PortalItem
+import dev.lework.protocol.ViewerRole
 
 /** The only handoff to the system browser is a same-origin, single-use login ticket. */
 object EmbeddedPortalNavigation {
@@ -137,6 +138,7 @@ internal fun buildPortalProxyRules(
 internal fun buildInAppPortalRequest(
     item: PortalItem,
     siblingPortals: List<PortalItem>,
+    viewerRole: ViewerRole = ViewerRole.OWNER,
 ): InAppPortalRequest? {
     val cleanUrl = item.url.trim()
     parseHttpsAuthority(cleanUrl) ?: return null
@@ -153,5 +155,6 @@ internal fun buildInAppPortalRequest(
         useTailnetProxy = useTailnetProxy,
         proxyRules = rules,
         embeddedOnly = item.embeddedOnly,
+        healthArchive = if (viewerRole == ViewerRole.OWNER) item.healthArchive else null,
     )
 }

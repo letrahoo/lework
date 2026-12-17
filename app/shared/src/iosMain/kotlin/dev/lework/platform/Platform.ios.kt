@@ -50,6 +50,7 @@ import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import dev.lework.protocol.PortalHealthArchiveSpec
 import dev.lework.protocol.ProtocolJson
 import dev.lework.store.isTrustedGitHubReleaseUrl
 import kotlinx.coroutines.CancellationException
@@ -162,6 +163,7 @@ interface IosNativeDelegate {
         useTailnetProxy: Boolean,
         embeddedOnly: Boolean,
         proxyRulesJson: String,
+        healthArchiveJson: String?,
         reqId: Long,
     )
 }
@@ -1647,6 +1649,9 @@ actual fun openPortalInApp(
         ListSerializer(PortalProxyRulePayload.serializer()),
         request.proxyRules,
     )
+    val healthArchiveJson = request.healthArchive?.let {
+        ProtocolJson.encodeToString(PortalHealthArchiveSpec.serializer(), it)
+    }
     val reqId = IosNativeBridge.allocPortalErrorCallback(onError)
     delegate.presentPortalWebView(
         portalId = request.portalId,
@@ -1655,6 +1660,7 @@ actual fun openPortalInApp(
         useTailnetProxy = request.useTailnetProxy,
         embeddedOnly = request.embeddedOnly,
         proxyRulesJson = rulesJson,
+        healthArchiveJson = healthArchiveJson,
         reqId = reqId,
     )
     return true

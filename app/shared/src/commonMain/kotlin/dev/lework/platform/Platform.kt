@@ -2,6 +2,7 @@ package dev.lework.platform
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.ClipEntry
+import dev.lework.protocol.PortalHealthArchiveSpec
 import dev.lework.protocol.ProtocolJson
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
@@ -76,11 +77,9 @@ fun MobileTsnetPeer.isMobileClientNode(): Boolean {
     return cleanHost.startsWith("lework-ios") ||
         cleanHost.startsWith("lework-android") ||
         cleanHost.startsWith("lework-desktop") ||
-        cleanHost.startsWith("levi-remote-") ||
         cleanDns.startsWith("lework-ios") ||
         cleanDns.startsWith("lework-android") ||
-        cleanDns.startsWith("lework-desktop") ||
-        cleanDns.startsWith("levi-remote-")
+        cleanDns.startsWith("lework-desktop")
 }
 
 fun prioritizeTsnetPeers(
@@ -422,6 +421,7 @@ data class InAppPortalRequest(
     val useTailnetProxy: Boolean = false,
     val proxyRules: List<PortalProxyRulePayload> = emptyList(),
     val embeddedOnly: Boolean = false,
+    val healthArchive: PortalHealthArchiveSpec? = null,
 )
 
 // Mobile in-app portal browser (backed by embedded tsnet CONNECT proxy on Android & iOS)

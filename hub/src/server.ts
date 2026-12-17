@@ -549,7 +549,7 @@ export class HubServer {
           await this.pluginRegistry.loadFromPaths(this.config.plugins, ctx)
         }
         for (const adapter of this.pluginRegistry.getRegisteredEngines()) {
-          this.sessionManager.registerAdapter(adapter)
+          this.sessionManager.registerAdapter(adapter, { isPlugin: true })
         }
       })()
     }

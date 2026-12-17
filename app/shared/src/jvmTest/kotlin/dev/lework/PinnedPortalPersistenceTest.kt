@@ -103,6 +103,7 @@ class PinnedPortalPersistenceTest {
             ),
             models = listOf(EngineModelSpec(id = "gpt-5.4-mini", name = "GPT-5.4 Mini")),
             defaultModel = "gpt-5.4-mini",
+            isPlugin = true,
         )
 
         private val monee = PortalItem(
@@ -313,7 +314,7 @@ class PinnedPortalPersistenceTest {
         assertEquals(seeded, loadSessionPrefs().pinnedPortals)
 
         onNodeWithTag("topbar_btn_menu").performClick()
-        onNodeWithTag("levi_home_button").performClick()
+        onNodeWithTag("plugin_home_button").performClick()
         waitForIdle()
 
         onNodeWithText("已置顶").assertIsDisplayed()

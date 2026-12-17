@@ -12,9 +12,12 @@ import dev.lework.security.isSafeExternalLink
 import dev.lework.security.isTrustedOAuthUrl
 import dev.lework.security.normalizeHubBaseUrl
 import dev.lework.transport.DiscoveredEndpoint
+import dev.lework.transport.DEFAULT_QUICK_ACTION_TIMEOUT_MS
 import dev.lework.transport.HubRpcClient
 import dev.lework.transport.HubTransport
 import dev.lework.transport.HubTrustException
+import dev.lework.transport.MAX_QUICK_ACTION_TIMEOUT_MS
+import dev.lework.transport.MIN_QUICK_ACTION_TIMEOUT_MS
 import dev.lework.transport.RpcCallException
 import dev.lework.transport.SharedHubHttpClients
 import dev.lework.ui.ConsoleThemeMode
@@ -12112,6 +12115,7 @@ class ConsoleStore(
         val request = buildInAppPortalRequest(
             item = item,
             siblingPortals = _state.value.portals,
+            viewerRole = _state.value.viewerRole,
         )
         if (request == null) {
             portalFallback(item, url)
@@ -12131,12 +12135,12 @@ class ConsoleStore(
 
     fun showPluginHome(show: Boolean, hostId: String? = null) {
         val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
-        if (show && !focusPluginHost(cleanHostId) { hasLeviHomeCapabilities(it.engines, it.quickActions, it.portals) }) {
+        if (show && !focusPluginHost(cleanHostId) { hasPluginHomeCapabilities(it.portals, it.quickActions, it.viewerRole) }) {
             return
         }
         _state.update { s ->
             val hostMatches = cleanHostId == null || s.effectiveActiveHostId == cleanHostId
-            val allowed = show && s.hasEnteredWorkspace && s.hasMatchingTopLevelHost() && hostMatches && s.hasLeviHome
+            val allowed = show && s.hasEnteredWorkspace && s.hasMatchingTopLevelHost() && hostMatches && s.hasPluginHome
             s.copy(pluginPanel = s.pluginPanel.copy(homeOpen = allowed))
         }
     }
@@ -12239,9 +12243,11 @@ class ConsoleStore(
             )
         }
         if (_state.value.pluginPanel.submitting !== ticket) return
+        val timeoutMs = spec.timeoutMs?.toLong()?.coerceIn(MIN_QUICK_ACTION_TIMEOUT_MS, MAX_QUICK_ACTION_TIMEOUT_MS)
+            ?: DEFAULT_QUICK_ACTION_TIMEOUT_MS
         scope.launch {
             val result = runCatching {
-                targetTransport.invokeQuickAction(actionId = actionId, values = values)
+                targetTransport.invokeQuickAction(actionId = actionId, values = values, timeoutMs = timeoutMs)
             }.getOrElse { err ->
                 QuickActionInvokeResult(ok = false, message = err.message?.trim().orEmpty().ifBlank { "请求失败，请检查与主机的连接" })
             }

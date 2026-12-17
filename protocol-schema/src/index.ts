@@ -248,6 +248,47 @@ export type PortalChannel = z.infer<typeof PortalChannel>
 export const PortalHealthState = z.enum(['online', 'offline', 'unknown'])
 export type PortalHealthState = z.infer<typeof PortalHealthState>
 
+const RelativeApiPath = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^(?:\/[A-Za-z0-9_-]+)+$/)
+
+export const PortalHealthArchiveGroup = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(64),
+  metrics: z.array(z.string().min(1).max(96)).min(1).max(128),
+  defaultEnabled: z.boolean().optional(),
+})
+export type PortalHealthArchiveGroup = z.infer<typeof PortalHealthArchiveGroup>
+
+export const PortalHealthArchiveSpec = z.object({
+  /** Same-origin relative paths pinned to the portal's HTTPS origin (no redirects). */
+  sessionPath: RelativeApiPath,
+  missingPath: RelativeApiPath,
+  ingestPath: RelativeApiPath,
+  /** Metric groups offered on the native consent sheet (platform metric keys, e.g. "StepCount"). */
+  groups: z.array(PortalHealthArchiveGroup).min(1).max(24),
+  /** Fixed UTC offset in minutes used for manual date-range partitioning (defaults to 0 / UTC). */
+  utcOffsetMinutes: z.number().int().min(-720).max(840).optional(),
+  /** Optional display label for the partitioning timezone (e.g. "UTC+08:00"). */
+  timeZoneLabel: z.string().min(1).max(48).optional(),
+  /**
+   * Optional per-metric day-start offset from local midnight in minutes (-720..720).
+   * Example: -720 starts the day at 12:00 on the previous calendar day.
+   */
+  dayStartOffsetMinutesByKind: z
+    .record(z.string().min(1).max(96), z.number().int().min(-720).max(720))
+    .optional(),
+  /** Optional note describing custom day-boundary rules in manual date mode. */
+  dayBoundaryNote: z.string().min(1).max(240).optional(),
+  /** Optional button label shown in the native portal toolbar. */
+  actionTitle: z.string().min(1).max(48).optional(),
+  /** Optional purpose description shown alongside the host-verified target origin. */
+  purpose: z.string().min(1).max(400).optional(),
+})
+export type PortalHealthArchiveSpec = z.infer<typeof PortalHealthArchiveSpec>
+
 export const PortalItem = z.object({
   id: z.string().min(1).max(64),
   title: z.string().min(1).max(80),
@@ -262,6 +303,7 @@ export const PortalItem = z.object({
   companionHosts: z.array(z.string().min(1).max(253)).max(8).optional(),
   tailnetDialHost: z.string().min(1).max(253).optional(),
   embeddedOnly: z.boolean().optional(),
+  healthArchive: PortalHealthArchiveSpec.optional(),
 })
 export type PortalItem = z.infer<typeof PortalItem>
 
@@ -290,6 +332,10 @@ export const QuickActionSpec = z.object({
   title: z.string().min(1).max(64),
   description: z.string().max(240).optional(),
   submitLabel: z.string().max(32).optional(),
+  /** Optional standard icon token (e.g. "edit", "sync", "note", "bolt", "heart", "add", "search", "send", "check"). */
+  icon: z.string().min(1).max(32).optional(),
+  /** Optional client RPC timeout in milliseconds (clamped to 1_000..300_000). */
+  timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
   fields: z.array(QuickActionField).min(1).max(12),
   roles: z.array(ViewerRole).max(8).optional(),
 })
@@ -318,6 +364,8 @@ export const QuickActionInvokeResult = z.object({
   portalId: z.string().min(1).max(128).optional(),
   // Only simple path segments within a portal already visible to this viewer.
   portalPath: z.string().max(512).regex(/^(?:\/[A-Za-z0-9_-]+)+$/).optional(),
+  /** Optional primary button label shown in the receipt dialog when a portal is resolved. */
+  actionLabel: z.string().min(1).max(32).optional(),
 })
 export type QuickActionInvokeResult = z.infer<typeof QuickActionInvokeResult>
 
@@ -345,6 +393,8 @@ export const EngineInfo = z.object({
   supportedModes: z.array(SessionMode).optional(),
   slashCommands: z.array(SlashCommandInfo).optional(),
   grantSpecs: z.array(GrantSpec).max(24).optional(),
+  /** True when this engine adapter was registered by a Hub plugin rather than built into the host. */
+  isPlugin: z.boolean().optional(),
 })
 export type EngineInfo = z.infer<typeof EngineInfo>
 

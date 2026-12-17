@@ -15,6 +15,7 @@ struct PortalBrowserPresentation: Identifiable, Equatable {
     let proxyPort: Int?
     let proxyUsername: String?
     let proxyPassword: String?
+    let healthArchive: HealthArchiveConfig?
 }
 
 final class PortalWebViewModel: ObservableObject {
@@ -167,18 +168,20 @@ struct PortalWebViewSheet: View {
                         .background(bg2)
                 }
 
-                if let destination = ArchiveDestination(presentation), HKHealthStore.isHealthDataAvailable(),
-                   HealthSync.shared.destination == nil || HealthSync.shared.destination == destination {
+                if let config = presentation.healthArchive,
+                   let destination = ArchiveDestination(presentation),
+                   HKHealthStore.isHealthDataAvailable(),
+                   HealthSync.shared.canAttach(destination) {
                     Button {
                         showHealth = true
                     } label: {
-                        Label("同步 Apple 健康", systemImage: "heart.text.square")
+                        Label(config.resolvedActionTitle, systemImage: "heart.text.square")
                             .font(.headline).foregroundColor(green)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .onAppear { HealthSync.shared.attach(presentation) }
                     .sheet(isPresented: $showHealth, onDismiss: { model.reload() }) {
-                        HealthSettings(portal: presentation, sync: HealthSync.shared)
+                        HealthSettings(portal: presentation, config: config, sync: HealthSync.shared)
                     }
                 }
                 Divider().background(border)

@@ -220,8 +220,12 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
         useTailnetProxy: Bool,
         embeddedOnly: Bool,
         proxyRulesJson: String,
+        healthArchiveJson: String?,
         reqId: Int64
     ) {
+        let healthArchive: HealthArchiveConfig? = healthArchiveJson
+            .flatMap { $0.data(using: .utf8) }
+            .flatMap { try? JSONDecoder().decode(HealthArchiveConfig.self, from: $0) }
         guard !useTailnetProxy else {
             if #unavailable(iOS 17.0) {
                 IosNativeBridge.shared.reportPortalError(
@@ -261,7 +265,8 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                     embeddedOnly: embeddedOnly,
                     proxyPort: info.port,
                     proxyUsername: username,
-                    proxyPassword: password
+                    proxyPassword: password,
+                    healthArchive: healthArchive
                 )
                 DispatchQueue.main.async {
                     IosNativeBridge.shared.clearPortalErrorCallback(reqId: reqId)
@@ -282,7 +287,8 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                 embeddedOnly: embeddedOnly,
                 proxyPort: nil,
                 proxyUsername: nil,
-                proxyPassword: nil
+                proxyPassword: nil,
+                healthArchive: healthArchive
             )
         }
     }

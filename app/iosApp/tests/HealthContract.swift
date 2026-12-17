@@ -14,7 +14,7 @@ struct HealthContract {
             let time = Date(timeIntervalSince1970: 1782976512.345)
             var sample = ArchiveSample(id: UUID(), start: time, end: time.addingTimeInterval(1800),
                                        unit: metric.symbol, source: "test.example", version: "1",
-                                       product: "example", zone: "Asia/Shanghai", manual: false)
+                                       product: "example", zone: "UTC", manual: false)
             sample.value = 1
             if metric.key == "Workout" { sample.activity = 20 }
             let page = ArchivePage(kind: metric.key, samples: [sample], deleted: [UUID()])

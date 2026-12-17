@@ -1012,8 +1012,7 @@ func isMobileClientPeer(hostName, osName string) bool {
 	lowerHost := strings.ToLower(strings.TrimSpace(hostName))
 	return strings.HasPrefix(lowerHost, "lework-ios") ||
 		strings.HasPrefix(lowerHost, "lework-android") ||
-		strings.HasPrefix(lowerHost, "lework-desktop") ||
-		strings.HasPrefix(lowerHost, "levi-remote-")
+		strings.HasPrefix(lowerHost, "lework-desktop")
 }
 
 func isLeworkHubHost(hostName, osName string) bool {

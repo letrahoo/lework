@@ -25,12 +25,13 @@ import dev.lework.store.*
 
 @Composable
 internal fun PluginHomeButton(state: ConsoleUiState, onClick: () -> Unit) {
-    val waiting = state.sidebarPluginScope().sessions.count {
-        it.engineId == "levi" && !it.archived && it.state == SessionState.WAITING_PERMISSION
+    val scope = state.sidebarPluginScope()
+    val waiting = scope.sessions.count {
+        it.engineId in scope.pluginEngineIds && !it.archived && it.state == SessionState.WAITING_PERMISSION
     }
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("levi_home_button"),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("plugin_home_button"),
         shape = RoundedCornerShape(10.dp),
         color = Everforest.BgGreen,
         contentColor = Everforest.Fg,
@@ -41,7 +42,7 @@ internal fun PluginHomeButton(state: ConsoleUiState, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(Icons.Rounded.Home, null, tint = Everforest.Green, modifier = Modifier.size(18.dp))
-            Text("Levi 首页", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(scope.homeTitle, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             if (waiting > 0) Text("$waiting 待确认", fontSize = 12.sp, color = Everforest.Fg)
             Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(18.dp))
         }
@@ -63,7 +64,7 @@ internal fun PluginDialogs(state: ConsoleUiState, store: ConsoleStore) {
                 onDismiss = store::dismissQuickAction,
             )
             panel.receipt != null -> ActionReceiptDialog(state, panel.receipt, store)
-            panel.homeOpen && state.hasLeviHome -> PluginHome(state, store)
+            panel.homeOpen && state.hasPluginHome -> PluginHome(state, store)
         }
     }
 }
@@ -75,9 +76,7 @@ private fun ActionReceiptDialog(state: ConsoleUiState, receipt: ActionReceipt, s
     val legacy = result.portalId == null && result.portalPath == null && result.url?.let(::isSafeExternalLink) == true
     val actionLabel = when {
         portal == null -> if (legacy) "打开链接" else null
-        portal.id == "thoughts" -> "查看记录"
-        portal.id == "health-dashboard" -> "查看身体看板"
-        else -> "打开${portal.title}"
+        else -> result.actionLabel?.trim()?.takeIf { it.isNotEmpty() } ?: "打开${portal.title}"
     }
     ModalEscapeEffect(enabled = true, onDismiss = store::dismissActionReceipt)
     AlertDialog(
@@ -127,7 +126,8 @@ private fun PluginHome(state: ConsoleUiState, store: ConsoleStore) {
     val panel = state.pluginPanel
     val portals = state.portals.filter { it.roles.isEmpty() || state.viewerRole in it.roles }
     val actions = state.quickActions.filter { it.roles.isEmpty() || state.viewerRole in it.roles }
-    val sessions = state.sessions.filter { it.engineId == "levi" && !it.archived }
+    val pluginEngines = state.pluginEngineIds()
+    val sessions = state.sessions.filter { it.engineId in pluginEngines && !it.archived }
         .sortedWith(compareByDescending<SessionMeta> { it.state == SessionState.WAITING_PERMISSION }
             .thenByDescending { it.updatedAt }).take(3)
     var query by remember { mutableStateOf("") }
@@ -141,7 +141,7 @@ private fun PluginHome(state: ConsoleUiState, store: ConsoleStore) {
     ModalEscapeEffect(enabled = true, onDismiss = dismiss)
     Dialog(onDismissRequest = dismiss) {
         Surface(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).testTag("levi_home"),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).testTag("plugin_home"),
             shape = RoundedCornerShape(18.dp),
             color = Everforest.Bg1,
             contentColor = Everforest.Fg,
@@ -149,7 +149,7 @@ private fun PluginHome(state: ConsoleUiState, store: ConsoleStore) {
         ) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Levi 首页", fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(state.pluginHomeTitle(), fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     if (portals.isNotEmpty()) {
                         IconButton(onClick = { store.refreshPortals() }, enabled = !state.portalsRefreshing) {
                             if (state.portalsRefreshing) {
@@ -157,7 +157,7 @@ private fun PluginHome(state: ConsoleUiState, store: ConsoleStore) {
                             } else Icon(Icons.Rounded.Refresh, "刷新应用状态")
                         }
                     }
-                    IconButton(onClick = dismiss, modifier = Modifier.testTag("levi_home_close")) {
+                    IconButton(onClick = dismiss, modifier = Modifier.testTag("plugin_home_close")) {
                         Icon(Icons.Rounded.Close, "关闭首页")
                     }
                 }
@@ -178,7 +178,7 @@ private fun PluginHome(state: ConsoleUiState, store: ConsoleStore) {
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 ) {
                                     Icon(
-                                        if (action.id == "levi.health.sync") Icons.Rounded.Refresh else Icons.Rounded.EditNote,
+                                        quickActionIcon(action.icon),
                                         null, Modifier.size(18.dp), tint = Everforest.Green,
                                     )
                                     Spacer(Modifier.width(6.dp))

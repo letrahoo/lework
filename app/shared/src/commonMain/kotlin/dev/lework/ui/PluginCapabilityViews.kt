@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -354,7 +355,7 @@ internal fun SidebarPluginSection(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
-                                imageVector = if (action.id == "levi.health.sync") Icons.Rounded.Refresh else Icons.Rounded.EditNote,
+                                imageVector = quickActionIcon(action.icon),
                                 contentDescription = null,
                                 tint = Everforest.Green,
                                 modifier = Modifier.size(14.dp),
@@ -709,6 +710,18 @@ internal fun QuickActionModalDialog(
             }
         },
     )
+}
+
+internal fun quickActionIcon(icon: String?): ImageVector = when (icon?.trim()?.lowercase()) {
+    "sync", "refresh" -> Icons.Rounded.Refresh
+    "bolt" -> Icons.Rounded.Bolt
+    "heart" -> Icons.Rounded.Favorite
+    "add" -> Icons.Rounded.Add
+    "search" -> Icons.Rounded.Search
+    "send" -> Icons.AutoMirrored.Rounded.Send
+    "check" -> Icons.Rounded.CheckCircle
+    "edit", "note", null, "" -> Icons.Rounded.EditNote
+    else -> Icons.Rounded.EditNote
 }
 
 private fun grantIconFor(grantId: String, enabled: Boolean): ImageVector {

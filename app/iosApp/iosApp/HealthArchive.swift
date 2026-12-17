@@ -1,85 +1,66 @@
 import Foundation
 import HealthKit
 
-struct HealthMetric {
-    let group: String
+struct HealthMetric: Equatable {
     let key: String
     let type: HKSampleType
     let symbol: String
 
+    // Pure Apple HealthKit SDK identifier -> canonical unit table.
+    // Grouping, labels, default selections, and day-boundary rules come from the plugin's
+    // `PortalItem.healthArchive` contract rather than being hardcoded in the host.
     // Raw identifiers allow older OS versions to omit unsupported types.
-    static let groups: [(String, [(String, String)])] = [
-        ("恢复与睡眠", [
-            ("count/min", "RestingHeartRate WalkingHeartRateAverage HeartRateRecoveryOneMinute RespiratoryRate HeartRate"),
-            ("ms", "HeartRateVariabilitySDNN HeartRateVariabilityRMSSD"),
-            ("%", "OxygenSaturation"),
-            ("degC", "AppleSleepingWristTemperature BodyTemperature"),
-            ("count", "AppleSleepingBreathingDisturbances"),
-            ("mL/(kg*min)", "VO2Max"),
-            ("category", "SleepAnalysis MindfulSession HighHeartRateEvent LowHeartRateEvent IrregularHeartRhythmEvent"),
-        ]),
-        ("体成分", [
-            ("kg", "BodyMass LeanBodyMass"),
-            ("%", "BodyFatPercentage"),
-            ("count", "BodyMassIndex"),
-            ("cm", "WaistCircumference Height"),
-        ]),
-        ("活动与训练", [
-            ("min", "AppleExerciseTime AppleMoveTime AppleStandTime"),
-            ("count", "StepCount FlightsClimbed PushCount SwimmingStrokeCount"),
-            ("kcal", "ActiveEnergyBurned BasalEnergyBurned"),
-            ("m", "DistanceWalkingRunning DistanceCycling DistanceSwimming DistanceWheelchair DistanceDownhillSnowSports DistanceCrossCountrySkiing DistancePaddleSports DistanceRowing DistanceSkatingSports"),
-            ("category", "AppleStandHour"),
-            ("s", "Workout"),
-        ]),
-        ("步态与运动表现", [
-            ("m/s", "WalkingSpeed StairAscentSpeed StairDescentSpeed RunningSpeed CyclingSpeed RowingSpeed PaddleSportsSpeed CrossCountrySkiingSpeed"),
-            ("m", "WalkingStepLength SixMinuteWalkTestDistance RunningStrideLength RunningVerticalOscillation"),
-            ("%", "WalkingAsymmetryPercentage WalkingDoubleSupportPercentage AppleWalkingSteadiness"),
-            ("ms", "RunningGroundContactTime"),
-            ("W", "RunningPower CyclingPower CyclingFunctionalThresholdPower"),
-            ("count/min", "CyclingCadence"),
-            ("kcal/(kg*hr)", "PhysicalEffort"),
-        ]),
-        ("饮食和饮水", [
-            ("mL", "DietaryWater"),
-            ("kcal", "DietaryEnergyConsumed"),
-            ("g", "DietaryProtein DietaryCarbohydrates DietaryFatTotal DietaryFatSaturated DietaryFatMonounsaturated DietaryFatPolyunsaturated DietaryFiber DietarySugar"),
-            ("mg", "DietaryCaffeine DietarySodium DietaryPotassium DietaryCholesterol DietaryCalcium DietaryMagnesium DietaryIron DietaryZinc DietaryVitaminC DietaryVitaminE DietaryChloride DietaryCopper DietaryManganese DietaryNiacin DietaryPantothenicAcid DietaryPhosphorus DietaryThiamin DietaryRiboflavin DietaryVitaminB6"),
-            ("mcg", "DietaryVitaminA DietaryVitaminB12 DietaryVitaminD DietaryVitaminK DietaryBiotin DietaryChromium DietaryFolate DietaryIodine DietaryMolybdenum DietarySelenium"),
-        ]),
-        ("环境与日常习惯", [
-            ("min", "TimeInDaylight"),
-            ("count", "UVExposure NumberOfTimesFallen"),
-            ("m", "UnderwaterDepth"),
-            ("degC", "WaterTemperature"),
-            ("dBASPL", "EnvironmentalAudioExposure HeadphoneAudioExposure EnvironmentalSoundReduction"),
-            ("category", "HandwashingEvent ToothbrushingEvent"),
-        ]),
-        ("血压与呼吸测量", [
-            ("mmHg", "BloodPressureSystolic BloodPressureDiastolic"),
-            ("mg/dL", "BloodGlucose"),
-            ("%", "PeripheralPerfusionIndex"),
-            ("L", "ForcedVitalCapacity ForcedExpiratoryVolume1"),
-            ("L/min", "PeakExpiratoryFlowRate"),
-        ]),
+    private static let definitions: [(String, String)] = [
+        ("count/min", "RestingHeartRate WalkingHeartRateAverage HeartRateRecoveryOneMinute RespiratoryRate HeartRate CyclingCadence"),
+        ("ms", "HeartRateVariabilitySDNN HeartRateVariabilityRMSSD RunningGroundContactTime"),
+        ("%", "OxygenSaturation BodyFatPercentage WalkingAsymmetryPercentage WalkingDoubleSupportPercentage AppleWalkingSteadiness PeripheralPerfusionIndex"),
+        ("degC", "AppleSleepingWristTemperature BodyTemperature WaterTemperature"),
+        ("count", "AppleSleepingBreathingDisturbances BodyMassIndex StepCount FlightsClimbed PushCount SwimmingStrokeCount UVExposure NumberOfTimesFallen"),
+        ("mL/(kg*min)", "VO2Max"),
+        ("category", "SleepAnalysis MindfulSession HighHeartRateEvent LowHeartRateEvent IrregularHeartRhythmEvent AppleStandHour HandwashingEvent ToothbrushingEvent"),
+        ("kg", "BodyMass LeanBodyMass"),
+        ("cm", "WaistCircumference Height"),
+        ("min", "AppleExerciseTime AppleMoveTime AppleStandTime TimeInDaylight"),
+        ("kcal", "ActiveEnergyBurned BasalEnergyBurned DietaryEnergyConsumed"),
+        ("m", "DistanceWalkingRunning DistanceCycling DistanceSwimming DistanceWheelchair DistanceDownhillSnowSports DistanceCrossCountrySkiing DistancePaddleSports DistanceRowing DistanceSkatingSports WalkingStepLength SixMinuteWalkTestDistance RunningStrideLength RunningVerticalOscillation UnderwaterDepth"),
+        ("s", "Workout"),
+        ("m/s", "WalkingSpeed StairAscentSpeed StairDescentSpeed RunningSpeed CyclingSpeed RowingSpeed PaddleSportsSpeed CrossCountrySkiingSpeed"),
+        ("W", "RunningPower CyclingPower CyclingFunctionalThresholdPower"),
+        ("kcal/(kg*hr)", "PhysicalEffort"),
+        ("mL", "DietaryWater"),
+        ("g", "DietaryProtein DietaryCarbohydrates DietaryFatTotal DietaryFatSaturated DietaryFatMonounsaturated DietaryFatPolyunsaturated DietaryFiber DietarySugar"),
+        ("mg", "DietaryCaffeine DietarySodium DietaryPotassium DietaryCholesterol DietaryCalcium DietaryMagnesium DietaryIron DietaryZinc DietaryVitaminC DietaryVitaminE DietaryChloride DietaryCopper DietaryManganese DietaryNiacin DietaryPantothenicAcid DietaryPhosphorus DietaryThiamin DietaryRiboflavin DietaryVitaminB6"),
+        ("mcg", "DietaryVitaminA DietaryVitaminB12 DietaryVitaminD DietaryVitaminK DietaryBiotin DietaryChromium DietaryFolate DietaryIodine DietaryMolybdenum DietarySelenium"),
+        ("dBASPL", "EnvironmentalAudioExposure HeadphoneAudioExposure EnvironmentalSoundReduction"),
+        ("mmHg", "BloodPressureSystolic BloodPressureDiastolic"),
+        ("mg/dL", "BloodGlucose"),
+        ("L", "ForcedVitalCapacity ForcedExpiratoryVolume1"),
+        ("L/min", "PeakExpiratoryFlowRate"),
     ]
 
-    static let catalog: [HealthMetric] = groups.flatMap { group, entries in
-        entries.flatMap { unit, names in
-            names.split(separator: " ").compactMap { name -> HealthMetric? in
-                let key = String(name)
-                let type: HKSampleType?
-                if key == "Workout" {
-                    type = HKObjectType.workoutType()
-                } else if unit == "category" {
-                    type = HKObjectType.categoryType(forIdentifier: .init(rawValue: "HKCategoryTypeIdentifier" + key))
-                } else {
-                    type = HKObjectType.quantityType(forIdentifier: .init(rawValue: "HKQuantityTypeIdentifier" + key))
-                }
-                guard let type else { return nil }
-                return HealthMetric(group: group, key: key, type: type, symbol: unit)
+    static let catalog: [HealthMetric] = definitions.flatMap { unit, names in
+        names.split(separator: " ").compactMap { name -> HealthMetric? in
+            let key = String(name)
+            let type: HKSampleType?
+            if key == "Workout" {
+                type = HKObjectType.workoutType()
+            } else if unit == "category" {
+                type = HKObjectType.categoryType(forIdentifier: .init(rawValue: "HKCategoryTypeIdentifier" + key))
+            } else {
+                type = HKObjectType.quantityType(forIdentifier: .init(rawValue: "HKQuantityTypeIdentifier" + key))
             }
+            guard let type else { return nil }
+            return HealthMetric(key: key, type: type, symbol: unit)
+        }
+    }
+
+    static let byKey: [String: HealthMetric] = Dictionary(uniqueKeysWithValues: catalog.map { ($0.key, $0) })
+
+    static func resolve(_ keys: [String]) -> [HealthMetric] {
+        var seen = Set<String>()
+        return keys.compactMap { key in
+            guard seen.insert(key).inserted else { return nil }
+            return byKey[key]
         }
     }
 

@@ -280,6 +280,7 @@ data class EngineInfo(
     val supportedModes: List<SessionMode> = emptyList(),
     val slashCommands: List<SlashCommandInfo> = emptyList(),
     val grantSpecs: List<GrantSpec> = emptyList(),
+    val isPlugin: Boolean = false,
 )
 
 @Serializable
@@ -2140,6 +2141,28 @@ enum class PortalHealthState {
 }
 
 @Serializable
+data class PortalHealthArchiveGroup(
+    val id: String,
+    val label: String,
+    val metrics: List<String> = emptyList(),
+    val defaultEnabled: Boolean = false,
+)
+
+@Serializable
+data class PortalHealthArchiveSpec(
+    val sessionPath: String,
+    val missingPath: String,
+    val ingestPath: String,
+    val groups: List<PortalHealthArchiveGroup> = emptyList(),
+    val utcOffsetMinutes: Int = 0,
+    val timeZoneLabel: String? = null,
+    val dayStartOffsetMinutesByKind: Map<String, Int> = emptyMap(),
+    val dayBoundaryNote: String? = null,
+    val actionTitle: String? = null,
+    val purpose: String? = null,
+)
+
+@Serializable
 data class PortalItem(
     val id: String,
     val title: String,
@@ -2154,6 +2177,7 @@ data class PortalItem(
     val companionHosts: List<String> = emptyList(),
     val tailnetDialHost: String? = null,
     val embeddedOnly: Boolean = false,
+    val healthArchive: PortalHealthArchiveSpec? = null,
 )
 
 @Serializable
@@ -2186,6 +2210,8 @@ data class QuickActionSpec(
     val title: String,
     val description: String? = null,
     val submitLabel: String? = null,
+    val icon: String? = null,
+    val timeoutMs: Int? = null,
     val fields: List<QuickActionField>,
     val roles: List<ViewerRole> = emptyList(),
 )
@@ -2213,6 +2239,7 @@ data class QuickActionInvokeResult(
     val url: String? = null,
     val portalId: String? = null,
     val portalPath: String? = null,
+    val actionLabel: String? = null,
 )
 
 const val BROWSER_CAPABILITY: String = "browser.v1"
