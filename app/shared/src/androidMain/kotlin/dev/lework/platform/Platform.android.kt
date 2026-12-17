@@ -917,6 +917,8 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
         ?: memPrefs.pinnedSessionIds
+    val pinnedPortals = decodePinnedPortals(p.getString("pref_pinned_portals", null))
+        ?: if (p.contains("pref_pinned_portals")) emptyList() else sanitizePinnedPortals(memPrefs.pinnedPortals)
     val collapsedGroups = p.getString("pref_collapsed_project_groups", null)
         ?.split('|')
         ?.map { it.trim() }
@@ -943,6 +945,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         workspacePath = p.getString("pref_workspace", null) ?: memPrefs.workspacePath,
         favoriteModelKeys = favs,
         pinnedSessionIds = pinned,
+        pinnedPortals = pinnedPortals,
         dismissedUpdateTag = p.getString("pref_dismissed_update_tag", null)?.ifBlank { null },
         sidebarGroupByProject = p.getBoolean("pref_sidebar_group_by_project", memPrefs.sidebarGroupByProject),
         collapsedProjectGroupKeys = collapsedGroups,
@@ -963,6 +966,7 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         ?.putString("pref_workspace", prefs.workspacePath)
         ?.putString("pref_fav_models", prefs.favoriteModelKeys.joinToString("|"))
         ?.putString("pref_pinned_sessions", prefs.pinnedSessionIds.joinToString("|"))
+        ?.putString("pref_pinned_portals", encodePinnedPortals(prefs.pinnedPortals))
         ?.putString("pref_dismissed_update_tag", prefs.dismissedUpdateTag)
         ?.putBoolean("pref_sidebar_group_by_project", prefs.sidebarGroupByProject)
         ?.putString("pref_collapsed_project_groups", prefs.collapsedProjectGroupKeys.joinToString("|"))

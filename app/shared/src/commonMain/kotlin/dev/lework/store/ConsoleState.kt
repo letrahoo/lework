@@ -2,6 +2,7 @@ package dev.lework.store
 
 import dev.lework.platform.MobileTsnetStatus
 import dev.lework.platform.PairedHost
+import dev.lework.platform.PinnedPortal
 import dev.lework.platform.isMobileTsnetAvailable
 import dev.lework.platform.isRemoteTunnelEndpoint
 import dev.lework.platform.listSshConfigHosts
@@ -490,6 +491,7 @@ data class ConsoleUiState(
     val selectedMode: SessionMode = SessionMode.AUTO,
     val favoriteModelKeys: List<String> = emptyList(),
     val pinnedSessionIds: List<String> = emptyList(),
+    val pinnedPortals: List<PinnedPortal> = emptyList(),
     val unreadSessionKeys: Set<String> = emptySet(),
     val sidebarGroupingMode: SidebarGroupingMode = SidebarGroupingMode.PROJECT,
     val themeMode: ConsoleThemeMode = ConsoleThemeMode.EVERFOREST,

@@ -2,8 +2,41 @@ package dev.lework.platform
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.ClipEntry
+import dev.lework.protocol.ProtocolJson
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+
+@Serializable
+data class PinnedPortal(
+    val hostId: String,
+    val viewerRole: String,
+    val portalId: String,
+)
+
+internal const val MAX_PERSISTED_PINNED_PORTALS = 128
+
+internal fun sanitizePinnedPortals(entries: List<PinnedPortal>): List<PinnedPortal> =
+    entries.mapNotNull { entry ->
+        val host = entry.hostId.trim()
+        val role = entry.viewerRole.trim()
+        val portal = entry.portalId.trim()
+        if (host.isEmpty() || role.isEmpty() || portal.isEmpty()) null else PinnedPortal(host, role, portal)
+    }.distinct().take(MAX_PERSISTED_PINNED_PORTALS)
+
+internal fun encodePinnedPortals(entries: List<PinnedPortal>): String =
+    ProtocolJson.encodeToString(
+        ListSerializer(PinnedPortal.serializer()),
+        sanitizePinnedPortals(entries),
+    )
+
+internal fun decodePinnedPortals(raw: String?): List<PinnedPortal>? {
+    if (raw == null) return null
+    val parsed = runCatching {
+        ProtocolJson.decodeFromString(ListSerializer(PinnedPortal.serializer()), raw)
+    }.getOrNull() ?: return null
+    return sanitizePinnedPortals(parsed)
+}
 
 @Serializable
 data class SavedSessionPrefs(
@@ -15,6 +48,7 @@ data class SavedSessionPrefs(
     val workspacePath: String = "",
     val favoriteModelKeys: List<String> = emptyList(),
     val pinnedSessionIds: List<String> = emptyList(),
+    val pinnedPortals: List<PinnedPortal> = emptyList(),
     val dismissedUpdateTag: String? = null,
     val sidebarGroupByProject: Boolean = true,
     val collapsedProjectGroupKeys: List<String> = emptyList(),

@@ -97,6 +97,7 @@ class ConsoleStore(
             selectedMode = parseMode(initialPrefs.mode),
             favoriteModelKeys = initialPrefs.favoriteModelKeys,
             pinnedSessionIds = initialPrefs.pinnedSessionIds,
+            pinnedPortals = sanitizePinnedPortals(initialPrefs.pinnedPortals),
             unreadSessionKeys = initialPrefs.unreadSessionKeys.toSet(),
             sidebarGroupingMode = if (initialPrefs.sidebarGroupByProject) {
                 SidebarGroupingMode.PROJECT
@@ -1551,7 +1552,7 @@ class ConsoleStore(
                 portals = freshTarget.portals,
                 quickActions = freshTarget.quickActions,
                 portalsRefreshing = false,
-                pluginPanel = PluginPanel(),
+                pluginPanel = PluginPanel(pinned = s.pinnedPortals.pinnedIdsFor(targetHubId, freshTarget.viewerRole)),
                 activeQuickAction = null,
                 quickActionBusy = false,
                 quickActionError = null,
@@ -2231,6 +2232,7 @@ class ConsoleStore(
                 workspacePath = st.selectedWorkspacePath,
                 favoriteModelKeys = st.favoriteModelKeys,
                 pinnedSessionIds = st.pinnedSessionIds,
+                pinnedPortals = sanitizePinnedPortals(st.pinnedPortals),
                 dismissedUpdateTag = st.appUpdate.dismissedTag,
                 sidebarGroupByProject = st.sidebarGroupingMode == SidebarGroupingMode.PROJECT,
                 collapsedProjectGroupKeys = st.collapsedProjectGroupKeys.sorted(),
@@ -3537,11 +3539,21 @@ class ConsoleStore(
         if (loadActiveHostId() == hubId) {
             saveActiveHostId(next.firstOrNull()?.hubId)
         }
+        var pinnedPortalsChanged = false
+        val cleanHubId = hubId.trim()
         _state.update { s ->
+            pinnedPortalsChanged = false
             val nextConnected = if (wasActive) s.connectedHosts else s.connectedHosts - hubId
             val nextFilter = if (s.sidebarHostFilterId == hubId) null else s.sidebarHostFilterId
             val nextUsageByHost = if (wasActive) s.usageByHost else s.usageByHost - hubId
             val nextUsageScope = if (!wasActive && s.usageHostScopeId == hubId) null else s.usageHostScopeId
+            val nextPinnedPortals = s.pinnedPortals.filterNot { it.hostId == cleanHubId }
+            pinnedPortalsChanged = nextPinnedPortals.size != s.pinnedPortals.size
+            val nextPluginPanel = if (pinnedPortalsChanged && (wasActive || s.effectiveActiveHostId == hubId)) {
+                s.pluginPanel.copy(pinned = emptySet())
+            } else {
+                s.pluginPanel
+            }
             val (projectedSummary, projectedQuota, projectedProxy) = if (nextUsageByHost != s.usageByHost) {
                 projectTopLevelUsageForScope(
                     state = s.copy(connectedHosts = nextConnected),
@@ -3556,6 +3568,8 @@ class ConsoleStore(
                 pairedHosts = next,
                 activeHostId = loadActiveHostId(),
                 connectedHosts = nextConnected,
+                pinnedPortals = nextPinnedPortals,
+                pluginPanel = nextPluginPanel,
                 serviceFeedback = s.serviceFeedback - hubId,
                 hubUpdateStates = s.hubUpdateStates - hubId,
                 sidebarHostFilterId = nextFilter,
@@ -3565,6 +3579,9 @@ class ConsoleStore(
                 usageQuota = projectedQuota,
                 proxyUsage = projectedProxy,
             )
+        }
+        if (pinnedPortalsChanged) {
+            persistCurrentPrefs()
         }
     }
 
@@ -4081,6 +4098,7 @@ class ConsoleStore(
                 pairedHosts = emptyList(),
                 activeHostId = null,
                 activeSessionHostId = null,
+                pinnedPortals = emptyList(),
                 pluginPanel = PluginPanel(),
                 activeQuickAction = null,
                 quickActionBusy = false,
@@ -4327,6 +4345,7 @@ class ConsoleStore(
             _state.update {
                 val resetPlugins = switchedDifferentHost || it.effectiveActiveHostId != status.hub.id ||
                     it.viewerRole != resolvedViewerRole
+                val restoredPinnedPortals = it.pinnedPortals.pinnedIdsFor(status.hub.id, resolvedViewerRole)
                 val nextConnected = it.connectedHosts + (status.hub.id to hostEntry)
                 val prevHostSessions = if (switchedDifferentHost) {
                     it.connectedHosts[status.hub.id]?.sessions.orEmpty()
@@ -4366,7 +4385,11 @@ class ConsoleStore(
                     portals = status.portals,
                     portalsRefreshing = false,
                     quickActions = status.quickActions,
-                    pluginPanel = if (resetPlugins) PluginPanel() else it.pluginPanel,
+                    pluginPanel = if (resetPlugins) {
+                        PluginPanel(pinned = restoredPinnedPortals)
+                    } else {
+                        it.pluginPanel.copy(pinned = restoredPinnedPortals)
+                    },
                     enabledTurnGrantsByDraft = if (resetPlugins) emptyMap() else it.enabledTurnGrantsByDraft,
                     turnGrantSelectionsByDraft = if (resetPlugins) emptyMap() else it.turnGrantSelectionsByDraft,
                     activeQuickAction = if (resetPlugins) null else it.activeQuickAction,
@@ -12118,8 +12141,25 @@ class ConsoleStore(
     }
 
     fun togglePinnedPortal(id: String) {
+        var changed = false
         _state.update { s ->
-            if (s.visiblePortal(id) == null) s else s.copy(pluginPanel = s.pluginPanel.togglePin(id))
+            changed = false
+            val portal = s.visiblePortal(id) ?: return@update s
+            val hostId = s.effectiveActiveHostId?.trim().orEmpty()
+            if (hostId.isEmpty()) {
+                return@update s.copy(pluginPanel = s.pluginPanel.togglePin(portal.id))
+            }
+            val nextPinnedPortals = s.pinnedPortals.togglePinnedPortal(hostId, s.viewerRole, portal.id)
+            changed = true
+            s.copy(
+                pinnedPortals = nextPinnedPortals,
+                pluginPanel = s.pluginPanel.copy(
+                    pinned = nextPinnedPortals.pinnedIdsFor(hostId, s.viewerRole),
+                ),
+            )
+        }
+        if (changed) {
+            persistCurrentPrefs()
         }
     }
 
