@@ -248,6 +248,8 @@ export interface HubServerOptions {
 }
 
 const HELLO_DEADLINE_MS = 10_000
+const MOBILE_HEARTBEAT_GRACE_MS = 5 * 60_000
+const MOBILE_HEARTBEAT_MAX_BACKLOG = 1024 * 1024
 const MAX_PREAUTH_CONNECTIONS = 32
 const MAX_REMOTE_SLAVES = 32
 const WS_MAX_PAYLOAD = 32 * 1024 * 1024
@@ -582,7 +584,12 @@ export class HubServer {
       this.wsHeartbeatTimer = setInterval(() => {
         for (const c of this.clients) {
           if (c.ws.readyState !== WebSocket.OPEN) continue
-          if (!c.isAlive) {
+          // Suspended mobile apps may not service pings. Only inbound traffic renews
+          // the grace period. Fall back to stream replay if the socket stops draining.
+          const allowSuspension = c.authenticated && c.clientName === 'lework-mobile' &&
+            Date.now() - c.lastActiveAtMs < MOBILE_HEARTBEAT_GRACE_MS &&
+            c.ws.bufferedAmount < MOBILE_HEARTBEAT_MAX_BACKLOG
+          if (!c.isAlive && !allowSuspension) {
             this.logWs(
               `#${c.id} heartbeat timeout client=${c.clientLabel ?? 'unauth'} remote=${c.remoteAddr}; terminating`,
               true,

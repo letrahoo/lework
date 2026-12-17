@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import dev.lework.platform.AndroidApkInstallLaunchResult
 import dev.lework.platform.AndroidApkInstallStatus
 import dev.lework.platform.AndroidNativeDelegate
@@ -41,12 +42,17 @@ import dev.lework.platform.PickedFilePayload
 import dev.lework.platform.PickedImagePayload
 import dev.lework.platform.inferMimeTypeFromFileName
 import dev.lework.platform.openExternalUrl
+import dev.lework.store.ConsoleStore
 import dev.lework.ui.ConsoleApp
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity(), AndroidNativeDelegate {
+    private lateinit var store: ConsoleStore
+    private var backgroundConnection: Job? = null
     private var showQrScanner by mutableStateOf(false)
     private var activePortalRequest by mutableStateOf<InAppPortalRequest?>(null)
     private var qrCallback: ((String?) -> Unit)? = null
@@ -184,10 +190,11 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
         AndroidPlatformRuntime.attach(applicationContext)
         AndroidPlatformRuntime.registerDelegate(this)
         AndroidPlatformRuntime.onIncomingUri(intent?.dataString)
+        store = ConsoleStore(lifecycleScope)
 
         setContent {
             Box(modifier = Modifier.fillMaxSize()) {
-                ConsoleApp()
+                ConsoleApp(externalStore = store)
                 if (showQrScanner) {
                     QrScannerOverlay(
                         onScanned = { scanned ->
@@ -224,6 +231,21 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         AndroidPlatformRuntime.onIncomingUri(intent.dataString)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        backgroundConnection?.cancel()
+        backgroundConnection = null
+    }
+
+    override fun onStop() {
+        if (!isFinishing && !isChangingConfigurations) {
+            backgroundConnection = lifecycleScope.launch {
+                HubConnectionService.keepConnected(applicationContext, store.state)
+            }
+        }
+        super.onStop()
     }
 
     override fun onResume() {
