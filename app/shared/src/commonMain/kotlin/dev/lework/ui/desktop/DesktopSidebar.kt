@@ -1333,7 +1333,7 @@ internal fun DesktopSidebar(
         }
 
         val pluginScope = state.sidebarPluginScope()
-        if (pluginScope.hasLeviHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
+        if (pluginScope.hasPluginHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
             dev.lework.ui.PluginHomeButton(state) {
                 showHostSwitcher = false
                 onOpenPluginHome()

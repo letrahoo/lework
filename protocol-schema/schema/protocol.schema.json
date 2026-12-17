@@ -510,6 +510,149 @@
         "customtab"
       ]
     },
+    "PortalHealthArchiveGroup": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "metrics": {
+          "minItems": 1,
+          "maxItems": 128,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          }
+        },
+        "defaultEnabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "metrics"
+      ],
+      "additionalProperties": false
+    },
+    "PortalHealthArchiveSpec": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+        },
+        "missingPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+        },
+        "ingestPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+        },
+        "groups": {
+          "minItems": 1,
+          "maxItems": 24,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "metrics": {
+                "minItems": 1,
+                "maxItems": 128,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                }
+              },
+              "defaultEnabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "metrics"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "utcOffsetMinutes": {
+          "type": "integer",
+          "minimum": -720,
+          "maximum": 840
+        },
+        "timeZoneLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "dayStartOffsetMinutesByKind": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": -720,
+            "maximum": 720
+          }
+        },
+        "dayBoundaryNote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "actionTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      },
+      "required": [
+        "sessionPath",
+        "missingPath",
+        "ingestPath",
+        "groups"
+      ],
+      "additionalProperties": false
+    },
     "PortalHealthState": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",
@@ -598,6 +741,113 @@
         },
         "embeddedOnly": {
           "type": "boolean"
+        },
+        "healthArchive": {
+          "type": "object",
+          "properties": {
+            "sessionPath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+            },
+            "missingPath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+            },
+            "ingestPath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+            },
+            "groups": {
+              "minItems": 1,
+              "maxItems": 24,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "metrics": {
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96
+                    }
+                  },
+                  "defaultEnabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "label",
+                  "metrics"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "utcOffsetMinutes": {
+              "type": "integer",
+              "minimum": -720,
+              "maximum": 840
+            },
+            "timeZoneLabel": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48
+            },
+            "dayStartOffsetMinutesByKind": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96
+              },
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": -720,
+                "maximum": 720
+              }
+            },
+            "dayBoundaryNote": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "actionTitle": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48
+            },
+            "purpose": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            }
+          },
+          "required": [
+            "sessionPath",
+            "missingPath",
+            "ingestPath",
+            "groups"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -723,6 +973,16 @@
         "submitLabel": {
           "type": "string",
           "maxLength": 32
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 300000
         },
         "fields": {
           "minItems": 1,
@@ -908,6 +1168,113 @@
               },
               "embeddedOnly": {
                 "type": "boolean"
+              },
+              "healthArchive": {
+                "type": "object",
+                "properties": {
+                  "sessionPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                  },
+                  "missingPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                  },
+                  "ingestPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                  },
+                  "groups": {
+                    "minItems": 1,
+                    "maxItems": 24,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
+                        "metrics": {
+                          "minItems": 1,
+                          "maxItems": 128,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96
+                          }
+                        },
+                        "defaultEnabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "metrics"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "utcOffsetMinutes": {
+                    "type": "integer",
+                    "minimum": -720,
+                    "maximum": 840
+                  },
+                  "timeZoneLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 48
+                  },
+                  "dayStartOffsetMinutesByKind": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96
+                    },
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": -720,
+                      "maximum": 720
+                    }
+                  },
+                  "dayBoundaryNote": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  },
+                  "actionTitle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 48
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 400
+                  }
+                },
+                "required": [
+                  "sessionPath",
+                  "missingPath",
+                  "ingestPath",
+                  "groups"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
@@ -975,6 +1342,11 @@
           "type": "string",
           "maxLength": 512,
           "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+        },
+        "actionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
         }
       },
       "required": [
@@ -1262,6 +1634,9 @@
             ],
             "additionalProperties": false
           }
+        },
+        "isPlugin": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -8702,6 +9077,9 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "isPlugin": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -9041,6 +9419,113 @@
                   },
                   "embeddedOnly": {
                     "type": "boolean"
+                  },
+                  "healthArchive": {
+                    "type": "object",
+                    "properties": {
+                      "sessionPath": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                      },
+                      "missingPath": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                      },
+                      "ingestPath": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                      },
+                      "groups": {
+                        "minItems": 1,
+                        "maxItems": 24,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "metrics": {
+                              "minItems": 1,
+                              "maxItems": 128,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 96
+                              }
+                            },
+                            "defaultEnabled": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "label",
+                            "metrics"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "utcOffsetMinutes": {
+                        "type": "integer",
+                        "minimum": -720,
+                        "maximum": 840
+                      },
+                      "timeZoneLabel": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "dayStartOffsetMinutesByKind": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 96
+                        },
+                        "additionalProperties": {
+                          "type": "integer",
+                          "minimum": -720,
+                          "maximum": 720
+                        }
+                      },
+                      "dayBoundaryNote": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      },
+                      "actionTitle": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "purpose": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 400
+                      }
+                    },
+                    "required": [
+                      "sessionPath",
+                      "missingPath",
+                      "ingestPath",
+                      "groups"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -9073,6 +9558,16 @@
                   "submitLabel": {
                     "type": "string",
                     "maxLength": 32
+                  },
+                  "icon": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 300000
                   },
                   "fields": {
                     "minItems": 1,
@@ -9383,6 +9878,113 @@
                   },
                   "embeddedOnly": {
                     "type": "boolean"
+                  },
+                  "healthArchive": {
+                    "type": "object",
+                    "properties": {
+                      "sessionPath": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                      },
+                      "missingPath": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                      },
+                      "ingestPath": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+                      },
+                      "groups": {
+                        "minItems": 1,
+                        "maxItems": 24,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "metrics": {
+                              "minItems": 1,
+                              "maxItems": 128,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 96
+                              }
+                            },
+                            "defaultEnabled": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "label",
+                            "metrics"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "utcOffsetMinutes": {
+                        "type": "integer",
+                        "minimum": -720,
+                        "maximum": 840
+                      },
+                      "timeZoneLabel": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "dayStartOffsetMinutesByKind": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 96
+                        },
+                        "additionalProperties": {
+                          "type": "integer",
+                          "minimum": -720,
+                          "maximum": 720
+                        }
+                      },
+                      "dayBoundaryNote": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      },
+                      "actionTitle": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "purpose": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 400
+                      }
+                    },
+                    "required": [
+                      "sessionPath",
+                      "missingPath",
+                      "ingestPath",
+                      "groups"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -9452,6 +10054,11 @@
               "type": "string",
               "maxLength": 512,
               "pattern": "^(?:\\/[A-Za-z0-9_-]+)+$"
+            },
+            "actionLabel": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
             }
           },
           "required": [
@@ -10799,6 +11406,9 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "isPlugin": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -11428,6 +12038,9 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "isPlugin": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -11864,6 +12477,9 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "isPlugin": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -12495,6 +13111,9 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "isPlugin": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -12806,6 +13425,9 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "isPlugin": {
+                    "type": "boolean"
                   }
                 },
                 "required": [

@@ -139,6 +139,7 @@ export interface SessionManagerCallbacks {
 
 export class SessionManager {
   private readonly adapters = new Map<string, EngineAdapter>()
+  private readonly pluginAdapterIds = new Set<string>()
   private readonly sessions = new Map<string, ManagedSession>()
   private readonly history = new HandoffHistory()
   private readonly tasks = new Map<string, TaskRecord>()
@@ -221,8 +222,11 @@ export class SessionManager {
     this.terminalOccupancyChecker = checker
   }
 
-  registerAdapter(adapter: EngineAdapter): void {
+  registerAdapter(adapter: EngineAdapter, opts?: { isPlugin?: boolean }): void {
     this.adapters.set(adapter.id, adapter)
+    if (opts?.isPlugin) {
+      this.pluginAdapterIds.add(adapter.id)
+    }
   }
 
   setBrowserManager(manager: BrowserManager, dataDir?: string): void {
@@ -320,6 +324,7 @@ export class SessionManager {
           supportedModes: hostDefaults.supportedModes,
           ...(slashCommands.length > 0 ? { slashCommands } : {}),
           ...(grantSpecs.length > 0 ? { grantSpecs } : {}),
+          ...(this.pluginAdapterIds.has(adapter.id) ? { isPlugin: true } : {}),
         }
       }),
     )

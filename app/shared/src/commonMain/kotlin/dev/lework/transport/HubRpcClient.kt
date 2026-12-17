@@ -82,6 +82,10 @@ data class DiscoveredEndpoint(
     val discover: HubDiscoverResult,
 )
 
+internal const val DEFAULT_QUICK_ACTION_TIMEOUT_MS = 20_000L
+internal const val MIN_QUICK_ACTION_TIMEOUT_MS = 1_000L
+internal const val MAX_QUICK_ACTION_TIMEOUT_MS = 300_000L
+
 interface HubTransport {
     val events: SharedFlow<AgentEvent>
     val sessionUpdates: SharedFlow<SessionMeta>
@@ -429,6 +433,7 @@ interface HubTransport {
     suspend fun invokeQuickAction(
         actionId: String,
         values: Map<String, String> = emptyMap(),
+        timeoutMs: Long = DEFAULT_QUICK_ACTION_TIMEOUT_MS,
     ): QuickActionInvokeResult = QuickActionInvokeResult(ok = false, message = "当前主机不支持该快捷动作")
     suspend fun listBrowser(forceRefresh: Boolean = false): BrowserStateResult = BrowserStateResult()
     suspend fun selectBrowser(enabled: Boolean, providerId: String? = null): BrowserStateResult {
@@ -1634,11 +1639,12 @@ class HubRpcClient(
     override suspend fun invokeQuickAction(
         actionId: String,
         values: Map<String, String>,
+        timeoutMs: Long,
     ): QuickActionInvokeResult =
         call(
             "plugin.invokeAction",
             encodeParams(QuickActionInvokeParams(actionId = actionId, values = values)),
-            timeoutMs = if (actionId == "levi.health.sync") 100_000L else 20_000L,
+            timeoutMs = timeoutMs.coerceIn(MIN_QUICK_ACTION_TIMEOUT_MS, MAX_QUICK_ACTION_TIMEOUT_MS),
         )
 
     override suspend fun closeTerminal(terminalId: String) {

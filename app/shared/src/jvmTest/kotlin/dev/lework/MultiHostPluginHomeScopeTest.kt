@@ -92,6 +92,7 @@ class MultiHostPluginHomeScopeTest {
             GrantSpec(id = "sandbox", label = "Docker 沙盒"),
             GrantSpec(id = "health_sync", label = "同步训记", ownerOnly = true),
         ),
+        isPlugin = true,
     )
 
     private val codingEngine = EngineInfo(
@@ -275,7 +276,7 @@ class MultiHostPluginHomeScopeTest {
         // Open a Levi session so sidebarHostFilter switches sidebar without replacing the active session.
         runOnIdle { store.selectSession(leviSession.id, leviHub.id) }
         waitForIdle()
-        onNodeWithTag("levi_home_button").assertIsDisplayed()
+        onNodeWithTag("plugin_home_button").assertIsDisplayed()
         onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertExists()
         onNodeWithTag("sidebar_quick_action_levi.health.sync").assertExists()
         onNodeWithTag("turn_grant_chip_health_sync").assertExists()
@@ -288,7 +289,7 @@ class MultiHostPluginHomeScopeTest {
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
         assertEquals(leviSession.id, store.state.value.activeSessionId)
         assertEquals(laptopHub.id, store.state.value.sidebarHostFilterId)
-        onNodeWithTag("levi_home_button").assertDoesNotExist()
+        onNodeWithTag("plugin_home_button").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
         runOnIdle { store.setDrawerSearchQuery("训记") }
@@ -302,7 +303,7 @@ class MultiHostPluginHomeScopeTest {
         waitForIdle()
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
         assertFalse(store.state.value.pluginPanel.homeOpen)
-        onNodeWithTag("levi_home").assertDoesNotExist()
+        onNodeWithTag("plugin_home").assertDoesNotExist()
 
         // Starting a new session from the filtered laptop sidebar switches to the laptop and drops health_sync grant.
         onNodeWithTag("drawer_btn_new_session").performClick()
@@ -323,7 +324,7 @@ class MultiHostPluginHomeScopeTest {
         }
         waitForIdle()
         assertEquals(laptopHub.id, store.state.value.effectiveActiveHostId)
-        onNodeWithTag("levi_home_button").assertDoesNotExist()
+        onNodeWithTag("plugin_home_button").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
         onNodeWithTag("turn_grant_chip_health_sync").assertDoesNotExist()
@@ -332,15 +333,15 @@ class MultiHostPluginHomeScopeTest {
         runOnIdle { store.setSidebarHostFilter(leviHub.id) }
         waitForIdle()
         assertEquals(laptopHub.id, store.state.value.effectiveActiveHostId)
-        onNodeWithTag("levi_home_button")
+        onNodeWithTag("plugin_home_button")
             .assertIsDisplayed()
             .assertTextContains("1 待确认", substring = true)
         onNodeWithTag("sidebar_quick_action_levi.health.sync").assertExists()
-        onNodeWithTag("levi_home_button").performClick()
+        onNodeWithTag("plugin_home_button").performClick()
         waitForIdle()
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
-        onNodeWithTag("levi_home").assertIsDisplayed()
-        onNodeWithTag("levi_home_close").performClick()
+        onNodeWithTag("plugin_home").assertIsDisplayed()
+        onNodeWithTag("plugin_home_close").performClick()
         waitForIdle()
 
         // Clicking a quick action (同步训记) while filtered to Mac mini focuses Mac mini and opens the modal.
@@ -388,7 +389,7 @@ class MultiHostPluginHomeScopeTest {
 
         onNodeWithTag("topbar_btn_menu").performClick()
         waitForIdle()
-        onNodeWithTag("levi_home_button").assertIsDisplayed()
+        onNodeWithTag("plugin_home_button").assertIsDisplayed()
         onNodeWithTag("sidebar_quick_action_levi.health.sync").assertIsDisplayed()
         onNodeWithTag("sidebar_portal_header").assertIsDisplayed()
 
@@ -397,7 +398,7 @@ class MultiHostPluginHomeScopeTest {
         waitForIdle()
         onNodeWithTag("host_switcher_item_${devboxHub.id}").performClick()
         waitForIdle()
-        onNodeWithTag("levi_home_button").assertDoesNotExist()
+        onNodeWithTag("plugin_home_button").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
         onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
         onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
@@ -416,18 +417,18 @@ class MultiHostPluginHomeScopeTest {
             store.setSidebarHostFilter(null)
         }
         waitForIdle()
-        onNodeWithTag("levi_home_button").assertDoesNotExist()
+        onNodeWithTag("plugin_home_button").assertDoesNotExist()
         onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
 
         // Filter back to Mac mini while Devbox session is open -> Levi home & portal return and open.
         runOnIdle { store.setSidebarHostFilter(leviHub.id) }
         waitForIdle()
-        onNodeWithTag("levi_home_button").assertIsDisplayed()
+        onNodeWithTag("plugin_home_button").assertIsDisplayed()
         onNodeWithTag("sidebar_portal_item_monee").assertIsDisplayed()
-        onNodeWithTag("levi_home_button").performClick()
+        onNodeWithTag("plugin_home_button").performClick()
         waitForIdle()
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
-        onNodeWithTag("levi_home").assertIsDisplayed()
+        onNodeWithTag("plugin_home").assertIsDisplayed()
     }
 
     @Test
@@ -466,7 +467,7 @@ class MultiHostPluginHomeScopeTest {
             store.showPluginHome(true)
         }
         waitForIdle()
-        onNodeWithTag("levi_home").assertIsDisplayed()
+        onNodeWithTag("plugin_home").assertIsDisplayed()
 
         // Cold-switch to unconnected non-Levi host clears stale plugin state while discovery is pending.
         runOnIdle {
@@ -481,11 +482,11 @@ class MultiHostPluginHomeScopeTest {
         assertTrue(switching.quickActions.isEmpty())
         assertTrue(switching.activeGrantSpecs.isEmpty())
         assertFalse(switching.pluginPanel.homeOpen)
-        assertFalse(switching.sidebarPluginScope().hasLeviHome)
+        assertFalse(switching.sidebarPluginScope().hasPluginHome)
         runOnIdle { store.openQuickAction(healthSyncAction) }
         waitForIdle()
         assertNull(store.state.value.activeQuickAction)
-        onNodeWithTag("levi_home").assertDoesNotExist()
+        onNodeWithTag("plugin_home").assertDoesNotExist()
 
         // Re-bootstrap Mac mini and verify logout also clears plugin state and closes Levi home.
         runOnIdle {
@@ -496,7 +497,7 @@ class MultiHostPluginHomeScopeTest {
         waitUntil(timeoutMillis = 5_000L) { store.state.value.hasEnteredWorkspace }
         runOnIdle { store.showPluginHome(true) }
         waitForIdle()
-        onNodeWithTag("levi_home").assertIsDisplayed()
+        onNodeWithTag("plugin_home").assertIsDisplayed()
 
         runOnIdle { store.logout() }
         waitForIdle()
@@ -506,11 +507,11 @@ class MultiHostPluginHomeScopeTest {
         assertTrue(loggedOut.quickActions.isEmpty())
         assertTrue(loggedOut.activeGrantSpecs.isEmpty())
         assertFalse(loggedOut.pluginPanel.homeOpen)
-        assertFalse(loggedOut.sidebarPluginScope().hasLeviHome)
+        assertFalse(loggedOut.sidebarPluginScope().hasPluginHome)
         runOnIdle { store.openQuickAction(healthSyncAction) }
         waitForIdle()
         assertNull(store.state.value.activeQuickAction)
-        onNodeWithTag("levi_home").assertDoesNotExist()
+        onNodeWithTag("plugin_home").assertDoesNotExist()
     }
 
     @Test
@@ -538,13 +539,13 @@ class MultiHostPluginHomeScopeTest {
                 ),
             ),
         )
-        assertTrue(base.sidebarPluginScope().hasLeviHome)
+        assertTrue(base.sidebarPluginScope().hasPluginHome)
 
         val staleOwnerWithoutSnapshot = base.copy(
             topLevelWorkspaceHostId = laptopHub.id,
             connectedHosts = emptyMap(),
         )
-        assertFalse(staleOwnerWithoutSnapshot.sidebarPluginScope().hasLeviHome)
+        assertFalse(staleOwnerWithoutSnapshot.sidebarPluginScope().hasPluginHome)
 
         val staleLeviTopLevelOnLaptop = base.copy(
             hub = laptopHub,
@@ -561,7 +562,7 @@ class MultiHostPluginHomeScopeTest {
                 )
             ),
         )
-        assertFalse(staleLeviTopLevelOnLaptop.sidebarPluginScope().hasLeviHome)
+        assertFalse(staleLeviTopLevelOnLaptop.sidebarPluginScope().hasPluginHome)
         assertTrue(staleLeviTopLevelOnLaptop.sidebarPluginScope().quickActions.isEmpty())
         assertTrue(staleLeviTopLevelOnLaptop.activeGrantSpecs.isEmpty())
 
@@ -570,12 +571,12 @@ class MultiHostPluginHomeScopeTest {
         assertEquals(listOf("sandbox"), familyOnLevi.activeGrantSpecs.map { it.id })
 
         val mismatchedActive = base.copy(activeSessionHostId = laptopHub.id, topLevelWorkspaceHostId = null)
-        assertFalse(mismatchedActive.sidebarPluginScope().hasLeviHome)
+        assertFalse(mismatchedActive.sidebarPluginScope().hasPluginHome)
 
         val evictedFilter = base.copy(sidebarHostFilterId = "hub_evicted")
         val evictedScope = evictedFilter.sidebarPluginScope()
         assertEquals("hub_evicted", evictedScope.hostId)
-        assertFalse(evictedScope.hasLeviHome)
+        assertFalse(evictedScope.hasPluginHome)
         assertTrue(evictedScope.portals.isEmpty())
         assertTrue(evictedScope.quickActions.isEmpty())
     }

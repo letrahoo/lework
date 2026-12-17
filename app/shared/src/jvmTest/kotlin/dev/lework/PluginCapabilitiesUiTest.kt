@@ -149,6 +149,7 @@ class PluginCapabilitiesUiTest {
         override suspend fun invokeQuickAction(
             actionId: String,
             values: Map<String, String>,
+            timeoutMs: Long,
         ): QuickActionInvokeResult {
             invokedQuickActions.add(actionId to values)
             return actionResult ?: QuickActionInvokeResult(
@@ -216,6 +217,7 @@ class PluginCapabilitiesUiTest {
             models = listOf(EngineModelSpec(id = "gpt-5.4-mini", name = "GPT-5.4 Mini")),
             defaultModel = "gpt-5.4-mini",
             grantSpecs = grants,
+            isPlugin = true,
         )
     }
 
@@ -291,10 +293,10 @@ class PluginCapabilitiesUiTest {
         }
         waitForIdle()
         onNodeWithTag("topbar_btn_menu").performClick()
-        onNodeWithTag("levi_home_button").performClick()
+        onNodeWithTag("plugin_home_button").performClick()
         onNodeWithTag("home_portal_health-dashboard").performClick()
         waitForIdle()
-        onNodeWithTag("levi_home").assertIsDisplayed()
+        onNodeWithTag("plugin_home").assertIsDisplayed()
         assertTrue(JvmPlatformTestHooks.openedInAppPortals.isEmpty())
         assertTrue(store.state.value.promptNoticeText.orEmpty().contains("正在连接"))
         assertTrue(store.state.value.pluginPanel.recent.isEmpty())
@@ -304,7 +306,7 @@ class PluginCapabilitiesUiTest {
         waitForIdle()
         assertEquals(health.url, JvmPlatformTestHooks.openedInAppPortals.single().url)
         assertEquals(listOf(health.id), store.state.value.pluginPanel.recent)
-        onNodeWithTag("levi_home").assertDoesNotExist()
+        onNodeWithTag("plugin_home").assertDoesNotExist()
 
         runOnIdle { store.showPluginHome(true) }
         onNodeWithTag("home_search").performTextInput("身体")
@@ -312,18 +314,18 @@ class PluginCapabilitiesUiTest {
         onNodeWithTag("home_portal_health-dashboard").performClick()
         waitForIdle()
         assertEquals(2, JvmPlatformTestHooks.openedInAppPortals.size)
-        onNodeWithTag("levi_home").assertDoesNotExist()
+        onNodeWithTag("plugin_home").assertDoesNotExist()
 
         runOnIdle { store.showPluginHome(true) }
         JvmPlatformTestHooks.nextBiometricResult = false
         onNodeWithTag("home_portal_cpa-admin").performClick()
-        onNodeWithTag("levi_home").assertIsDisplayed()
+        onNodeWithTag("plugin_home").assertIsDisplayed()
         onNodeWithTag("pin_monee").performClick()
         onNodeWithTag("home_portal_monee").performClick()
         waitForIdle()
         assertEquals(ownerPortals.first().url, JvmPlatformTestHooks.openedUrls.single())
         assertEquals(setOf("monee"), store.state.value.pluginPanel.pinned)
-        onNodeWithTag("levi_home").assertDoesNotExist()
+        onNodeWithTag("plugin_home").assertDoesNotExist()
     }
 
     @Test
@@ -374,7 +376,7 @@ class PluginCapabilitiesUiTest {
             waitForIdle()
             onNodeWithTag("topbar_btn_menu").performClick()
             waitForIdle()
-            onNodeWithTag("levi_home_button").assertIsDisplayed()
+            onNodeWithTag("plugin_home_button").assertIsDisplayed()
             onNodeWithTag("sidebar_portal_header").assertIsDisplayed()
             onNodeWithTag("sidebar_portal_refresh_btn", useUnmergedTree = true).performClick()
             waitForIdle()
@@ -530,9 +532,9 @@ class PluginCapabilitiesUiTest {
                     ok = true, message = "已记录", portalId = "cpa-admin", portalPath = "/t/abc123",
                 )
             }
-            onNodeWithTag("levi_home_button").performClick()
+            onNodeWithTag("plugin_home_button").performClick()
             waitForIdle()
-            onNodeWithTag("levi_home").assertIsDisplayed()
+            onNodeWithTag("plugin_home").assertIsDisplayed()
             onNodeWithTag("pin_monee").performClick()
             waitForIdle()
             assertEquals(setOf("monee"), store.state.value.pluginPanel.pinned)

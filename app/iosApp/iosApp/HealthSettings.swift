@@ -3,32 +3,47 @@ import SwiftUI
 
 struct HealthSettings: View {
     let portal: PortalBrowserPresentation
+    let config: HealthArchiveConfig
     @ObservedObject var sync: HealthSync
     @Environment(\.dismiss) private var dismiss
     @State private var selection = Set<String>()
     @State private var automatic = true
-    @State private var range = HealthDays.recent(1)
+    @State private var range = HealthDayCalendar.utc.recent(1)
     @State private var confirmStop = false
     @State private var confirmSync = false
     @State private var initialized = false
 
-    private var configured: Bool { sync.destination != nil }
+    private var calendar: HealthDayCalendar { config.calendar }
+    private var configured: Bool { sync.hasStoredState && !sync.isLegacyDestination }
+    private var requiresConfirm: Bool { sync.needsReconfirmation(for: portal) }
     private var proposed: HealthDays? { automatic ? nil : range }
-    private var scope: String { proposed?.description ?? "自动接续可读取的历史和新增记录" }
-    private var unchanged: Bool { configured && proposed == sync.window && selection == sync.selected }
+    private var scope: String { proposed?.description(using: calendar) ?? "自动接续可读取的历史和新增记录" }
+    private var savedSelection: Set<String> { sync.selected(for: config) }
+    private var suggestion: HealthDays? { sync.suggestion(for: config) }
+    private var completedAt: Date? { sync.completedAt(for: config) }
+    private var unchanged: Bool {
+        configured && !requiresConfirm && proposed == sync.window && selection == savedSelection
+    }
     private var target: String { ArchiveDestination(portal)?.origin ?? "" }
+
+    private var manualFooter: String {
+        if let note = config.resolvedDayBoundaryNote {
+            return "仅检查所选日期，含起止当天。\(note) 空白日期不上传。切回自动可继续历史进度。"
+        }
+        return "仅检查所选日期，含起止当天。空白日期不上传。切回自动可继续历史进度。"
+    }
 
     var body: some View {
         NavigationView {
             Form {
                 Section {
                     if let active = sync.window {
-                        Text("已确认范围 · " + active.description).font(.footnote)
+                        Text("已确认范围 · " + active.description(using: calendar)).font(.footnote)
                     } else if configured {
-                        if let last = sync.completedAt, let suggestion = sync.suggestion {
+                        if let last = completedAt, let suggestion {
                             Text("可读取的历史记录已回填").bold()
                             Text("上次完整同步 " + last.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
-                            Text("建议日期 · " + suggestion.description).font(.footnote)
+                            Text("建议日期 · " + suggestion.description(using: calendar)).font(.footnote)
                         } else {
                             Text("自动接续历史 · 完成后显示建议日期").font(.footnote)
                         }
@@ -48,39 +63,39 @@ struct HealthSettings: View {
                 Section {
                     Toggle("自动接续历史和新增记录", isOn: $automatic)
                     if !automatic {
-                        if let suggestion = sync.suggestion, selection == sync.selected {
-                            Button("使用建议日期 · " + suggestion.description) { range = suggestion }
+                        if let suggestion, selection == savedSelection {
+                            Button("使用建议日期 · " + suggestion.description(using: calendar)) { range = suggestion }
                         }
                         DatePicker("开始", selection: Binding(
-                            get: { HealthDays.start(range.first) },
-                            set: { range.first = HealthDays.day($0); range.last = max(range.first, range.last) }
+                            get: { calendar.start(range.first) },
+                            set: { range.first = calendar.day($0); range.last = max(range.first, range.last) }
                         ), in: ...Date(), displayedComponents: .date)
                         DatePicker("结束", selection: Binding(
-                            get: { HealthDays.start(range.last) },
-                            set: { range.last = HealthDays.day($0) }
-                        ), in: HealthDays.start(range.first)...Date(), displayedComponents: .date)
+                            get: { calendar.start(range.last) },
+                            set: { range.last = calendar.day($0) }
+                        ), in: calendar.start(range.first)...Date(), displayedComponents: .date)
                     }
-                } header: { Text("同步范围 · 上海时间") } footer: {
+                } header: { Text("同步范围 · " + config.resolvedTimeZoneLabel) } footer: {
                     if automatic {
                         Text("每类从上次确认的位置继续。只补主机缺少的记录，保留迟到的更正和删除。历史回填后建议从上次完整同步日查到今天。")
                     } else {
-                        Text("仅检查所选日期，含起止当天。睡眠按前一天中午至当天中午归日。空白日期不上传。切回自动可继续历史进度。")
+                        Text(manualFooter)
                     }
                 }
                 .onChange(of: automatic) { enabled in
-                    if !enabled { range = sync.window ?? sync.suggestion ?? .recent(1) }
+                    if !enabled { range = sync.window ?? suggestion ?? calendar.recent(1) }
                 }
-                .environment(\.timeZone, HealthDays.zone)
+                .environment(\.timeZone, calendar.timeZone)
                 .environment(\.calendar, Calendar(identifier: .gregorian))
                 .disabled(sync.busy)
 
                 Section {
-                    ForEach(HealthMetric.groups.map(\.0), id: \.self) { group in
-                        let count = HealthMetric.catalog.filter { $0.group == group }.count
+                    ForEach(config.groups) { group in
+                        let count = HealthMetric.resolve(group.metrics).count
                         if count > 0 {
-                            Toggle(group + " · " + String(count) + " 项", isOn: Binding(
-                                get: { selection.contains(group) },
-                                set: { if $0 { selection.insert(group) } else { selection.remove(group) } }
+                            Toggle(group.label + " · " + String(count) + " 项", isOn: Binding(
+                                get: { selection.contains(group.id) },
+                                set: { if $0 { selection.insert(group.id) } else { selection.remove(group.id) } }
                             ))
                         }
                     }
@@ -90,19 +105,20 @@ struct HealthSettings: View {
 
                 Section {
                     Text(target).font(.footnote.monospaced()).bold()
-                    Text("先用记录编号核对缺口，再将缺少的样本、来源和设备型号发往此私人主机，用于睡眠、训练与恢复趋势分析。只读 Apple 健康。对话中的 AI 读取需另行授权。").font(.footnote)
+                    Text(config.resolvedPurpose).font(.footnote)
                     if unchanged {
                         Button(sync.paused ? "继续同步" : (automatic ? "检查并补齐" : "检查所选日期的新记录")) { sync.continueSync() }
                     } else {
-                        Button(configured ? "应用范围并同步" : "授权并开始同步") {
+                        let label = requiresConfirm ? "确认并继续同步" : (configured ? "应用范围并同步" : "授权并开始同步")
+                        Button(label) {
                             confirmSync = true
-                        }.disabled(selection.isEmpty)
+                        }.disabled(selection.isEmpty || target.isEmpty)
                     }
                 } header: { Text("同步至私人主机") } footer: {
                     Text("更改范围不会清除主机记录。锁屏或离线时保留进度，解锁后可继续。")
                 }.disabled(sync.busy)
 
-                if sync.destination != nil {
+                if sync.hasStoredState {
                     Button("停止并清除本机进度", role: .destructive) { confirmStop = true }
                 }
             }
@@ -124,9 +140,9 @@ struct HealthSettings: View {
         .tint(Color(red: 0.68, green: 0.86, blue: 0.57))
         .onAppear {
             guard !initialized else { return }
-            selection = sync.selected
+            selection = savedSelection
             automatic = sync.window == nil
-            range = sync.window ?? sync.suggestion ?? .recent(1)
+            range = sync.window ?? suggestion ?? calendar.recent(1)
             initialized = true
         }
     }

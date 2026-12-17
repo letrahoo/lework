@@ -16,25 +16,64 @@ final class HealthSync: ObservableObject {
     private var portal: PortalBrowserPresentation?
     private var upload: HealthUpload?
     private var generation = UUID()
-    private var metrics: [HealthMetric] {
-        HealthMetric.catalog.filter { state?.groups.contains($0.group) == true }
+
+    private var activeCalendar: HealthDayCalendar {
+        state?.calendar ?? .utc
     }
+
+    private func metrics(for config: HealthArchiveConfig, groups: Set<String>) -> [HealthMetric] {
+        HealthMetric.resolve(config.metricKeys(for: groups))
+    }
+
+    private var metrics: [HealthMetric] {
+        guard let state, let config = state.config else { return [] }
+        return metrics(for: config, groups: state.groups)
+    }
+
     @Published private(set) var busy = false
     @Published private(set) var message = "自动接续历史记录，按类型补缺"
     @Published private(set) var backgroundNotice = ""
     @Published private(set) var lastUpload: Date?
     @Published private(set) var destination: ArchiveDestination?
     @Published private(set) var progress = ""
+
     var window: HealthDays? { state?.window }
-    var suggestion: HealthDays? {
-        state?.suggestion(for: Set(metrics.map(\.key)))
-    }
-    var completedAt: Date? { suggestion == nil ? nil : state?.completedAt }
+    var calendar: HealthDayCalendar { activeCalendar }
+    var hasStoredState: Bool { state != nil }
+    var isLegacyDestination: Bool { state?.target.isLegacyHostOnly == true || (state != nil && state?.config == nil) }
     var paused: Bool { state?.paused == true }
-    var selected: Set<String> {
-        let initial: Set<String> = ["恢复与睡眠", "体成分", "活动与训练"]
-        if let state { return state.groups }
-        return initial
+
+    func selected(for config: HealthArchiveConfig) -> Set<String> {
+        config.resolveSelectedGroups(state?.groups)
+    }
+
+    func suggestion(for config: HealthArchiveConfig) -> HealthDays? {
+        guard let state, state.config == nil || state.config?.calendar == config.calendar else { return nil }
+        let selectedIds = config.resolveSelectedGroups(state.groups)
+        let expected = Set(metrics(for: config, groups: selectedIds).map(\.key))
+        return state.suggestion(for: expected, calendar: config.calendar)
+    }
+
+    func completedAt(for config: HealthArchiveConfig) -> Date? {
+        suggestion(for: config) == nil ? nil : state?.completedAt
+    }
+
+    func canAttach(_ target: ArchiveDestination) -> Bool {
+        guard !target.isLegacyHostOnly else { return false }
+        guard let current = destination else { return true }
+        if current == target { return true }
+        return current.isLegacyHostOnly && current.host == target.host
+    }
+
+    func needsReconfirmation(for presentation: PortalBrowserPresentation) -> Bool {
+        guard let saved = state else { return false }
+        guard let target = ArchiveDestination(presentation), let spec = presentation.healthArchive else { return true }
+        if saved.target.isLegacyHostOnly || saved.target != target { return true }
+        guard let savedConfig = saved.config else { return true }
+        if savedConfig.calendar != spec.calendar { return true }
+        let prevKeys = savedConfig.metricKeys(for: saved.groups).sorted()
+        let nextKeys = spec.metricKeys(for: spec.resolveSelectedGroups(saved.groups)).sorted()
+        return prevKeys != nextKeys
     }
 
     private init() {
@@ -56,10 +95,16 @@ final class HealthSync: ObservableObject {
               let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode(ArchiveState.self, from: data) else { return }
         publish(saved)
+        if saved.target.isLegacyHostOnly || saved.config == nil {
+            message = "同步配置已升级，请打开设置确认目标地址与范围（已有进度会保留）"
+            return
+        }
         if saved.enabled {
             message = "已接续上次进度"
             observe()
-        } else { message = "已暂停，点继续同步可恢复" }
+        } else {
+            message = "已暂停，点继续同步可恢复"
+        }
     }
 
     private func save(_ value: ArchiveState) throws {
@@ -74,21 +119,26 @@ final class HealthSync: ObservableObject {
 
     func attach(_ presentation: PortalBrowserPresentation) {
         restore()
-        guard let target = ArchiveDestination(presentation), destination == nil || target == destination else { return }
+        guard let target = ArchiveDestination(presentation), canAttach(target) else { return }
         if portal?.id != presentation.id && worker != nil { stopWorker() }
         portal = presentation
+        if state != nil && needsReconfirmation(for: presentation) {
+            message = "同步配置已更新，请打开设置确认目标地址与范围（已有进度会保留）"
+            return
+        }
         if !busy { resume() }
     }
 
     func resume() {
         restore()
-        guard state?.enabled == true, !busy || worker != nil else { return }
+        guard let saved = state, saved.enabled, !saved.target.isLegacyHostOnly, saved.config != nil,
+              !busy || worker != nil else { return }
         if observers.isEmpty { observe() }
         schedule(Set(metrics.map(\.key)))
     }
 
     func continueSync() {
-        guard !busy, var next = state else { return }
+        guard !busy, var next = state, !next.target.isLegacyHostOnly, next.config != nil else { return }
         next.paused = false
         do { try save(next); resume() }
         catch { message = "请解锁后重试。" }
@@ -96,18 +146,24 @@ final class HealthSync: ObservableObject {
 
     func enable(_ presentation: PortalBrowserPresentation, groups: Set<String>, range: HealthDays?) async {
         restore()
-        if let range, range.first > range.last || range.last > HealthDays.day(Date()) { return }
-        guard !busy, let target = ArchiveDestination(presentation), destination == nil || target == destination,
-              !groups.isEmpty else { return }
+        guard !busy,
+              let target = ArchiveDestination(presentation),
+              let spec = presentation.healthArchive,
+              canAttach(target)
+        else { return }
+        let cal = spec.calendar
+        if let range, range.first > range.last || range.last > cal.day(Date()) { return }
+        let validGroups = groups.intersection(Set(spec.groups.map(\.id)))
+        let requested = metrics(for: spec, groups: validGroups)
+        guard !validGroups.isEmpty, !requested.isEmpty else { return }
         busy = true
         let id = generation
         message = "正在请求只读权限…"
-        let requested = HealthMetric.catalog.filter { groups.contains($0.group) }
         do {
             try await store.requestAuthorization(toShare: [], read: Set(requested.map(\.type)))
             guard id == generation else { return }
-            var next = state ?? ArchiveState(target: target, groups: groups)
-            next.apply(range, groups: groups)
+            var next = state ?? ArchiveState(target: target, groups: validGroups, config: spec)
+            next.apply(range, groups: validGroups, target: target, config: spec)
             try save(next)
             stopWorker()
             portal = presentation
@@ -158,11 +214,12 @@ final class HealthSync: ObservableObject {
     }
 
     private func observe() {
-        guard state?.enabled == true else { return }
+        guard let saved = state, saved.enabled, !saved.target.isLegacyHostOnly, let config = saved.config else { return }
         backgroundNotice = ""
         let id = generation
-        for metric in metrics {
-            let filter = window.map { predicate(metric, $0.first, $0.last) }
+        let cal = config.calendar
+        for metric in metrics(for: config, groups: saved.groups) {
+            let filter = saved.window.map { predicate(metric, $0.first, $0.last, calendar: cal) }
             let query = HKObserverQuery(sampleType: metric.type, predicate: filter) { [weak self] _, done, error in
                 Task { @MainActor in
                     guard error == nil, let self, self.generation == id, self.state?.enabled == true else {
@@ -191,9 +248,12 @@ final class HealthSync: ObservableObject {
     }
 
     private func schedule(_ keys: Set<String>) {
-        guard state?.enabled == true, !busy || worker != nil else { finishCallbacks(); return }
+        guard let saved = state, saved.enabled, !saved.target.isLegacyHostOnly, let config = saved.config,
+              !busy || worker != nil else { finishCallbacks(); return }
         pending.formUnion(keys)
-        guard worker == nil, let target = state?.target else { return }
+        guard worker == nil else { return }
+        let target = saved.target
+        let cal = config.calendar
         let id = generation
         busy = true
         worker = Task {
@@ -212,7 +272,7 @@ final class HealthSync: ObservableObject {
                 upload = client
                 var changed = 0
                 var unavailable = false
-                let catalog = metrics
+                let catalog = metrics(for: config, groups: saved.groups)
                 let expected = Set(catalog.map(\.key))
                 var drained = Set<String>()
                 while !pending.isEmpty {
@@ -223,8 +283,8 @@ final class HealthSync: ObservableObject {
                         drained.remove(metric.key)
                         do {
                             if let range = window {
-                                changed += try await scan(metric, range: range, client: client)
-                            } else if let sent = try await changePage(metric, client: client) {
+                                changed += try await scan(metric, range: range, config: config, calendar: cal, client: client)
+                            } else if let sent = try await changePage(metric, config: config, calendar: cal, client: client) {
                                 changed += sent
                                 pending.insert(metric.key)
                                 continue
@@ -258,18 +318,22 @@ final class HealthSync: ObservableObject {
     // Automatic mode uses v1 anchors with the identical predicate. A timestamp
     // cannot represent a partial day, a late edit, or an undated deletion.
     // Return nil only after HealthKit has drained this type.
-    private func changePage(_ metric: HealthMetric, client: HealthUpload) async throws -> Int? {
-        let (page, anchor) = try await read(metric, day: nil)
+    private func changePage(
+        _ metric: HealthMetric,
+        config: HealthArchiveConfig,
+        calendar: HealthDayCalendar,
+        client: HealthUpload
+    ) async throws -> Int? {
+        let (page, anchor) = try await read(metric, day: nil, calendar: calendar)
         try Task.checkCancellation()
         guard !page.samples.isEmpty || !page.deleted.isEmpty else { return nil }
-        let sleep = metric.key == "SleepAnalysis"
-        let dates = page.samples.map { HealthDays.day($0.start, sleep: sleep) }
+        let dates = page.samples.map { calendar.day($0.start, kind: metric.key) }
         let label: String
         if let first = dates.min(), let last = dates.max() {
-            label = HealthDays(first: first, last: last).description
+            label = HealthDays(first: first, last: last).description(using: calendar)
         } else { label = "删除变更" }
-        message = "自动补缺 · " + metric.group + " · " + label
-        let sent = try await client.sendMissing(page, day: nil)
+        message = "自动补缺 · " + config.groupLabel(for: metric.key) + " · " + label
+        let sent = try await client.sendMissing(page, day: nil, calendar: calendar)
         try Task.checkCancellation()
         guard var next = state, next.enabled, next.window == nil else { throw ArchiveIssue.changed }
         let cursor = try NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true)
@@ -278,28 +342,41 @@ final class HealthSync: ObservableObject {
         return sent
     }
 
-    private func predicate(_ metric: HealthMetric, _ first: Int, _ last: Int) -> NSPredicate {
-        let sleep = metric.key == "SleepAnalysis"
-        return HKQuery.predicateForSamples(withStart: HealthDays.start(first, sleep: sleep),
-            end: HealthDays.start(last + 1, sleep: sleep), options: .strictStartDate)
+    private func predicate(_ metric: HealthMetric, _ first: Int, _ last: Int, calendar: HealthDayCalendar) -> NSPredicate {
+        HKQuery.predicateForSamples(
+            withStart: calendar.start(first, kind: metric.key),
+            end: calendar.start(last + 1, kind: metric.key),
+            options: .strictStartDate
+        )
     }
 
     // Jump across empty dates with one local lookup. Only the start date is used.
-    private func latest(_ metric: HealthMetric, _ first: Int, _ last: Int) async throws -> Int? {
+    private func latest(
+        _ metric: HealthMetric,
+        _ first: Int,
+        _ last: Int,
+        calendar: HealthDayCalendar
+    ) async throws -> Int? {
         try await withCheckedThrowingContinuation { continuation in
             let order = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-            let query = HKSampleQuery(sampleType: metric.type, predicate: predicate(metric, first, last),
+            let query = HKSampleQuery(sampleType: metric.type, predicate: predicate(metric, first, last, calendar: calendar),
                                       limit: 1, sortDescriptors: [order]) { _, rows, error in
                 if error != nil { continuation.resume(throwing: ArchiveIssue.unavailable); return }
                 continuation.resume(returning: rows?.first.map {
-                    HealthDays.day($0.startDate, sleep: metric.key == "SleepAnalysis")
+                    calendar.day($0.startDate, kind: metric.key)
                 })
             }
             store.execute(query)
         }
     }
 
-    private func scan(_ metric: HealthMetric, range: HealthDays, client: HealthUpload) async throws -> Int {
+    private func scan(
+        _ metric: HealthMetric,
+        range: HealthDays,
+        config: HealthArchiveConfig,
+        calendar: HealthDayCalendar,
+        client: HealthUpload
+    ) async throws -> Int {
         let key = metric.key
         var count = 0
         let saved = state?.resumeDay?[key] ?? range.last
@@ -308,18 +385,18 @@ final class HealthSync: ObservableObject {
             try Task.checkCancellation()
             var day = upper
             if state?.days?[key]?[upper] == nil && upper > range.first {
-                let found = try await latest(metric, range.first, upper)
+                let found = try await latest(metric, range.first, upper, calendar: calendar)
                 let anchors = state?.days?[key] ?? [:]
                 guard let candidate = range.nextDay(through: upper, latest: found, saved: anchors.keys) else { break }
                 day = candidate
             }
             try Task.checkCancellation()
-            message = "正在核对 " + HealthDays.label(day) + " · " + metric.group
+            message = "正在核对 " + calendar.label(day) + " · " + config.groupLabel(for: key)
             while true {
-                let (page, anchor) = try await read(metric, day: day)
+                let (page, anchor) = try await read(metric, day: day, calendar: calendar)
                 try Task.checkCancellation()
                 guard page.count > 0 else { break }
-                let sent = try await client.sendMissing(page, day: day)
+                let sent = try await client.sendMissing(page, day: day, calendar: calendar)
                 try Task.checkCancellation()
                 guard var next = state, next.enabled else { throw ArchiveIssue.changed }
                 let cursor = try NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true)
@@ -335,7 +412,7 @@ final class HealthSync: ObservableObject {
         return count
     }
 
-    private func read(_ metric: HealthMetric, day: Int?) async throws -> (ArchivePage, HKQueryAnchor) {
+    private func read(_ metric: HealthMetric, day: Int?, calendar: HealthDayCalendar) async throws -> (ArchivePage, HKQueryAnchor) {
         let data: Data?
         if let day { data = state?.days?[metric.key]?[day] }
         else { data = state?.cursors?[metric.key] }
@@ -343,9 +420,12 @@ final class HealthSync: ObservableObject {
             try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
         }
         return try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(type: metric.type, predicate: day.map { predicate(metric, $0, $0) },
-                                              anchor: anchor, limit: 400) {
-                _, samples, removed, next, error in
+            let query = HKAnchoredObjectQuery(
+                type: metric.type,
+                predicate: day.map { predicate(metric, $0, $0, calendar: calendar) },
+                anchor: anchor,
+                limit: 400
+            ) { _, samples, removed, next, error in
                 guard error == nil, let next, let samples, let removed else {
                     continuation.resume(throwing: ArchiveIssue.unavailable)
                     return

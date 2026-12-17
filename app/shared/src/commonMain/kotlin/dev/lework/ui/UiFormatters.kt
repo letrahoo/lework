@@ -92,8 +92,7 @@ internal fun shortEngineLabel(engineId: String): String = when (engineId) {
     "agy" -> "AGY"
     "pi" -> "Pi"
     "dsh" -> "DSH"
-    "levi" -> "Levi"
-    else -> engineId
+    else -> engineId.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 }
 
 internal fun engineAccentColor(engineId: String): Color = when (engineId) {
@@ -102,8 +101,7 @@ internal fun engineAccentColor(engineId: String): Color = when (engineId) {
     "agy" -> Everforest.Blue
     "pi" -> Everforest.Aqua
     "dsh" -> Everforest.Purple
-    "levi" -> Everforest.CodeGreen
-    else -> Everforest.Grey2
+    else -> if (engineId.isBlank()) Everforest.Grey2 else Everforest.CodeGreen
 }
 
 internal fun modeDisplayLabel(mode: SessionMode, engineId: String? = null): String = when (mode) {
