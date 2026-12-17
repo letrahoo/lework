@@ -12,6 +12,33 @@
 
 ---
 
+## [v0.12.4] - 2026-12-17
+
+### 变更
+- **明确宿主与插件分层边界及跨仓触发规则**（[#171](https://github.com/letrahoo/lework/pull/171)）
+
+### 修复
+- **持久化 Levi 首页置顶应用并按主机与角色隔离**（[#167](https://github.com/letrahoo/lework/pull/167)）
+- **修复 macOS 微信输入法退格重复复制与 IME 组合态回写竞态**（[#170](https://github.com/letrahoo/lework/pull/170)）
+
+---
+
+## [v0.12.3] - 2026-12-17
+
+### 修复
+- **自动接续健康数据，回填后建议同步日期（LEV-80）**（[#165](https://github.com/letrahoo/lework/pull/165)）
+- **从 Levi 首页打开应用后自动收起首页（LEV-78）**（[#164](https://github.com/letrahoo/lework/pull/164)）
+
+---
+
+## [v0.12.2] - 2026-12-17
+
+### 修复
+- **补充 Apple 健康数据的用途说明**（[#161](https://github.com/letrahoo/lework/pull/161)）
+- **切后台保留 Hub 连接，修复切回后重连卡住**（[#166](https://github.com/letrahoo/lework/pull/166)）
+
+---
+
 ## [v0.12.1] - 2026-12-15
 
 ### 新增
@@ -911,7 +938,10 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.1...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.4...HEAD
+[v0.12.4]: https://github.com/letrahoo/lework/compare/v0.12.3...v0.12.4
+[v0.12.3]: https://github.com/letrahoo/lework/compare/v0.12.2...v0.12.3
+[v0.12.2]: https://github.com/letrahoo/lework/compare/v0.12.1...v0.12.2
 [v0.12.1]: https://github.com/letrahoo/lework/compare/v0.12.0...v0.12.1
 [v0.12.0]: https://github.com/letrahoo/lework/compare/v0.11.11...v0.12.0
 [v0.11.11]: https://github.com/letrahoo/lework/compare/v0.11.10...v0.11.11
