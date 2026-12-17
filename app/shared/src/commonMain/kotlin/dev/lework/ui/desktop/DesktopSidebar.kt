@@ -52,7 +52,7 @@ import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
-import dev.lework.store.hasLeviHome
+import dev.lework.store.sidebarPluginScope
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.SessionHostSection
 import dev.lework.store.SessionProjectGroup
@@ -1332,7 +1332,8 @@ internal fun DesktopSidebar(
             listState.scrollToItem(target.lazyIndex.coerceAtLeast(0))
         }
 
-        if (state.hasLeviHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
+        val pluginScope = state.sidebarPluginScope()
+        if (pluginScope.hasLeviHome && state.drawerSearchQuery.isBlank() && !state.drawerShowArchived) {
             dev.lework.ui.PluginHomeButton(state) {
                 showHostSwitcher = false
                 onOpenPluginHome()
@@ -1835,10 +1836,10 @@ internal fun DesktopSidebar(
                     }
                 }
             }
-            if (state.quickActions.isNotEmpty()) {
+            if (pluginScope.quickActions.isNotEmpty()) {
                 item(key = "desktop_plugin_quick_actions") {
                     SidebarPluginSection(
-                        quickActions = state.quickActions,
+                        quickActions = pluginScope.quickActions,
                         searchQuery = state.drawerSearchQuery,
                         onOpenQuickAction = { spec ->
                             showHostSwitcher = false

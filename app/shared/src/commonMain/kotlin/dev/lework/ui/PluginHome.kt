@@ -25,7 +25,7 @@ import dev.lework.store.*
 
 @Composable
 internal fun PluginHomeButton(state: ConsoleUiState, onClick: () -> Unit) {
-    val waiting = state.sessions.count {
+    val waiting = state.sidebarPluginScope().sessions.count {
         it.engineId == "levi" && !it.archived && it.state == SessionState.WAITING_PERMISSION
     }
     Surface(
@@ -50,6 +50,7 @@ internal fun PluginHomeButton(state: ConsoleUiState, onClick: () -> Unit) {
 
 @Composable
 internal fun PluginDialogs(state: ConsoleUiState, store: ConsoleStore) {
+    if (!state.hasEnteredWorkspace) return
     val action = state.activeQuickAction
     val panel = state.pluginPanel
     key(state.effectiveActiveHostId, state.viewerRole) {

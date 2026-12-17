@@ -3248,7 +3248,7 @@ class ConsoleStore(
             saveAuthSession(hostToken, hostMeta?.userName ?: "Owner")
         }
         _state.update {
-            it.copy(
+            it.withoutPluginState().copy(
                 hasEnteredWorkspace = false,
                 canReturnToWorkspace = false,
                 returnWorkspaceHostName = null,
@@ -3264,6 +3264,7 @@ class ConsoleStore(
                 activeHostId = hubId,
                 activeSessionHostId = hubId,
                 topLevelWorkspaceHostId = null,
+                sidebarHostFilterId = null,
                 workspaces = emptyList(),
                 sessions = emptyList(),
                 activeSessionId = null,
@@ -4019,7 +4020,7 @@ class ConsoleStore(
         consecutiveReconnectFailures = 0
         saveAuthSession(null, null)
         _state.update {
-            it.copy(
+            it.withoutPluginState().copy(
                 hasEnteredWorkspace = false,
                 canReturnToWorkspace = false,
                 returnWorkspaceHostName = null,
@@ -4089,7 +4090,7 @@ class ConsoleStore(
         trackedActiveSessionKeys.value = emptySet()
         manuallyCancelledSessionKeys.value = emptyMap()
         _state.update {
-            it.copy(
+            it.withoutPluginState().copy(
                 canReturnToWorkspace = false,
                 returnWorkspaceHostName = null,
                 clipboardPairingPreview = null,
@@ -4099,14 +4100,6 @@ class ConsoleStore(
                 activeHostId = null,
                 activeSessionHostId = null,
                 pinnedPortals = emptyList(),
-                pluginPanel = PluginPanel(),
-                activeQuickAction = null,
-                quickActionBusy = false,
-                quickActionError = null,
-                portals = emptyList(),
-                quickActions = emptyList(),
-                enabledTurnGrantsByDraft = emptyMap(),
-                turnGrantSelectionsByDraft = emptyMap(),
                 topLevelWorkspaceHostId = null,
                 workspaces = emptyList(),
                 sessions = emptyList(),
@@ -4344,7 +4337,7 @@ class ConsoleStore(
             )
             _state.update {
                 val resetPlugins = switchedDifferentHost || it.effectiveActiveHostId != status.hub.id ||
-                    it.viewerRole != resolvedViewerRole
+                    it.topLevelWorkspaceHostId != status.hub.id || it.viewerRole != resolvedViewerRole
                 val restoredPinnedPortals = it.pinnedPortals.pinnedIdsFor(status.hub.id, resolvedViewerRole)
                 val nextConnected = it.connectedHosts + (status.hub.id to hostEntry)
                 val prevHostSessions = if (switchedDifferentHost) {
@@ -12136,8 +12129,15 @@ class ConsoleStore(
         }
     }
 
-    fun showPluginHome(show: Boolean) {
-        _state.update { s -> s.copy(pluginPanel = s.pluginPanel.copy(homeOpen = show && s.hasLeviHome)) }
+    fun showPluginHome(show: Boolean, hostId: String? = null) {
+        val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        if (show && !focusPluginHost(cleanHostId) { hasLeviHomeCapabilities(it.engines, it.quickActions, it.portals) }) {
+            return
+        }
+        _state.update { s ->
+            val hostMatches = cleanHostId == null || s.effectiveActiveHostId == cleanHostId
+            s.copy(pluginPanel = s.pluginPanel.copy(homeOpen = show && hostMatches && s.hasLeviHome))
+        }
     }
 
     fun togglePinnedPortal(id: String) {
@@ -12185,6 +12185,18 @@ class ConsoleStore(
         val draft = if (s.activeDraftText.isBlank()) note else s.activeDraftText + "\n" + note
         updateSessionDraft(draft, updateMentions = false, expectedDraftKey = s.activeDraftKey)
         dismissActionReceipt()
+    }
+
+    internal fun focusPluginHost(
+        hostId: String?,
+        accept: (HostConnectionState) -> Boolean = { true },
+    ): Boolean {
+        val clean = hostId?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        val cur = _state.value
+        if (clean == cur.effectiveActiveHostId) return true
+        val target = cur.connectedHosts[clean] ?: return false
+        if (!accept(target)) return false
+        return activateHostContext(targetHubId = clean, targetSessionId = null)
     }
 
     fun openQuickAction(spec: QuickActionSpec) {

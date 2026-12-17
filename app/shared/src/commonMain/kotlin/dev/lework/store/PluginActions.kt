@@ -26,9 +26,85 @@ data class ActionReceipt(
 internal fun ConsoleUiState.grantKeyFor(sessionId: String?): String =
     hostScopedKey(effectiveActiveHostId.orEmpty(), "${viewerRole.name}:${sessionDraftKey(sessionId)}")
 
-internal val ConsoleUiState.hasLeviHome: Boolean
-    get() = (quickActions.any { it.id.startsWith("levi.") } || engines.any { it.id == "levi" }) &&
+internal data class SidebarPluginScope(
+    val hostId: String?,
+    val hasLeviHome: Boolean,
+    val portals: List<PortalItem>,
+    val quickActions: List<QuickActionSpec>,
+    val sessions: List<SessionMeta>,
+    val portalsRefreshing: Boolean,
+)
+
+private fun emptySidebarPluginScope(hostId: String?): SidebarPluginScope = SidebarPluginScope(
+    hostId = hostId,
+    hasLeviHome = false,
+    portals = emptyList(),
+    quickActions = emptyList(),
+    sessions = emptyList(),
+    portalsRefreshing = false,
+)
+
+internal fun hasLeviHomeCapabilities(
+    engines: List<EngineInfo>,
+    quickActions: List<QuickActionSpec>,
+    portals: List<PortalItem>,
+): Boolean =
+    (quickActions.any { it.id.startsWith("levi.") } || engines.any { it.id == "levi" }) &&
         (quickActions.isNotEmpty() || portals.isNotEmpty())
+
+internal val ConsoleUiState.hasLeviHome: Boolean
+    get() = hasLeviHomeCapabilities(engines, quickActions, portals)
+
+internal fun ConsoleUiState.withoutPluginState(): ConsoleUiState = copy(
+    hubBrand = null,
+    viewerRole = ViewerRole.OWNER,
+    portals = emptyList(),
+    portalsRefreshing = false,
+    quickActions = emptyList(),
+    pluginPanel = PluginPanel(),
+    activeQuickAction = null,
+    quickActionBusy = false,
+    quickActionError = null,
+    enabledTurnGrantsByDraft = emptyMap(),
+    turnGrantSelectionsByDraft = emptyMap(),
+)
+
+/**
+ * Resolves plugin entries (Levi home, quick actions, portals) for the host currently displayed in
+ * the sidebar so filtering to a non-plugin host while keeping a plugin-host session open never
+ * leaks the active host's plugin entries across hosts.
+ */
+internal fun ConsoleUiState.sidebarPluginScope(): SidebarPluginScope {
+    val activeId = effectiveActiveHostId
+    val filter = sidebarHostFilterId?.trim()?.takeIf { it.isNotEmpty() }
+    val targetId = filter ?: activeId
+    val ownerId = topLevelWorkspaceHostId?.trim()?.takeIf { it.isNotEmpty() }
+    val topLevelMatchesTarget = targetId == activeId &&
+        (ownerId == null || activeId == null || ownerId == activeId) &&
+        (hub == null || targetId == null || hub.id == targetId)
+    if (topLevelMatchesTarget) {
+        return SidebarPluginScope(
+            hostId = targetId,
+            hasLeviHome = hasLeviHome,
+            portals = portals,
+            quickActions = quickActions,
+            sessions = sessions,
+            portalsRefreshing = portalsRefreshing,
+        )
+    }
+    if (targetId == null) return emptySidebarPluginScope(null)
+    val host = effectiveSidebarHosts.firstOrNull { it.hubId == targetId }
+        ?: connectedHosts[targetId]
+        ?: return emptySidebarPluginScope(targetId)
+    return SidebarPluginScope(
+        hostId = host.hubId,
+        hasLeviHome = hasLeviHomeCapabilities(host.engines, host.quickActions, host.portals),
+        portals = host.portals,
+        quickActions = host.quickActions,
+        sessions = host.sessions,
+        portalsRefreshing = false,
+    )
+}
 
 internal fun ConsoleUiState.visiblePortal(id: String?): PortalItem? =
     portals.singleOrNull { it.id == id && (it.roles.isEmpty() || viewerRole in it.roles) }
