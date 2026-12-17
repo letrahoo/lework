@@ -107,13 +107,20 @@ internal fun DesktopComposer(
     val fileSupported = remember { canPickFiles() }
     var lightboxIndex by remember { mutableStateOf<Int?>(null) }
 
+    val fieldSync = rememberImeSafeTextFieldSync(
+        externalText = text,
+        key = draftKey,
+    )
+    val fieldValue = fieldSync.fieldValue
+    val liveText = fieldValue.text
+
     var browseSlashManually by remember(draftKey) { mutableStateOf(false) }
     var dismissedSlashForText by remember(draftKey) { mutableStateOf<String?>(null) }
     var slashInsertedByButton by remember(draftKey) { mutableStateOf(false) }
     var mentionInsertedByButton by remember(draftKey) { mutableStateOf(false) }
     var showModeMenu by remember(draftKey) { mutableStateOf(false) }
     var showDraftHostMenu by remember(draftKey) { mutableStateOf(false) }
-    val typedSlashQuery = remember(text) { extractSlashCommandQuery(text) }
+    val typedSlashQuery = remember(liveText) { extractSlashCommandQuery(liveText) }
     val effectiveSlashQuery = typedSlashQuery ?: if (browseSlashManually) "" else null
     val availableSlashCommands = remember(
         state.selectedEngineId,
@@ -129,7 +136,7 @@ internal fun DesktopComposer(
         effectiveSlashQuery?.let { filterSlashCommands(availableSlashCommands, it) }.orEmpty()
     }
     val slashPopupVisible =
-        effectiveSlashQuery != null && dismissedSlashForText != text && filteredSlashCommands.isNotEmpty()
+        effectiveSlashQuery != null && dismissedSlashForText != liveText && filteredSlashCommands.isNotEmpty()
     var slashSelectedIndex by remember(draftKey) { mutableIntStateOf(0) }
     LaunchedEffect(effectiveSlashQuery, filteredSlashCommands.size) {
         slashSelectedIndex = 0
@@ -149,36 +156,48 @@ internal fun DesktopComposer(
         mentionSelectedIndex = 0
     }
 
-    var fieldValue by remember(draftKey) {
-        mutableStateOf(TextFieldValue(text = text, selection = TextRange(text.length)))
-    }
-    var lastSyncedExternalText by remember(draftKey) { mutableStateOf(text) }
-    if (text != lastSyncedExternalText) {
-        lastSyncedExternalText = text
-        if (fieldValue.text != text) {
-            fieldValue = TextFieldValue(
-                text = text,
-                selection = TextRange(text.length),
-            )
+    val applyLocalDraftEdit: (TextFieldValue) -> Unit = { next ->
+        if (fieldSync.applyProgrammaticEdit(next)) {
+            onTextChange(next.text)
         }
+    }
+    val submitDraft = {
+        val currentLive = fieldSync.fieldValue.text
+        if (currentLive != text) {
+            onTextChange(currentLive)
+        }
+        fieldSync.expectExternalSync()
+        onSend()
+    }
+    val selectSlashCommand: (ResolvedSlashCommand) -> Unit = { cmd ->
+        browseSlashManually = false
+        dismissedSlashForText = null
+        slashInsertedByButton = false
+        fieldSync.expectExternalSync()
+        onSelectSlashCommand(cmd)
+    }
+    val selectMentionFile: (String) -> Unit = { relPath ->
+        mentionInsertedByButton = false
+        fieldSync.expectExternalSync()
+        onSelectMentionFile(relPath)
     }
 
     val dismissSlashPopup = {
         browseSlashManually = false
-        if (slashInsertedByButton && text == "/") {
+        if (slashInsertedByButton && fieldSync.fieldValue.text == "/") {
             slashInsertedByButton = false
             dismissedSlashForText = null
-            onTextChange("")
+            applyLocalDraftEdit(TextFieldValue(""))
         } else {
             slashInsertedByButton = false
-            dismissedSlashForText = text
+            dismissedSlashForText = fieldSync.fieldValue.text
         }
     }
     val dismissMentionPopup = {
         onDismissMention()
-        if (mentionInsertedByButton && text == "@") {
+        if (mentionInsertedByButton && fieldSync.fieldValue.text == "@") {
             mentionInsertedByButton = false
-            onTextChange("")
+            applyLocalDraftEdit(TextFieldValue(""))
         } else {
             mentionInsertedByButton = false
         }
@@ -206,12 +225,7 @@ internal fun DesktopComposer(
                 commands = filteredSlashCommands,
                 selectedIndex = slashSelectedIndex,
                 isDesktop = true,
-                onSelect = { cmd ->
-                    browseSlashManually = false
-                    dismissedSlashForText = null
-                    slashInsertedByButton = false
-                    onSelectSlashCommand(cmd)
-                },
+                onSelect = selectSlashCommand,
                 onDismiss = dismissSlashPopup,
             )
         } else if (mentionPopupVisible) {
@@ -260,7 +274,7 @@ internal fun DesktopComposer(
                                 )
                                 .hoverable(itemHover)
                                 .clickable(interactionSource = itemHover, indication = null) {
-                                    onSelectMentionFile(relPath)
+                                    selectMentionFile(relPath)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -429,7 +443,7 @@ internal fun DesktopComposer(
                     )
                 }
 
-                val hasDraft = text.isNotBlank() || state.composerHasAttachments
+                val hasDraft = liveText.isNotBlank() || state.composerHasAttachments
                 val canSubmitNow =
                     hasDraft && (!isSessionRunning || activeSess?.state == SessionState.RUNNING)
 
@@ -439,7 +453,7 @@ internal fun DesktopComposer(
                         .heightIn(min = 28.dp, max = 180.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (text.isEmpty()) {
+                    if (liveText.isEmpty()) {
                         val imageHint = if (imageSupported) " · ⌘V 贴图" else ""
                         val mentionHint = if (state.selectedEngineRequiresWorkspace) " · @ 文件" else ""
                         val showCancelledHint = !isSessionRunning && lastTurnCancelled && !state.composerHasAttachments
@@ -459,8 +473,7 @@ internal fun DesktopComposer(
                     BasicTextField(
                         value = fieldValue,
                         onValueChange = { next ->
-                            fieldValue = next
-                            if (next.text != text) {
+                            if (fieldSync.onLocalValueChange(next)) {
                                 browseSlashManually = false
                                 dismissedSlashForText = null
                                 if (next.text != "/") slashInsertedByButton = false
@@ -512,10 +525,7 @@ internal fun DesktopComposer(
                                                 slashSelectedIndex.coerceIn(0, (count - 1).coerceAtLeast(0)),
                                             )
                                             if (chosen != null) {
-                                                browseSlashManually = false
-                                                dismissedSlashForText = null
-                                                slashInsertedByButton = false
-                                                onSelectSlashCommand(chosen)
+                                                selectSlashCommand(chosen)
                                                 return@onPreviewKeyEvent true
                                             }
                                         }
@@ -538,8 +548,7 @@ internal fun DesktopComposer(
                                                 mentionSelectedIndex.coerceIn(0, (count - 1).coerceAtLeast(0)),
                                             )
                                             if (chosen != null) {
-                                                mentionInsertedByButton = false
-                                                onSelectMentionFile(chosen)
+                                                selectMentionFile(chosen)
                                                 return@onPreviewKeyEvent true
                                             }
                                         }
@@ -550,13 +559,12 @@ internal fun DesktopComposer(
                                 // Let active IME composition (e.g. Chinese Pinyin) confirm characters first.
                                 if (fieldValue.composition != null) return@onPreviewKeyEvent false
                                 if (keyEvent.isMetaPressed || keyEvent.isCtrlPressed) {
-                                    if (canSubmitNow) onSend()
+                                    if (canSubmitNow) submitDraft()
                                     return@onPreviewKeyEvent true
                                 }
                                 if (keyEvent.isShiftPressed || keyEvent.isAltPressed) {
-                                    val inserted = insertNewlineAtSelection(fieldValue)
-                                    fieldValue = inserted
-                                    onTextChange(inserted.text)
+                                    val inserted = insertNewlineAtSelection(fieldSync.fieldValue)
+                                    applyLocalDraftEdit(inserted)
                                     return@onPreviewKeyEvent true
                                 }
                                 if (slashPopupVisible) {
@@ -564,21 +572,17 @@ internal fun DesktopComposer(
                                         slashSelectedIndex.coerceIn(0, (filteredSlashCommands.size - 1).coerceAtLeast(0)),
                                     )
                                     if (chosen != null) {
-                                        browseSlashManually = false
-                                        dismissedSlashForText = null
-                                        slashInsertedByButton = false
-                                        onSelectSlashCommand(chosen)
+                                        selectSlashCommand(chosen)
                                     }
                                 } else if (mentionPopupVisible) {
                                     val chosen = visibleMentions.getOrNull(
                                         mentionSelectedIndex.coerceIn(0, (visibleMentions.size - 1).coerceAtLeast(0)),
                                     )
                                     if (chosen != null) {
-                                        mentionInsertedByButton = false
-                                        onSelectMentionFile(chosen)
+                                        selectMentionFile(chosen)
                                     }
                                 } else if (canSubmitNow) {
-                                    onSend()
+                                    submitDraft()
                                 }
                                 true
                             }
@@ -679,9 +683,9 @@ internal fun DesktopComposer(
                                 } else {
                                     if (mentionPopupVisible) onDismissMention()
                                     dismissedSlashForText = null
-                                    if (text.isEmpty()) {
+                                    if (fieldSync.fieldValue.text.isEmpty()) {
                                         slashInsertedByButton = true
-                                        onTextChange("/")
+                                        applyLocalDraftEdit(TextFieldValue("/", TextRange(1)))
                                     } else {
                                         slashInsertedByButton = false
                                         browseSlashManually = true
@@ -708,9 +712,10 @@ internal fun DesktopComposer(
                                     } else {
                                         browseSlashManually = false
                                         slashInsertedByButton = false
-                                        mentionInsertedByButton = text.isEmpty()
-                                        val next = if (text.isEmpty() || text.last().isWhitespace()) "$text@" else "$text @"
-                                        onTextChange(next)
+                                        val curText = fieldSync.fieldValue.text
+                                        mentionInsertedByButton = curText.isEmpty()
+                                        val next = if (curText.isEmpty() || curText.last().isWhitespace()) "$curText@" else "$curText @"
+                                        applyLocalDraftEdit(TextFieldValue(next, TextRange(next.length)))
                                         runCatching { composerFocusRequester.requestFocus() }
                                     }
                                 },
@@ -1033,7 +1038,7 @@ internal fun DesktopComposer(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(CircleShape)
-                                        .clickable(enabled = hasDraft) { onSend() }
+                                        .clickable(enabled = hasDraft) { submitDraft() }
                                         .testTag("composer_send_btn"),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {

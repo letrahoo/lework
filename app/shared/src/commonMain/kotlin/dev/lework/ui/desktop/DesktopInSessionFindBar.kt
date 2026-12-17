@@ -15,10 +15,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,12 +32,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.store.ConsoleUiState
 import dev.lework.ui.Everforest
+import dev.lework.ui.ExternalTextSelectionMode
+import dev.lework.ui.rememberImeSafeTextFieldSync
 
 @Composable
 internal fun DesktopInSessionFindBar(
@@ -53,33 +51,19 @@ internal fun DesktopInSessionFindBar(
     modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
-    var findFieldValue by remember {
-        mutableStateOf(
-            TextFieldValue(
-                text = state.inSessionFindQuery,
-                selection = TextRange(0, state.inSessionFindQuery.length),
-            ),
-        )
-    }
-    var lastSyncedExternalQuery by remember { mutableStateOf(state.inSessionFindQuery) }
-    if (state.inSessionFindQuery != lastSyncedExternalQuery) {
-        lastSyncedExternalQuery = state.inSessionFindQuery
-        if (findFieldValue.text != state.inSessionFindQuery) {
-            findFieldValue = TextFieldValue(
-                text = state.inSessionFindQuery,
-                selection = TextRange(0, state.inSessionFindQuery.length),
-            )
-        }
-    }
+    val findSync = rememberImeSafeTextFieldSync(
+        externalText = state.inSessionFindQuery,
+        initialSelectionMode = ExternalTextSelectionMode.SelectAll,
+        externalSelectionMode = ExternalTextSelectionMode.SelectAll,
+    )
+    val findFieldValue = findSync.fieldValue
     LaunchedEffect(state.inSessionFindOpen, openNonce) {
         if (state.inSessionFindOpen) {
             withFrameNanos {}
             runCatching { focusRequester.requestFocus() }
-            if (findFieldValue.text.isNotEmpty()) {
+            if (findSync.fieldValue.text.isNotEmpty()) {
                 withFrameNanos {}
-                findFieldValue = findFieldValue.copy(
-                    selection = TextRange(0, findFieldValue.text.length),
-                )
+                findSync.updateSelection(TextRange(0, findSync.fieldValue.text.length))
             }
         }
     }
@@ -96,7 +80,9 @@ internal fun DesktopInSessionFindBar(
             .widthIn(min = 320.dp, max = 420.dp)
             .testTag("desktop_in_session_find_bar")
             .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (ev.type != KeyEventType.KeyDown || findSync.fieldValue.composition != null) {
+                    return@onPreviewKeyEvent false
+                }
                 when (ev.key) {
                     Key.Escape -> {
                         onClose()
@@ -127,7 +113,7 @@ internal fun DesktopInSessionFindBar(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (state.inSessionFindQuery.isEmpty()) {
+                if (findFieldValue.text.isEmpty()) {
                     Text(
                         text = "在当前会话中查找…",
                         fontSize = 12.sp,
@@ -139,9 +125,7 @@ internal fun DesktopInSessionFindBar(
                 BasicTextField(
                     value = findFieldValue,
                     onValueChange = { next ->
-                        val textChanged = next.text != findFieldValue.text
-                        findFieldValue = next
-                        if (textChanged) {
+                        if (findSync.onLocalValueChange(next)) {
                             onQueryChange(next.text)
                         }
                     },

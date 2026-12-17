@@ -283,41 +283,43 @@ internal actual fun ProvideEverforestContextMenu(
         LocalMarkdownContextTargetRegistry provides targetRegistry,
         LocalLastSecondaryClickRootOffset provides lastSecondaryClickRoot,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coords -> rootCoords = coords }
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (event.type == PointerEventType.Press) {
-                                val isSecondaryTrigger = event.buttons.isSecondaryPressed ||
-                                    (IsMacOsDesktop && event.buttons.isPrimaryPressed && event.keyboardModifiers.isCtrlPressed)
-                                if (isSecondaryTrigger) {
-                                    val firstChange = event.changes.firstOrNull()
-                                    if (firstChange != null) {
-                                        val coords = rootCoords
-                                        val rootPos = if (coords != null && coords.isAttached) {
-                                            coords.localToRoot(firstChange.position)
-                                        } else {
-                                            firstChange.position
+        ProvideDesktopImeBatching {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords -> rootCoords = coords }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.type == PointerEventType.Press) {
+                                    val isSecondaryTrigger = event.buttons.isSecondaryPressed ||
+                                        (IsMacOsDesktop && event.buttons.isPrimaryPressed && event.keyboardModifiers.isCtrlPressed)
+                                    if (isSecondaryTrigger) {
+                                        val firstChange = event.changes.firstOrNull()
+                                        if (firstChange != null) {
+                                            val coords = rootCoords
+                                            val rootPos = if (coords != null && coords.isAttached) {
+                                                coords.localToRoot(firstChange.position)
+                                            } else {
+                                                firstChange.position
+                                            }
+                                            lastSecondaryClickRoot.value = rootPos
                                         }
-                                        lastSecondaryClickRoot.value = rootPos
                                     }
                                 }
                             }
                         }
-                    }
-                },
-        ) {
-            content()
-            CopyFeedbackToastOverlay(
-                controller = copyFeedback,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 26.dp),
-            )
+                    },
+            ) {
+                content()
+                CopyFeedbackToastOverlay(
+                    controller = copyFeedback,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 26.dp),
+                )
+            }
         }
     }
 }
