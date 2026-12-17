@@ -726,6 +726,8 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         .split('|')
         .map { it.trim() }
         .filter { it.isNotEmpty() }
+    val pinnedPortals = decodePinnedPortals(d.stringForKey("lework_pref_pinned_portals"))
+        ?: emptyList()
     val collapsedGroups = d.stringForKey("lework_pref_collapsed_project_groups")
         .orEmpty()
         .split('|')
@@ -756,6 +758,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         workspacePath = d.stringForKey(KEY_PREF_WORKSPACE).orEmpty(),
         favoriteModelKeys = favs,
         pinnedSessionIds = pinned,
+        pinnedPortals = pinnedPortals,
         dismissedUpdateTag = d.stringForKey("lework_pref_dismissed_update_tag")?.ifBlank { null },
         sidebarGroupByProject = groupByProject,
         collapsedProjectGroupKeys = collapsedGroups,
@@ -784,6 +787,12 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         d.setObject(prefs.pinnedSessionIds.joinToString("|"), forKey = "lework_pref_pinned_sessions")
     } else {
         d.removeObjectForKey("lework_pref_pinned_sessions")
+    }
+    val cleanPinnedPortals = sanitizePinnedPortals(prefs.pinnedPortals)
+    if (cleanPinnedPortals.isNotEmpty()) {
+        d.setObject(encodePinnedPortals(cleanPinnedPortals), forKey = "lework_pref_pinned_portals")
+    } else {
+        d.removeObjectForKey("lework_pref_pinned_portals")
     }
     if (!prefs.dismissedUpdateTag.isNullOrBlank()) {
         d.setObject(prefs.dismissedUpdateTag, forKey = "lework_pref_dismissed_update_tag")
