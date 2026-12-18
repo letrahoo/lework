@@ -1227,18 +1227,17 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             continue
         }
 
-        // 1. Fenced Code Block (``` or ~~~)
-        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-            val fence = trimmed.take(3)
-            val lang = trimmed.drop(3).trim().substringBefore(' ')
+        // 1. Fenced Code Block (``` or ~~~, CommonMark §4.5 compliant)
+        val fenceOpen = matchCodeFenceOpen(line)
+        if (fenceOpen != null) {
             val codeLines = mutableListOf<String>()
             i++
-            while (i < lines.size && !lines[i].trimStart().startsWith(fence)) {
-                codeLines.add(lines[i])
+            while (i < lines.size && !isMatchingCodeFenceClose(lines[i], fenceOpen)) {
+                codeLines.add(stripLeadingIndent(lines[i], fenceOpen.indentColumns))
                 i++
             }
             if (i < lines.size) i++ // consume closing fence
-            out.add(MdBlock.CodeFence(lang = lang, code = codeLines.joinToString("\n")))
+            out.add(MdBlock.CodeFence(lang = fenceOpen.lang, code = codeLines.joinToString("\n")))
             continue
         }
 
@@ -1307,11 +1306,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         }
 
         // 2. Thematic Break (---, ***, ___)
-        if (
-            (trimmed.length >= 3 && trimmed.all { it == '-' }) ||
-            (trimmed.length >= 3 && trimmed.all { it == '*' }) ||
-            (trimmed.length >= 3 && trimmed.all { it == '_' })
-        ) {
+        if (isThematicBreak(trimmed)) {
             out.add(MdBlock.ThematicBreak)
             i++
             continue
@@ -1336,7 +1331,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                     while (i < lines.size) {
                         val rowTrim = lines[i].trim()
                         if (rowTrim.isEmpty() || !hasUnescapedTablePipe(rowTrim)) break
-                        if (rowTrim.startsWith("```") || rowTrim.startsWith("~~~") || rowTrim.startsWith(">")) break
+                        if (matchCodeFenceOpen(lines[i]) != null || rowTrim.startsWith(">")) break
                         rows.add(splitTableCells(rowTrim))
                         i++
                     }
@@ -1378,8 +1373,12 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 if (nextItem != null) {
                     listItems.add(nextItem)
                     i++
-                } else if (nextLine.startsWith("  ") && listItems.isNotEmpty()) {
-                    // Continuation of previous list item
+                } else if (
+                    nextLine.startsWith("  ") &&
+                    listItems.isNotEmpty() &&
+                    !startsBlockElement(lines, i)
+                ) {
+                    // Continuation of previous list item (do not swallow nested fenced code / blocks)
                     val prev = listItems.removeAt(listItems.lastIndex)
                     listItems.add(prev.copy(text = prev.text + "\n" + nextLine.trim()))
                     i++
@@ -1399,15 +1398,14 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             val peekTrim = peek.trim()
             if (
                 peekTrim.isEmpty() ||
-                peekTrim.startsWith("```") ||
-                peekTrim.startsWith("~~~") ||
+                matchCodeFenceOpen(peek) != null ||
                 peekTrim.startsWith("$$") ||
                 peekTrim.startsWith("\\[") ||
                 peekTrim.startsWith(">") ||
                 matchHeading(peekTrim) != null ||
                 matchListItem(peek) != null ||
-                (hasUnescapedTablePipe(peekTrim) && i + 1 < lines.size && parseTableSeparatorAlignments(lines[i + 1].trim()) != null) ||
-                (peekTrim.length >= 3 && (peekTrim.all { it == '-' } || peekTrim.all { it == '*' }))
+                startsTableBlock(lines, i) ||
+                isThematicBreak(peekTrim)
             ) {
                 break
             }
@@ -1418,6 +1416,127 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     }
 
     return out
+}
+
+private data class CodeFenceOpen(
+    val markerChar: Char,
+    val length: Int,
+    val indentColumns: Int,
+    val lang: String,
+)
+
+private fun matchCodeFenceOpen(line: String): CodeFenceOpen? {
+    var idx = 0
+    var indentColumns = 0
+    while (idx < line.length) {
+        when (line[idx]) {
+            ' ' -> {
+                idx++
+                indentColumns++
+            }
+            '\t' -> {
+                indentColumns += 4 - (indentColumns % 4)
+                idx++
+            }
+            else -> break
+        }
+    }
+    if (idx >= line.length) return null
+    val markerChar = line[idx]
+    if (markerChar != '`' && markerChar != '~') return null
+
+    var fenceLen = 0
+    while (idx + fenceLen < line.length && line[idx + fenceLen] == markerChar) {
+        fenceLen++
+    }
+    if (fenceLen < 3) return null
+
+    val infoRaw = line.substring(idx + fenceLen)
+    // CommonMark §4.5: backtick code fence info strings cannot contain backticks
+    // (prevents inline triple-backtick spans like ```code``` at line start from opening a fence).
+    if (markerChar == '`' && infoRaw.contains('`')) return null
+
+    val lang = infoRaw.trim().takeWhile { !it.isWhitespace() }
+    return CodeFenceOpen(
+        markerChar = markerChar,
+        length = fenceLen,
+        indentColumns = indentColumns,
+        lang = lang,
+    )
+}
+
+private fun isMatchingCodeFenceClose(line: String, open: CodeFenceOpen): Boolean {
+    var idx = 0
+    while (idx < line.length && (line[idx] == ' ' || line[idx] == '\t')) {
+        idx++
+    }
+    if (idx >= line.length || line[idx] != open.markerChar) return false
+
+    var closeLen = 0
+    while (idx + closeLen < line.length && line[idx + closeLen] == open.markerChar) {
+        closeLen++
+    }
+    if (closeLen < open.length) return false
+
+    // CommonMark §4.5: closing code fence may only be followed by optional spaces/tabs (no info string).
+    var tail = idx + closeLen
+    while (tail < line.length) {
+        if (line[tail] != ' ' && line[tail] != '\t') return false
+        tail++
+    }
+    return true
+}
+
+private fun stripLeadingIndent(line: String, maxColumns: Int): String {
+    if (maxColumns <= 0 || line.isEmpty()) return line
+    var idx = 0
+    var removed = 0
+    while (idx < line.length && removed < maxColumns) {
+        when (line[idx]) {
+            ' ' -> {
+                idx++
+                removed++
+            }
+            '\t' -> {
+                val tabWidth = 4 - (removed % 4)
+                if (removed + tabWidth <= maxColumns) {
+                    idx++
+                    removed += tabWidth
+                } else {
+                    break
+                }
+            }
+            else -> break
+        }
+    }
+    return if (idx == 0) line else line.substring(idx)
+}
+
+private fun isThematicBreak(trimmed: String): Boolean =
+    trimmed.length >= 3 && (
+        trimmed.all { it == '-' } ||
+            trimmed.all { it == '*' } ||
+            trimmed.all { it == '_' }
+        )
+
+private fun startsTableBlock(lines: List<String>, idx: Int): Boolean {
+    if (idx + 1 >= lines.size) return false
+    val trimmed = lines[idx].trim()
+    if (!hasUnescapedTablePipe(trimmed)) return false
+    val sepAlignments = parseTableSeparatorAlignments(lines[idx + 1].trim()) ?: return false
+    return trimmed.startsWith("|") || splitTableCells(trimmed).size == sepAlignments.size
+}
+
+private fun startsBlockElement(lines: List<String>, idx: Int): Boolean {
+    val line = lines[idx]
+    val trimmed = line.trim()
+    return matchCodeFenceOpen(line) != null ||
+        trimmed.startsWith("$$") ||
+        trimmed.startsWith("\\[") ||
+        isThematicBreak(trimmed) ||
+        matchHeading(trimmed) != null ||
+        startsTableBlock(lines, idx) ||
+        trimmed.startsWith(">")
 }
 
 private fun matchHeading(trimmed: String): Pair<Int, String>? {
