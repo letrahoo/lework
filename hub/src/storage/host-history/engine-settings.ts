@@ -120,7 +120,11 @@ export function readClaudeLocalSettings(homeDir = os.homedir()): {
   return { defaultMode: 'default', effort: 'medium' }
 }
 
-export function readCodexLocalSettings(homeDir = os.homedir(), models: EngineModelSpec[] = []): {
+export function readCodexLocalSettings(
+  homeDir = os.homedir(),
+  models: EngineModelSpec[] = [],
+  fallbackMode: 'auto' | 'autoReview' = 'auto',
+): {
   usesExternalProvider?: boolean
   model?: string
   defaultMode: SessionMode
@@ -128,7 +132,7 @@ export function readCodexLocalSettings(homeDir = os.homedir(), models: EngineMod
 } {
   const tomlPath = path.join(process.env.CODEX_HOME ?? path.join(homeDir, '.codex'), 'config.toml')
   try {
-    if (fs.existsSync(tomlPath)) {
+    if (fs.statSync(tomlPath, { throwIfNoEntry: false })) {
       const raw = fs.readFileSync(tomlPath, 'utf8')
       // Only root-level keys describe the default profile.
       const rootSettings = raw.split(/^\s*\[/m, 1)[0] ?? ''
@@ -136,17 +140,22 @@ export function readCodexLocalSettings(homeDir = os.homedir(), models: EngineMod
       const spec = model ? models.find(m => m.id === model) : models[0]
       const effortMatch = rootSettings.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m)
       const configured = parseHostEffort(effortMatch?.[1])
-      const sandbox = rootSettings.match(/^\s*sandbox_mode\s*=\s*["']([^"']+)["']/m)?.[1]
-      const approvalMatch = rootSettings.match(/^\s*approval_policy\s*=\s*["']([^"']+)["']/m)
-      const reviewer = rootSettings.match(/^\s*approvals_reviewer\s*=\s*["']([^"']+)["']/m)?.[1]
+      const sandbox = rootSettings.match(/^\s*["']?sandbox_mode["']?\s*=\s*["']([^"']+)["']/m)?.[1]
+      const policy = rootSettings.match(/^\s*["']?approval_policy["']?\s*=\s*["']([^"']+)["']/m)?.[1]
+      // A granular policy may be an inline table, a dotted key or a separate section.
+      const hasPolicy = /^\s*["']?approval_policy["']?\s*[=.]/m.test(rootSettings)
+        || /^\s*\[\s*["']?approval_policy["']?\s*[.\]]/m.test(raw)
+      const reviewer = rootSettings.match(/^\s*["']?approvals_reviewer["']?\s*=\s*["']([^"']+)["']/m)?.[1]
       // Only an explicit Lework session selection can opt into full access.
       let defaultMode: SessionMode = 'auto'
-      if (approvalMatch?.[1] === 'never') {
+      if (policy === 'never') {
         defaultMode = sandbox === 'workspace-write' || sandbox === 'danger-full-access' ? 'bypassPermissions' : 'plan'
       } else if (sandbox === 'read-only') {
         defaultMode = 'default'
       } else if (reviewer === 'auto_review') {
         defaultMode = 'autoReview'
+      } else if (!reviewer && (!hasPolicy || policy === 'on-request')) {
+        defaultMode = fallbackMode
       }
       return {
         usesExternalProvider: /^\s*(?:model_provider|profile)\s*=/m.test(rootSettings),
@@ -158,9 +167,10 @@ export function readCodexLocalSettings(homeDir = os.homedir(), models: EngineMod
       }
     }
   } catch {
-    // ignore
+    // An unreadable config may contain an explicit human reviewer.
+    return { defaultMode: 'auto', effort: models[0]?.defaultEffort ?? 'medium' }
   }
-  return { defaultMode: 'auto', effort: models[0]?.defaultEffort ?? 'medium' }
+  return { defaultMode: fallbackMode, effort: models[0]?.defaultEffort ?? 'medium' }
 }
 
 const ASTRA_63_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
