@@ -44,6 +44,7 @@ import {
   codexModelReasoning,
   getCachedAgyCatalog,
   getCachedClaudeCatalog,
+  getCachedDshCatalog,
   loadAgyModelsFromCli,
   readAgyLocalSettings,
   readClaudeLocalSettings,
@@ -352,7 +353,15 @@ export class HostTaskInspector {
     }
 
     if (engineId === 'dsh') {
-      return toExternalSpecs(stdEfforts)
+      const dshEfforts: ReasoningEffort[] = ['low', 'high', 'max']
+      const cachedDsh = (getCachedDshCatalog() ?? []).map(s => ({
+        ...s,
+        providerId: s.providerId ?? 'sub_dsh',
+        providerName: s.providerName ?? 'DSH',
+        efforts: s.efforts?.length ? s.efforts : dshEfforts,
+        defaultEffort: s.defaultEffort ?? 'high',
+      }))
+      return [...cachedDsh, ...toExternalSpecs(dshEfforts)]
     }
 
     if (engineId !== 'mock') return []

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import type { AgentEvent } from '@lework/protocol'
+import type { AgentEvent, ReasoningEffort, SessionMode } from '@lework/protocol'
 import {
   classifyRawToolCall,
   collectRecentFiles,
@@ -10,11 +10,34 @@ import {
   type HostTranscriptEntry,
   type ParsedHostTranscript,
 } from './common.ts'
+import { normalizeHostMode, parseHostEffort } from './engine-settings.ts'
+import { parsePlanEntriesFromRaw } from './plan-steps.ts'
 
-function readDshZstdLines(filePath: string): string[] {
+interface CachedDshScanRecord {
+  mtimeMs: number
+  size: number
+  entry: HostTranscriptEntry | null
+}
+
+const dshScanCache = new Map<string, CachedDshScanRecord>()
+
+export function clearDshScanCacheForTests(): void {
+  dshScanCache.clear()
+}
+
+export function readDshZstdLines(filePath: string): string[] {
   const compressed = fs.readFileSync(filePath)
   const raw = zlib.zstdDecompressSync(compressed).toString('utf8')
   return raw.split('\n').filter(Boolean)
+}
+
+function resolveDshModeFromSettings(preset?: string, approvalPolicy?: string): SessionMode {
+  if (approvalPolicy === 'never') {
+    return preset === 'read-only' ? 'plan' : 'bypassPermissions'
+  }
+  if (preset === 'read-only') return 'default'
+  if (preset === 'workspace-write') return 'acceptEdits'
+  return normalizeHostMode(preset, 'default')
 }
 
 export function scanDshSessions(
@@ -29,10 +52,31 @@ export function scanDshSessions(
     f => path.basename(f) === 'session.v4.jsonl.zstd',
     24,
   )
+  const activePaths = new Set<string>()
   for (const f of files) {
+    activePaths.add(f.path)
     try {
+      const fileSize = fs.statSync(f.path).size
+      const cached = dshScanCache.get(f.path)
+      if (cached && cached.mtimeMs === f.mtimeMs && cached.size === fileSize) {
+        if (cached.entry) {
+          const clonedMeta = {
+            ...cached.entry.meta,
+            state:
+              cached.entry.meta.state === 'running' && Date.now() - f.mtimeMs < 90_000
+                ? ('running' as const)
+                : ('idle' as const),
+          }
+          out.set(cached.entry.meta.id, { ...cached.entry, meta: clonedMeta })
+        }
+        continue
+      }
+
       const lines = readDshZstdLines(f.path)
-      if (lines.length === 0) continue
+      if (lines.length === 0) {
+        dshScanCache.set(f.path, { mtimeMs: f.mtimeMs, size: fileSize, entry: null })
+        continue
+      }
 
       let nativeId = path.basename(path.dirname(f.path))
       let cwd = path.join(homeDir, 'work')
@@ -42,6 +86,9 @@ export function scanDshSessions(
       let title = ''
       let firstUserPrompt = ''
       let model: string | undefined
+      let reasoningEffort: ReasoningEffort | undefined
+      let permissionPreset: string | undefined
+      let approvalPolicy: string | undefined
       let turnOpen = false
 
       for (const l of lines) {
@@ -55,6 +102,11 @@ export function scanDshSessions(
             isSeeded?: boolean
             data?: {
               title?: string
+              model?: string
+              reasoningEffort?: string
+              preset?: string
+              mode?: string
+              policy?: string
               route?: { model?: string }
               source?: { kind?: string }
               content?: Array<{ type?: string; text?: string }>
@@ -75,6 +127,18 @@ export function scanDshSessions(
               .replace(/\s+/g, ' ')
               .trim()
             if (txt && !txt.startsWith('<')) firstUserPrompt = txt.slice(0, 48)
+          } else if (o.type === 'model/selection') {
+            if (typeof o.data?.model === 'string' && o.data.model.trim()) {
+              model = o.data.model.trim()
+            }
+            const parsedEff = parseHostEffort(o.data?.reasoningEffort)
+            if (parsedEff) reasoningEffort = parsedEff
+          } else if (o.type === 'permission/preset' && typeof o.data?.preset === 'string') {
+            permissionPreset = o.data.preset
+          } else if (o.type === 'sandbox/mode' && typeof o.data?.mode === 'string' && !permissionPreset) {
+            permissionPreset = o.data.mode
+          } else if (o.type === 'approval/policy' && typeof o.data?.policy === 'string') {
+            approvalPolicy = o.data.policy
           } else if (o.type === 'request/header' && typeof o.data?.route?.model === 'string') {
             model = o.data.route.model
           } else if (o.type === 'turn/start') {
@@ -87,16 +151,23 @@ export function scanDshSessions(
         }
       }
 
-      if (delegationDepth > 0 || isSeeded) continue
+      if (delegationDepth > 0 || isSeeded) {
+        dshScanCache.set(f.path, { mtimeMs: f.mtimeMs, size: fileSize, entry: null })
+        continue
+      }
       const resolvedTitle = title || firstUserPrompt
-      if (!resolvedTitle) continue
+      if (!resolvedTitle) {
+        dshScanCache.set(f.path, { mtimeMs: f.mtimeMs, size: fileSize, entry: null })
+        continue
+      }
 
       const workspaces = mergeUniqueWorkspaces([cwd])
       const primaryCwd = workspaces[0] ?? cwd
       const isRunning = Date.now() - f.mtimeMs < 90_000 && turnOpen
       const sessionId = `host:dsh:${nativeId}`
+      const mode = resolveDshModeFromSettings(permissionPreset, approvalPolicy)
 
-      out.set(sessionId, {
+      const entry: HostTranscriptEntry = {
         nativeId,
         filePath: f.path,
         nativeTitleKind: title ? 'ai' : 'prompt',
@@ -111,13 +182,22 @@ export function scanDshSessions(
           updatedAt: Math.floor(f.mtimeMs),
           lastSeq: 0,
           model,
-          reasoningEffort: 'medium',
-          mode: 'default',
+          reasoningEffort: reasoningEffort ?? 'high',
+          mode,
           source: 'host',
         },
-      })
+      }
+      dshScanCache.set(f.path, { mtimeMs: f.mtimeMs, size: fileSize, entry })
+      out.set(sessionId, entry)
     } catch {
       // ignore
+    }
+  }
+
+  // Prune stale cache entries when DSH sessions are deleted
+  if (dshScanCache.size > 64) {
+    for (const key of dshScanCache.keys()) {
+      if (!activePaths.has(key)) dshScanCache.delete(key)
     }
   }
 }
@@ -132,6 +212,8 @@ export function parseDshTranscript(
   let turnOpen = false
   let hasTurnActivitySinceCancel = false
   let turnStartedAt: number | undefined
+  let latestModel: string | undefined
+  let latestEffort: ReasoningEffort | undefined
   const lines = readDshZstdLines(filePath)
   let seq = 0
 
@@ -148,11 +230,20 @@ export function parseDshTranscript(
           name?: string
           arguments?: string
           id?: string
+          model?: string
+          reasoningEffort?: string
+          todos?: unknown
+          route?: { model?: string }
           source?: { kind?: string }
           content?: Array<{ type?: string; text?: string }>
+          usage?: {
+            inputTokens?: number
+            outputTokens?: number
+          }
           message?: {
             role?: string
             toolCallId?: string
+            isError?: boolean
             content?: Array<{ type?: string; text?: string }>
           }
           reason?: {
@@ -164,6 +255,25 @@ export function parseDshTranscript(
       const ts = typeof o.time === 'number' ? o.time : Date.now()
       if (o.type === 'session' && typeof o.cwd === 'string' && o.cwd.trim()) {
         workspaces.push(o.cwd.trim())
+      } else if (o.type === 'model/selection') {
+        if (typeof o.data?.model === 'string' && o.data.model.trim()) {
+          latestModel = o.data.model.trim()
+        }
+        const parsedEff = parseHostEffort(o.data?.reasoningEffort)
+        if (parsedEff) latestEffort = parsedEff
+      } else if (o.type === 'request/header' && typeof o.data?.route?.model === 'string') {
+        latestModel = o.data.route.model
+      } else if (o.type === 'todo/write' && o.data?.todos !== undefined) {
+        const entries = parsePlanEntriesFromRaw(o.data.todos)
+        if (entries.length > 0) {
+          events.push({
+            seq: seq++,
+            sessionId,
+            ts,
+            type: 'plan.updated',
+            entries,
+          })
+        }
       } else if (o.type === 'turn/start') {
         turnOpen = true
         hasTurnActivitySinceCancel = true
@@ -249,6 +359,25 @@ export function parseDshTranscript(
             })
           }
         }
+        const usage = o.data?.usage
+        const inputTokens =
+          typeof usage?.inputTokens === 'number' && Number.isFinite(usage.inputTokens) && usage.inputTokens > 0
+            ? Math.floor(usage.inputTokens)
+            : undefined
+        const outputTokens =
+          typeof usage?.outputTokens === 'number' && Number.isFinite(usage.outputTokens) && usage.outputTokens > 0
+            ? Math.floor(usage.outputTokens)
+            : undefined
+        if (inputTokens !== undefined || outputTokens !== undefined) {
+          events.push({
+            seq: seq++,
+            sessionId,
+            ts,
+            type: 'usage',
+            ...(inputTokens !== undefined ? { inputTokens } : {}),
+            ...(outputTokens !== undefined ? { outputTokens } : {}),
+          })
+        }
       } else if (o.type === 'tool/call' && typeof o.data?.name === 'string') {
         const callId = o.data.callId ?? `dsh_tc_${o.seq ?? seq}`
         const rawArgs = o.data.arguments
@@ -281,13 +410,14 @@ export function parseDshTranscript(
             .map(c => c.text ?? '')
             .join('\n')
             .trim()
+          const isError = o.data.message.isError === true
           events.push({
             seq: seq++,
             sessionId,
             ts,
             type: 'tool.update',
             toolCallId: callId,
-            status: 'completed',
+            status: isError ? 'failed' : 'completed',
             output: outText ? outText.slice(0, 1600) : undefined,
           })
         }
@@ -296,5 +426,12 @@ export function parseDshTranscript(
       // ignore
     }
   }
-  return { events, workspaces, isRunning: turnOpen || openTools.size > 0, turnStartedAt }
+  return {
+    events,
+    workspaces,
+    isRunning: turnOpen || openTools.size > 0,
+    turnStartedAt,
+    ...(latestModel ? { model: latestModel } : {}),
+    ...(latestEffort ? { reasoningEffort: latestEffort } : {}),
+  }
 }

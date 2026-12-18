@@ -53,7 +53,7 @@ it('checks the actual entrypoint; a custom provider config is evidence, not proo
   fs.chmodSync(bin, 0o600)
   expect((await adapter.probe()).installed).toBe(false)
   expect((await new ClaudeCodeAdapter({ acpBinary: bin }).probe()).installed).toBe(false)
-  expect((await new DshEngineAdapter().probe()).installed).toBe(false)
+  expect((await new DshEngineAdapter({ binary: bin, homeDir: home }).probe()).installed).toBe(false)
 })
 
 it('requires a current usable proxy catalog and clears old models on 401, 403 or failure', async () => {

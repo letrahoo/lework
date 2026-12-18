@@ -99,6 +99,8 @@ function engineDisplayLabel(engineId: string): string {
       return 'Codex'
     case 'pi':
       return 'Pi'
+    case 'dsh':
+      return 'DSH'
     default:
       return engineId
   }

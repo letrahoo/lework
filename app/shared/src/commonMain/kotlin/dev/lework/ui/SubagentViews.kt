@@ -797,9 +797,16 @@ internal fun SubagentInspectorDialog(
             ?.takeIf { it.isNotBlank() }
     }
     val syntheticSession = remember(subagent, transcript.lastSeq) {
+        val inferredEngineId = when {
+            subagent.id.startsWith("host:claude") -> "claude"
+            subagent.id.startsWith("host:codex") -> "codex"
+            subagent.id.startsWith("host:dsh") -> "dsh"
+            subagent.id.startsWith("host:pi") -> "pi"
+            else -> "agy"
+        }
         SessionMeta(
             id = subagent.id,
-            engineId = if (subagent.id.startsWith("host:claude")) "claude" else "agy",
+            engineId = inferredEngineId,
             cwd = subagent.workspace.orEmpty(),
             title = subagent.title,
             state = subagent.state,
