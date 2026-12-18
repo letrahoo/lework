@@ -43,6 +43,7 @@ import { parseDshTranscript, scanDshSessions } from './host-history/dsh-history.
 import {
   codexModelReasoning,
   getCachedAgyCatalog,
+  getCachedClaudeCatalog,
   loadAgyModelsFromCli,
   readAgyLocalSettings,
   readClaudeLocalSettings,
@@ -245,6 +246,7 @@ export class HostTaskInspector {
     }
 
     if (engineId === 'claude') {
+      const claudeEfforts: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
       const claudeCfg = readClaudeLocalSettings(this.homeDir)
       const nativeSpecs: EngineModelSpec[] = []
       const seenNative = new Set<string>()
@@ -260,17 +262,26 @@ export class HostTaskInspector {
           name: claudeCfg.model,
           providerId: 'sub_claude',
           providerName: '官方',
-          efforts: stdEfforts,
+          efforts: claudeEfforts,
           defaultEffort: claudeCfg.effort,
         })
       }
       if (authStatus === 'authenticated') {
+        for (const liveSpec of getCachedClaudeCatalog() ?? []) {
+          addNative({
+            ...liveSpec,
+            providerId: liveSpec.providerId ?? 'sub_claude',
+            providerName: liveSpec.providerName ?? '官方',
+            efforts: liveSpec.efforts?.length ? liveSpec.efforts : claudeEfforts,
+            defaultEffort: liveSpec.defaultEffort ?? 'high',
+          })
+        }
         addNative({
           id: 'claude-opus-4-6',
           name: 'Claude Opus 4.6',
           providerId: 'sub_claude',
           providerName: '官方',
-          efforts: stdEfforts,
+          efforts: claudeEfforts,
           defaultEffort: 'high',
         })
         addNative({
@@ -278,7 +289,7 @@ export class HostTaskInspector {
           name: 'Claude Sonnet 4.6',
           providerId: 'sub_claude',
           providerName: '官方',
-          efforts: stdEfforts,
+          efforts: claudeEfforts,
           defaultEffort: 'medium',
         })
         addNative({
@@ -286,11 +297,11 @@ export class HostTaskInspector {
           name: 'Claude Haiku 4.5',
           providerId: 'sub_claude',
           providerName: '官方',
-          efforts: stdEfforts,
+          efforts: claudeEfforts,
           defaultEffort: 'medium',
         })
       }
-      return [...nativeSpecs, ...toExternalSpecs(stdEfforts)]
+      return [...nativeSpecs, ...toExternalSpecs(claudeEfforts)]
     }
 
     if (engineId === 'codex') {
