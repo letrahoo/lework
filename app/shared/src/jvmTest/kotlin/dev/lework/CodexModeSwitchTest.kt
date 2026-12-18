@@ -46,6 +46,37 @@ class CodexModeSwitchTest {
     )
 
     @Test
+    fun draftUsesHostReviewerWhenSwitchingToCodexAndKeepsManualChoiceForModelChanges() = runTest {
+        val codex = engine.copy(
+            defaultMode = SessionMode.AUTO_REVIEW,
+            models = listOf(EngineModelSpec(id = "first", name = "First"), EngineModelSpec(id = "second", name = "Second")),
+        )
+        val other = engine.copy(id = "claude", defaultMode = SessionMode.AUTO)
+        val transport = FakeHubTransport().apply { enginesOverride = listOf(other, codex) }
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(scope, transport)
+            store.bootstrapOrConnect()
+            runCurrent()
+            store.selectEngineAndModel(other.id)
+            store.startNewDraftSession()
+            assertEquals(SessionMode.AUTO, store.state.value.selectedMode)
+            store.selectEngineAndModel(codex.id, codex.models.first())
+            assertEquals("由 Codex 审批", store.state.value.composerModeLabel())
+            store.selectMode(SessionMode.AUTO)
+            store.selectEngineAndModel(codex.id, codex.models.last())
+            assertEquals("由我审批", store.state.value.composerModeLabel())
+            store.startNewDraftSession()
+            assertEquals(SessionMode.AUTO_REVIEW, store.state.value.selectedMode)
+            store.sendPrompt("测试默认审批")
+            runCurrent()
+            assertEquals(SessionMode.AUTO_REVIEW, transport.sentPromptParams.single().mode)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun runningCodexRequiresExplicitRestartAndProtectsQueuedMessages() = runComposeUiTest {
         val state = ConsoleUiState(
             engines = listOf(engine), sessions = listOf(session), activeSessionId = session.id, selectedEngineId = "codex",

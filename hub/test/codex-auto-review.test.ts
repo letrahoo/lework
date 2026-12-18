@@ -10,6 +10,7 @@ import { AutomationStore } from '../src/automation/store.ts'
 import { ModelRegistry } from '../src/registry/model-registry.ts'
 import { HubServer } from '../src/server.ts'
 import { HostTaskInspector } from '../src/storage/host-history.ts'
+import { readCodexLocalSettings } from '../src/storage/host-history/engine-settings.ts'
 
 let home: string
 beforeEach(() => {
@@ -43,23 +44,47 @@ it('advertises auto review only when the installed Codex reports an enabled revi
   }
 })
 
-it('reads root reviewer settings without converting old no-prompt defaults into full access', () => {
+it('defaults new Codex drafts to auto review only on capable hosts, without changing history defaults', () => {
   const inspector = new HostTaskInspector({ homeDir: home })
   const defaults = (supportsReview = true) => inspector.getEngineHostDefaults('codex', supportsReview)
-  expect(defaults().defaultMode).toBe('auto')
+  expect(defaults().defaultMode).toBe('autoReview')
+  expect(defaults(false).defaultMode).toBe('auto')
+  expect(readCodexLocalSettings(home).defaultMode).toBe('auto')
   expect(defaults(false).supportedModes).toContain('fullAccess')
   const dir = path.join(home, '.codex')
   fs.mkdirSync(dir, { recursive: true })
   const config = (text: string) => fs.writeFileSync(path.join(dir, 'config.toml'), text)
+  config('model = "gpt-5"\n[profiles.local]\napprovals_reviewer = "user"')
+  expect(defaults().defaultMode).toBe('autoReview')
+  expect(defaults(false).defaultMode).toBe('auto')
+  expect(readCodexLocalSettings(home).defaultMode).toBe('auto')
+  config('approval_policy = "on-request"')
+  expect(defaults().defaultMode).toBe('autoReview')
   config('approvals_reviewer = "auto_review"\n[profiles.local]\napproval_policy = "never"')
   expect(defaults().defaultMode).toBe('autoReview')
   expect(defaults(false).defaultMode).toBe('auto')
+  for (const setting of [
+    'approval_policy = "on-request"\napprovals_reviewer = "user"',
+    '"approvals_reviewer" = "user"',
+    'approval_policy = "untrusted"',
+    'approval_policy = { granular = { sandbox_approval = true } }',
+    'approval_policy.granular.sandbox_approval = true',
+    '[approval_policy.granular]\nsandbox_approval = true',
+  ]) {
+    config(setting)
+    expect(defaults().defaultMode, setting).toBe('auto')
+  }
   config('sandbox_mode = "read-only"')
   expect(defaults().defaultMode).toBe('default')
+  config('sandbox_mode = "read-only"\napproval_policy = "never"')
+  expect(defaults().defaultMode).toBe('plan')
   for (const sandbox of ['workspace-write', 'danger-full-access']) {
     config(`sandbox_mode = "${sandbox}"\napproval_policy = "never"`)
     expect(defaults().defaultMode).toBe('bypassPermissions')
   }
+  fs.unlinkSync(path.join(dir, 'config.toml'))
+  fs.mkdirSync(path.join(dir, 'config.toml'))
+  expect(defaults().defaultMode).toBe('auto')
 })
 
 it('persists Codex profiles and requires an explicit Codex engine for scheduled reviews', () => {
@@ -135,10 +160,14 @@ it('negotiates supported modes and projects session metadata separately for olde
     const current = await connect(port, true, true)
     const reviewOnly = await connect(port, true)
     const old = await connect(port, false)
-    expect((await current.rpc('hub.status')).engines[0].supportedModes).toContain('autoReview')
-    expect((await current.rpc('hub.status')).engines[0].supportedModes).toContain('fullAccess')
+    const engine = (await current.rpc('hub.status')).engines[0]
+    expect(engine.defaultMode).toBe('autoReview')
+    expect(engine.supportedModes).toContain('autoReview')
+    expect(engine.supportedModes).toContain('fullAccess')
     expect((await reviewOnly.rpc('hub.status')).engines[0].supportedModes).not.toContain('fullAccess')
-    expect((await old.rpc('hub.status')).engines[0].supportedModes).not.toContain('autoReview')
+    const legacyEngine = (await old.rpc('hub.status')).engines[0]
+    expect(legacyEngine.defaultMode).toBe('auto')
+    expect(legacyEngine.supportedModes).not.toContain('autoReview')
     const params = { engineId: 'codex', mode: 'autoReview', title: 'autoReview', cwd: home }
     await expect(current.rpc('session.create', { ...params, engineId: 'claude' })).rejects.toThrow('仅适用于 Codex')
     const { session } = await current.rpc('session.create', params)
