@@ -81,6 +81,7 @@ internal fun settingsDestinations(
     }
     global(SettingsPage.GENERAL)
     global(SettingsPage.APPEARANCE)
+    global(SettingsPage.NOTIFICATIONS)
     global(SettingsPage.SHORTCUTS)
     for (host in hosts) {
         for (page in host.pages) {

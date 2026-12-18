@@ -69,6 +69,7 @@ internal enum class SettingsPage(
 ) {
     GENERAL("通用", Icons.Rounded.Tune, SettingsGroup.PREFERENCES, "侧边栏 宽度 分组 会话 项目 时间 显示 sidebar grouping"),
     APPEARANCE("外观", Icons.Rounded.Palette, SettingsGroup.PREFERENCES, "主题 配色 颜色 暗色 亮色 浅色 深色 高对比度 everforest theme"),
+    NOTIFICATIONS("通知", Icons.Rounded.Notifications, SettingsGroup.PREFERENCES, "消息 推送 提醒 飞书 企业微信 Telegram Bark Webhook"),
     SHORTCUTS("快捷键", Icons.Rounded.Keyboard, SettingsGroup.PREFERENCES, "键盘 快捷方式 keybindings keyboard"),
     HOSTS("概览与连接", Icons.Rounded.Computer, SettingsGroup.SERVICES, "主机与连接 地址 切换 配对 登录 身份 断开连接 重命名 移除 凭证 安全 加密 指纹 引擎 hub ssh tailscale tls connection"),
     PROVIDERS("模型服务", Icons.Rounded.Hub, SettingsGroup.SERVICES, "模型筛选 添加服务 代理 自定义 密钥 model api key cpa openrouter litellm ollama"),

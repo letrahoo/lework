@@ -27,6 +27,7 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import dev.lework.platform.DesktopNotificationDispatcher
 import dev.lework.platform.JvmDesktopRuntime
 import dev.lework.platform.appVersionLabel
 import dev.lework.platform.logRuntimeEvent
@@ -217,6 +218,15 @@ fun main(args: Array<String>) {
 
         DisposableEffect(Unit) {
             val isMac = MacGlobalHotkeyBridge.isMacOs
+            if (isMac) {
+                MacNotificationBridge.initialize { deepLink ->
+                    showAndFocusWindow(reason = "notification-click")
+                    if (!deepLink.isNullOrBlank()) {
+                        JvmDesktopRuntime.emitIncomingPairingUri(deepLink)
+                    }
+                }
+                DesktopNotificationDispatcher.registerNativeBridge(MacNotificationBridge)
+            }
             if (isMac && !JvmDesktopRuntime.isGlobalHotkeyDisabledInDevMode()) {
                 MacGlobalHotkeyBridge.registerToggleHotKeyAsync(
                     onTriggered = { appIsActive, appIsHidden ->
@@ -260,6 +270,7 @@ fun main(args: Array<String>) {
 
             onDispose {
                 updateDesktopDockBadge(0)
+                DesktopNotificationDispatcher.registerNativeBridge(null)
                 MacGlobalHotkeyBridge.unregister()
                 reopenListener?.let { listener ->
                     runCatching {

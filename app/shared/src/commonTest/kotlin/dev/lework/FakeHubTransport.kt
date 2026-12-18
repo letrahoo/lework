@@ -38,6 +38,24 @@ class FakeHubTransport : HubTransport {
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val browserUpdates: SharedFlow<BrowserStateResult> = _browserUpdates.asSharedFlow()
+    private val _alerts = MutableSharedFlow<NotificationAlert>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val alerts: SharedFlow<NotificationAlert> = _alerts.asSharedFlow()
+
+    var notificationSupported: Boolean = true
+    var notificationSettings: NotificationSettings = NotificationSettings()
+    val notificationChannels: MutableList<NotificationChannelSummary> = mutableListOf()
+    val notificationDeliveries: MutableList<NotificationDeliveryRecord> = mutableListOf()
+    var activeWatchedHostSessionsCount: Int = 0
+    var notificationTestShouldFail: Boolean = false
+    var notificationTestErrorMessage: String? = null
+
+    fun emitAlert(alert: NotificationAlert) {
+        _alerts.tryEmit(alert)
+    }
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -248,7 +266,11 @@ class FakeHubTransport : HubTransport {
         return HubHelloResult(
             protocolVersion = PROTOCOL_VERSION,
             hub = effectiveHubInfo(),
-            capabilities = customCapabilities ?: listOf("stream", "approvals"),
+            capabilities = customCapabilities ?: if (notificationSupported) {
+                listOf("stream", "approvals", "notifications.v2")
+            } else {
+                listOf("stream", "approvals")
+            },
         )
     }
 
@@ -1616,6 +1638,172 @@ class FakeHubTransport : HubTransport {
             baseBranch = wt?.baseBranch ?: "main",
             mergedCommitSha = "c0ffee1",
             message = "已将独立分支「${wt?.branch ?: "lework/task"}」合并至「${wt?.baseBranch ?: "main"}」(c0ffee1)",
+        )
+    }
+
+    private fun buildNotificationSnapshot(): NotificationConfigSnapshot = NotificationConfigSnapshot(
+        settings = notificationSettings,
+        channels = notificationChannels.toList(),
+        supportedChannelTypes = listOf(
+            NotificationChannelTypeMeta(
+                type = NotificationChannelType.FEISHU,
+                label = "飞书机器人",
+                description = "飞书群自定义机器人 Webhook",
+                requiresUrl = true,
+                supportsSecret = true,
+                requiresBotToken = false,
+            ),
+            NotificationChannelTypeMeta(
+                type = NotificationChannelType.WECOM,
+                label = "企业微信机器人",
+                description = "企业微信群机器人 Webhook",
+                requiresUrl = true,
+                supportsSecret = false,
+                requiresBotToken = false,
+            ),
+            NotificationChannelTypeMeta(
+                type = NotificationChannelType.TELEGRAM,
+                label = "Telegram Bot",
+                description = "Telegram Bot API",
+                requiresUrl = false,
+                supportsSecret = false,
+                requiresBotToken = true,
+            ),
+            NotificationChannelTypeMeta(
+                type = NotificationChannelType.BARK,
+                label = "Bark",
+                description = "iOS / macOS Bark 推送",
+                requiresUrl = true,
+                supportsSecret = false,
+                requiresBotToken = false,
+            ),
+            NotificationChannelTypeMeta(
+                type = NotificationChannelType.WEBHOOK,
+                label = "通用 Webhook",
+                description = "HTTP POST JSON 回调",
+                requiresUrl = true,
+                supportsSecret = true,
+                requiresBotToken = false,
+            ),
+        ),
+        activeWatchedHostSessions = activeWatchedHostSessionsCount,
+        connectedClientCount = 1,
+        recentDeliveries = notificationDeliveries.toList(),
+    )
+
+    override suspend fun fetchNotificationConfig(): NotificationConfigSnapshot {
+        if (!notificationSupported) {
+            throw dev.lework.transport.RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.getConfig not supported")
+        }
+        return buildNotificationSnapshot()
+    }
+
+    override suspend fun updateNotificationSettings(
+        patch: NotificationSettingsPatch,
+    ): NotificationConfigSnapshot {
+        if (!notificationSupported) {
+            throw dev.lework.transport.RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.updateSettings not supported")
+        }
+        notificationSettings = notificationSettings.copy(
+            enabled = patch.enabled ?: notificationSettings.enabled,
+            clientPushEnabled = patch.clientPushEnabled ?: notificationSettings.clientPushEnabled,
+            events = patch.events ?: notificationSettings.events,
+            approvalDelayMs = patch.approvalDelayMs ?: notificationSettings.approvalDelayMs,
+            minTurnDurationMs = patch.minTurnDurationMs ?: notificationSettings.minTurnDurationMs,
+            watchHostSessions = patch.watchHostSessions ?: notificationSettings.watchHostSessions,
+        )
+        return buildNotificationSnapshot()
+    }
+
+    override suspend fun upsertNotificationChannel(
+        input: NotificationChannelInput,
+    ): NotificationUpsertChannelResult {
+        if (!notificationSupported) {
+            throw dev.lework.transport.RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.upsertChannel not supported")
+        }
+        val id = input.id?.takeIf { it.isNotBlank() } ?: "ch_fake_${notificationChannels.size + 1}"
+        val existing = notificationChannels.firstOrNull { it.id == id }
+        val summary = NotificationChannelSummary(
+            id = id,
+            name = input.name.trim(),
+            type = input.type,
+            enabled = input.enabled,
+            events = input.events ?: existing?.events.orEmpty(),
+            endpointPreview = input.url?.trim()?.takeIf { it.isNotEmpty() }
+                ?: input.chatId?.trim()?.takeIf { it.isNotEmpty() }?.let { "Chat $it" }
+                ?: "",
+            url = input.url?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.url,
+            chatId = input.chatId?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.chatId,
+            apiBaseUrl = input.apiBaseUrl?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.apiBaseUrl,
+            hasSecret = if (input.clearSecret == true) {
+                false
+            } else {
+                !input.secret.isNullOrBlank() || (existing?.hasSecret == true)
+            },
+            hasBotToken = !input.botToken.isNullOrBlank() || (existing?.hasBotToken == true),
+            lastDelivery = existing?.lastDelivery,
+        )
+        val idx = notificationChannels.indexOfFirst { it.id == id }
+        if (idx >= 0) notificationChannels[idx] = summary else notificationChannels.add(summary)
+        return NotificationUpsertChannelResult(channel = summary, snapshot = buildNotificationSnapshot())
+    }
+
+    override suspend fun removeNotificationChannel(channelId: String): NotificationConfigSnapshot {
+        if (!notificationSupported) {
+            throw dev.lework.transport.RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.removeChannel not supported")
+        }
+        notificationChannels.removeAll { it.id == channelId }
+        return buildNotificationSnapshot()
+    }
+
+    override suspend fun sendNotificationTest(
+        channelId: String?,
+        includeClientPush: Boolean?,
+    ): NotificationTestResult {
+        if (!notificationSupported) {
+            throw dev.lework.transport.RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.test not supported")
+        }
+        val target = channelId?.let { id -> notificationChannels.firstOrNull { it.id == id } }
+        val ok = !notificationTestShouldFail
+        val rec = NotificationDeliveryRecord(
+            id = "dlv_fake_${notificationDeliveries.size + 1}",
+            ts = 1_700_000_000_000L,
+            alertKind = NotificationAlertKind.TEST,
+            targetId = target?.id ?: "client_push",
+            targetName = target?.name ?: "客户端系统通知",
+            targetType = target?.type?.name?.lowercase() ?: "client",
+            ok = ok,
+            title = "Lework 通知测试 · ${hubInfo.name}",
+            detail = if (ok) "测试推送已送达" else null,
+            error = if (ok) null else (notificationTestErrorMessage ?: "推送测试失败"),
+        )
+        notificationDeliveries.add(0, rec)
+        if (target != null) {
+            val idx = notificationChannels.indexOfFirst { it.id == target.id }
+            if (idx >= 0) {
+                notificationChannels[idx] = target.copy(lastDelivery = rec)
+            }
+        }
+        if (includeClientPush == true || (channelId == null && notificationSettings.clientPushEnabled)) {
+            emitAlert(
+                NotificationAlert(
+                    id = "ntf_fake_test_${notificationDeliveries.size}",
+                    kind = NotificationAlertKind.TEST,
+                    urgency = NotificationUrgency.NORMAL,
+                    title = "Lework 通知测试 · ${hubInfo.name}",
+                    body = "桌面端与第三方通道通知已连通，点击可直接回到 Lework。",
+                    hubId = hubInfo.id,
+                    hubName = hubInfo.name,
+                    deepLink = "lework://session?hubId=${hubInfo.id}",
+                    ts = 1_700_000_000_000L,
+                ),
+            )
+        }
+        return NotificationTestResult(
+            ok = ok,
+            deliveredCount = if (ok) 1 else 0,
+            results = listOf(rec),
+            snapshot = buildNotificationSnapshot(),
         )
     }
 

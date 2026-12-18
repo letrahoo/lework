@@ -7789,6 +7789,1137 @@
       ],
       "additionalProperties": false
     },
+    "NotificationEventKind": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "approval_needed",
+        "turn_completed",
+        "turn_failed"
+      ]
+    },
+    "NotificationAlertKind": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "approval_needed",
+        "turn_completed",
+        "turn_failed",
+        "test"
+      ]
+    },
+    "NotificationUrgency": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "high",
+        "normal"
+      ]
+    },
+    "NotificationChannelType": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "enum": [
+        "feishu",
+        "wecom",
+        "telegram",
+        "bark",
+        "webhook"
+      ]
+    },
+    "NotificationAlert": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "approval_needed",
+            "turn_completed",
+            "turn_failed",
+            "test"
+          ]
+        },
+        "urgency": {
+          "type": "string",
+          "enum": [
+            "high",
+            "normal"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "hubId": {
+          "type": "string"
+        },
+        "hubName": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sessionTitle": {
+          "type": "string"
+        },
+        "engineId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "deepLink": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "urgency",
+        "title",
+        "body",
+        "hubId",
+        "hubName",
+        "deepLink",
+        "ts"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationSettings": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "clientPushEnabled": {
+          "type": "boolean"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "approval_needed",
+              "turn_completed",
+              "turn_failed"
+            ]
+          }
+        },
+        "approvalDelayMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000
+        },
+        "minTurnDurationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "watchHostSessions": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "clientPushEnabled",
+        "events",
+        "approvalDelayMs",
+        "minTurnDurationMs",
+        "watchHostSessions"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationSettingsPatch": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "clientPushEnabled": {
+          "type": "boolean"
+        },
+        "events": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "approval_needed",
+              "turn_completed",
+              "turn_failed"
+            ]
+          }
+        },
+        "approvalDelayMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000
+        },
+        "minTurnDurationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "watchHostSessions": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NotificationChannelInput": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "feishu",
+            "wecom",
+            "telegram",
+            "bark",
+            "webhook"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "events": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "approval_needed",
+              "turn_completed",
+              "turn_failed"
+            ]
+          }
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "secret": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "clearSecret": {
+          "type": "boolean"
+        },
+        "botToken": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "chatId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "apiBaseUrl": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationDeliveryRecord": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "alertKind": {
+          "type": "string",
+          "enum": [
+            "approval_needed",
+            "turn_completed",
+            "turn_failed",
+            "test"
+          ]
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "targetName": {
+          "type": "string"
+        },
+        "targetType": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "ts",
+        "alertKind",
+        "targetId",
+        "targetName",
+        "targetType",
+        "ok",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationChannelSummary": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "feishu",
+            "wecom",
+            "telegram",
+            "bark",
+            "webhook"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "approval_needed",
+              "turn_completed",
+              "turn_failed"
+            ]
+          }
+        },
+        "endpointPreview": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "chatId": {
+          "type": "string"
+        },
+        "apiBaseUrl": {
+          "type": "string"
+        },
+        "hasSecret": {
+          "type": "boolean"
+        },
+        "hasBotToken": {
+          "type": "boolean"
+        },
+        "lastDelivery": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "alertKind": {
+              "type": "string",
+              "enum": [
+                "approval_needed",
+                "turn_completed",
+                "turn_failed",
+                "test"
+              ]
+            },
+            "targetId": {
+              "type": "string"
+            },
+            "targetName": {
+              "type": "string"
+            },
+            "targetType": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "ts",
+            "alertKind",
+            "targetId",
+            "targetName",
+            "targetType",
+            "ok",
+            "title"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "type",
+        "enabled",
+        "events",
+        "endpointPreview",
+        "hasSecret",
+        "hasBotToken"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationChannelTypeMeta": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "feishu",
+            "wecom",
+            "telegram",
+            "bark",
+            "webhook"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "requiresUrl": {
+          "type": "boolean"
+        },
+        "supportsSecret": {
+          "type": "boolean"
+        },
+        "requiresBotToken": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "label",
+        "description",
+        "requiresUrl",
+        "supportsSecret",
+        "requiresBotToken"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationConfigSnapshot": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "settings": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "clientPushEnabled": {
+              "type": "boolean"
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "approval_needed",
+                  "turn_completed",
+                  "turn_failed"
+                ]
+              }
+            },
+            "approvalDelayMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000
+            },
+            "minTurnDurationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600000
+            },
+            "watchHostSessions": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled",
+            "clientPushEnabled",
+            "events",
+            "approvalDelayMs",
+            "minTurnDurationMs",
+            "watchHostSessions"
+          ],
+          "additionalProperties": false
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "feishu",
+                  "wecom",
+                  "telegram",
+                  "bark",
+                  "webhook"
+                ]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "events": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "approval_needed",
+                    "turn_completed",
+                    "turn_failed"
+                  ]
+                }
+              },
+              "endpointPreview": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "chatId": {
+                "type": "string"
+              },
+              "apiBaseUrl": {
+                "type": "string"
+              },
+              "hasSecret": {
+                "type": "boolean"
+              },
+              "hasBotToken": {
+                "type": "boolean"
+              },
+              "lastDelivery": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "alertKind": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed",
+                      "test"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string"
+                  },
+                  "targetName": {
+                    "type": "string"
+                  },
+                  "targetType": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "ts",
+                  "alertKind",
+                  "targetId",
+                  "targetName",
+                  "targetType",
+                  "ok",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "type",
+              "enabled",
+              "events",
+              "endpointPreview",
+              "hasSecret",
+              "hasBotToken"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "supportedChannelTypes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "feishu",
+                  "wecom",
+                  "telegram",
+                  "bark",
+                  "webhook"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "requiresUrl": {
+                "type": "boolean"
+              },
+              "supportsSecret": {
+                "type": "boolean"
+              },
+              "requiresBotToken": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "description",
+              "requiresUrl",
+              "supportsSecret",
+              "requiresBotToken"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "activeWatchedHostSessions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "connectedClientCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "recentDeliveries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "alertKind": {
+                "type": "string",
+                "enum": [
+                  "approval_needed",
+                  "turn_completed",
+                  "turn_failed",
+                  "test"
+                ]
+              },
+              "targetId": {
+                "type": "string"
+              },
+              "targetName": {
+                "type": "string"
+              },
+              "targetType": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "ts",
+              "alertKind",
+              "targetId",
+              "targetName",
+              "targetType",
+              "ok",
+              "title"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "settings",
+        "channels",
+        "supportedChannelTypes",
+        "activeWatchedHostSessions",
+        "connectedClientCount",
+        "recentDeliveries"
+      ],
+      "additionalProperties": false
+    },
+    "NotificationTestResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "deliveredCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "alertKind": {
+                "type": "string",
+                "enum": [
+                  "approval_needed",
+                  "turn_completed",
+                  "turn_failed",
+                  "test"
+                ]
+              },
+              "targetId": {
+                "type": "string"
+              },
+              "targetName": {
+                "type": "string"
+              },
+              "targetType": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "ts",
+              "alertKind",
+              "targetId",
+              "targetName",
+              "targetType",
+              "ok",
+              "title"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "snapshot": {
+          "type": "object",
+          "properties": {
+            "settings": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "clientPushEnabled": {
+                  "type": "boolean"
+                },
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed"
+                    ]
+                  }
+                },
+                "approvalDelayMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 300000
+                },
+                "minTurnDurationMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3600000
+                },
+                "watchHostSessions": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled",
+                "clientPushEnabled",
+                "events",
+                "approvalDelayMs",
+                "minTurnDurationMs",
+                "watchHostSessions"
+              ],
+              "additionalProperties": false
+            },
+            "channels": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "approval_needed",
+                        "turn_completed",
+                        "turn_failed"
+                      ]
+                    }
+                  },
+                  "endpointPreview": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "chatId": {
+                    "type": "string"
+                  },
+                  "apiBaseUrl": {
+                    "type": "string"
+                  },
+                  "hasSecret": {
+                    "type": "boolean"
+                  },
+                  "hasBotToken": {
+                    "type": "boolean"
+                  },
+                  "lastDelivery": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "ts": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "alertKind": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed",
+                          "test"
+                        ]
+                      },
+                      "targetId": {
+                        "type": "string"
+                      },
+                      "targetName": {
+                        "type": "string"
+                      },
+                      "targetType": {
+                        "type": "string"
+                      },
+                      "ok": {
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "ts",
+                      "alertKind",
+                      "targetId",
+                      "targetName",
+                      "targetType",
+                      "ok",
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "type",
+                  "enabled",
+                  "events",
+                  "endpointPreview",
+                  "hasSecret",
+                  "hasBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "supportedChannelTypes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "requiresUrl": {
+                    "type": "boolean"
+                  },
+                  "supportsSecret": {
+                    "type": "boolean"
+                  },
+                  "requiresBotToken": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "label",
+                  "description",
+                  "requiresUrl",
+                  "supportsSecret",
+                  "requiresBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "activeWatchedHostSessions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "connectedClientCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "recentDeliveries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "alertKind": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed",
+                      "test"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string"
+                  },
+                  "targetName": {
+                    "type": "string"
+                  },
+                  "targetType": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "ts",
+                  "alertKind",
+                  "targetId",
+                  "targetName",
+                  "targetType",
+                  "ok",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "settings",
+            "channels",
+            "supportedChannelTypes",
+            "activeWatchedHostSessions",
+            "connectedClientCount",
+            "recentDeliveries"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "deliveredCount",
+        "results",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
     "AgentEvent": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "oneOf": [
@@ -8567,6 +9698,114 @@
       "additionalProperties": false
     },
     "methods": {
+      "client.registerAttention": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "desktop"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "android",
+                    "iosLocal"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "ios"
+                },
+                "token": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 512,
+                  "pattern": "^(?:[0-9a-fA-F]{2})+$"
+                },
+                "environment": {
+                  "type": "string",
+                  "enum": [
+                    "sandbox",
+                    "production"
+                  ]
+                },
+                "foreground": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "kind",
+                "token",
+                "environment"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "client.unregisterAttention": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 512,
+              "pattern": "^(?:[0-9a-fA-F]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "additionalProperties": false
+        }
+      },
       "hub.hello": {
         "params": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -24294,6 +25533,1820 @@
           ],
           "additionalProperties": false
         }
+      },
+      "notification.getConfig": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "settings": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "clientPushEnabled": {
+                  "type": "boolean"
+                },
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed"
+                    ]
+                  }
+                },
+                "approvalDelayMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 300000
+                },
+                "minTurnDurationMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3600000
+                },
+                "watchHostSessions": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled",
+                "clientPushEnabled",
+                "events",
+                "approvalDelayMs",
+                "minTurnDurationMs",
+                "watchHostSessions"
+              ],
+              "additionalProperties": false
+            },
+            "channels": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "approval_needed",
+                        "turn_completed",
+                        "turn_failed"
+                      ]
+                    }
+                  },
+                  "endpointPreview": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "chatId": {
+                    "type": "string"
+                  },
+                  "apiBaseUrl": {
+                    "type": "string"
+                  },
+                  "hasSecret": {
+                    "type": "boolean"
+                  },
+                  "hasBotToken": {
+                    "type": "boolean"
+                  },
+                  "lastDelivery": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "ts": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "alertKind": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed",
+                          "test"
+                        ]
+                      },
+                      "targetId": {
+                        "type": "string"
+                      },
+                      "targetName": {
+                        "type": "string"
+                      },
+                      "targetType": {
+                        "type": "string"
+                      },
+                      "ok": {
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "ts",
+                      "alertKind",
+                      "targetId",
+                      "targetName",
+                      "targetType",
+                      "ok",
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "type",
+                  "enabled",
+                  "events",
+                  "endpointPreview",
+                  "hasSecret",
+                  "hasBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "supportedChannelTypes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "requiresUrl": {
+                    "type": "boolean"
+                  },
+                  "supportsSecret": {
+                    "type": "boolean"
+                  },
+                  "requiresBotToken": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "label",
+                  "description",
+                  "requiresUrl",
+                  "supportsSecret",
+                  "requiresBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "activeWatchedHostSessions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "connectedClientCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "recentDeliveries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "alertKind": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed",
+                      "test"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string"
+                  },
+                  "targetName": {
+                    "type": "string"
+                  },
+                  "targetType": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "ts",
+                  "alertKind",
+                  "targetId",
+                  "targetName",
+                  "targetType",
+                  "ok",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "settings",
+            "channels",
+            "supportedChannelTypes",
+            "activeWatchedHostSessions",
+            "connectedClientCount",
+            "recentDeliveries"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "notification.updateSettings": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "clientPushEnabled": {
+              "type": "boolean"
+            },
+            "events": {
+              "maxItems": 8,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "approval_needed",
+                  "turn_completed",
+                  "turn_failed"
+                ]
+              }
+            },
+            "approvalDelayMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000
+            },
+            "minTurnDurationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600000
+            },
+            "watchHostSessions": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "settings": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "clientPushEnabled": {
+                  "type": "boolean"
+                },
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed"
+                    ]
+                  }
+                },
+                "approvalDelayMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 300000
+                },
+                "minTurnDurationMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3600000
+                },
+                "watchHostSessions": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled",
+                "clientPushEnabled",
+                "events",
+                "approvalDelayMs",
+                "minTurnDurationMs",
+                "watchHostSessions"
+              ],
+              "additionalProperties": false
+            },
+            "channels": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "approval_needed",
+                        "turn_completed",
+                        "turn_failed"
+                      ]
+                    }
+                  },
+                  "endpointPreview": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "chatId": {
+                    "type": "string"
+                  },
+                  "apiBaseUrl": {
+                    "type": "string"
+                  },
+                  "hasSecret": {
+                    "type": "boolean"
+                  },
+                  "hasBotToken": {
+                    "type": "boolean"
+                  },
+                  "lastDelivery": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "ts": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "alertKind": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed",
+                          "test"
+                        ]
+                      },
+                      "targetId": {
+                        "type": "string"
+                      },
+                      "targetName": {
+                        "type": "string"
+                      },
+                      "targetType": {
+                        "type": "string"
+                      },
+                      "ok": {
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "ts",
+                      "alertKind",
+                      "targetId",
+                      "targetName",
+                      "targetType",
+                      "ok",
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "type",
+                  "enabled",
+                  "events",
+                  "endpointPreview",
+                  "hasSecret",
+                  "hasBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "supportedChannelTypes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "requiresUrl": {
+                    "type": "boolean"
+                  },
+                  "supportsSecret": {
+                    "type": "boolean"
+                  },
+                  "requiresBotToken": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "label",
+                  "description",
+                  "requiresUrl",
+                  "supportsSecret",
+                  "requiresBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "activeWatchedHostSessions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "connectedClientCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "recentDeliveries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "alertKind": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed",
+                      "test"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string"
+                  },
+                  "targetName": {
+                    "type": "string"
+                  },
+                  "targetType": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "ts",
+                  "alertKind",
+                  "targetId",
+                  "targetName",
+                  "targetType",
+                  "ok",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "settings",
+            "channels",
+            "supportedChannelTypes",
+            "activeWatchedHostSessions",
+            "connectedClientCount",
+            "recentDeliveries"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "notification.upsertChannel": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "channel": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "feishu",
+                    "wecom",
+                    "telegram",
+                    "bark",
+                    "webhook"
+                  ]
+                },
+                "enabled": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "events": {
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed"
+                    ]
+                  }
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "secret": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "clearSecret": {
+                  "type": "boolean"
+                },
+                "botToken": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "chatId": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "apiBaseUrl": {
+                  "type": "string",
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "name",
+                "type",
+                "enabled"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "channel"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "channel": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "feishu",
+                    "wecom",
+                    "telegram",
+                    "bark",
+                    "webhook"
+                  ]
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed"
+                    ]
+                  }
+                },
+                "endpointPreview": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "chatId": {
+                  "type": "string"
+                },
+                "apiBaseUrl": {
+                  "type": "string"
+                },
+                "hasSecret": {
+                  "type": "boolean"
+                },
+                "hasBotToken": {
+                  "type": "boolean"
+                },
+                "lastDelivery": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "ts": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "alertKind": {
+                      "type": "string",
+                      "enum": [
+                        "approval_needed",
+                        "turn_completed",
+                        "turn_failed",
+                        "test"
+                      ]
+                    },
+                    "targetId": {
+                      "type": "string"
+                    },
+                    "targetName": {
+                      "type": "string"
+                    },
+                    "targetType": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "ts",
+                    "alertKind",
+                    "targetId",
+                    "targetName",
+                    "targetType",
+                    "ok",
+                    "title"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "type",
+                "enabled",
+                "events",
+                "endpointPreview",
+                "hasSecret",
+                "hasBotToken"
+              ],
+              "additionalProperties": false
+            },
+            "snapshot": {
+              "type": "object",
+              "properties": {
+                "settings": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "clientPushEnabled": {
+                      "type": "boolean"
+                    },
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed"
+                        ]
+                      }
+                    },
+                    "approvalDelayMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 300000
+                    },
+                    "minTurnDurationMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 3600000
+                    },
+                    "watchHostSessions": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "clientPushEnabled",
+                    "events",
+                    "approvalDelayMs",
+                    "minTurnDurationMs",
+                    "watchHostSessions"
+                  ],
+                  "additionalProperties": false
+                },
+                "channels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "feishu",
+                          "wecom",
+                          "telegram",
+                          "bark",
+                          "webhook"
+                        ]
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "approval_needed",
+                            "turn_completed",
+                            "turn_failed"
+                          ]
+                        }
+                      },
+                      "endpointPreview": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "chatId": {
+                        "type": "string"
+                      },
+                      "apiBaseUrl": {
+                        "type": "string"
+                      },
+                      "hasSecret": {
+                        "type": "boolean"
+                      },
+                      "hasBotToken": {
+                        "type": "boolean"
+                      },
+                      "lastDelivery": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "ts": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "alertKind": {
+                            "type": "string",
+                            "enum": [
+                              "approval_needed",
+                              "turn_completed",
+                              "turn_failed",
+                              "test"
+                            ]
+                          },
+                          "targetId": {
+                            "type": "string"
+                          },
+                          "targetName": {
+                            "type": "string"
+                          },
+                          "targetType": {
+                            "type": "string"
+                          },
+                          "ok": {
+                            "type": "boolean"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "ts",
+                          "alertKind",
+                          "targetId",
+                          "targetName",
+                          "targetType",
+                          "ok",
+                          "title"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "type",
+                      "enabled",
+                      "events",
+                      "endpointPreview",
+                      "hasSecret",
+                      "hasBotToken"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "supportedChannelTypes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "feishu",
+                          "wecom",
+                          "telegram",
+                          "bark",
+                          "webhook"
+                        ]
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "requiresUrl": {
+                        "type": "boolean"
+                      },
+                      "supportsSecret": {
+                        "type": "boolean"
+                      },
+                      "requiresBotToken": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "label",
+                      "description",
+                      "requiresUrl",
+                      "supportsSecret",
+                      "requiresBotToken"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "activeWatchedHostSessions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "connectedClientCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "recentDeliveries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "ts": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "alertKind": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed",
+                          "test"
+                        ]
+                      },
+                      "targetId": {
+                        "type": "string"
+                      },
+                      "targetName": {
+                        "type": "string"
+                      },
+                      "targetType": {
+                        "type": "string"
+                      },
+                      "ok": {
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "ts",
+                      "alertKind",
+                      "targetId",
+                      "targetName",
+                      "targetType",
+                      "ok",
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "settings",
+                "channels",
+                "supportedChannelTypes",
+                "activeWatchedHostSessions",
+                "connectedClientCount",
+                "recentDeliveries"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "channel",
+            "snapshot"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "notification.removeChannel": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "channelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "channelId"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "settings": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "clientPushEnabled": {
+                  "type": "boolean"
+                },
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed"
+                    ]
+                  }
+                },
+                "approvalDelayMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 300000
+                },
+                "minTurnDurationMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3600000
+                },
+                "watchHostSessions": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled",
+                "clientPushEnabled",
+                "events",
+                "approvalDelayMs",
+                "minTurnDurationMs",
+                "watchHostSessions"
+              ],
+              "additionalProperties": false
+            },
+            "channels": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "approval_needed",
+                        "turn_completed",
+                        "turn_failed"
+                      ]
+                    }
+                  },
+                  "endpointPreview": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "chatId": {
+                    "type": "string"
+                  },
+                  "apiBaseUrl": {
+                    "type": "string"
+                  },
+                  "hasSecret": {
+                    "type": "boolean"
+                  },
+                  "hasBotToken": {
+                    "type": "boolean"
+                  },
+                  "lastDelivery": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "ts": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "alertKind": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed",
+                          "test"
+                        ]
+                      },
+                      "targetId": {
+                        "type": "string"
+                      },
+                      "targetName": {
+                        "type": "string"
+                      },
+                      "targetType": {
+                        "type": "string"
+                      },
+                      "ok": {
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "ts",
+                      "alertKind",
+                      "targetId",
+                      "targetName",
+                      "targetType",
+                      "ok",
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "type",
+                  "enabled",
+                  "events",
+                  "endpointPreview",
+                  "hasSecret",
+                  "hasBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "supportedChannelTypes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "feishu",
+                      "wecom",
+                      "telegram",
+                      "bark",
+                      "webhook"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "requiresUrl": {
+                    "type": "boolean"
+                  },
+                  "supportsSecret": {
+                    "type": "boolean"
+                  },
+                  "requiresBotToken": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "label",
+                  "description",
+                  "requiresUrl",
+                  "supportsSecret",
+                  "requiresBotToken"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "activeWatchedHostSessions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "connectedClientCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "recentDeliveries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "alertKind": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed",
+                      "test"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string"
+                  },
+                  "targetName": {
+                    "type": "string"
+                  },
+                  "targetType": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "ts",
+                  "alertKind",
+                  "targetId",
+                  "targetName",
+                  "targetType",
+                  "ok",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "settings",
+            "channels",
+            "supportedChannelTypes",
+            "activeWatchedHostSessions",
+            "connectedClientCount",
+            "recentDeliveries"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "notification.test": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "channelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "includeClientPush": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "deliveredCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "alertKind": {
+                    "type": "string",
+                    "enum": [
+                      "approval_needed",
+                      "turn_completed",
+                      "turn_failed",
+                      "test"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string"
+                  },
+                  "targetName": {
+                    "type": "string"
+                  },
+                  "targetType": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "ts",
+                  "alertKind",
+                  "targetId",
+                  "targetName",
+                  "targetType",
+                  "ok",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "snapshot": {
+              "type": "object",
+              "properties": {
+                "settings": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "clientPushEnabled": {
+                      "type": "boolean"
+                    },
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed"
+                        ]
+                      }
+                    },
+                    "approvalDelayMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 300000
+                    },
+                    "minTurnDurationMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 3600000
+                    },
+                    "watchHostSessions": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "clientPushEnabled",
+                    "events",
+                    "approvalDelayMs",
+                    "minTurnDurationMs",
+                    "watchHostSessions"
+                  ],
+                  "additionalProperties": false
+                },
+                "channels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "feishu",
+                          "wecom",
+                          "telegram",
+                          "bark",
+                          "webhook"
+                        ]
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "approval_needed",
+                            "turn_completed",
+                            "turn_failed"
+                          ]
+                        }
+                      },
+                      "endpointPreview": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "chatId": {
+                        "type": "string"
+                      },
+                      "apiBaseUrl": {
+                        "type": "string"
+                      },
+                      "hasSecret": {
+                        "type": "boolean"
+                      },
+                      "hasBotToken": {
+                        "type": "boolean"
+                      },
+                      "lastDelivery": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "ts": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "alertKind": {
+                            "type": "string",
+                            "enum": [
+                              "approval_needed",
+                              "turn_completed",
+                              "turn_failed",
+                              "test"
+                            ]
+                          },
+                          "targetId": {
+                            "type": "string"
+                          },
+                          "targetName": {
+                            "type": "string"
+                          },
+                          "targetType": {
+                            "type": "string"
+                          },
+                          "ok": {
+                            "type": "boolean"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "ts",
+                          "alertKind",
+                          "targetId",
+                          "targetName",
+                          "targetType",
+                          "ok",
+                          "title"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "type",
+                      "enabled",
+                      "events",
+                      "endpointPreview",
+                      "hasSecret",
+                      "hasBotToken"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "supportedChannelTypes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "feishu",
+                          "wecom",
+                          "telegram",
+                          "bark",
+                          "webhook"
+                        ]
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "requiresUrl": {
+                        "type": "boolean"
+                      },
+                      "supportsSecret": {
+                        "type": "boolean"
+                      },
+                      "requiresBotToken": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "label",
+                      "description",
+                      "requiresUrl",
+                      "supportsSecret",
+                      "requiresBotToken"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "activeWatchedHostSessions": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "connectedClientCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "recentDeliveries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "ts": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "alertKind": {
+                        "type": "string",
+                        "enum": [
+                          "approval_needed",
+                          "turn_completed",
+                          "turn_failed",
+                          "test"
+                        ]
+                      },
+                      "targetId": {
+                        "type": "string"
+                      },
+                      "targetName": {
+                        "type": "string"
+                      },
+                      "targetType": {
+                        "type": "string"
+                      },
+                      "ok": {
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "ts",
+                      "alertKind",
+                      "targetId",
+                      "targetName",
+                      "targetType",
+                      "ok",
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "settings",
+                "channels",
+                "supportedChannelTypes",
+                "activeWatchedHostSessions",
+                "connectedClientCount",
+                "recentDeliveries"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ok",
+            "deliveredCount",
+            "results",
+            "snapshot"
+          ],
+          "additionalProperties": false
+        }
       }
     },
     "notifications": {
@@ -26019,6 +29072,85 @@
           "enabled",
           "mcpEndpointReady",
           "providers"
+        ],
+        "additionalProperties": false
+      },
+      "notification.push": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "alert": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "approval_needed",
+                  "turn_completed",
+                  "turn_failed",
+                  "test"
+                ]
+              },
+              "urgency": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "normal"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              },
+              "hubId": {
+                "type": "string"
+              },
+              "hubName": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "sessionTitle": {
+                "type": "string"
+              },
+              "engineId": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "deepLink": {
+                "type": "string"
+              },
+              "ts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "urgency",
+              "title",
+              "body",
+              "hubId",
+              "hubName",
+              "deepLink",
+              "ts"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "alert"
         ],
         "additionalProperties": false
       }

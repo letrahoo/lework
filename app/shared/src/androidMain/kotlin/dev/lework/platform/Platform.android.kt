@@ -1,9 +1,15 @@
 package dev.lework.platform
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
@@ -37,6 +43,8 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +55,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
@@ -113,6 +122,9 @@ interface AndroidNativeDelegate {
         request: InAppPortalRequest,
         onError: (String) -> Unit,
     ): Boolean = false
+    fun requestPostNotificationsPermission(onResult: (Boolean) -> Unit) {
+        onResult(false)
+    }
 }
 
 object AndroidPlatformRuntime {
@@ -952,6 +964,11 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         unreadSessionKeys = unreadKeys,
         trackedActiveSessionKeys = trackedActiveKeys,
         themeMode = p.getString("pref_theme_mode", null)?.ifBlank { null } ?: memPrefs.themeMode,
+        localNotificationsEnabled = p.getBoolean("pref_local_notifications_enabled", memPrefs.localNotificationsEnabled),
+        notifyWhenFocusedOtherSession = p.getBoolean(
+            "pref_notify_focused_other_session",
+            memPrefs.notifyWhenFocusedOtherSession,
+        ),
     )
 }
 
@@ -973,6 +990,8 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         ?.putString("pref_unread_sessions", prefs.unreadSessionKeys.distinct().joinToString("|"))
         ?.putString("pref_tracked_active_sessions", prefs.trackedActiveSessionKeys.distinct().joinToString("|"))
         ?.putString("pref_theme_mode", prefs.themeMode)
+        ?.putBoolean("pref_local_notifications_enabled", prefs.localNotificationsEnabled)
+        ?.putBoolean("pref_notify_focused_other_session", prefs.notifyWhenFocusedOtherSession)
         ?.apply()
 }
 
@@ -1360,4 +1379,140 @@ actual fun openPortalInApp(
     val delegate = AndroidPlatformRuntime.nativeDelegate ?: return false
     logRuntimeEvent("PORTAL_WEBVIEW", "open id=${request.portalId} tailnet=${request.useTailnetProxy} rules=${request.proxyRules.size}")
     return delegate.presentPortalWebView(request, onError)
+}
+
+private const val ANDROID_NOTIFY_CHANNEL_URGENT = "lework_alerts_urgent"
+private const val ANDROID_NOTIFY_CHANNEL_GENERAL = "lework_alerts_general"
+
+private fun ensureAndroidNotificationChannels(nm: NotificationManager) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val urgentChannel = NotificationChannel(
+        ANDROID_NOTIFY_CHANNEL_URGENT,
+        "Lework 紧急提醒（待审批与异常）",
+        NotificationManager.IMPORTANCE_HIGH,
+    ).apply {
+        description = "当任务等待审批确认或执行异常中断时立即提醒"
+        enableVibration(true)
+    }
+    val generalChannel = NotificationChannel(
+        ANDROID_NOTIFY_CHANNEL_GENERAL,
+        "Lework 任务完成提醒",
+        NotificationManager.IMPORTANCE_DEFAULT,
+    ).apply {
+        description = "当长任务执行完成时发送提醒"
+    }
+    nm.createNotificationChannel(urgentChannel)
+    nm.createNotificationChannel(generalChannel)
+}
+
+actual fun canDeliverLocalNotifications(): Boolean = AndroidPlatformRuntime.appContext != null
+
+actual fun localNotificationChannelLabel(): String = "Android 系统通知"
+
+actual suspend fun queryLocalNotificationPermission(): LocalNotificationPermission {
+    val ctx = AndroidPlatformRuntime.appContext ?: return LocalNotificationPermission.UNSUPPORTED
+    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        ?: return LocalNotificationPermission.UNSUPPORTED
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val granted = ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            return LocalNotificationPermission.NOT_DETERMINED
+        }
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) {
+        return LocalNotificationPermission.DENIED
+    }
+    return LocalNotificationPermission.GRANTED
+}
+
+actual suspend fun requestLocalNotificationPermission(): LocalNotificationPermission {
+    val current = queryLocalNotificationPermission()
+    if (current == LocalNotificationPermission.GRANTED || current == LocalNotificationPermission.UNSUPPORTED) {
+        return current
+    }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        return current
+    }
+    val delegate = AndroidPlatformRuntime.nativeDelegate ?: return current
+    val deferred = CompletableDeferred<Boolean>()
+    delegate.requestPostNotificationsPermission { granted ->
+        deferred.complete(granted)
+    }
+    val granted = withTimeoutOrNull(30_000L) { deferred.await() } ?: false
+    return if (granted) LocalNotificationPermission.GRANTED else LocalNotificationPermission.DENIED
+}
+
+actual suspend fun deliverLocalNotification(
+    request: LocalNotificationRequest,
+): LocalNotificationDeliveryResult {
+    val ctx = AndroidPlatformRuntime.appContext
+        ?: return LocalNotificationDeliveryResult(delivered = false, error = "Android 上下文未就绪")
+    val perm = queryLocalNotificationPermission()
+    if (perm == LocalNotificationPermission.DENIED || perm == LocalNotificationPermission.NOT_DETERMINED) {
+        return LocalNotificationDeliveryResult(delivered = false, error = "请先在系统设置中开启 Lework 通知权限")
+    }
+    return try {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return LocalNotificationDeliveryResult(delivered = false, error = "系统通知服务不可用")
+        ensureAndroidNotificationChannels(nm)
+
+        val channelId = if (request.urgent) ANDROID_NOTIFY_CHANNEL_URGENT else ANDROID_NOTIFY_CHANNEL_GENERAL
+        val launchIntent = if (!request.deepLink.isNullOrBlank()) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(request.deepLink)).apply {
+                setPackage(ctx.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+        } else {
+            ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+        }
+
+        val notifId = request.id.hashCode().let { if (it == 0) 1001 else it }
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val contentIntent = launchIntent?.let {
+            PendingIntent.getActivity(ctx, notifId, it, pendingFlags)
+        }
+
+        val smallIcon = ctx.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
+        val bodyText = buildString {
+            val sub = request.subtitle?.trim().orEmpty()
+            if (sub.isNotEmpty()) {
+                append(sub)
+                append(" · ")
+            }
+            append(request.body.trim())
+        }
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(ctx, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(ctx)
+        }
+        builder
+            .setSmallIcon(smallIcon)
+            .setContentTitle(request.title.take(120))
+            .setContentText(bodyText.take(200))
+            .setStyle(Notification.BigTextStyle().bigText(bodyText.take(500)))
+            .setAutoCancel(true)
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            builder.setPriority(if (request.urgent) Notification.PRIORITY_HIGH else Notification.PRIORITY_DEFAULT)
+        }
+        nm.notify(notifId, builder.build())
+        LocalNotificationDeliveryResult(delivered = true, detail = "已通过 Android 系统通知展示")
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (err: Throwable) {
+        LocalNotificationDeliveryResult(delivered = false, error = err.message ?: "Android 通知发送失败")
+    }
 }

@@ -5,6 +5,7 @@ import dev.lework.protocol.AutomationRunUpdatedNotification
 import dev.lework.protocol.AutomationUpdatedNotification
 import dev.lework.protocol.BrowserStateResult
 import dev.lework.protocol.HubUpdateStatus
+import dev.lework.protocol.NotificationAlert
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.Workspace
 import dev.lework.transport.HubTransport
@@ -23,6 +24,7 @@ internal class MultiHostConnectionPool(
 ) {
     interface Listener {
         fun onHostEvent(hubId: String, event: AgentEvent)
+        suspend fun onHostAlert(hubId: String, alert: NotificationAlert) = Unit
         fun onHostSessionUpdated(hubId: String, session: SessionMeta)
         fun onHostAutomationUpdated(hubId: String, notification: AutomationUpdatedNotification)
         fun onHostAutomationRunUpdated(hubId: String, notification: AutomationRunUpdatedNotification)
@@ -180,12 +182,13 @@ internal class MultiHostConnectionPool(
         return evicted
     }
 
-    fun removeAndDisconnect(hubId: String) {
+    fun removeAndDisconnect(hubId: String, forgetAttention: Boolean = false) {
         val slot = slots.remove(hubId) ?: return
         slot.collectorJob?.cancel()
         slot.reconnectJob?.cancel()
         slot.subscribedSessionIds.clear()
         scope.launch {
+            if (forgetAttention) runCatching { slot.transport.unregisterAttention() }
             runCatching { slot.transport.disconnect() }
         }
     }
@@ -197,6 +200,7 @@ internal class MultiHostConnectionPool(
             slot.collectorJob?.cancel()
             slot.reconnectJob?.cancel()
             slot.subscribedSessionIds.clear()
+            runCatching { slot.transport.unregisterAttention() }
             runCatching { slot.transport.disconnect() }
         }
     }
@@ -209,6 +213,11 @@ internal class MultiHostConnectionPool(
             launch {
                 transport.events.collect { ev ->
                     listener?.onHostEvent(hubId, ev)
+                }
+            }
+            launch {
+                transport.alerts.collect { alert ->
+                    listener?.onHostAlert(hubId, alert)
                 }
             }
             launch {
