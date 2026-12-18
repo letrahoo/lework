@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -325,6 +326,7 @@ internal fun DesktopSidebar(
     onRenameHost: (hubId: String, newName: String) -> Unit = { _, _ -> },
     onPairAnotherHost: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSearchFocusChanged: (Boolean) -> Unit = {},
     onOpenGlobalSearch: (initialQuery: String) -> Unit = {},
     onToggleArchivedView: (Boolean) -> Unit,
     onToggleOnlyRunning: () -> Unit = {},
@@ -376,6 +378,11 @@ internal fun DesktopSidebar(
     val searchInteraction = remember { MutableInteractionSource() }
     val searchFocused by searchInteraction.collectIsFocusedAsState()
     val searchHovered by searchInteraction.collectIsHoveredAsState()
+    val latestOnSearchFocusChanged by rememberUpdatedState(onSearchFocusChanged)
+
+    DisposableEffect(Unit) {
+        onDispose { latestOnSearchFocusChanged(false) }
+    }
 
     ModalEscapeEffect(
         enabled = showHostSwitcher,
@@ -858,6 +865,7 @@ internal fun DesktopSidebar(
                             cursorBrush = SolidColor(Everforest.Green),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onFocusChanged { fs -> latestOnSearchFocusChanged(fs.isFocused) }
                                 .testTag("drawer_search_input"),
                         )
                     }

@@ -116,6 +116,17 @@ fun main(args: Array<String>) {
             }
         }
 
+        fun ensureComposeContentFocused(win: ComposeWindow) {
+            val owner = win.focusOwner
+            if (owner != null && owner !== win && SwingUtilities.isDescendingFrom(owner, win.contentPane)) {
+                return
+            }
+            val target = win.mostRecentFocusOwner?.takeIf {
+                it !== win && it.isShowing && it.isFocusable && SwingUtilities.isDescendingFrom(it, win.contentPane)
+            } ?: win.focusTraversalPolicy?.getDefaultComponent(win)
+            target?.requestFocusInWindow()
+        }
+
         fun showAndFocusWindow(reason: String) {
             logRuntimeEvent("WINDOW", "show requested reason=$reason")
             isWindowVisible = true
@@ -136,16 +147,17 @@ fun main(args: Array<String>) {
                 if (win.isVisible) {
                     win.toFront()
                     win.requestFocus()
+                    ensureComposeContentFocused(win)
                 }
             }
         }
 
         fun hideWindow(reason: String, keepComposeVisible: Boolean) {
             logRuntimeEvent("WINDOW", "hide requested reason=$reason keepComposeVisible=$keepComposeVisible")
+            JvmDesktopRuntime.onWindowFocusChanged(false)
             if (!keepComposeVisible) {
                 isWindowVisible = false
             }
-            JvmDesktopRuntime.onWindowFocusChanged(false)
             if (MacGlobalHotkeyBridge.isMacOs && MacGlobalHotkeyBridge.hideApp()) {
                 return
             }
@@ -297,6 +309,11 @@ fun main(args: Array<String>) {
                 val listener = object : WindowFocusListener {
                     override fun windowGainedFocus(e: WindowEvent?) {
                         JvmDesktopRuntime.onWindowFocusChanged(true)
+                        SwingUtilities.invokeLater {
+                            if (window.isVisible && window.isFocused) {
+                                ensureComposeContentFocused(window)
+                            }
+                        }
                     }
 
                     override fun windowLostFocus(e: WindowEvent?) {

@@ -26,15 +26,28 @@ import androidx.compose.ui.input.key.type
 class ModalEscapeDispatcher {
     private data class Entry(
         val id: Long,
+        val blocksComposerFocus: Boolean,
         val onDismiss: () -> Unit,
     )
 
     private var nextId: Long = 0L
     private val entries = ArrayDeque<Entry>()
 
-    fun push(onDismiss: () -> Unit): Long {
+    fun push(onDismiss: () -> Unit): Long =
+        push(blocksComposerFocus = true, onDismiss = onDismiss)
+
+    fun push(
+        blocksComposerFocus: Boolean,
+        onDismiss: () -> Unit,
+    ): Long {
         val id = ++nextId
-        entries.addLast(Entry(id = id, onDismiss = onDismiss))
+        entries.addLast(
+            Entry(
+                id = id,
+                blocksComposerFocus = blocksComposerFocus,
+                onDismiss = onDismiss,
+            ),
+        )
         return id
     }
 
@@ -52,6 +65,14 @@ class ModalEscapeDispatcher {
     }
 
     fun hasActiveModals(): Boolean = entries.isNotEmpty()
+
+    /**
+     * Returns true when at least one active Escape-dismissible overlay/state should block
+     * automatic composer focus restoration (e.g. dialogs, lightboxes, find bars, active
+     * conversation text selection, queued prompt inline editing, or host switcher).
+     * Excludes composer-owned popups such as `/` slash commands and `@` mentions.
+     */
+    fun hasBlockingModals(): Boolean = entries.any { it.blocksComposerFocus }
 }
 
 val LocalModalEscapeDispatcher = staticCompositionLocalOf<ModalEscapeDispatcher?> { null }
@@ -63,13 +84,14 @@ val LocalModalEscapeDispatcher = staticCompositionLocalOf<ModalEscapeDispatcher?
 @Composable
 fun ModalEscapeEffect(
     enabled: Boolean = true,
+    blocksComposerFocus: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     val dispatcher = LocalModalEscapeDispatcher.current ?: return
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     if (enabled) {
-        DisposableEffect(dispatcher) {
-            val id = dispatcher.push { latestOnDismiss() }
+        DisposableEffect(dispatcher, blocksComposerFocus) {
+            val id = dispatcher.push(blocksComposerFocus = blocksComposerFocus) { latestOnDismiss() }
             onDispose {
                 dispatcher.remove(id)
             }
