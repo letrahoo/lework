@@ -12,6 +12,76 @@
 
 ---
 
+## [v0.12.14] - 2026-12-18
+
+### 新增
+- **实现 Pi 双模自动检测（pi --mode rpc + 内嵌基线修复）、树形历史与工具 diff 渲染**（[#189](https://github.com/letrahoo/lework/pull/189)）
+
+---
+
+## [v0.12.13] - 2026-12-18
+
+### 新增
+- **补齐跨引擎压缩/分支/插话/多工作区控制与按能力裁剪 UI**（[#188](https://github.com/letrahoo/lework/pull/188)）
+
+---
+
+## [v0.12.12] - 2026-12-18
+
+### 新增
+- **接入真实 dsh --profile acp 适配器，补齐缓存历史、用量统计与子任务归属**（[#185](https://github.com/letrahoo/lework/pull/185)）
+
+---
+
+## [v0.12.11] - 2026-12-18
+
+### 新增
+- **接入 AGY 1.6 官方额度、轮次用量元信息与 7 档推理等级解析**（[#186](https://github.com/letrahoo/lework/pull/186)）
+
+---
+
+## [v0.12.10] - 2026-12-18
+
+### 新增
+- **桌面端重回前台且无其他状态时自动聚焦输入框**（[#178](https://github.com/letrahoo/lework/pull/178)）
+- **补齐 Codex app-server 实时工具项、用量、会话审批与动态模型/技能目录**（[#183](https://github.com/letrahoo/lework/pull/183)）
+- **拉齐 Claude ACP 0.108 推理等级、AskUserQuestion 交互、模式同步与实时用量**（[#184](https://github.com/letrahoo/lework/pull/184)）
+
+### 修复
+- **适配 AGY ask_question 终端交互、结构化时间线卡片与多选提交**（[#179](https://github.com/letrahoo/lework/pull/179)）
+- **支持异步提问选项和自填回答，保留当前任务与草稿**（[#180](https://github.com/letrahoo/lework/pull/180)）
+- **使用 Xcode 26 恢复 TestFlight 自动上传并确认内部测试状态**（[#181](https://github.com/letrahoo/lework/pull/181)）
+
+---
+
+## [v0.12.9] - 2026-12-18
+
+### 修复
+- **优化桌面端全局搜索弹窗排版与筛选栏视觉层级**（[#177](https://github.com/letrahoo/lework/pull/177)）
+
+---
+
+## [v0.12.8] - 2026-12-18
+
+### 修复
+- **修复列表缩进代码块与围栏闭合导致的奇偶反转渲染**（[#176](https://github.com/letrahoo/lework/pull/176)）
+
+---
+
+## [v0.12.7] - 2026-12-18
+
+### 新增
+- **自动内联嵌入本地图片缩略图预览**（[#175](https://github.com/letrahoo/lework/pull/175)）
+
+---
+
+## [v0.12.6] - 2026-12-17
+
+### 新增
+- **抽离通用插件宿主与 HealthKit 能力契约，移除私有业务硬编码**（[#173](https://github.com/letrahoo/lework/pull/173)）
+
+---
+
 ## [v0.12.5] - 2026-12-17
 
 ### 修复
@@ -945,7 +1015,16 @@
 
 ---
 
-[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.5...HEAD
+[未发布 / Unreleased]: https://github.com/letrahoo/lework/compare/v0.12.14...HEAD
+[v0.12.14]: https://github.com/letrahoo/lework/compare/v0.12.13...v0.12.14
+[v0.12.13]: https://github.com/letrahoo/lework/compare/v0.12.12...v0.12.13
+[v0.12.12]: https://github.com/letrahoo/lework/compare/v0.12.11...v0.12.12
+[v0.12.11]: https://github.com/letrahoo/lework/compare/v0.12.10...v0.12.11
+[v0.12.10]: https://github.com/letrahoo/lework/compare/v0.12.9...v0.12.10
+[v0.12.9]: https://github.com/letrahoo/lework/compare/v0.12.8...v0.12.9
+[v0.12.8]: https://github.com/letrahoo/lework/compare/v0.12.7...v0.12.8
+[v0.12.7]: https://github.com/letrahoo/lework/compare/v0.12.6...v0.12.7
+[v0.12.6]: https://github.com/letrahoo/lework/compare/v0.12.5...v0.12.6
 [v0.12.5]: https://github.com/letrahoo/lework/compare/v0.12.4...v0.12.5
 [v0.12.4]: https://github.com/letrahoo/lework/compare/v0.12.3...v0.12.4
 [v0.12.3]: https://github.com/letrahoo/lework/compare/v0.12.2...v0.12.3
