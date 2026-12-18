@@ -8,6 +8,9 @@ plugins {
     alias(libs.plugins.composeCompiler)
 }
 
+// Only internal TestFlight builds opt out of the memory-intensive K/N release optimizer.
+val internalTestFlight = providers.gradleProperty("leworkInternalTestFlight").orNull == "true"
+
 kotlin {
     jvm {
         compilerOptions {
@@ -29,6 +32,7 @@ kotlin {
         iosTarget.binaries.framework {
             baseName = "Shared"
             isStatic = true
+            if (internalTestFlight) optimized = false
             binaryOption("bundleId", "dev.lework.shared")
         }
     }

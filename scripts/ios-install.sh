@@ -365,6 +365,16 @@ if [[ "$MODE" == "--testflight" ]]; then
     USE_MANUAL_DIST_PROFILE=1
   fi
 
+  prepare_internal_testflight() {
+    [[ "${LEWORK_TESTFLIGHT_INTERNAL_ONLY:-0}" == 1 ]] || return 0
+    local app="$ARCHIVE_PATH/Products/Applications/iosApp.app"
+    codesign --verify --deep --strict "$app"
+    test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
+    test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$EFFECTIVE_IOS_VERSION"
+    test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$EFFECTIVE_IOS_BUILD"
+    plutil -insert testFlightInternalTestingOnly -bool YES "$EXPORT_OPTIONS_PLIST"
+  }
+
   echo "==> Archiving Lework v$EFFECTIVE_IOS_VERSION (build $EFFECTIVE_IOS_BUILD, $IOS_BUILD_CONFIG) for TestFlight (Team $TEAM_ID, $BUNDLE_ID)..."
   if [[ "$USE_MANUAL_DIST_PROFILE" -eq 1 ]]; then
     xcodebuild \
@@ -414,6 +424,7 @@ if [[ "$MODE" == "--testflight" ]]; then
 </plist>
 EOF
 
+    prepare_internal_testflight
     if [[ "$EXPORT_ONLY" -eq 1 ]]; then
       echo "==> Exporting signed App Store / TestFlight IPA..."
     else
@@ -465,6 +476,7 @@ EOF
 </plist>
 EOF
 
+    prepare_internal_testflight
     if [[ "$EXPORT_ONLY" -eq 1 ]]; then
       echo "==> Exporting signed App Store / TestFlight IPA..."
     else
