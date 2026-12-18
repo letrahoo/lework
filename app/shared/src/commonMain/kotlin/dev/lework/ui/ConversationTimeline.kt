@@ -157,7 +157,7 @@ private fun groupTimelineSegments(
         } else if (item is ChatTimelineItem.Tool || item is ChatTimelineItem.Reasoning) {
             // Assistant updates are conversation messages and end the current group of steps.
             pendingProcess.add(item)
-        } else if (item is ChatTimelineItem.Assistant &&
+        } else if (item is ChatTimelineItem.Assistant && item.questions.isEmpty() &&
             (item.text.length > virtualizeMinChars || item.text.count { it == '\n' } >= maxInlineBlocks)
         ) {
             flushProcess()
@@ -200,6 +200,8 @@ internal fun ConversationStreamView(
     transcript: SessionTranscript,
     isSessionRunning: Boolean,
     onLoadOlder: () -> Unit,
+    questionHostId: String? = null,
+    onAnswerQuestion: (suspend (String?, String, String, String) -> Unit)? = null,
     onCancelQueuedPrompt: (Int) -> Unit = {},
     onClearQueuedPrompts: () -> Unit = {},
     onEditQueuedPrompt: (Int, String) -> Unit = { _, _ -> },
@@ -464,6 +466,10 @@ internal fun ConversationStreamView(
     val copyFeedback = LocalCopyFeedbackController.current
     val targetRegistry = LocalMarkdownContextTargetRegistry.current
     val scope = rememberCoroutineScope()
+    val pendingQuestion = remember(transcript.items, transcript.hasMoreAfter) { transcript.pendingQuestion }
+    val answerState = remember(questionHostId, sessionKey, pendingQuestion?.id, pendingQuestion?.questions) {
+        pendingQuestion?.let { QuestionAnswerState(it.questions) }
+    }
     val density = LocalDensity.current
     val modKey = remember { desktopPrimaryShortcutSymbol() }
     val isMacDesktop = remember { platformName().contains("mac", ignoreCase = true) }
@@ -1031,6 +1037,19 @@ internal fun ConversationStreamView(
                         }
                         is TimelineSegment.Single -> MessageTimelineRow(
                             item = segment.item,
+                            answerState = answerState?.takeIf {
+                                onAnswerQuestion != null && segment.item is ChatTimelineItem.Assistant &&
+                                    segment.item.id == pendingQuestion?.id
+                            },
+                            onSubmitAnswer = {
+                                if (answerState != null && pendingQuestion != null && onAnswerQuestion != null) {
+                                    scope.launch {
+                                        answerState.submit { text ->
+                                            onAnswerQuestion(questionHostId, sessionKey, pendingQuestion.id, text)
+                                        }
+                                    }
+                                }
+                            },
                             nowMs = nowMs,
                             isSessionRunning = isSessionRunning,
                             subagents = subagents,
@@ -1808,6 +1827,8 @@ private val AUTO_ATTACHMENT_PLACEHOLDER_REGEX =
 @Composable
 private fun MessageTimelineRow(
     item: ChatTimelineItem,
+    answerState: QuestionAnswerState?,
+    onSubmitAnswer: () -> Unit,
     nowMs: Long,
     isSessionRunning: Boolean = false,
     subagents: List<SubagentSummary> = emptyList(),
@@ -2039,10 +2060,14 @@ private fun MessageTimelineRow(
                             },
                         ),
                 ) {
-                    EverforestMarkdownContent(
-                        markdown = item.text,
-                        modifier = Modifier.padding(vertical = 2.dp),
-                    )
+                    if (answerState != null) {
+                        DisableSelection { AsyncQuestionCard(answerState, onSubmitAnswer) }
+                    } else {
+                        EverforestMarkdownContent(
+                            markdown = item.text,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
+                    }
                     MessageTimestampCaption(
                         prefix = if (item.isProgress) "进度" else "回复",
                         timestampMs = item.ts,

@@ -561,6 +561,11 @@ class FakeHubTransport : HubTransport {
         return "turn_${sentPrompts.size}"
     }
 
+    override suspend fun answerQuestion(sessionId: String, messageId: String, text: String) {
+        sendPromptException?.let { throw it }
+        sentPromptParams.add(SessionPromptParams(sessionId, text, answerTo = messageId))
+    }
+
     override suspend fun cancelSession(sessionId: String) {
         if (cancelSessionDelayMs > 0L) delay(cancelSessionDelayMs)
         cancelledSessionIds.add(sessionId)

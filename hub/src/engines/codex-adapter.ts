@@ -479,6 +479,18 @@ class CodexAppServerSession implements EngineSession {
     }
   }
 
+  async steer(text: string): Promise<void> {
+    const expectedTurnId = this.activeTurnId
+    if (!expectedTurnId || !this.rpc || !this.threadId || !this.turnWaiter || this.closed || this.cancelled) {
+      throw new Error('当前任务已变化，请刷新会话后再回答。')
+    }
+    await this.rpc.request('turn/steer', {
+      threadId: this.threadId,
+      expectedTurnId,
+      input: [{ type: 'text', text }],
+    }, 30_000)
+  }
+
   async cancel(): Promise<void> {
     this.cancelled = true
     await this.startingTurn?.catch(() => undefined)

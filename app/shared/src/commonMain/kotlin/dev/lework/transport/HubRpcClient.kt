@@ -237,6 +237,8 @@ interface HubTransport {
         engineId = engineId,
     )
 
+    suspend fun answerQuestion(sessionId: String, messageId: String, text: String)
+
     suspend fun cancelSession(sessionId: String)
     suspend fun cancelQueuedPrompt(
         sessionId: String,
@@ -1060,6 +1062,14 @@ class HubRpcClient(
                 ),
             ),
         ).turnId
+
+    override suspend fun answerQuestion(sessionId: String, messageId: String, text: String) {
+        call<SessionPromptResult>(
+            "session.prompt",
+            encodeParams(SessionPromptParams(sessionId = sessionId, text = text, answerTo = messageId)),
+            timeoutMs = 35_000L,
+        )
+    }
 
     override suspend fun cancelSession(sessionId: String) {
         call<OkResult>("session.cancel", encodeParams(SessionCancelParams(sessionId = sessionId)))

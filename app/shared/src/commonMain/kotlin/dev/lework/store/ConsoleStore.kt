@@ -7027,6 +7027,16 @@ class ConsoleStore(
         }
     }
 
+    // An inline answer belongs to the original session, independent of the
+    // next-message picker, its draft, staged files and one-turn grants.
+    internal suspend fun answerQuestion(hostId: String?, sessionId: String, messageId: String, text: String) {
+        val current = _state.value
+        check(current.connectionStatus == ConnectionStatus.CONNECTED) { "请等主机重新连接后再发送。" }
+        check(current.effectiveActiveHostId == hostId && current.activeSessionId == sessionId &&
+            current.activeTranscript.pendingQuestion?.id == messageId) { "问题已变化，请查看最新消息。" }
+        transportForHost(hostId).answerQuestion(sessionId, messageId, text)
+    }
+
     fun sendPrompt(text: String) {
         val trimmed = text.trim()
         val s = _state.value

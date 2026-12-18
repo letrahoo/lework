@@ -558,6 +558,14 @@ export const ArtifactContentResult = z.object({
 })
 export type ArtifactContentResult = z.infer<typeof ArtifactContentResult>
 
+// A non-blocking question is part of an assistant message. Keep text as the
+// fallback for clients that cannot render the structured choices.
+export const AsyncUserInputQuestion = z.object({
+  title: z.string().trim().min(1),
+  options: z.array(z.string().trim().min(1)).optional(),
+})
+export type AsyncUserInputQuestion = z.infer<typeof AsyncUserInputQuestion>
+
 export const AssistantMessagePhase = z.enum(['commentary', 'partial_answer', 'final_answer'])
 export type AssistantMessagePhase = z.infer<typeof AssistantMessagePhase>
 
@@ -773,6 +781,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
     messageId: z.string(),
     text: z.string(),
     phase: AssistantMessagePhase.optional(),
+    delivery: z.literal('async').optional(),
+    questions: z.array(AsyncUserInputQuestion).min(1).optional(),
   }),
   z.object({ ...base, type: z.literal('reasoning.delta'), messageId: z.string(), text: z.string() }),
   z.object({
@@ -1778,7 +1788,7 @@ export const Methods = {
     result: z.object({ session: SessionMeta }),
   },
   'session.prompt': {
-    params: sessionPromptParams,
+    params: sessionPromptParams.extend({ answerTo: z.string().min(1).optional() }),
     result: z.object({ turnId: z.string() }),
   },
   'session.handoffPrompt': {

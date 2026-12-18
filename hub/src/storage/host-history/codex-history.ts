@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AgentEvent } from '@lework/protocol'
-import { codexMessagePhase } from '../../engines/codex-messages.ts'
+import { codexMessagePhase, codexQuestions, questionText } from '../../engines/codex-messages.ts'
 import {
   downscaleInlineImageBase64,
   parseStagedImagePromptHeader,
@@ -253,6 +253,7 @@ export function parseCodexTranscript(
   const workspaces: string[] = []
   const openTools = new Set<string>()
   const assistantIds = new Set<string>()
+  const questionIds = new Set<string>()
   const ignoredStepTools = new Set<string>()
   const planHygiene = new PlanTurnHygieneTracker()
   let activeTurn = false
@@ -291,6 +292,14 @@ export function parseCodexTranscript(
           output?: string
           reason?: string
           content?: CodexContentPart[]
+          item?: {
+            type?: string
+            id?: string
+            delivery?: string
+            phase?: string
+            questions?: unknown
+            content?: CodexContentPart[]
+          }
         }
       }
       const ts = o.timestamp ? Date.parse(o.timestamp) || Date.now() : Date.now()
@@ -340,6 +349,33 @@ export function parseCodexTranscript(
         if (planHygiene.onTurnEnded()) emitPlanCleared(ts)
       }
 
+      // Rollouts mirror the same async prompt as a tool call, a completed
+      // AgentMessage and a tool receipt. Keep one message even across partial reads.
+      const item = o.payload?.item
+      const completed = o.type === 'event_msg' && o.payload?.type === 'item_completed' &&
+        item?.type === 'AgentMessage' && item.delivery === 'async'
+      const call = o.type === 'response_item' && o.payload?.type === 'function_call' &&
+        o.payload.name === 'request_user_input_async'
+      if (completed || call) {
+        const id = completed ? item.id : o.payload?.call_id
+        let rawQuestions = item?.questions
+        if (call) {
+          try { rawQuestions = JSON.parse(o.payload?.arguments ?? '')?.questions } catch { /* malformed tool */ }
+        }
+        const questions = codexQuestions(rawQuestions)
+        if (id && questions) {
+          if (questionIds.has(id)) continue
+          questionIds.add(id)
+          assistantIds.add(id)
+          hasTurnActivitySinceCancel = true
+          events.push({
+            seq: seq++, sessionId, ts, type: 'message.assistant.delta', messageId: id,
+            text: item?.content?.map(c => c.text).join('\n') || questionText(questions),
+            phase: codexMessagePhase(item?.phase) ?? 'final_answer', delivery: 'async', questions,
+          })
+          continue
+        }
+      }
       if (o.type === 'response_item' && o.payload?.type === 'message') {
         const role = o.payload.role
         const messageText = (o.payload.content ?? [])

@@ -1,4 +1,4 @@
-import { AssistantMessagePhase, type AgentEventBody } from '@lework/protocol'
+import { AssistantMessagePhase, AsyncUserInputQuestion, type AgentEventBody } from '@lework/protocol'
 
 export function codexMessagePhase(value: unknown): AssistantMessagePhase | undefined {
   if (typeof value !== 'string') return undefined
@@ -7,6 +7,22 @@ export function codexMessagePhase(value: unknown): AssistantMessagePhase | undef
 }
 
 type AssistantDelta = Extract<AgentEventBody, { type: 'message.assistant.delta' }>
+
+/** Only explicit structured questions are interactive. Async updates can also be plain text. */
+export function codexQuestions(value: unknown): AsyncUserInputQuestion[] | undefined {
+  if (!Array.isArray(value) || !value.length) return
+  const questions: AsyncUserInputQuestion[] = []
+  for (const q of value) {
+    const parsed = AsyncUserInputQuestion.safeParse({ title: q?.title, options: q?.options ?? undefined })
+    if (!parsed.success) return
+    questions.push(parsed.data)
+  }
+  return questions
+}
+
+export function questionText(questions: AsyncUserInputQuestion[]): string {
+  return questions.map(q => [q.title, ...(q.options ?? []).map(o => '- ' + o)].join('\n')).join('\n\n')
+}
 
 interface MessageState {
   text: string
@@ -47,6 +63,8 @@ export class CodexMessageStream {
     message.phase = codexMessagePhase(isDelta ? params.phase : item?.phase) ?? previousPhase
     if (method === 'item/started') return
 
+    const asyncDelivery = method === 'item/completed' && item?.delivery === 'async'
+    const questions = asyncDelivery ? codexQuestions(item?.questions) : undefined
     let text = ''
     if (isDelta) {
       if (typeof params.delta !== 'string') return
@@ -57,6 +75,7 @@ export class CodexMessageStream {
       if (typeof item?.text === 'string' && item.text.startsWith(message.text)) {
         text = item.text.slice(message.text.length)
       }
+      if (questions && !text && !message.text) text = questionText(questions)
       message.completed = true
       if (this.currentId === id) this.currentId = undefined
       if (nativeKey && nativeKey !== id) this.messages.set(nativeKey, message)
@@ -65,12 +84,14 @@ export class CodexMessageStream {
     // message without repeating its text or creating an empty bubble.
     const phaseChanged = message.text.length > 0 && previousPhase !== message.phase
     message.text = message.completed ? '' : message.text + text
-    if (!text && !phaseChanged) return
+    if (!text && !phaseChanged && !questions) return
     return {
       type: 'message.assistant.delta',
       messageId: id,
       text,
       ...(message.phase && { phase: message.phase }),
+      ...(asyncDelivery && { delivery: 'async' }),
+      ...(questions && { questions }),
     }
   }
 }

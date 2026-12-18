@@ -2012,6 +2012,8 @@ private fun DesktopActiveConversationSection(
                         transcript = transcript,
                         isSessionRunning = sessRunning,
                         onLoadOlder = { store.loadOlderHistory(activeKey) },
+                        questionHostId = state.effectiveActiveHostId,
+                        onAnswerQuestion = store::answerQuestion,
                         onCancelQueuedPrompt = store::cancelQueuedPrompt,
                         onClearQueuedPrompts = store::clearQueuedPrompts,
                         onEditQueuedPrompt = store::editQueuedPrompt,

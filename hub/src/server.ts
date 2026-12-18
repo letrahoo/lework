@@ -1702,6 +1702,7 @@ export class HubServer {
       case 'session.handoffPrompt':
       case 'session.prompt': {
         const p = params as {
+          answerTo?: string
           engineId?: string
           sessionId: string
           text: string
@@ -1743,6 +1744,7 @@ export class HubServer {
         const legacyFullAccess = !conn.supportsCodexFullAccess && !p.mode &&
           this.sessionManager.getSessionMeta(p.sessionId)?.mode === 'fullAccess'
         return await this.sessionManager.prompt(p.sessionId, p.text, {
+          answerTo: p.answerTo,
           engineId: p.engineId,
           images: p.images,
           files: p.files,

@@ -730,6 +730,7 @@ export class SessionManager {
     sessionId: string,
     text: string,
     overrides?: {
+      answerTo?: string
       engineId?: string
       images?: PromptImageAttachment[]
       files?: PromptFileAttachment[]
@@ -745,6 +746,37 @@ export class SessionManager {
     }
     this.dispatching.add(sessionId)
     try {
+      if (overrides?.answerTo) {
+        if (!text.trim() || overrides.engineId || overrides.images?.length || overrides.files?.length) {
+          throw new HubRpcError(ErrorCode.InvalidParams, '请用文字回答当前问题。')
+        }
+        const active = this.sessions.get(sessionId)
+        const task = this.tasks.get(sessionId)
+        const host = !active && !task ? this.hostInspector.readHostSessionEvents(sessionId) : undefined
+        const meta = active?.meta ?? task?.meta ?? host?.session
+        const events = active?.events ?? (task ? this.history.events(sessionId) : host?.events)
+        // A second client may already have answered, or a later turn may have started.
+        const latest = events?.findLast(e => e.type === 'message.user' ||
+          (e.type === 'turn.done' && e.stopReason === 'cancelled') ||
+          (e.type === 'message.assistant.delta' && e.questions?.length))
+        if (meta?.engineId !== 'codex' || latest?.type !== 'message.assistant.delta' ||
+            latest.messageId !== overrides.answerTo || active?.cancelInFlight || active?.cancelled) {
+          throw new HubRpcError(ErrorCode.Conflict, '这个问题已过期，请查看最新消息。')
+        }
+        if (meta.state === 'running') {
+          const turnId = active?.activeTurnId
+          if (!active?.handle.steer || !turnId || active.activeTurnDoneEmitted) {
+            throw new HubRpcError(ErrorCode.Conflict, '暂时无法向当前任务发送回答，请稍后重试。')
+          }
+          await active.handle.steer(text)
+          this.appendEvent(active, { type: 'message.user', messageId: 'u_' + crypto.randomUUID(), text })
+          return { turnId }
+        }
+        // An unanswered question can outlive the turn. Resume normally when idle.
+        if (meta.state !== 'idle') {
+          throw new HubRpcError(ErrorCode.Conflict, '请先处理当前会话的待确认操作。')
+        }
+      }
       return await this.dispatchPrompt(sessionId, text, overrides)
     } finally {
       this.dispatching.delete(sessionId)

@@ -808,6 +808,12 @@ data class ArtifactContentResult(
 )
 
 @Serializable
+data class AsyncUserInputQuestion(
+    val title: String,
+    val options: List<String> = emptyList(),
+)
+
+@Serializable
 enum class AssistantMessagePhase {
     @SerialName("commentary") COMMENTARY,
     @SerialName("partial_answer") PARTIAL_ANSWER,
@@ -908,6 +914,8 @@ sealed interface AgentEvent {
         val messageId: String,
         val text: String,
         val phase: AssistantMessagePhase? = null,
+        val delivery: String? = null,
+        val questions: List<AsyncUserInputQuestion>? = null,
     ) : AgentEvent
 
     @Serializable
@@ -1190,6 +1198,7 @@ data class SessionPromptParams(
     val mode: SessionMode? = null,
     val grants: List<String>? = null,
     val grantSelections: Map<String, List<String>>? = null,
+    val answerTo: String? = null,
 )
 
 @Serializable
