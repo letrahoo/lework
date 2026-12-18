@@ -519,7 +519,8 @@ internal fun ClaudeStyleComposer(
                                             modifier = Modifier.testTag("composer_pick_files"),
                                         )
                                     }
-                                    if (imageSupported && remainingImageSlots > 0) {
+                                    val effectiveImageSupported = imageSupported && state.selectedEngineSupportsImages
+                                    if (effectiveImageSupported && remainingImageSlots > 0) {
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
@@ -714,32 +715,34 @@ internal fun ClaudeStyleComposer(
                                 onClick = onOpenWorkspaceSheet,
                             )
                         }
-                        val modeColor = modeAccentColor(state.selectedMode)
-                        val hasMultipleModes = state.availableModes.size > 1
-                        Box {
-                            ComposerMetaChip(
-                                icon = null,
-                                label = state.composerModeLabel(),
-                                tint = modeColor,
-                                labelColor = modeColor,
-                                trailingIcon = if (hasMultipleModes) {
-                                    if (showModeMenu) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown
-                                } else {
-                                    null
-                                },
-                                backgroundColor = if (showModeMenu) Everforest.Bg3 else Everforest.Bg2,
-                                border = if (showModeMenu) BorderStroke(1.dp, modeColor.copy(alpha = 0.45f)) else null,
-                                enabled = hasMultipleModes,
-                                testTag = "composer_mode_btn",
-                                onClick = { showModeMenu = !showModeMenu },
-                            )
-                            ExecutionModeDropdownMenu(
-                                expanded = showModeMenu && hasMultipleModes,
-                                state = state,
-                                onRestartWithMode = onRestartWithMode,
-                                onSelectMode = onSelectMode,
-                                onDismiss = { showModeMenu = false },
-                            )
+                        if (state.selectedEngineSupportsModes) {
+                            val modeColor = modeAccentColor(state.selectedMode)
+                            val hasMultipleModes = state.availableModes.size > 1
+                            Box {
+                                ComposerMetaChip(
+                                    icon = null,
+                                    label = state.composerModeLabel(),
+                                    tint = modeColor,
+                                    labelColor = modeColor,
+                                    trailingIcon = if (hasMultipleModes) {
+                                        if (showModeMenu) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown
+                                    } else {
+                                        null
+                                    },
+                                    backgroundColor = if (showModeMenu) Everforest.Bg3 else Everforest.Bg2,
+                                    border = if (showModeMenu) BorderStroke(1.dp, modeColor.copy(alpha = 0.45f)) else null,
+                                    enabled = hasMultipleModes,
+                                    testTag = "composer_mode_btn",
+                                    onClick = { showModeMenu = !showModeMenu },
+                                )
+                                ExecutionModeDropdownMenu(
+                                    expanded = showModeMenu && hasMultipleModes,
+                                    state = state,
+                                    onRestartWithMode = onRestartWithMode,
+                                    onSelectMode = onSelectMode,
+                                    onDismiss = { showModeMenu = false },
+                                )
+                            }
                         }
                         if (state.availableEfforts.size > 1) {
                             ComposerMetaChip(

@@ -56,7 +56,10 @@ class CodexReasoningTest {
     fun clientAdvertisesAndPersistsTheSameLevelsItCanDecodeAndSelect() {
         val hello = encodeParams(ClientInfo("lework-mobile", "test", "android", supportsCodexAutoReview = true)).jsonObject
         assertTrue(hello.getValue("supportsCodexAutoReview").jsonPrimitive.boolean)
-        assertEquals(levels, hello.getValue("supportedReasoningEfforts").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(
+            listOf("off", "minimal") + levels,
+            hello.getValue("supportedReasoningEfforts").jsonArray.map { it.jsonPrimitive.content },
+        )
         assertEquals(levels, state.availableEfforts.map(::effortToWire))
         for (effort in state.availableEfforts) {
             assertEquals(effort, parseEffort(effortToWire(effort)))

@@ -120,6 +120,9 @@ export class ClaudeCodeAdapter implements EngineAdapter {
       modes: true,
       history: true,
       cancel: true,
+      compact: true,
+      fork: true,
+      steer: true,
     }
   }
 
@@ -165,6 +168,10 @@ class ClaudeAcpSession implements EngineSession {
   private hasEffortConfigOption = false
   private supportsLoadSession = false
   private supportsClose = false
+  private supportsFork = false
+  private supportsAdditionalDirs = false
+  private supportsSteering = false
+  private lastMcpServers: Array<Record<string, unknown>> = []
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private readonly pendingInteractions = new Map<string, PendingClaudeInteraction>()
   private readonly activeSubagentToolIds = new Set<string>()
@@ -255,6 +262,17 @@ class ClaudeAcpSession implements EngineSession {
         : null
     this.supportsLoadSession = agentCaps?.loadSession === true
     this.supportsClose = Boolean(sessionCaps?.close)
+    this.supportsFork = Boolean(sessionCaps?.fork)
+    this.supportsAdditionalDirs = Boolean(sessionCaps?.additionalDirectories)
+    const initMeta =
+      initRes?._meta && typeof initRes._meta === 'object'
+        ? (initRes._meta as Record<string, unknown>)
+        : null
+    const steeringMeta =
+      initMeta?.steering && typeof initMeta.steering === 'object'
+        ? (initMeta.steering as Record<string, unknown>)
+        : null
+    this.supportsSteering = steeringMeta?.supported === true
 
     let created: Record<string, unknown> | null = null
     let upstreamId: string | null = null
@@ -273,6 +291,12 @@ class ClaudeAcpSession implements EngineSession {
           },
         ]
       : []
+    this.lastMcpServers = mcpServers
+    const extraDirs =
+      this.supportsAdditionalDirs && this.init.additionalWorkspaces?.length
+        ? this.init.additionalWorkspaces.filter(Boolean)
+        : []
+    const additionalDirsParam = extraDirs.length > 0 ? { additionalDirectories: extraDirs } : {}
 
     if (resumeTarget) {
       let resumeErr: unknown = null
@@ -283,6 +307,7 @@ class ClaudeAcpSession implements EngineSession {
             sessionId: resumeTarget,
             cwd: this.cwd,
             mcpServers,
+            ...additionalDirsParam,
           },
           30_000,
         )) as Record<string, unknown> | null
@@ -301,6 +326,7 @@ class ClaudeAcpSession implements EngineSession {
               sessionId: resumeTarget,
               cwd: this.cwd,
               mcpServers,
+              ...additionalDirsParam,
             },
             30_000,
           )) as Record<string, unknown> | null
@@ -327,6 +353,7 @@ class ClaudeAcpSession implements EngineSession {
         {
           cwd: this.cwd,
           mcpServers,
+          ...additionalDirsParam,
         },
         30_000,
       )) as Record<string, unknown> | null
@@ -492,6 +519,60 @@ class ClaudeAcpSession implements EngineSession {
     } finally {
       this.activeTurn = false
     }
+  }
+
+  async steer(text: string): Promise<void> {
+    if (this.closed || !this.rpc || !this.acpSessionId || !this.activeTurn) {
+      throw new Error('当前没有运行中的 Claude 任务，无法实时插话。')
+    }
+    if (!this.supportsSteering) {
+      throw new Error('当前 Claude ACP 版本暂不支持实时插话（_session/steering）。')
+    }
+    await this.rpc.request(
+      '_session/steering',
+      {
+        sessionId: this.acpSessionId,
+        prompt: [{ type: 'text', text }],
+        _meta: { steering: { idleBehavior: 'promptRequired' } },
+      },
+      30_000,
+    )
+  }
+
+  async compact(instructions?: string): Promise<void> {
+    const clean = instructions?.trim()
+    const cmd = clean ? `/compact ${clean}` : '/compact'
+    await this.prompt(`compact_${crypto.randomUUID()}`, cmd)
+  }
+
+  async fork(): Promise<{ nativeSessionId: string }> {
+    if (this.closed) throw new Error('Claude ACP session is closed')
+    await this.ensureRunning()
+    if (!this.rpc || !this.acpSessionId) {
+      throw new Error('Claude ACP session is not initialized')
+    }
+    if (!this.supportsFork) {
+      throw new Error('当前 Claude ACP 版本暂不支持会话分支（session/fork）。')
+    }
+    const extraDirs =
+      this.supportsAdditionalDirs && this.init.additionalWorkspaces?.length
+        ? this.init.additionalWorkspaces.filter(Boolean)
+        : []
+    const res = (await this.rpc.request(
+      'session/fork',
+      {
+        sessionId: this.acpSessionId,
+        cwd: this.cwd,
+        mcpServers: this.lastMcpServers,
+        ...(extraDirs.length > 0 ? { additionalDirectories: extraDirs } : {}),
+      },
+      30_000,
+    )) as Record<string, unknown> | null
+    const forkedId = typeof res?.sessionId === 'string' ? res.sessionId.trim() : ''
+    if (!forkedId) {
+      throw new Error('Claude ACP session/fork did not return a valid sessionId')
+    }
+    return { nativeSessionId: forkedId }
   }
 
   async cancel(): Promise<void> {

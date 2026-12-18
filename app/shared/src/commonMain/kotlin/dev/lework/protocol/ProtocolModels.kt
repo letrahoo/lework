@@ -185,6 +185,8 @@ enum class SessionMode {
 
 @Serializable
 enum class ReasoningEffort {
+    @SerialName("off") OFF,
+    @SerialName("minimal") MINIMAL,
     @SerialName("low") LOW,
     @SerialName("medium") MEDIUM,
     @SerialName("high") HIGH,
@@ -248,6 +250,9 @@ data class EngineCapabilities(
     val history: Boolean,
     val cancel: Boolean,
     val requiresWorkspace: Boolean? = null,
+    val compact: Boolean? = null,
+    val fork: Boolean? = null,
+    val steer: Boolean? = null,
 )
 
 @Serializable
@@ -648,6 +653,10 @@ sealed interface AgentEvent {
         override val ts: Long,
         val inputTokens: Int? = null,
         val outputTokens: Int? = null,
+        val cacheReadTokens: Int? = null,
+        val cacheWriteTokens: Int? = null,
+        val contextWindow: Int? = null,
+        val costUsd: Double? = null,
     ) : AgentEvent
 
     @Serializable
@@ -916,6 +925,30 @@ data class SessionSetModelParams(
     val modelId: String,
     val reasoningEffort: ReasoningEffort? = null,
     val mode: SessionMode? = null,
+)
+
+@Serializable
+data class SessionSetModeParams(
+    val sessionId: String,
+    val mode: SessionMode,
+)
+
+@Serializable
+data class SessionSetEffortParams(
+    val sessionId: String,
+    val reasoningEffort: ReasoningEffort,
+)
+
+@Serializable
+data class SessionCompactParams(
+    val sessionId: String,
+    val instructions: String? = null,
+)
+
+@Serializable
+data class SessionForkParams(
+    val sessionId: String,
+    val title: String? = null,
 )
 
 @Serializable

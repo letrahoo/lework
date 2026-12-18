@@ -168,6 +168,9 @@ export class CodexEngineAdapter implements EngineAdapter {
       modes: true,
       history: true,
       cancel: true,
+      compact: true,
+      fork: true,
+      steer: true,
     }
   }
 
@@ -471,12 +474,18 @@ class CodexAppServerSession implements EngineSession {
           developer_instructions: null,
         },
       } : undefined
+      const extraDirs = this.init.additionalWorkspaces?.filter(Boolean) ?? []
+      const sandboxPolicy = mode
+        ? modePolicies[mode].type === 'workspaceWrite' && extraDirs.length > 0
+          ? { type: 'workspaceWrite', writableRoots: [this.cwd, ...extraDirs] }
+          : { type: modePolicies[mode].type }
+        : undefined
       this.startingTurn = rpc.request(
         'turn/start',
         {
           threadId,
           input: inputItems,
-          ...(mode && { sandboxPolicy: { type: modePolicies[mode].type }, ...approvalSettings(mode) }),
+          ...(mode && { sandboxPolicy, ...approvalSettings(mode) }),
           ...(this.selectedModel ? { model: this.selectedModel } : {}),
           ...(this.selectedEffort ? { effort: this.selectedEffort } : {}),
           ...(collaborationMode && { collaborationMode }),
@@ -541,6 +550,37 @@ class CodexAppServerSession implements EngineSession {
       expectedTurnId,
       input: [{ type: 'text', text }],
     }, 30_000)
+  }
+
+  async compact(): Promise<void> {
+    if (this.closed) throw new Error('Codex session is closed')
+    await this.ensureRunning()
+    if (!this.rpc || !this.threadId) throw new Error('Codex thread is not active')
+    await this.rpc.request('thread/compact/start', { threadId: this.threadId }, 60_000)
+  }
+
+  async fork(): Promise<{ nativeSessionId: string }> {
+    if (this.closed) throw new Error('Codex session is closed')
+    await this.ensureRunning()
+    if (!this.rpc || !this.threadId) throw new Error('Codex thread is not active')
+    const res = (await this.rpc.request(
+      'thread/fork',
+      {
+        threadId: this.threadId,
+        cwd: this.cwd,
+      },
+      30_000,
+    )) as Record<string, unknown> | null
+    const threadObj =
+      res?.thread && typeof res.thread === 'object' ? (res.thread as Record<string, unknown>) : null
+    const forkedId =
+      (typeof threadObj?.id === 'string' && threadObj.id.trim()) ||
+      (typeof res?.threadId === 'string' && res.threadId.trim()) ||
+      ''
+    if (!forkedId) {
+      throw new Error('Codex thread/fork did not return a forked thread id')
+    }
+    return { nativeSessionId: forkedId }
   }
 
   async cancel(): Promise<void> {

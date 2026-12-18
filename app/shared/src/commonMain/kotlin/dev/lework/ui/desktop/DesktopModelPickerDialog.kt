@@ -74,6 +74,8 @@ private fun compactPickerModelLabel(rawName: String): String {
 }
 
 private fun effortSubTag(effort: ReasoningEffort): String = when (effort) {
+    ReasoningEffort.OFF -> "Off"
+    ReasoningEffort.MINIMAL -> "Minimal"
     ReasoningEffort.LOW -> "Low"
     ReasoningEffort.MEDIUM -> "Medium"
     ReasoningEffort.HIGH -> "High"
@@ -768,139 +770,141 @@ internal fun DesktopModelPickerDialog(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .fillMaxHeight()
-                            .background(Everforest.Bg2),
-                    )
+                    if (state.availableEfforts.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(Everforest.Bg2),
+                        )
 
-                    // Column 3: Right Reasoning Effort Column (with Quiet Bottom Description Preview)
-                    Column(
-                        modifier = Modifier
-                            .width(196.dp)
-                            .fillMaxHeight()
-                            .background(Everforest.Bg0.copy(alpha = 0.55f)),
-                    ) {
+                        // Column 3: Right Reasoning Effort Column (with Quiet Bottom Description Preview)
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .padding(top = columnTopInset),
+                                .width(196.dp)
+                                .fillMaxHeight()
+                                .background(Everforest.Bg0.copy(alpha = 0.55f)),
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(columnHeaderHeight)
-                                    .testTag("picker_reasoning_header"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .padding(horizontal = 12.dp)
+                                    .padding(top = columnTopInset),
                             ) {
-                                Text(
-                                    text = "推理等级",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Everforest.Grey1,
-                                )
-                                Text(
-                                    text = state.selectedModelSpec?.name?.let { compactPickerModelLabel(it) } ?: "默认",
-                                    fontSize = 11.5.sp,
-                                    color = Everforest.CommentGrey,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(Everforest.Bg2),
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            for (eff in state.availableEfforts) {
-                                val selected = eff == state.selectedEffort
-                                val effHover = remember { MutableInteractionSource() }
-                                val isEffHovered by effHover.collectIsHoveredAsState()
-
-                                LaunchedEffect(isEffHovered) {
-                                    if (isEffHovered) {
-                                        previewedEffort = eff
-                                    } else if (previewedEffort == eff) {
-                                        previewedEffort = null
-                                    }
-                                }
-
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(34.dp)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(
-                                            when {
-                                                isEffHovered -> Everforest.Bg2
-                                                selected -> Everforest.Bg2.copy(alpha = 0.55f)
-                                                else -> Color.Transparent
-                                            },
-                                        )
-                                        .hoverable(effHover)
-                                        .clickable(interactionSource = effHover, indication = null) {
-                                            onSelectEffort(eff)
-                                        }
-                                        .padding(horizontal = 9.dp)
-                                        .testTag("picker_effort_${eff.name.lowercase()}"),
+                                        .height(columnHeaderHeight)
+                                        .testTag("picker_reasoning_header"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = effortDisplayLabel(eff),
-                                            fontSize = 13.sp,
-                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                            color = if (selected) Everforest.Fg else Everforest.Grey2,
-                                        )
-                                        Text(
-                                            text = effortSubTag(eff),
-                                            fontSize = 10.5.sp,
-                                            color = Everforest.Grey0,
-                                        )
+                                    Text(
+                                        text = "推理等级",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Everforest.Grey1,
+                                    )
+                                    Text(
+                                        text = state.selectedModelSpec?.name?.let { compactPickerModelLabel(it) } ?: "默认",
+                                        fontSize = 11.5.sp,
+                                        color = Everforest.CommentGrey,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(Everforest.Bg2),
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                for (eff in state.availableEfforts) {
+                                    val selected = eff == state.selectedEffort
+                                    val effHover = remember { MutableInteractionSource() }
+                                    val isEffHovered by effHover.collectIsHoveredAsState()
+
+                                    LaunchedEffect(isEffHovered) {
+                                        if (isEffHovered) {
+                                            previewedEffort = eff
+                                        } else if (previewedEffort == eff) {
+                                            previewedEffort = null
+                                        }
                                     }
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "当前等级",
-                                            tint = Everforest.Green,
-                                            modifier = Modifier.size(14.5.dp),
-                                        )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(
+                                                when {
+                                                    isEffHovered -> Everforest.Bg2
+                                                    selected -> Everforest.Bg2.copy(alpha = 0.55f)
+                                                    else -> Color.Transparent
+                                                },
+                                            )
+                                            .hoverable(effHover)
+                                            .clickable(interactionSource = effHover, indication = null) {
+                                                onSelectEffort(eff)
+                                            }
+                                            .padding(horizontal = 9.dp)
+                                            .testTag("picker_effort_${eff.name.lowercase()}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = effortDisplayLabel(eff),
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                                color = if (selected) Everforest.Fg else Everforest.Grey2,
+                                            )
+                                            Text(
+                                                text = effortSubTag(eff),
+                                                fontSize = 10.5.sp,
+                                                color = Everforest.Grey0,
+                                            )
+                                        }
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "当前等级",
+                                                tint = Everforest.Green,
+                                                modifier = Modifier.size(14.5.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        // Quiet non-overlapping description footer for active/hovered reasoning level
-                        val describedEffort = previewedEffort ?: state.selectedEffort
-                        Text(
-                            text = effortDescription(describedEffort),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = Everforest.CommentGrey,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                        )
+                            // Quiet non-overlapping description footer for active/hovered reasoning level
+                            val describedEffort = previewedEffort ?: state.selectedEffort
+                            Text(
+                                text = effortDescription(describedEffort),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = Everforest.CommentGrey,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            )
+                        }
                     }
                 }
 

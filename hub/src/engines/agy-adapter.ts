@@ -265,6 +265,8 @@ export class AgyEngineAdapter implements EngineAdapter {
       modes: true,
       history: true,
       cancel: true,
+      compact: true,
+      fork: true,
     }
   }
 
@@ -277,8 +279,13 @@ export class AgyEngineAdapter implements EngineAdapter {
 
     const onAuthChanged = () => this.invalidateAuthState()
 
+    const extraAddDirArgs = (init.additionalWorkspaces ?? [])
+      .map(dir => dir.trim())
+      .filter(Boolean)
+      .flatMap(dir => ['--add-dir', dir])
+
     if (this.shouldUseAcp()) {
-      const acpArgs = this.opts.args ?? ['acp']
+      const acpArgs = this.opts.args ?? ['acp', ...extraAddDirArgs]
       const acpSession = new AgyAcpSession(init, bin, acpArgs, onAuthChanged)
       try {
         await acpSession.start()
@@ -296,7 +303,7 @@ export class AgyEngineAdapter implements EngineAdapter {
           const fallback = new AgyStreamSession(
             init,
             bin,
-            ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+            ['--input-format', 'stream-json', '--output-format', 'stream-json', ...extraAddDirArgs],
             onAuthChanged,
           )
           await fallback.start()
@@ -309,7 +316,7 @@ export class AgyEngineAdapter implements EngineAdapter {
     const session = new AgyStreamSession(
       init,
       bin,
-      this.opts.args ?? ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+      this.opts.args ?? ['--input-format', 'stream-json', '--output-format', 'stream-json', ...extraAddDirArgs],
       onAuthChanged,
     )
     await session.start()
@@ -406,6 +413,9 @@ class AgyAcpSession implements EngineSession {
   private activeTurnToken = 0
   private cancelled = false
   private starting = false
+  private supportsFork = false
+  private supportsAdditionalDirs = false
+  private lastMcpServers: Array<Record<string, unknown>> = []
   private syncingInitialConfig = false
   private closed = false
   private readonly pendingInteractions = new Map<string, PendingAcpInteraction>()
@@ -520,6 +530,12 @@ class AgyAcpSession implements EngineSession {
           ? (initRes.agentCapabilities as Record<string, unknown>)
           : null
       const supportsLoadSession = agentCaps?.loadSession === true
+      const sessionCaps =
+        agentCaps?.sessionCapabilities && typeof agentCaps.sessionCapabilities === 'object'
+          ? (agentCaps.sessionCapabilities as Record<string, unknown>)
+          : null
+      this.supportsFork = Boolean(sessionCaps?.fork)
+      this.supportsAdditionalDirs = Boolean(sessionCaps?.additionalDirectories)
       const mcpCaps =
         agentCaps?.mcpCapabilities && typeof agentCaps.mcpCapabilities === 'object'
           ? (agentCaps.mcpCapabilities as Record<string, unknown>)
@@ -539,6 +555,12 @@ class AgyAcpSession implements EngineSession {
               },
             ]
           : []
+      this.lastMcpServers = mcpServers
+      const extraDirs =
+        this.supportsAdditionalDirs && this.init.additionalWorkspaces?.length
+          ? this.init.additionalWorkspaces.filter(Boolean)
+          : []
+      const additionalDirsParam = extraDirs.length > 0 ? { additionalDirectories: extraDirs } : {}
 
       let created: Record<string, unknown> | null = null
       let upstreamId: string | null = null
@@ -594,6 +616,7 @@ class AgyAcpSession implements EngineSession {
           {
             cwd: this.cwd,
             mcpServers,
+            ...additionalDirsParam,
           },
           30_000,
         )) as Record<string, unknown> | null
@@ -820,6 +843,42 @@ class AgyAcpSession implements EngineSession {
         this.activeTurnToken = 0
       }
     }
+  }
+
+  async compact(instructions?: string): Promise<void> {
+    const clean = instructions?.trim()
+    const cmd = clean ? `/compact ${clean}` : '/compact'
+    await this.prompt(`compact_${crypto.randomUUID()}`, cmd)
+  }
+
+  async fork(): Promise<{ nativeSessionId: string }> {
+    if (this.closed) throw new Error('AGY ACP session is closed')
+    await this.ensureRunning()
+    if (!this.rpc || !this.acpSessionId) {
+      throw new Error('AGY ACP session is not initialized')
+    }
+    if (!this.supportsFork) {
+      throw new Error('当前 AGY ACP 版本暂不支持会话分支（session/fork）。')
+    }
+    const extraDirs =
+      this.supportsAdditionalDirs && this.init.additionalWorkspaces?.length
+        ? this.init.additionalWorkspaces.filter(Boolean)
+        : []
+    const res = (await this.rpc.request(
+      'session/fork',
+      {
+        sessionId: this.acpSessionId,
+        cwd: this.cwd,
+        mcpServers: this.lastMcpServers,
+        ...(extraDirs.length > 0 ? { additionalDirectories: extraDirs } : {}),
+      },
+      30_000,
+    )) as Record<string, unknown> | null
+    const forkedId = typeof res?.sessionId === 'string' ? res.sessionId.trim() : ''
+    if (!forkedId) {
+      throw new Error('AGY ACP session/fork did not return a valid sessionId')
+    }
+    return { nativeSessionId: forkedId }
   }
 
   async cancel(): Promise<void> {
@@ -2187,6 +2246,12 @@ class AgyStreamSession implements EngineSession {
         this.init.emit({ type: 'session.state', state: 'idle' })
       }
     }
+  }
+
+  async compact(instructions?: string): Promise<void> {
+    const clean = instructions?.trim()
+    const cmd = clean ? `/compact ${clean}` : '/compact'
+    await this.prompt(`compact_${crypto.randomUUID()}`, cmd)
   }
 
   async cancel(): Promise<void> {

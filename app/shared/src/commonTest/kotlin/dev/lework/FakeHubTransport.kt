@@ -264,11 +264,14 @@ class FakeHubTransport : HubTransport {
                     status = EngineStatus(installed = true, ready = true, version = "2.1.328"),
                     capabilities = EngineCapabilities(
                         permissions = true,
-                        images = false,
+                        images = true,
                         modelSwitch = true,
                         modes = true,
                         history = true,
                         cancel = true,
+                        compact = true,
+                        fork = true,
+                        steer = true,
                     ),
                     models = listOf(
                         EngineModelSpec(
@@ -730,6 +733,44 @@ class FakeHubTransport : HubTransport {
         )
         sessions[idx] = updated
         return updated
+    }
+
+    val compactCalls = mutableListOf<SessionCompactParams>()
+    val forkCalls = mutableListOf<SessionForkParams>()
+
+    override suspend fun setSessionMode(sessionId: String, mode: SessionMode): SessionMeta {
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        val updated = sessions[idx].copy(mode = mode)
+        sessions[idx] = updated
+        return updated
+    }
+
+    override suspend fun setSessionEffort(sessionId: String, reasoningEffort: ReasoningEffort): SessionMeta {
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        val updated = sessions[idx].copy(reasoningEffort = reasoningEffort)
+        sessions[idx] = updated
+        return updated
+    }
+
+    override suspend fun compactSession(sessionId: String, instructions: String?): Boolean {
+        compactCalls.add(SessionCompactParams(sessionId = sessionId, instructions = instructions))
+        return true
+    }
+
+    override suspend fun forkSession(sessionId: String, title: String?): SessionMeta {
+        forkCalls.add(SessionForkParams(sessionId = sessionId, title = title))
+        val parent = sessions.firstOrNull { it.id == sessionId }
+            ?: throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        val forkedId = "sess_fork_${forkCalls.size}"
+        val forked = parent.copy(
+            id = forkedId,
+            title = title?.trim()?.takeIf { it.isNotEmpty() } ?: "${parent.title}（分支）",
+            state = SessionState.IDLE,
+        )
+        sessions.add(0, forked)
+        return forked
     }
 
     override suspend fun listProviders(): ProviderListResult =

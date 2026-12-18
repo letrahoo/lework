@@ -641,6 +641,7 @@ export class SessionManager {
       const handle = await adapter.openSession({
         sessionId,
         cwd: realCwd,
+        ...(resolvedWorkspaces.length > 1 ? { additionalWorkspaces: resolvedWorkspaces.slice(1) } : {}),
         providerId: params.providerId,
         modelId: params.modelId,
         reasoningEffort: params.reasoningEffort,
@@ -1157,7 +1158,9 @@ export class SessionManager {
     }
     const browserBinding = await this.resolveBrowserSessionBinding(id)
     const handle = await adapter.openSession({
-      sessionId: id, cwd, providerId, modelId: model, mode: meta.mode, reasoningEffort: meta.reasoningEffort, env,
+      sessionId: id, cwd,
+      ...(meta.workspaces && meta.workspaces.length > 1 ? { additionalWorkspaces: meta.workspaces.slice(1) } : {}),
+      providerId, modelId: model, mode: meta.mode, reasoningEffort: meta.reasoningEffort, env,
       ...browserBinding,
       emit: body => {
         if (next.closed) return
@@ -1223,6 +1226,9 @@ export class SessionManager {
       const freshHandle = await adapter.openSession({
         sessionId,
         cwd: managed.meta.cwd,
+        ...(managed.meta.workspaces && managed.meta.workspaces.length > 1
+          ? { additionalWorkspaces: managed.meta.workspaces.slice(1) }
+          : {}),
         providerId: managed.providerId,
         modelId: managed.meta.model,
         reasoningEffort: managed.meta.reasoningEffort,
@@ -2050,6 +2056,195 @@ export class SessionManager {
     })
     this.callbacks.onSessionUpdated(updated)
     return updated
+  }
+
+  async setMode(sessionId: string, mode: SessionMode): Promise<SessionMeta> {
+    const managed = this.sessions.get(sessionId)
+    const hostAliasId =
+      managed?.nativeId && !sessionId.startsWith('host:')
+        ? `host:${managed.meta.engineId}:${managed.nativeId}`
+        : undefined
+    const hostEntry =
+      sessionId.startsWith('host:') && !this.tasks.has(sessionId)
+        ? this.hostInspector.getHostSession(sessionId)
+        : hostAliasId
+          ? this.hostInspector.getHostSession(hostAliasId)
+          : undefined
+    const saved = this.tasks.get(sessionId)
+    if (!managed && !hostEntry && !saved) {
+      throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+    }
+    const engineId = managed?.meta.engineId ?? saved?.meta.engineId ?? hostEntry!.meta.engineId
+    checkModeForEngine(engineId, mode)
+
+    this.metaStore.setSessionPrefs(
+      sessionId,
+      { mode },
+      {
+        hostAliasId,
+        filePath: hostEntry?.filePath,
+        nativeId: hostEntry?.nativeId ?? managed?.nativeId,
+        baseMeta: hostEntry?.meta ?? managed?.meta,
+      },
+    )
+
+    if (managed) {
+      if (managed.handle.setMode) {
+        await managed.handle.setMode(mode)
+      }
+      managed.meta.mode = mode
+      managed.meta.updatedAt = Date.now()
+      managed.meta = this.decorateManagedMeta(managed)
+      this.callbacks.onSessionUpdated(managed.meta)
+      return managed.meta
+    }
+    if (saved) {
+      saved.meta = { ...saved.meta, mode }
+      this.history.save(saved, [])
+      this.callbacks.onSessionUpdated(saved.meta)
+      return saved.meta
+    }
+    const updated = this.metaStore.applyToMeta({ ...hostEntry!.meta, mode })
+    this.callbacks.onSessionUpdated(updated)
+    return updated
+  }
+
+  async setEffort(sessionId: string, reasoningEffort: ReasoningEffort): Promise<SessionMeta> {
+    const managed = this.sessions.get(sessionId)
+    const hostAliasId =
+      managed?.nativeId && !sessionId.startsWith('host:')
+        ? `host:${managed.meta.engineId}:${managed.nativeId}`
+        : undefined
+    const hostEntry =
+      sessionId.startsWith('host:') && !this.tasks.has(sessionId)
+        ? this.hostInspector.getHostSession(sessionId)
+        : hostAliasId
+          ? this.hostInspector.getHostSession(hostAliasId)
+          : undefined
+    const saved = this.tasks.get(sessionId)
+    if (!managed && !hostEntry && !saved) {
+      throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+    }
+
+    this.metaStore.setSessionPrefs(
+      sessionId,
+      { reasoningEffort },
+      {
+        hostAliasId,
+        filePath: hostEntry?.filePath,
+        nativeId: hostEntry?.nativeId ?? managed?.nativeId,
+        baseMeta: hostEntry?.meta ?? managed?.meta,
+      },
+    )
+
+    if (managed) {
+      if (managed.handle.setEffort) {
+        await managed.handle.setEffort(reasoningEffort)
+      }
+      managed.meta.reasoningEffort = reasoningEffort
+      managed.meta.updatedAt = Date.now()
+      managed.meta = this.decorateManagedMeta(managed)
+      this.callbacks.onSessionUpdated(managed.meta)
+      return managed.meta
+    }
+    if (saved) {
+      saved.meta = { ...saved.meta, reasoningEffort }
+      this.history.save(saved, [])
+      this.callbacks.onSessionUpdated(saved.meta)
+      return saved.meta
+    }
+    if (sessionId.startsWith('host:') && hostEntry!.meta.model) {
+      await this.hostInspector
+        .trySwitchLiveHostModel(sessionId, hostEntry!.meta.model, reasoningEffort)
+        .catch(() => false)
+    }
+    const updated = this.metaStore.applyToMeta({ ...hostEntry!.meta, reasoningEffort })
+    this.callbacks.onSessionUpdated(updated)
+    return updated
+  }
+
+  private async ensureLiveSessionForControl(sessionId: string): Promise<ManagedSession> {
+    const existing = this.sessions.get(sessionId)
+    if (existing) return existing
+    if (sessionId.startsWith('host:') && !this.tasks.has(sessionId)) {
+      const hostLoaded = this.hostInspector.readHostSessionEvents(sessionId)
+      const hostEntry = this.hostInspector.getHostSession(sessionId)
+      if (!hostLoaded || !hostEntry) {
+        throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+      }
+      await this.createSession({
+        engineId: hostEntry.meta.engineId,
+        cwd: hostEntry.meta.cwd,
+        workspaces: hostEntry.meta.workspaces,
+        title: hostEntry.meta.title,
+        modelId: hostEntry.meta.model,
+        reasoningEffort: hostEntry.meta.reasoningEffort,
+        mode: hostEntry.meta.mode,
+        fixedSessionId: sessionId,
+        resumeNativeId: hostEntry.nativeId,
+        seedEvents: hostLoaded.events,
+      })
+      const created = this.sessions.get(sessionId)
+      if (created) return created
+    }
+    throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+  }
+
+  async compactSession(sessionId: string, instructions?: string): Promise<void> {
+    const managed = await this.ensureLiveSessionForControl(sessionId)
+    if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
+      throw new HubRpcError(ErrorCode.Conflict, '当前会话正在执行任务，请等待完成后再压缩上下文。')
+    }
+    if (!managed.handle.compact) {
+      throw new HubRpcError(ErrorCode.EngineUnavailable, '当前引擎暂不支持主动压缩上下文。')
+    }
+    try {
+      await managed.handle.compact(instructions)
+    } catch (err) {
+      throw new HubRpcError(ErrorCode.EngineError, formatEngineTurnError(err))
+    }
+  }
+
+  async forkSession(sessionId: string, title?: string): Promise<SessionMeta> {
+    const managed = await this.ensureLiveSessionForControl(sessionId)
+    if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
+      throw new HubRpcError(ErrorCode.Conflict, '当前会话正在执行任务，请等待完成后再创建分支。')
+    }
+    if (!managed.handle.fork) {
+      throw new HubRpcError(ErrorCode.EngineUnavailable, '当前引擎暂不支持会话分支。')
+    }
+    let forkedNativeId: string
+    try {
+      const forked = await managed.handle.fork()
+      forkedNativeId = forked.nativeSessionId
+    } catch (err) {
+      throw new HubRpcError(ErrorCode.EngineError, formatEngineTurnError(err))
+    }
+
+    const forkedSessionId = `sess_${crypto.randomBytes(8).toString('hex')}`
+    const baseTitle = managed.meta.title.replace(/（分支）$/, '').trim()
+    const resolvedTitle = title?.trim() || `${baseTitle || managed.meta.engineId}（分支）`
+    const seedEvents = managed.events.map((ev, index) => ({
+      ...ev,
+      seq: index,
+      sessionId: forkedSessionId,
+    }))
+    const forkedMeta = await this.createSession({
+      engineId: managed.meta.engineId,
+      cwd: managed.meta.cwd,
+      workspaces: managed.meta.workspaces,
+      title: resolvedTitle,
+      providerId: managed.providerId ?? managed.meta.providerId,
+      modelId: managed.meta.model,
+      reasoningEffort: managed.meta.reasoningEffort,
+      mode: managed.meta.mode,
+      fixedSessionId: forkedSessionId,
+      resumeNativeId: forkedNativeId,
+      seedEvents,
+      viewerRole: managed.ownerRole,
+      tokenKid: managed.ownerTokenKid,
+    })
+    return forkedMeta
   }
 
   renameSession(sessionId: string, title: string): SessionMeta {

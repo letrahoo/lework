@@ -263,6 +263,18 @@ interface HubTransport {
         reasoningEffort: ReasoningEffort? = null,
         mode: SessionMode? = null,
     ): SessionMeta
+    suspend fun setSessionMode(sessionId: String, mode: SessionMode): SessionMeta {
+        throw UnsupportedOperationException("session.setMode not implemented in this transport")
+    }
+    suspend fun setSessionEffort(sessionId: String, reasoningEffort: ReasoningEffort): SessionMeta {
+        throw UnsupportedOperationException("session.setEffort not implemented in this transport")
+    }
+    suspend fun compactSession(sessionId: String, instructions: String? = null): Boolean {
+        throw UnsupportedOperationException("session.compact not implemented in this transport")
+    }
+    suspend fun forkSession(sessionId: String, title: String? = null): SessionMeta {
+        throw UnsupportedOperationException("session.fork not implemented in this transport")
+    }
     suspend fun listProviders(): ProviderListResult = ProviderListResult()
     suspend fun upsertProvider(input: ProviderConfigInput): ProviderUpsertResult {
         throw UnsupportedOperationException("provider.upsert not implemented in this transport")
@@ -1144,6 +1156,30 @@ class HubRpcClient(
                     mode = mode,
                 ),
             ),
+        ).session
+
+    override suspend fun setSessionMode(sessionId: String, mode: SessionMode): SessionMeta =
+        call<SessionCreateResult>(
+            "session.setMode",
+            encodeParams(SessionSetModeParams(sessionId = sessionId, mode = mode)),
+        ).session
+
+    override suspend fun setSessionEffort(sessionId: String, reasoningEffort: ReasoningEffort): SessionMeta =
+        call<SessionCreateResult>(
+            "session.setEffort",
+            encodeParams(SessionSetEffortParams(sessionId = sessionId, reasoningEffort = reasoningEffort)),
+        ).session
+
+    override suspend fun compactSession(sessionId: String, instructions: String?): Boolean =
+        call<OkResult>(
+            "session.compact",
+            encodeParams(SessionCompactParams(sessionId = sessionId, instructions = instructions)),
+        ).ok
+
+    override suspend fun forkSession(sessionId: String, title: String?): SessionMeta =
+        call<SessionCreateResult>(
+            "session.fork",
+            encodeParams(SessionForkParams(sessionId = sessionId, title = title)),
         ).session
 
     override suspend fun listProviders(): ProviderListResult =

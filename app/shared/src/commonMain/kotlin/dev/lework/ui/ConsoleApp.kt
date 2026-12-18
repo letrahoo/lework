@@ -703,6 +703,8 @@ private fun MobileConsoleApp(
                                 }
                             }
                         },
+                        onCompactSession = store::compactActiveSession,
+                        onForkSession = store::forkActiveSession,
                         onSelectMode = store::selectMode,
                         onSelectEffort = store::selectEffort,
                         onShowNotice = store::showPromptNotice,
