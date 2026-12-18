@@ -71,9 +71,11 @@ function sensitiveDirs(): string[] {
 }
 
 const SENSITIVE_FILE_RE =
-  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.credentials\.json|credentials(\.(json|ya?ml|toml|ini|xml|txt))?|auth\.json|oauth_creds\.json|\.env(\.(?!example$|sample$|template$)[\w.-]+)?)$|\.(pem|key|p12|pfx|keystore|jks|kdbx)$/i
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.credentials\.json|credentials(\.(json|ya?ml|toml|ini|xml|txt))?|auth\.json|oauth_creds\.json|\.env(\.(?!example$|sample$|template$)[\w.-]+)?)$|\.(pem|key|p8|p12|pfx|keystore|jks|kdbx)$/i
 
 function matchesSensitiveSecretFile(realPath: string): boolean {
+  const apnsKey = process.env.LEWORK_APNS_KEY_PATH
+  if (apnsKey && expandRealPaths([path.resolve(apnsKey)]).includes(realPath)) return true
   const secretFile = process.env.LEWORK_OAUTH_SECRET_FILE
   if (secretFile && path.resolve(secretFile) === realPath) return true
   const cpaConfigFile = process.env.LEWORK_CPA_CONFIG

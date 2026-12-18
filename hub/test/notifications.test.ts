@@ -222,7 +222,7 @@ describe('Notification Center v2 (Hub rewrite)', () => {
       }),
       getActiveSubscriberCount: () => subscribers,
       getConnectedClientCount: () => 2,
-      broadcastClientAlert: alert => {
+      routeClientAlert: alert => {
         clientAlerts.push(alert)
         return 2
       },
@@ -544,7 +544,7 @@ describe('Notification Center v2 (Hub rewrite)', () => {
     expect(released).toEqual(['host:claude:running_1', 'host:claude:running_1'])
   })
 
-  it('wires notification.* RPC methods, notification.push broadcast, and /v1/notify/* admin endpoints on HubServer', async () => {
+  it('wires notification.* RPC methods, notification.push routing, and /v1/notify/* admin endpoints on HubServer', async () => {
     const prevHome = process.env.LEWORK_HOME
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'lework-hub-notif-home-'))
     process.env.LEWORK_HOME = tmpHome
@@ -578,6 +578,7 @@ describe('Notification Center v2 (Hub rewrite)', () => {
         client: { name: 'desktop-test', version: '0.9.9', platform: 'macOS' },
       })
       expect(hello.capabilities).toContain('notifications.v2')
+      await client.call('client.registerAttention', { kind: 'desktop' })
 
       const ticket = await adminRequest<{ pairCode: string }>({
         port, token, method: 'POST', pathname: '/v1/auth/pair/create', body: { role: 'family_member' },

@@ -149,6 +149,7 @@ private const val KC_ACCOUNT_TSNET_IDENTITY = "tsnet.identity-vault.v1"
 private const val POSIX_OWNER_READ_WRITE = 384 // 0600
 
 interface IosNativeDelegate {
+    fun requestApnsRegistration()
     fun tsnetStart(stateDir: String, hostname: String, controlUrl: String, authKey: String, reqId: Long)
     fun tsnetStatus(reqId: Long)
     fun tsnetLogin(controlUrl: String, authKey: String, reqId: Long)
@@ -200,6 +201,19 @@ object IosNativeBridge {
     internal val incomingUriFlow = MutableStateFlow<String?>(null)
     internal val networkEpochFlow = MutableStateFlow(0L)
     internal var tsnetProxyUrls: List<String> = emptyList()
+
+    internal val attentionEndpoint = MutableStateFlow<AttentionEndpoint?>(null)
+
+    fun updateApnsRegistration(deviceToken: String?, environment: String) {
+        val token = deviceToken?.lowercase()
+        if (token == null) {
+            attentionEndpoint.value = null
+        } else if (environment in setOf("sandbox", "production") &&
+            token.length in 2..512 && token.length % 2 == 0 && token.all { it in '0'..'9' || it in 'a'..'f' }
+        ) {
+            attentionEndpoint.value = AttentionEndpoint("ios", token, environment)
+        }
+    }
 
     fun registerDelegate(delegate: IosNativeDelegate) {
         this.delegate = delegate
@@ -1393,6 +1407,11 @@ actual fun dismissNativeKeyboard() {
     }
 }
 
+internal actual fun observeApnsEndpoint(): kotlinx.coroutines.flow.Flow<AttentionEndpoint?> {
+    IosNativeBridge.delegate?.requestApnsRegistration()
+    return IosNativeBridge.attentionEndpoint
+}
+
 actual fun isDesktopPlatform(): Boolean = false
 
 actual fun isDevPreviewBuild(): Boolean = false
@@ -1738,7 +1757,7 @@ actual fun openPortalInApp(
 
 actual fun canDeliverLocalNotifications(): Boolean = IosNativeBridge.delegate != null
 
-actual fun localNotificationChannelLabel(): String = "iOS 本地通知"
+actual fun localNotificationChannelLabel(): String = "iOS 系统通知"
 
 actual suspend fun queryLocalNotificationPermission(): LocalNotificationPermission {
     val delegate = IosNativeBridge.delegate ?: return LocalNotificationPermission.UNSUPPORTED

@@ -127,6 +127,7 @@ data class PendingDeepLinkPairing(
 data class NotificationCenterUiState(
     val localSupported: Boolean = canDeliverLocalNotifications(),
     val localChannelLabel: String = localNotificationChannelLabel(),
+    val needsIosPushSetup: Boolean = false,
     val localPermission: LocalNotificationPermission = LocalNotificationPermission.NOT_DETERMINED,
     val localEnabled: Boolean = true,
     val notifyWhenFocusedOtherSession: Boolean = true,

@@ -36,8 +36,8 @@ export interface NotificationServiceOptions {
   isAutomationSession?: (sessionId: string) => boolean
   /** Return true when permission requests for this session are auto-rejected and should not notify. */
   shouldSuppressPermissionNotification?: (sessionId: string) => boolean
-  /** Broadcasts an alert to authenticated owner clients and returns the count reached. */
-  broadcastClientAlert?: (alert: NotificationAlert) => number
+  /** Selects a single owner device for the alert. */
+  routeClientAlert?: (alert: NotificationAlert) => number | Promise<number>
   /** Called whenever notification settings or channels change (used to sync host watchdog). */
   onConfigChanged?: () => void
   fetchImpl?: typeof fetch
@@ -392,8 +392,8 @@ export class NotificationService {
 
     const results: NotificationDeliveryRecord[] = []
 
-    if (shouldPushClients && this.opts.broadcastClientAlert) {
-      const reached = this.opts.broadcastClientAlert(alert)
+    if (shouldPushClients && this.opts.routeClientAlert) {
+      const reached = await this.opts.routeClientAlert(alert)
       const rec = this.recordDelivery({
         alertKind: alert.kind,
         targetId: 'client_push',
@@ -401,8 +401,8 @@ export class NotificationService {
         targetType: 'client',
         ok: reached > 0,
         title: alert.title,
-        detail: reached > 0 ? `已推送至 ${reached} 台在线客户端` : undefined,
-        error: reached > 0 ? undefined : '当前暂无在线连接的客户端',
+        detail: reached > 0 ? `已发送至 ${reached} 台设备` : undefined,
+        error: reached > 0 ? undefined : '没有可接收提醒的设备，或发送失败',
       })
       results.push(rec)
     }
@@ -449,8 +449,8 @@ export class NotificationService {
     const cfg = this.store.getConfig()
     if (!cfg.settings.enabled) return
 
-    if (cfg.settings.clientPushEnabled && this.opts.broadcastClientAlert) {
-      const reached = this.opts.broadcastClientAlert(alert)
+    if (cfg.settings.clientPushEnabled && this.opts.routeClientAlert) {
+      const reached = await this.opts.routeClientAlert(alert)
       if (reached > 0) {
         this.recordDelivery({
           alertKind: alert.kind,
@@ -459,7 +459,7 @@ export class NotificationService {
           targetType: 'client',
           ok: true,
           title: alert.title,
-          detail: `已推送至 ${reached} 台在线客户端`,
+          detail: `已发送至 ${reached} 台设备`,
         })
       }
     }

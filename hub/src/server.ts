@@ -58,6 +58,8 @@ import { DeviceFlowAuth } from './auth/device-flow-auth.ts'
 import { PairingTicketManager } from './auth/pair-manager.ts'
 import { TsnetManager } from './auth/tsnet-manager.ts'
 import { BrowserManager } from './browser/index.ts'
+import { AttentionRouter } from './notifications/attention.ts'
+import { createApnsProvider } from './notifications/apns.ts'
 import { HostNotificationWatchdog, NotificationService, NotificationStore } from './notifications/index.ts'
 import { AgyEngineAdapter } from './engines/agy-adapter.ts'
 import { ClaudeCodeAdapter } from './engines/claude-adapter.ts'
@@ -281,6 +283,8 @@ export class HubServer {
   private readonly deviceAuth: DeviceFlowAuth
   private readonly pairManager = new PairingTicketManager()
   private readonly tsnetManager: TsnetManager
+  private readonly apns = createApnsProvider()
+  private readonly attention = new AttentionRouter(this.apns, kid => this.attestKeyForKid(kid) !== null)
   private readonly notificationService: NotificationService
   private readonly hostWatchdog: HostNotificationWatchdog
   private readonly automationManager: AutomationManager
@@ -367,7 +371,9 @@ export class HubServer {
 
     this.githubService = opts.githubService ?? new GitHubService()
     this.hostWatchdog = new HostNotificationWatchdog({
-      shouldRun: () => !this.stopping && this.notificationService.shouldWatchHostSessions(this.countNotificationClients()),
+      shouldRun: () => !this.stopping && this.notificationService.shouldWatchHostSessions(
+        this.countNotificationClients() || Number(this.attention.hasBackgroundTarget()),
+      ),
       discoverActiveHostSessions: () => this.sessionManager.discoverActiveHostSessions(),
       retainHostWatch: sid => this.sessionManager.retainHostWatch(sid),
       releaseHostWatch: sid => this.sessionManager.releaseHostWatch(sid),
@@ -385,7 +391,7 @@ export class HubServer {
           this.automationManager?.shouldSuppressPermissionNotification(sid) ?? false,
         getConnectedClientCount: () => this.countNotificationClients(),
         getActiveWatchedHostSessionCount: () => this.hostWatchdog.activeCount,
-        broadcastClientAlert: alert => this.broadcastClientAlert(alert),
+        routeClientAlert: async alert => Number(await this.attention.route(alert)),
         onConfigChanged: () => this.hostWatchdog.sync(),
       })
 
@@ -639,6 +645,7 @@ export class HubServer {
     await this.automationManager.stop()
     this.hostWatchdog.stop()
     this.notificationService.dispose()
+    this.apns?.dispose()
     this.bonjour?.stop()
     this.bonjour = null
     await this.tsnetManager.stop()
@@ -1352,6 +1359,7 @@ export class HubServer {
       conn.subscribedSessions.clear()
       conn.subscribedTerminals.clear()
       this.clients.delete(conn)
+      this.attention.disconnected(conn.id)
       const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf ?? '')
       const durMs = Math.max(0, Date.now() - conn.connectedAtMs)
       this.logWs(
@@ -1361,7 +1369,7 @@ export class HubServer {
       if (this.countNotificationClients() === 0) {
         const keepWatches =
           this.hostWatchdog.activeCount > 0 ||
-          this.notificationService.shouldWatchHostSessions(0)
+          this.notificationService.shouldWatchHostSessions(this.attention.hasBackgroundTarget() ? 1 : 0)
         this.sessionManager.stopGlobalHostMonitor({ preserveWatches: keepWatches })
       }
     })
@@ -1442,7 +1450,8 @@ export class HubServer {
         viewerRole: conn.viewerRole,
         tokenKid: conn.tokenKid ?? undefined,
         method,
-        params,
+        // Access policies can gate the operation without receiving the APNs device token.
+        params: method === 'client.registerAttention' || method === 'client.unregisterAttention' ? {} : params,
       })
     }
     switch (method) {
@@ -1458,6 +1467,7 @@ export class HubServer {
         if (!identity.valid) {
           throw new HubRpcError(ErrorCode.Unauthorized, 'Invalid or expired access token')
         }
+        if (conn.tokenKid) this.attention.unregister(conn.id, conn.tokenKid)
         conn.authenticated = true
         conn.viewerRole = identity.role
         conn.tokenKid = identity.kid
@@ -1517,9 +1527,32 @@ export class HubServer {
             HUB_SELF_UPDATE_CAPABILITY,
             TERMINAL_CAPABILITY,
             HUB_PLUGINS_CAPABILITY,
-            ...(conn.viewerRole === 'owner' ? [BROWSER_CAPABILITY, 'notifications.v2'] : []),
+            ...(conn.viewerRole === 'owner' ? [
+              BROWSER_CAPABILITY, 'notifications.v2', 'client.attention.v1',
+              ...(this.apns ? [`client.apns.${this.apns.environment}`] : []),
+            ] : []),
           ],
         }
+      }
+      case 'client.registerAttention':
+      case 'client.unregisterAttention': {
+        if (conn.viewerRole !== 'owner' || !conn.tokenKid) throw new HubRpcError(ErrorCode.Unauthorized, '只有主机所有者可以接收消息提醒')
+        if (method === 'client.unregisterAttention') {
+          this.attention.unregister(conn.id, conn.tokenKid, (params as MethodParams<typeof method>).token)
+          return { ok: true }
+        }
+        // An asynchronous access check may have outlived this socket's close handler.
+        if (conn.ws.readyState !== WebSocket.OPEN || !this.clients.has(conn)) return { ok: false }
+        const ok = this.attention.register({
+          id: conn.id,
+          reachable: () => conn.ws.readyState === WebSocket.OPEN &&
+            Date.now() - conn.lastActiveAtMs < 40_000 &&
+            conn.ws.bufferedAmount < MOBILE_HEARTBEAT_MAX_BACKLOG,
+          send: alert => new Promise(resolve => {
+            conn.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'notification.push', params: { alert } }), err => resolve(!err))
+          }),
+        }, conn.tokenKid, params as MethodParams<typeof method>)
+        return { ok }
       }
       case 'hub.status':
         return await this.buildStatus(conn.viewerRole, conn.supportsEmbeddedPortals)
@@ -2284,22 +2317,6 @@ export class HubServer {
     let count = 0
     for (const c of this.clients) {
       if (c.authenticated && c.subscribedSessions.has(sessionId) && c.ws.readyState === WebSocket.OPEN) {
-        count++
-      }
-    }
-    return count
-  }
-
-  private broadcastClientAlert(alert: NotificationAlert): number {
-    const msg = {
-      jsonrpc: '2.0',
-      method: 'notification.push',
-      params: { alert },
-    }
-    let count = 0
-    for (const c of this.clients) {
-      if (c.authenticated && c.viewerRole === 'owner' && c.ws.readyState === WebSocket.OPEN) {
-        this.sendJson(c.ws, msg)
         count++
       }
     }

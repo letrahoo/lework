@@ -18,7 +18,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   clientPushEnabled: true,
   events: [...ALL_NOTIFICATION_EVENTS],
   approvalDelayMs: 12_000,
-  minTurnDurationMs: 15_000,
+  minTurnDurationMs: 0,
   watchHostSessions: true,
 }
 

@@ -21,7 +21,7 @@ Lework pairs a lightweight **Host Hub** daemon (`hubd`, TypeScript / Node 22+) o
   - **LAN**: Bonjour / mDNS / Android NSD (`_lework._tcp.local`).
   - **Remote**: Embedded user-space Tailscale `tsnet` (same-account auto-handshake, no system VPN or root required), SSH pairing on Desktop, or single-use QR pairing (`lework pair`).
 - **Workspace tools**: Isolated Git worktree sessions, inline & workspace diffs, lossless `git stash create` checkpoints/rollback, `@file` mentions, and image inputs.
-- **Telemetry & alerts**: Context window meter, incremental multi-engine usage/quota stats, native notifications, and offline alerts via Bark, Telegram, Feishu, WeCom, or a webhook.
+- **Telemetry & alerts**: Context window meter, incremental multi-engine usage/quota stats, desktop-first notifications, [iPhone background alerts](app/iosApp/APNS.md), and external alerts via Bark, Telegram, Feishu, WeCom, or a webhook.
 
 ## Architecture
 

@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -71,6 +73,12 @@ class ConsoleStore(
     private val canSpawnAdditionalTransports: Boolean =
         transportFactory != null || primaryRpc is HubRpcClient
 
+    private fun bindReminders(client: HubRpcClient) {
+        client.remindersEnabled = _state.map {
+            it.notificationCenter.run { localEnabled && localPermission == LocalNotificationPermission.GRANTED }
+        }.distinctUntilChanged()
+    }
+
     private val hostPool = MultiHostConnectionPool(
         scope = scope,
         createTransport = transportFactory ?: { s ->
@@ -78,7 +86,7 @@ class ConsoleStore(
                 scope = s,
                 probeClient = SharedHubHttpClients.probeClient,
                 secureClient = SharedHubHttpClients.secureClient,
-            )
+            ).also(::bindReminders)
         },
     )
 
@@ -497,6 +505,7 @@ class ConsoleStore(
     }
 
     init {
+        if (primaryRpc is HubRpcClient) bindReminders(primaryRpc)
         scope.launch {
             observeIncomingPairingUri().collect { uri ->
                 if (!uri.isNullOrBlank()) {
@@ -552,6 +561,7 @@ class ConsoleStore(
                         "foreground=false entered=${_state.value.hasEnteredWorkspace} status=${_state.value.connectionStatus}",
                     )
                 } else if (wasBackground) {
+                    refreshLocalNotificationPermission()
                     wasBackground = false
                     markActiveSessionReadIfVisible()
                     val nowMs = epochMillis()
@@ -3560,7 +3570,10 @@ class ConsoleStore(
         HubTrust.replacePins(next.mapNotNull { it.fingerprint.takeIf { fp -> fp.length == 64 } }.toSet())
         val wasActive = _state.value.effectiveActiveHostId == hubId
         if (!wasActive) {
-            hostPool.removeAndDisconnect(hubId)
+            hostPool.removeAndDisconnect(hubId, forgetAttention = true)
+        } else {
+            val removedTransport = rpc
+            scope.launch { removedTransport.unregisterAttention() }
         }
         if (loadActiveHostId() == hubId) {
             saveActiveHostId(next.firstOrNull()?.hubId)
@@ -4138,7 +4151,11 @@ class ConsoleStore(
             )
         }
         persistCurrentPrefs()
-        bootstrapOrConnect()
+        scope.launch {
+            hostPool.disconnectAll()
+            hostPool.registerExisting(PRIMARY_PLACEHOLDER_HUB_ID, primaryRpc, true, epochMillis())
+            bootstrapOrConnect()
+        }
     }
 
     private suspend fun connectWithToken(
@@ -6482,6 +6499,8 @@ class ConsoleStore(
             localEnabled = localEnabled,
             notifyWhenFocusedOtherSession = notifyWhenFocusedOtherSession,
             hubSupported = role == ViewerRole.OWNER && "notifications.v2" in capabilities,
+            needsIosPushSetup = role == ViewerRole.OWNER && !isDesktopPlatform() &&
+                !platformName().startsWith("Android") && capabilities.none { it.startsWith("client.apns.") },
         )
 
     private data class NotificationResult(

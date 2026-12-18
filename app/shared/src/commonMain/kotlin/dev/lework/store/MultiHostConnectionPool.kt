@@ -182,12 +182,13 @@ internal class MultiHostConnectionPool(
         return evicted
     }
 
-    fun removeAndDisconnect(hubId: String) {
+    fun removeAndDisconnect(hubId: String, forgetAttention: Boolean = false) {
         val slot = slots.remove(hubId) ?: return
         slot.collectorJob?.cancel()
         slot.reconnectJob?.cancel()
         slot.subscribedSessionIds.clear()
         scope.launch {
+            if (forgetAttention) runCatching { slot.transport.unregisterAttention() }
             runCatching { slot.transport.disconnect() }
         }
     }
@@ -199,6 +200,7 @@ internal class MultiHostConnectionPool(
             slot.collectorJob?.cancel()
             slot.reconnectJob?.cancel()
             slot.subscribedSessionIds.clear()
+            runCatching { slot.transport.unregisterAttention() }
             runCatching { slot.transport.disconnect() }
         }
     }

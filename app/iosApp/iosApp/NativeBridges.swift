@@ -31,6 +31,10 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
         startPathMonitor()
     }
 
+    func requestApnsRegistration() {
+        DispatchQueue.main.async { ApnsRegistration.requestAuthorizationIfNeeded() }
+    }
+
     private func startPathMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }

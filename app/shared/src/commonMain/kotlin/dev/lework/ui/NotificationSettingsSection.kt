@@ -67,7 +67,7 @@ private fun channelTypeHint(type: NotificationChannelType): String = when (type)
 
 private fun eventKindLabel(kind: NotificationEventKind): String = when (kind) {
     NotificationEventKind.APPROVAL_NEEDED -> "等待审批"
-    NotificationEventKind.TURN_COMPLETED -> "长任务完成"
+    NotificationEventKind.TURN_COMPLETED -> "任务完成"
     NotificationEventKind.TURN_FAILED -> "执行异常"
 }
 
@@ -354,7 +354,11 @@ internal fun NotificationSettingsSection(
                                 color = Everforest.Fg,
                             )
                             Text(
-                                text = "连接主机时，系统会提醒你处理审批或查看任务结果。正在查看的会话不会重复提醒。",
+                                text = if (isConnected && state.needsIosPushSetup && state.localEnabled) {
+                                    "当前主机还没配置 Apple 推送。连接中可接收提醒，锁屏后可能收不到。"
+                                } else {
+                                    "优先提醒在线电脑，其次提醒手机。正在查看的会话不会重复提醒。"
+                                },
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
                                 color = Everforest.Grey1,
@@ -587,7 +591,7 @@ internal fun NotificationSettingsSection(
                                         color = Everforest.Fg,
                                     )
                                     Text(
-                                        text = "主机会跟踪正在运行的终端会话。设备离线时，需通过外部通道接收提醒。",
+                                        text = "主机会跟踪运行中的终端会话，并按你的设置发送提醒。",
                                         fontSize = 10.5.sp,
                                         lineHeight = 14.5.sp,
                                         color = Everforest.Grey1,
@@ -616,7 +620,7 @@ internal fun NotificationSettingsSection(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "高级防打扰参数（审批宽限 ${hubSettings.approvalDelayMs / 1000}s · 长任务阈值 ${hubSettings.minTurnDurationMs / 1000}s）",
+                                    text = "高级防打扰参数（审批宽限 ${hubSettings.approvalDelayMs / 1000}s · 任务时长阈值 ${hubSettings.minTurnDurationMs / 1000}s）",
                                     fontSize = 11.sp,
                                     color = Everforest.CommentGrey,
                                 )
@@ -639,7 +643,7 @@ internal fun NotificationSettingsSection(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = "向在线客户端推送实时提醒",
+                                            text = "向已授权的设备发送提醒",
                                             fontSize = 11.5.sp,
                                             color = Everforest.Grey2,
                                         )
@@ -670,7 +674,7 @@ internal fun NotificationSettingsSection(
                                     )
 
                                     DelayPresetRow(
-                                        label = "长任务完成阈值（在线时）",
+                                        label = "任务完成阈值（在线时）",
                                         optionsSec = listOf(0, 15, 30, 60),
                                         selectedSec = hubSettings.minTurnDurationMs / 1000,
                                         enabled = !state.saving,
@@ -754,7 +758,7 @@ internal fun NotificationSettingsSection(
 
                         if (channels.isEmpty()) {
                             Text(
-                                text = "还没有外部通道。要在设备离线时接收提醒，请添加飞书、企业微信、Telegram、Bark 或 Webhook。",
+                                text = "还没有外部通道。添加后，即使客户端已收到提醒，这些通道也会独立推送。",
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
                                 color = Everforest.CommentGrey,

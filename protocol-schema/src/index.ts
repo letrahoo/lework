@@ -1729,7 +1729,21 @@ export const NotificationTestResult = z.object({
 })
 export type NotificationTestResult = z.infer<typeof NotificationTestResult>
 
+// Device tokens are opaque bytes rendered as hexadecimal, not fixed-size identifiers.
+const ApnsToken = z.string().min(2).max(512).regex(/^(?:[0-9a-fA-F]{2})+$/)
 export const Methods = {
+  'client.registerAttention': {
+    params: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('desktop') }).strict(),
+      z.object({ kind: z.enum(['android', 'iosLocal']) }).strict(),
+      z.object({ kind: z.literal('ios'), token: ApnsToken, environment: z.enum(['sandbox', 'production']), foreground: z.boolean().optional() }).strict(),
+    ]),
+    result: z.object({ ok: z.boolean() }),
+  },
+  'client.unregisterAttention': {
+    params: z.object({ token: ApnsToken.optional() }).strict(),
+    result: z.object({ ok: z.boolean() }),
+  },
   'hub.hello': {
     params: z.object({ protocolVersion: z.number().int(), token: z.string().min(8).max(1024), client: ClientInfo }),
     result: z.object({
