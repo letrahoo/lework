@@ -959,6 +959,7 @@ sealed interface AgentEvent {
         val options: List<PermissionOption>,
         val interactionKind: InteractionKind? = null,
         val allowCustomInput: Boolean = false,
+        val multiSelect: Boolean = false,
     ) : AgentEvent
 
     @Serializable
@@ -1385,6 +1386,7 @@ data class ApprovalRespondParams(
     val sessionId: String,
     val requestId: String,
     val optionId: String? = null,
+    val optionIds: List<String>? = null,
     val customInput: String? = null,
 )
 

@@ -1162,16 +1162,21 @@ class FakeHubTransport : HubTransport {
     }
 
     val respondedCustomInputs = mutableMapOf<String, String>()
+    val respondedOptionIds = mutableMapOf<String, List<String>>()
 
     override suspend fun respondApproval(
         sessionId: String,
         requestId: String,
         optionId: String?,
         customInput: String?,
+        optionIds: List<String>?,
     ) {
         respondedApprovals.add(Triple(sessionId, requestId, optionId))
         if (!customInput.isNullOrBlank()) {
             respondedCustomInputs[requestId] = customInput
+        }
+        if (!optionIds.isNullOrEmpty()) {
+            respondedOptionIds[requestId] = optionIds
         }
     }
 

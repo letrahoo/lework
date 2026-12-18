@@ -67,7 +67,12 @@ export interface EngineSession {
     turnContext?: TurnExecutionContext,
   ): Promise<void>
   cancel(): Promise<void>
-  respondPermission(requestId: string, optionId: string | null, customInput?: string): Promise<void>
+  respondPermission(
+    requestId: string,
+    optionId: string | null,
+    customInput?: string,
+    optionIds?: string[],
+  ): Promise<void>
   setModel?(modelId: string): Promise<void>
   setEffort?(effort: ReasoningEffort): Promise<void>
   setMode?(mode: SessionMode): Promise<void>

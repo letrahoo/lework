@@ -4,8 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { PermissionOption, SessionMode } from '@lework/protocol'
+import type { InteractionKind, PermissionOption, SessionMode } from '@lework/protocol'
 import { augmentedPathEnv, findExecutable } from '../platform/index.ts'
+import type { PendingAskQuestionPrompt } from './host-history/common.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -20,10 +21,25 @@ export interface ClaudeLiveSessionMeta {
   updatedAt?: number
 }
 
+export interface DetectedAskQuestionMeta {
+  toolCallId: string
+  questionIndex: number
+  totalQuestions: number
+  optionCount: number
+  isMultiSelect: boolean
+  cursorIndex: number
+  checkedIndices: number[]
+}
+
 export interface DetectedTerminalPermission {
   requestId: string
+  toolCallId?: string
   title: string
   options: PermissionOption[]
+  interactionKind?: InteractionKind
+  allowCustomInput?: boolean
+  multiSelect?: boolean
+  askQuestionMeta?: DetectedAskQuestionMeta
 }
 
 export interface LiveTerminalInspection {
@@ -241,6 +257,7 @@ export class TerminalBridge {
     cwd?: string
     title?: string
     claudeRuntime?: ClaudeLiveSessionMeta
+    pendingAskQuestion?: PendingAskQuestionPrompt
   }): Promise<LiveTerminalInspection | null> {
     if (process.platform !== 'darwin' && process.platform !== 'linux') return null
     let target = await this.findTarget(params)
@@ -261,16 +278,26 @@ export class TerminalBridge {
             hostAppHint = ancestry.hostAppHint
           }
         }
+      } else if (params.engineId === 'agy' && params.pendingAskQuestion) {
+        const lock = await this.checkAgyPresenceLock(params.nativeId)
+        if (lock.locked) {
+          hostAppHint = lock.hostAppHint
+        }
       }
       return { targetReachable: false, hostAppHint }
     }
 
-    const lines = await this.readScreenTail(target, 45)
+    const captureLines = params.pendingAskQuestion ? 65 : 45
+    const lines = await this.readScreenTail(target, captureLines)
     if (!lines || lines.length === 0) {
       return { targetReachable: false }
     }
 
-    const pendingPermission = parseTerminalPermissionPrompt(params.nativeId, lines)
+    const pendingPermission =
+      parseTerminalPermissionPrompt(params.nativeId, lines) ??
+      (params.pendingAskQuestion
+        ? parseTerminalAskQuestionPrompt(params.nativeId, lines, params.pendingAskQuestion)
+        : undefined)
     const liveStatusText = pendingPermission ? undefined : parseLiveSpinnerLine(lines)
     const liveMode = parseTerminalSessionMode(lines)
     const hasCancelHint = pendingPermission ? false : parseTerminalCancelHint(lines)
@@ -291,12 +318,33 @@ export class TerminalBridge {
       cwd?: string
       title?: string
       claudeRuntime?: ClaudeLiveSessionMeta
+      pendingAskQuestion?: PendingAskQuestionPrompt
     },
     optionId: string | null,
     expectedRequestId: string,
+    customInput?: string,
+    optionIds?: string[],
   ): Promise<boolean> {
     const target = await this.findTarget(params)
     if (!target) return false
+
+    if (expectedRequestId.startsWith('tty_perm_askq_')) {
+      if (!params.pendingAskQuestion) {
+        throw new TerminalApprovalError('电脑终端上的这条提问已经结束或不再活跃，已同步最新状态')
+      }
+      const screen = await this.readScreenTail(target, 65)
+      const livePrompt = screen
+        ? parseTerminalAskQuestionPrompt(params.nativeId, screen, params.pendingAskQuestion)
+        : undefined
+      if (!livePrompt || !livePrompt.askQuestionMeta) {
+        throw new TerminalApprovalError('电脑终端上的这条提问已经结束或不在当前屏幕，已同步最新状态')
+      }
+      if (livePrompt.requestId !== expectedRequestId) {
+        throw new TerminalApprovalError('电脑终端上的提问已切换到下一题，已为你同步最新选项，请再点一次确认')
+      }
+      await this.deliverAskQuestionDecision(target, params, livePrompt, optionId, customInput, optionIds)
+      return true
+    }
 
     // SECURITY: never type arbitrary text into a live terminal. Re-read the screen right before
     // sending and require that the prompt currently displayed is the one the phone approved
@@ -333,6 +381,110 @@ export class TerminalBridge {
     return true
   }
 
+  private async deliverAskQuestionDecision(
+    target: TerminalTarget,
+    params: {
+      nativeId: string
+      pendingAskQuestion?: PendingAskQuestionPrompt
+    },
+    livePrompt: DetectedTerminalPermission,
+    optionId: string | null,
+    customInput?: string,
+    optionIds?: string[],
+  ): Promise<void> {
+    const meta = livePrompt.askQuestionMeta!
+    const cleanCustom = customInput ? sanitizeTerminalPromptText(customInput).replace(/\n+/g, ' ').trim() : ''
+    const rawIds: string[] = []
+    if (Array.isArray(optionIds) && optionIds.length > 0) {
+      for (const id of optionIds) {
+        if (id && id !== '__custom__' && !rawIds.includes(id)) rawIds.push(id)
+      }
+    } else if (optionId && optionId !== '__custom__') {
+      rawIds.push(optionId)
+    }
+
+    if (optionId === null && rawIds.length === 0 && !cleanCustom) {
+      await this.sendNavigationKey(target, 'Escape')
+      return
+    }
+
+    const parsedIndices: number[] = []
+    for (const id of rawIds) {
+      const m = /^tty_askq_opt:(\d+)$/.exec(id)
+      const idx = m ? Number(m[1]) : -1
+      if (!Number.isInteger(idx) || idx < 0 || idx >= meta.optionCount) {
+        throw new TerminalApprovalError('无效的问题选项')
+      }
+      if (!parsedIndices.includes(idx)) parsedIndices.push(idx)
+    }
+
+    if (parsedIndices.length === 0 && !cleanCustom) {
+      throw new TerminalApprovalError('请至少选择一个选项或输入自定义回答')
+    }
+
+    let cursor = Math.max(0, Math.min(meta.optionCount, meta.cursorIndex))
+    const moveTo = async (dest: number) => {
+      const delta = dest - cursor
+      const dir = delta > 0 ? 'Down' : 'Up'
+      for (let step = 0; step < Math.abs(delta); step++) {
+        await this.sendNavigationKey(target, dir)
+        await new Promise(r => setTimeout(r, 35))
+      }
+      cursor = dest
+    }
+
+    if (meta.isMultiSelect) {
+      const alreadyChecked = new Set(meta.checkedIndices)
+      const desiredSet = new Set(parsedIndices)
+      const toToggle = new Set<number>()
+      for (const idx of alreadyChecked) {
+        if (!desiredSet.has(idx)) toToggle.add(idx)
+      }
+      for (const idx of desiredSet) {
+        if (!alreadyChecked.has(idx)) toToggle.add(idx)
+      }
+      const orderedToggle = Array.from(toToggle).sort((a, b) => a - b)
+      for (const idx of orderedToggle) {
+        await moveTo(idx)
+        await this.sendNavigationKey(target, 'Space')
+        await new Promise(r => setTimeout(r, 50))
+      }
+      if (cleanCustom) {
+        await moveTo(meta.optionCount)
+        await this.sendNavigationKey(target, 'Enter')
+        await new Promise(r => setTimeout(r, 80))
+        await this.sendWriteInText(target, cleanCustom)
+        await new Promise(r => setTimeout(r, 80))
+        await this.sendNavigationKey(target, 'Enter')
+      } else {
+        await this.sendNavigationKey(target, 'Enter')
+      }
+    } else if (parsedIndices.length > 0) {
+      await moveTo(parsedIndices[0]!)
+      await this.sendNavigationKey(target, 'Enter')
+    } else {
+      await moveTo(meta.optionCount)
+      await this.sendNavigationKey(target, 'Enter')
+      await new Promise(r => setTimeout(r, 80))
+      await this.sendWriteInText(target, cleanCustom)
+      await new Promise(r => setTimeout(r, 80))
+      await this.sendNavigationKey(target, 'Enter')
+    }
+
+    // If the exact same question step is still visible (e.g. write-in confirmed focus before final submit),
+    // send one confirming Enter to advance/submit cleanly.
+    if (params.pendingAskQuestion) {
+      await new Promise(r => setTimeout(r, 260))
+      const afterLines = await this.readScreenTail(target, 65)
+      const afterPrompt = afterLines
+        ? parseTerminalAskQuestionPrompt(params.nativeId, afterLines, params.pendingAskQuestion)
+        : undefined
+      if (afterPrompt && afterPrompt.requestId === livePrompt.requestId) {
+        await this.sendNavigationKey(target, 'Enter')
+      }
+    }
+  }
+
   /**
    * Delivers a user prompt directly into a verified live `tmux` or `iTerm2` pane running
    * the exact `claude` or `agy` CLI session (`nativeId`), so computer terminal & mobile UI
@@ -345,6 +497,7 @@ export class TerminalBridge {
       cwd?: string
       title?: string
       claudeRuntime?: ClaudeLiveSessionMeta
+      pendingAskQuestion?: PendingAskQuestionPrompt
     },
     rawText: string,
   ): Promise<TerminalPromptDeliveryResult> {
@@ -421,6 +574,12 @@ export class TerminalBridge {
     const activePerm = parseTerminalPermissionPrompt(params.nativeId, screen)
     if (activePerm) {
       throw new TerminalApprovalError('当前电脑终端正在等待执行审批，请先在手机或电脑上完成审批后再发送消息')
+    }
+    if (params.pendingAskQuestion) {
+      const activeAsk = parseTerminalAskQuestionPrompt(params.nativeId, screen, params.pendingAskQuestion)
+      if (activeAsk) {
+        throw new TerminalApprovalError('当前电脑终端正在等待回答问题，请先在选项卡片中完成回答后再发送消息')
+      }
     }
 
     await this.sendPromptPayload(target, cleanText)
@@ -527,7 +686,7 @@ export class TerminalBridge {
     }
     this.agyProcCache = null
     const procs = await this.getAgyTtyProcesses()
-    const holder = procs.find(p => p.presenceConvIds.includes(nativeId) && this.pidAlive(p.pid))
+    const holder = this.matchAgyProcess(nativeId, procs.filter(p => this.pidAlive(p.pid)))
     if (holder) {
       const ancestry = await this.inspectProcessAncestry(holder.pid)
       if (!ancestry.ownedBySelf) {
@@ -847,6 +1006,7 @@ export class TerminalBridge {
         if (/Visual Studio Code\.app|Code\.app/i.test(cmd)) {
           return { ownedBySelf: false, hostAppHint: 'VS Code' }
         }
+        if (/Ghostty\.app/i.test(cmd)) return { ownedBySelf: false, hostAppHint: 'Ghostty' }
         if (/Terminal\.app/i.test(cmd)) return { ownedBySelf: false, hostAppHint: 'macOS Terminal' }
         cur = ppid
       } catch {
@@ -979,6 +1139,59 @@ export class TerminalBridge {
     } catch {
       return null
     }
+  }
+
+  private async sendNavigationKey(
+    target: TerminalTarget,
+    key: 'Up' | 'Down' | 'Space' | 'Enter' | 'Escape',
+  ): Promise<void> {
+    const env = augmentedPathEnv(process.env)
+    if (target.kind === 'iterm2') {
+      const it2Bin = this.resolveIt2Bin()
+      if (!it2Bin) throw new Error('it2 CLI not available')
+      const seq =
+        key === 'Up'
+          ? '\u001b[A'
+          : key === 'Down'
+            ? '\u001b[B'
+            : key === 'Space'
+              ? ' '
+              : key === 'Enter'
+                ? '\r'
+                : '\u001b'
+      await this.runCmd(it2Bin, ['session', 'send', seq, '-s', target.id], 2_500, env)
+    } else {
+      const tmuxBin = this.resolveTmuxBin()
+      if (!tmuxBin) throw new Error('tmux not available')
+      const prefix = target.socketPath ? ['-u', '-S', target.socketPath] : ['-u']
+      if (target.inCopyMode) {
+        await this.runCmd(tmuxBin, [...prefix, 'send-keys', '-t', target.id, '-X', 'cancel'], 1_200, env).catch(
+          () => undefined,
+        )
+      }
+      await this.runCmd(tmuxBin, [...prefix, 'send-keys', '-t', target.id, key], 2_500, env)
+    }
+  }
+
+  private async sendWriteInText(target: TerminalTarget, singleLineText: string): Promise<void> {
+    const clean = sanitizeTerminalPromptText(singleLineText).replace(/\n+/g, ' ').trim()
+    if (!clean) return
+    const env = augmentedPathEnv(process.env)
+    if (target.kind === 'iterm2') {
+      const it2Bin = this.resolveIt2Bin()
+      if (!it2Bin) throw new Error('it2 CLI not available')
+      await this.runCmd(it2Bin, ['session', 'send', clean, '-s', target.id], 3_000, env)
+      return
+    }
+    const tmuxBin = this.resolveTmuxBin()
+    if (!tmuxBin) throw new Error('tmux not available')
+    const prefix = target.socketPath ? ['-u', '-S', target.socketPath] : ['-u']
+    if (target.inCopyMode) {
+      await this.runCmd(tmuxBin, [...prefix, 'send-keys', '-t', target.id, '-X', 'cancel'], 1_200, env).catch(
+        () => undefined,
+      )
+    }
+    await this.runCmd(tmuxBin, [...prefix, 'send-keys', '-t', target.id, '-l', '--', clean], 3_000, env)
   }
 
   private async sendRawText(target: TerminalTarget, text: string): Promise<void> {
@@ -1344,4 +1557,195 @@ export function parseTerminalSessionMode(lines: string[]): SessionMode | undefin
     return 'auto'
   }
   return undefined
+}
+
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
+const RECOMMENDED_PREFIX_RE = /^\((?:recommended|推荐)\)\s*/i
+
+function stripAnsiAndBox(line: string): string {
+  return line
+    .replace(ANSI_ESCAPE_RE, '')
+    .replace(/^[│┃├└╭╰┌┐┘┤─╌━\s]+/, '')
+    .replace(/[│┃┐┘┤─╌━\s]+$/, '')
+    .trim()
+}
+
+function compactMatchText(raw: string): string {
+  return raw
+    .replace(ANSI_ESCAPE_RE, '')
+    .replace(/[│┃├└╭╰┌┐┘┤─╌━]/g, '')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+}
+
+/**
+ * Matches a live AGY interactive `ask_question` TUI modal against the pending `ask_question`
+ * tool call from `transcript.jsonl`, returning full unwrapped question/options metadata,
+ * active question index (for multi-question dialogs), detected cursor row, and checked indices.
+ */
+export function parseTerminalAskQuestionPrompt(
+  nativeId: string,
+  lines: string[],
+  pending: PendingAskQuestionPrompt,
+): DetectedTerminalPermission | undefined {
+  if (!pending.questions.length || lines.length === 0) return undefined
+
+  const cleanedNonEmpty = lines
+    .map(l => l.replace(ANSI_ESCAPE_RE, ''))
+    .filter(l => l.trim().length > 0)
+  if (cleanedNonEmpty.length === 0) return undefined
+
+  const bottomLines = cleanedNonEmpty.slice(-36)
+  const bottomCompact = compactMatchText(bottomLines.join(''))
+  const bottomLower = bottomLines.join('\n').toLowerCase()
+
+  const hasCursorOnOption = bottomLines.some(line => {
+    const t = line.replace(/^[│┃\s]+/, '')
+    if (/^[❯▸›>]\s*$/.test(t)) return false
+    return /^[❯▸›>]\s+(?:(?:(?:\[[ xX✓✔]\])|[☐☑☒])\s*)?(?:\d+[.)]\s+)?\S+/.test(t)
+  })
+  const checkboxRowCount = bottomLines.filter(line => /(?:(?:\[[ xX✓✔]\])|[☐☑☒])\s+\S+/.test(line)).length
+  const numberedRowCount = bottomLines.filter(line =>
+    /^\s*[│┃]?\s*[❯▸›>•*]?\s*(?:(?:(?:\[[ xX✓✔]\])|[☐☑☒])\s*)?[1-9]\d*[.)]\s+\S+/.test(line),
+  ).length
+  const hasFooterHint =
+    /\b(enter|esc|space|submit|skip|other|write-in|type\s+(?:your|something)|navigate|toggle)\b/i.test(bottomLower) ||
+    /(?:自定义|其他|跳过|提交|空格)/.test(bottomLower)
+
+  if (!hasCursorOnOption && checkboxRowCount < 2 && numberedRowCount < 2 && !hasFooterHint) {
+    return undefined
+  }
+
+  let bestIdx = -1
+  let bestScore = 0
+  for (let i = 0; i < pending.questions.length; i++) {
+    const q = pending.questions[i]!
+    const qCompact = compactMatchText(q.question)
+    let score = 0
+    let questionMatched = false
+    if (qCompact.length > 0) {
+      const head = qCompact.slice(0, Math.min(14, qCompact.length))
+      if (head.length >= 4 && bottomCompact.includes(head)) {
+        score += 5
+        questionMatched = true
+      } else if (qCompact.length >= 16) {
+        const tail = qCompact.slice(-10)
+        if (bottomCompact.includes(tail)) {
+          score += 3
+          questionMatched = true
+        }
+      }
+    }
+
+    let matchedOptions = 0
+    for (const opt of q.options) {
+      const stripped = opt.replace(RECOMMENDED_PREFIX_RE, '').trim()
+      const optCompact = compactMatchText(stripped || opt)
+      const probe = optCompact.slice(0, Math.min(12, optCompact.length))
+      if (probe.length >= 2 && bottomCompact.includes(probe)) {
+        matchedOptions++
+        score += 2
+      }
+    }
+
+    if (pending.questions.length > 1) {
+      const n = i + 1
+      const total = pending.questions.length
+      if (
+        bottomLower.includes(`${n}/${total}`) ||
+        bottomLower.includes(`${n} of ${total}`) ||
+        new RegExp(`(?:question\\s+${n}\\b|\\bq${n}\\b)`).test(bottomLower)
+      ) {
+        score += 4
+      }
+    }
+
+    const meetsThreshold =
+      questionMatched ||
+      matchedOptions >= 2 ||
+      (matchedOptions >= 1 && (hasCursorOnOption || checkboxRowCount >= 2 || numberedRowCount >= 2))
+
+    if (meetsThreshold && score > bestScore) {
+      bestScore = score
+      bestIdx = i
+    }
+  }
+
+  if (bestIdx < 0) return undefined
+
+  const q = pending.questions[bestIdx]!
+  const optionCount = q.options.length
+  let cursorIndex = 0
+  const checkedIndicesSet = new Set<number>()
+
+  const resolveRowIndex = (line: string): number | null => {
+    const inner = stripAnsiAndBox(line)
+      .replace(/^[❯▸›>•*]\s*/, '')
+      .replace(/^(?:(?:\[[ xX✓✔]\])|[☐☑☒])\s*/, '')
+      .trim()
+    const numMatch = /^(\d+)[.)]\s+(.+)$/.exec(inner)
+    if (numMatch) {
+      const idx = Number(numMatch[1]) - 1
+      if (idx >= 0 && idx <= optionCount) return idx
+    }
+    if (/^(?:other\b|type\s+(?:your|something)|其他|自定义)/i.test(inner)) {
+      return optionCount
+    }
+    const rowCompact = compactMatchText(inner.replace(RECOMMENDED_PREFIX_RE, ''))
+    if (rowCompact.length >= 3) {
+      for (let i = 0; i < optionCount; i++) {
+        const optCompact = compactMatchText(q.options[i]!.replace(RECOMMENDED_PREFIX_RE, ''))
+        const probe = optCompact.slice(0, Math.min(12, optCompact.length))
+        if (probe.length >= 3 && rowCompact.includes(probe)) {
+          return i
+        }
+      }
+    }
+    return null
+  }
+
+  for (const line of bottomLines) {
+    const trimmed = line.replace(/^[│┃\s]+/, '')
+    const isFocused = /^[❯▸›>]\s+\S+/.test(trimmed)
+    const isChecked = /(?:\[[xX✓✔]\]|[☑☒])/.test(trimmed)
+    if (!isFocused && !isChecked) continue
+    const rowIdx = resolveRowIndex(trimmed)
+    if (rowIdx === null) continue
+    if (isFocused) cursorIndex = rowIdx
+    if (isChecked && rowIdx < optionCount) checkedIndicesSet.add(rowIdx)
+  }
+
+  const total = pending.questions.length
+  const title =
+    total > 1 ? `请确认问题 (${bestIdx + 1}/${total})：${q.question}` : q.question
+  const options: PermissionOption[] = q.options.map((opt, idx) => ({
+    id: `tty_askq_opt:${idx}`,
+    name: `${idx + 1}. ${opt}`,
+    kind: 'allow_once',
+  }))
+
+  const hash = crypto
+    .createHash('sha1')
+    .update(`${nativeId}|${pending.toolCallId}|${bestIdx}|${q.question}`)
+    .digest('hex')
+    .slice(0, 10)
+
+  return {
+    requestId: `tty_perm_askq_${hash}`,
+    toolCallId: pending.toolCallId,
+    title,
+    options,
+    interactionKind: 'question',
+    allowCustomInput: true,
+    multiSelect: q.isMultiSelect && options.length > 0,
+    askQuestionMeta: {
+      toolCallId: pending.toolCallId,
+      questionIndex: bestIdx,
+      totalQuestions: total,
+      optionCount,
+      isMultiSelect: q.isMultiSelect,
+      cursorIndex,
+      checkedIndices: Array.from(checkedIndicesSet).sort((a, b) => a - b),
+    },
+  }
 }

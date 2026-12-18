@@ -61,6 +61,7 @@ import dev.lework.protocol.PermissionOption
 import dev.lework.protocol.PermissionOptionKind
 
 private val OPTION_INDEX_PREFIX_RE = Regex("^(\\d+\\.\\s+)(.*)$")
+private val RECOMMENDED_TAG_PREFIX_RE = Regex("^\\((?:Recommended|推荐)\\)\\s*", RegexOption.IGNORE_CASE)
 private val HEADER_REASON_PREFIX_RE = Regex("^(Reason:|原因[:：])\\s*(.*)$", RegexOption.IGNORE_CASE)
 private val QUOTED_COMMAND_SNIPPET_RE = Regex("('[^']{2,}'|`[^`]{2,}`)")
 private val INLINE_COMMAND_PREFIX_RE = Regex(
@@ -139,7 +140,29 @@ private enum class ApprovalOptionTone {
 
 internal fun isQuestionInteraction(permission: AgentEvent.PermissionRequested): Boolean =
     permission.interactionKind == InteractionKind.QUESTION ||
-        permission.requestId.startsWith("elicit_")
+        permission.requestId.startsWith("elicit_") ||
+        permission.requestId.startsWith("tty_perm_askq_") ||
+        permission.requestId.startsWith("tty_perm_unmanaged_askq_")
+
+internal fun stripRecommendedLabel(raw: String): Pair<String, Boolean> {
+    val trimmed = raw.trim()
+    val indexMatch = OPTION_INDEX_PREFIX_RE.matchEntire(trimmed)
+    if (indexMatch != null) {
+        val prefix = indexMatch.groupValues[1]
+        val body = indexMatch.groupValues[2]
+        val recMatch = RECOMMENDED_TAG_PREFIX_RE.find(body)
+        if (recMatch != null) {
+            val cleanBody = body.removeRange(recMatch.range).trim()
+            return "$prefix$cleanBody" to true
+        }
+        return trimmed to false
+    }
+    val recMatch = RECOMMENDED_TAG_PREFIX_RE.find(trimmed)
+    if (recMatch != null) {
+        return trimmed.removeRange(recMatch.range).trim() to true
+    }
+    return trimmed to false
+}
 
 internal fun localizeApprovalOptionName(rawName: String, kind: PermissionOptionKind): String {
     val trimmed = rawName.trim()
@@ -264,14 +287,31 @@ internal fun InlineApprovalBanner(
     onRefresh: (() -> Unit)? = null,
     onDecision: (requestId: String, optionId: String?, sessionId: String) -> Unit,
     onCustomAnswer: ((requestId: String, customInput: String, sessionId: String) -> Unit)? = null,
+    onMultiSelectSubmit: ((requestId: String, optionIds: List<String>, customInput: String?, sessionId: String) -> Unit)? = null,
     maxHeight: Dp = 440.dp,
     modifier: Modifier = Modifier,
 ) {
     val isQuestion = remember(permission.interactionKind, permission.requestId) {
         isQuestionInteraction(permission)
     }
-    val canCustomInput = permission.allowCustomInput == true && onCustomAnswer != null
+    val isMultiSelect = isQuestion && permission.multiSelect && permission.options.isNotEmpty()
+    val canCustomInput = permission.allowCustomInput == true && (onCustomAnswer != null || (isMultiSelect && onMultiSelectSubmit != null))
     var customAnswerField by remember(permission.requestId) { mutableStateOf(TextFieldValue("")) }
+    var selectedOptionIds by remember(permission.requestId) { mutableStateOf<Set<String>>(emptySet()) }
+
+    val submitMultiSelect: () -> Unit = {
+        val orderedIds = permission.options.map { it.id }.filter { it in selectedOptionIds }
+        val cleanCustom = customAnswerField.text.trim().takeIf { it.isNotEmpty() }
+        if (orderedIds.isNotEmpty() || cleanCustom != null) {
+            if (onMultiSelectSubmit != null) {
+                onMultiSelectSubmit(permission.requestId, orderedIds, cleanCustom, permission.sessionId)
+            } else if (orderedIds.isNotEmpty()) {
+                onDecision(permission.requestId, orderedIds.first(), permission.sessionId)
+            } else if (cleanCustom != null && onCustomAnswer != null) {
+                onCustomAnswer(permission.requestId, cleanCustom, permission.sessionId)
+            }
+        }
+    }
 
     val parsedContent = remember(permission.title, isQuestion) {
         parseApprovalContent(permission.title, isQuestion)
@@ -307,6 +347,7 @@ internal fun InlineApprovalBanner(
             ApprovalBannerHeader(
                 formattedHeaderTitle = formattedHeaderTitle,
                 isQuestion = isQuestion,
+                isMultiSelect = isMultiSelect,
                 accentColor = accentColor,
                 isSubmitting = isSubmitting,
                 showRefreshAction = onRefresh != null && permission.options.isEmpty() && !canCustomInput,
@@ -322,6 +363,7 @@ internal fun InlineApprovalBanner(
                 val hasCompactFooter = (permission.options.isNotEmpty() && !useVerticalOptions) || canCustomInput
 
                 if (useVerticalOptions) {
+                    val hasPinnedVerticalFooter = canCustomInput || isMultiSelect
                     val bodyScroll = rememberScrollState()
                     Column(
                         modifier = Modifier
@@ -332,7 +374,7 @@ internal fun InlineApprovalBanner(
                                 start = 12.dp,
                                 end = 12.dp,
                                 top = 10.dp,
-                                bottom = if (canCustomInput) 6.dp else 10.dp,
+                                bottom = if (hasPinnedVerticalFooter) 6.dp else 10.dp,
                             ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -364,14 +406,25 @@ internal fun InlineApprovalBanner(
                                     } else {
                                         opt.copy(name = localizeApprovalOptionName(opt.name, opt.kind))
                                     }
+                                    val isChecked = opt.id in selectedOptionIds
                                     ApprovalVerticalOptionRow(
                                         option = displayOpt,
                                         tone = tone,
                                         isQuestion = isQuestion,
+                                        isMultiSelect = isMultiSelect,
+                                        isSelected = isChecked,
                                         questionIndex = idx + 1,
                                         enabled = !isSubmitting,
                                         onClick = {
-                                            onDecision(permission.requestId, opt.id, permission.sessionId)
+                                            if (isMultiSelect) {
+                                                selectedOptionIds = if (isChecked) {
+                                                    selectedOptionIds - opt.id
+                                                } else {
+                                                    selectedOptionIds + opt.id
+                                                }
+                                            } else {
+                                                onDecision(permission.requestId, opt.id, permission.sessionId)
+                                            }
                                         },
                                     )
                                 }
@@ -379,24 +432,78 @@ internal fun InlineApprovalBanner(
                         }
                     }
 
-                    if (canCustomInput) {
-                        val customSubmit = requireNotNull(onCustomAnswer)
-                        Box(
+                    if (hasPinnedVerticalFooter) {
+                        if (permission.options.isNotEmpty() || hasScrollableDetail) {
+                            HorizontalDivider(thickness = 1.dp, color = Everforest.Bg2.copy(alpha = 0.7f))
+                        }
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
+                                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            QuestionCustomAnswerBar(
-                                value = customAnswerField,
-                                enabled = !isSubmitting,
-                                onValueChange = { customAnswerField = it },
-                                onSubmit = {
-                                    val clean = customAnswerField.text.trim()
-                                    if (clean.isNotEmpty()) {
-                                        customSubmit(permission.requestId, clean, permission.sessionId)
+                            if (canCustomInput) {
+                                QuestionCustomAnswerBar(
+                                    value = customAnswerField,
+                                    enabled = !isSubmitting,
+                                    placeholder = if (isMultiSelect) "补充其他选项或自定义说明（可选）…" else "或输入自定义回答…",
+                                    showInlineSubmitButton = !isMultiSelect,
+                                    onValueChange = { customAnswerField = it },
+                                    onSubmit = {
+                                        if (isMultiSelect) {
+                                            submitMultiSelect()
+                                        } else {
+                                            val clean = customAnswerField.text.trim()
+                                            if (clean.isNotEmpty()) {
+                                                onCustomAnswer?.invoke(permission.requestId, clean, permission.sessionId)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+
+                            if (isMultiSelect) {
+                                val hasCustom = customAnswerField.text.isNotBlank()
+                                val selectedCount = selectedOptionIds.size
+                                val canSubmitMulti = !isSubmitting && (selectedCount > 0 || hasCustom)
+                                val submitLabel = when {
+                                    selectedCount > 0 && hasCustom -> "确认提交（已选 $selectedCount 项 + 自定义）"
+                                    selectedCount > 0 -> "确认提交（已选 $selectedCount 项）"
+                                    hasCustom -> "提交自定义回答"
+                                    else -> "请至少选择 1 项"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (canSubmitMulti) Everforest.Aqua else Everforest.Bg2,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = canSubmitMulti, onClick = submitMultiSelect)
+                                        .testTag("approval_multiselect_submit_btn"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = if (canSubmitMulti) Everforest.BgDim else Everforest.Grey0,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = submitLabel,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (canSubmitMulti) Everforest.BgDim else Everforest.Grey0,
+                                        )
                                     }
-                                },
-                            )
+                                }
+                            }
                         }
                     }
                 } else {
@@ -467,7 +574,6 @@ internal fun InlineApprovalBanner(
                             }
 
                             if (canCustomInput) {
-                                val customSubmit = requireNotNull(onCustomAnswer)
                                 QuestionCustomAnswerBar(
                                     value = customAnswerField,
                                     enabled = !isSubmitting,
@@ -475,7 +581,7 @@ internal fun InlineApprovalBanner(
                                     onSubmit = {
                                         val clean = customAnswerField.text.trim()
                                         if (clean.isNotEmpty()) {
-                                            customSubmit(permission.requestId, clean, permission.sessionId)
+                                            onCustomAnswer?.invoke(permission.requestId, clean, permission.sessionId)
                                         }
                                     },
                                 )
@@ -492,6 +598,8 @@ internal fun InlineApprovalBanner(
 private fun QuestionCustomAnswerBar(
     value: TextFieldValue,
     enabled: Boolean,
+    placeholder: String = "或输入自定义回答…",
+    showInlineSubmitButton: Boolean = true,
     onValueChange: (TextFieldValue) -> Unit,
     onSubmit: () -> Unit,
 ) {
@@ -512,7 +620,7 @@ private fun QuestionCustomAnswerBar(
             Box(modifier = Modifier.weight(1f)) {
                 if (value.text.isEmpty()) {
                     Text(
-                        text = "或输入自定义回答…",
+                        text = placeholder,
                         fontSize = 12.sp,
                         color = Everforest.CommentGrey,
                     )
@@ -528,7 +636,7 @@ private fun QuestionCustomAnswerBar(
                     ),
                     cursorBrush = SolidColor(Everforest.Aqua),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (canSubmit) onSubmit() }),
+                    keyboardActions = KeyboardActions(onSend = { if (canSubmit || !showInlineSubmitButton) onSubmit() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .onPreviewKeyEvent { ev ->
@@ -537,7 +645,7 @@ private fun QuestionCustomAnswerBar(
                                 value.composition == null &&
                                 !ev.isShiftPressed &&
                                 !ev.isAltPressed &&
-                                canSubmit
+                                (canSubmit || !showInlineSubmitButton)
                             ) {
                                 onSubmit()
                                 true
@@ -548,31 +656,33 @@ private fun QuestionCustomAnswerBar(
                         .testTag("approval_custom_input"),
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = if (canSubmit) Everforest.Aqua else Everforest.Bg2,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = canSubmit, onClick = onSubmit)
-                    .testTag("approval_custom_submit_btn"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            if (showInlineSubmitButton) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (canSubmit) Everforest.Aqua else Everforest.Bg2,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = canSubmit, onClick = onSubmit)
+                        .testTag("approval_custom_submit_btn"),
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "提交回答",
-                        tint = if (canSubmit) Everforest.BgDim else Everforest.Grey0,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = "提交",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (canSubmit) Everforest.BgDim else Everforest.Grey0,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "提交回答",
+                            tint = if (canSubmit) Everforest.BgDim else Everforest.Grey0,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = "提交",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canSubmit) Everforest.BgDim else Everforest.Grey0,
+                        )
+                    }
                 }
             }
         }
@@ -583,6 +693,7 @@ private fun QuestionCustomAnswerBar(
 private fun ApprovalBannerHeader(
     formattedHeaderTitle: AnnotatedString,
     isQuestion: Boolean,
+    isMultiSelect: Boolean,
     accentColor: Color,
     isSubmitting: Boolean,
     showRefreshAction: Boolean,
@@ -642,6 +753,22 @@ private fun ApprovalBannerHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+        }
+
+        if (isMultiSelect && !isSubmitting) {
+            Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = accentColor.copy(alpha = 0.14f),
+                modifier = Modifier.padding(top = 1.dp),
+            ) {
+                Text(
+                    text = "可多选",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = accentColor,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         }
 
         when {
@@ -845,15 +972,39 @@ private fun ApprovalVerticalOptionRow(
     option: PermissionOption,
     tone: ApprovalOptionTone,
     isQuestion: Boolean,
+    isMultiSelect: Boolean = false,
+    isSelected: Boolean = false,
     questionIndex: Int,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val hoverSource = remember { MutableInteractionSource() }
     val isHovered by hoverSource.collectIsHoveredAsState()
+    val (cleanedOptionName, isRecommended) = remember(option.name, isQuestion, isMultiSelect, questionIndex) {
+        if (isQuestion) {
+            val (noRec, rec) = stripRecommendedLabel(option.name)
+            val deduped = if (!isMultiSelect) {
+                val m = OPTION_INDEX_PREFIX_RE.matchEntire(noRec)
+                if (m != null && m.groupValues[1].trim().removeSuffix(".") == questionIndex.toString()) {
+                    m.groupValues[2].trim().ifEmpty { noRec }
+                } else {
+                    noRec
+                }
+            } else {
+                noRec
+            }
+            deduped to rec
+        } else {
+            option.name to false
+        }
+    }
 
     val containerColor = when {
-        isQuestion && tone == ApprovalOptionTone.PRIMARY ->
+        isMultiSelect && isSelected ->
+            Everforest.Aqua.copy(alpha = if (isHovered) 0.24f else 0.16f)
+        isMultiSelect ->
+            if (isHovered) Everforest.Bg2 else Everforest.Bg0.copy(alpha = 0.72f)
+        isQuestion && (tone == ApprovalOptionTone.PRIMARY || isRecommended) ->
             Everforest.Aqua.copy(alpha = if (isHovered) 0.20f else 0.12f)
         isQuestion && tone == ApprovalOptionTone.SECONDARY ->
             if (isHovered) Everforest.Bg2 else Everforest.Bg0.copy(alpha = 0.72f)
@@ -862,7 +1013,9 @@ private fun ApprovalVerticalOptionRow(
         else -> Everforest.Red.copy(alpha = if (isHovered) 0.15f else 0.06f)
     }
     val borderColor = when {
-        isQuestion && tone == ApprovalOptionTone.PRIMARY ->
+        isMultiSelect && isSelected -> Everforest.Aqua.copy(alpha = 0.78f)
+        isMultiSelect -> if (isHovered) Everforest.Aqua.copy(alpha = 0.48f) else Everforest.Bg3
+        isQuestion && (tone == ApprovalOptionTone.PRIMARY || isRecommended) ->
             Everforest.Aqua.copy(alpha = if (isHovered) 0.72f else 0.45f)
         isQuestion && tone == ApprovalOptionTone.SECONDARY ->
             if (isHovered) Everforest.Aqua.copy(alpha = 0.45f) else Everforest.Bg3
@@ -876,10 +1029,11 @@ private fun ApprovalVerticalOptionRow(
         tone == ApprovalOptionTone.SECONDARY -> Everforest.BoldGold
         else -> Everforest.SoftRed
     }
-    val textColor = when (tone) {
-        ApprovalOptionTone.PRIMARY -> Everforest.BoldFg
-        ApprovalOptionTone.SECONDARY -> Everforest.Fg
-        ApprovalOptionTone.REJECT -> Everforest.SoftRed
+    val textColor = when {
+        isMultiSelect && isSelected -> Everforest.BoldFg
+        tone == ApprovalOptionTone.PRIMARY -> Everforest.BoldFg
+        tone == ApprovalOptionTone.SECONDARY -> Everforest.Fg
+        else -> Everforest.SoftRed
     }
     val badgeBg = when {
         isQuestion && tone != ApprovalOptionTone.REJECT -> Everforest.Aqua.copy(alpha = 0.14f)
@@ -887,9 +1041,9 @@ private fun ApprovalVerticalOptionRow(
         tone == ApprovalOptionTone.SECONDARY -> Everforest.BoldGold.copy(alpha = 0.12f)
         else -> Everforest.Red.copy(alpha = 0.12f)
     }
-    val formattedLabel = remember(option.name, tone, isQuestion) {
+    val formattedLabel = remember(cleanedOptionName, tone, isQuestion) {
         formatApprovalOptionLabel(
-            rawName = option.name,
+            rawName = cleanedOptionName,
             indexAccentColor = iconTint,
             codeAccentColor = Everforest.InlineCode,
             highlightCodeSnippets = true,
@@ -915,29 +1069,51 @@ private fun ApprovalVerticalOptionRow(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(18.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(badgeBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isQuestion && tone != ApprovalOptionTone.REJECT) {
-                    Text(
-                        text = "$questionIndex",
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = iconTint,
-                    )
-                } else {
-                    Icon(
-                        imageVector = approvalOptionIcon(tone),
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(12.dp),
-                    )
+            if (isMultiSelect) {
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = if (isSelected) Everforest.Aqua else Color.Transparent,
+                    border = BorderStroke(1.2.dp, if (isSelected) Everforest.Aqua else Everforest.Bg4),
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(18.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "已选中",
+                                tint = Everforest.BgDim,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isQuestion && tone != ApprovalOptionTone.REJECT) {
+                        Text(
+                            text = "$questionIndex",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = iconTint,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = approvalOptionIcon(tone),
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
                 }
             }
 
@@ -945,12 +1121,30 @@ private fun ApprovalVerticalOptionRow(
                 text = formattedLabel,
                 fontSize = 12.sp,
                 lineHeight = 17.5.sp,
-                fontWeight = if (tone == ApprovalOptionTone.PRIMARY) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if ((isMultiSelect && isSelected) || (!isMultiSelect && tone == ApprovalOptionTone.PRIMARY)) {
+                    FontWeight.SemiBold
+                } else {
+                    FontWeight.Normal
+                },
                 color = textColor,
                 modifier = Modifier.weight(1f),
             )
 
-            if (!isQuestion) {
+            if (isQuestion && isRecommended) {
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = Everforest.Green.copy(alpha = 0.16f),
+                    modifier = Modifier.padding(top = 1.dp),
+                ) {
+                    Text(
+                        text = "推荐",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Everforest.Green,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            } else if (!isQuestion) {
                 Surface(
                     shape = RoundedCornerShape(5.dp),
                     color = badgeBg,

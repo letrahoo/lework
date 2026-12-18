@@ -340,6 +340,7 @@ interface ParsedElicitationQuestion {
 interface PendingElicitationState {
   kind: 'elicitation'
   upstreamId: string | number
+  toolCallId?: string
   questions: ParsedElicitationQuestion[]
   currentIndex: number
   answers: Record<string, unknown>
@@ -831,6 +832,7 @@ class AgyAcpSession implements EngineSession {
     requestId: string,
     optionId: string | null,
     customInput?: string,
+    optionIds?: string[],
   ): Promise<void> {
     const pending = this.pendingInteractions.get(requestId)
     if (!pending || !this.rpc) {
@@ -871,7 +873,23 @@ class AgyAcpSession implements EngineSession {
 
     // Elicitation (`ask_question`) step response — validate BEFORE mutating/deleting pending map!
     const question = pending.questions[pending.currentIndex]
-    if (!question || optionId === null) {
+    const trimmedCustom = customInput?.trim()
+    const selectedIds: string[] = []
+    const seenIds = new Set<string>()
+    if (Array.isArray(optionIds)) {
+      for (const rawId of optionIds) {
+        const clean = rawId.trim()
+        if (clean && clean !== '__custom__' && !seenIds.has(clean)) {
+          seenIds.add(clean)
+          selectedIds.push(clean)
+        }
+      }
+    }
+    if (selectedIds.length === 0 && optionId && optionId !== '__custom__') {
+      selectedIds.push(optionId)
+    }
+
+    if (!question || (optionId === null && selectedIds.length === 0 && !trimmedCustom)) {
       this.pendingInteractions.delete(requestId)
       this.rpc.respond(pending.upstreamId, { action: 'decline' })
       this.init.emit({
@@ -886,49 +904,83 @@ class AgyAcpSession implements EngineSession {
       return
     }
 
-    const trimmedCustom = customInput?.trim()
-    let answerKey = question.fieldKey
-    let answerValue: unknown
-    if (trimmedCustom && (optionId === '__custom__' || !question.options.some(o => o.id === optionId))) {
-      if (question.otherFieldKey) {
-        answerKey = question.otherFieldKey
-        answerValue = trimmedCustom
-      } else if (question.isArray) {
-        const parts = trimmedCustom
-          .split(/[,，\n]+/)
-          .map(s => s.trim())
-          .filter(Boolean)
-        if (parts.length === 0) {
-          throw new Error('请输入有效回答')
+    const answerPatch: Record<string, unknown> = {}
+    let resolvedOptionId: string | null = optionId
+
+    if (question.isArray) {
+      const selectedValues: unknown[] = []
+      const useCustomOnly =
+        Boolean(trimmedCustom) &&
+        selectedIds.length === 1 &&
+        !question.options.some(o => o.id === selectedIds[0])
+      const idsToResolve = useCustomOnly ? [] : selectedIds
+      for (const id of idsToResolve) {
+        const matched = question.options.find(o => o.id === id)
+        if (!matched) {
+          throw new Error(`Invalid question option "${id}"`)
         }
-        if (question.minItems && parts.length < question.minItems) {
-          throw new Error(`至少需要选择或输入 ${question.minItems} 项（用逗号分隔）`)
+        selectedValues.push(coerceElicitationValue(matched.wireValue, question.fieldType))
+      }
+
+      if (trimmedCustom) {
+        if (question.otherFieldKey) {
+          answerPatch[question.otherFieldKey] = trimmedCustom
+          if (selectedValues.length > 0) {
+            answerPatch[question.fieldKey] = selectedValues
+          }
+        } else {
+          const parts = trimmedCustom
+            .split(/[,，\n]+/)
+            .map(s => s.trim())
+            .filter(Boolean)
+          if (parts.length === 0 && selectedValues.length === 0) {
+            throw new Error('请输入有效回答')
+          }
+          for (const part of parts) {
+            const byLabel = question.options.find(
+              o => o.wireValue === part || o.label.toLowerCase() === part.toLowerCase(),
+            )
+            selectedValues.push(coerceElicitationValue(byLabel ? byLabel.wireValue : part, question.fieldType))
+          }
+          answerPatch[question.fieldKey] = selectedValues
         }
-        answerValue = parts.map(part => {
-          const byLabel = question.options.find(
-            o => o.wireValue === part || o.label.toLowerCase() === part.toLowerCase(),
-          )
-          return coerceElicitationValue(byLabel ? byLabel.wireValue : part, question.fieldType)
-        })
       } else {
-        answerValue = coerceElicitationValue(trimmedCustom, question.fieldType)
+        answerPatch[question.fieldKey] = selectedValues
       }
+
+      const answeredCount =
+        selectedValues.length + (trimmedCustom && question.otherFieldKey ? 1 : 0)
+      const minRequired = Math.max(1, question.minItems ?? 1)
+      if (answeredCount < minRequired) {
+        throw new Error(
+          minRequired > 1 ? `至少需要选择或输入 ${minRequired} 项` : '请至少选择或输入 1 项回答',
+        )
+      }
+      resolvedOptionId = idsToResolve[0] ?? (trimmedCustom ? '__custom__' : optionId)
+    } else if (trimmedCustom && (optionId === '__custom__' || selectedIds.length === 0 || !question.options.some(o => o.id === selectedIds[0]))) {
+      if (question.otherFieldKey) {
+        answerPatch[question.otherFieldKey] = trimmedCustom
+      } else {
+        answerPatch[question.fieldKey] = coerceElicitationValue(trimmedCustom, question.fieldType)
+      }
+      resolvedOptionId = '__custom__'
     } else {
-      const matched = question.options.find(o => o.id === optionId)
+      const targetId = selectedIds[0] ?? optionId ?? ''
+      const matched = question.options.find(o => o.id === targetId)
       if (!matched) {
-        throw new Error(`Invalid question option "${optionId}"`)
+        throw new Error(`Invalid question option "${targetId}"`)
       }
-      const coerced = coerceElicitationValue(matched.wireValue, question.fieldType)
-      answerValue = question.isArray ? [coerced] : coerced
+      answerPatch[question.fieldKey] = coerceElicitationValue(matched.wireValue, question.fieldType)
+      resolvedOptionId = matched.id
     }
 
     this.pendingInteractions.delete(requestId)
-    pending.answers[answerKey] = answerValue
+    Object.assign(pending.answers, answerPatch)
 
     this.init.emit({
       type: 'permission.resolved',
       requestId,
-      optionId,
+      optionId: resolvedOptionId,
       outcome: 'selected',
     })
 
@@ -1378,14 +1430,19 @@ class AgyAcpSession implements EngineSession {
 
   private handleElicitationRequest(upstreamId: string | number, params: Record<string, unknown>): void {
     const questions = parseElicitationQuestions(params)
-    if (questions.length === 0 || questions.some(q => q.isArray && (q.minItems ?? 0) > 1)) {
-      // Gracefully reject unparseable or mandatory multi-select forms so AGY falls back to chat mode
+    if (questions.length === 0) {
+      // Gracefully reject unparseable forms so AGY falls back to chat mode
       this.rpc?.respondError(upstreamId, -32602, 'Unsupported elicitation schema')
       return
     }
+    const toolCallId =
+      typeof params.toolCallId === 'string' && params.toolCallId.trim()
+        ? params.toolCallId.trim()
+        : undefined
     const state: PendingElicitationState = {
       kind: 'elicitation',
       upstreamId,
+      toolCallId,
       questions,
       currentIndex: 0,
       answers: {},
@@ -1414,10 +1471,12 @@ class AgyAcpSession implements EngineSession {
     this.init.emit({
       type: 'permission.requested',
       requestId,
+      ...(state.toolCallId ? { toolCallId: state.toolCallId } : {}),
       title: fullTitle,
       options,
       interactionKind: 'question',
       allowCustomInput: Boolean(q.otherFieldKey || options.length === 0),
+      ...(q.isArray && options.length > 0 ? { multiSelect: true } : {}),
     })
   }
 
@@ -1508,6 +1567,15 @@ function normalizeAgyAcpToolTitle(
     }
     if (nameLower === 'run_workflow' || /\brun_workflow\b/.test(nameLower)) return 'run_workflow'
     if (nameLower === 'swarm' || /^swarm\b/.test(titleLower)) return 'swarm'
+    if (
+      nameLower === 'ask_question' ||
+      nameLower === 'askquestion' ||
+      titleLower === 'ask_question' ||
+      titleLower === 'ask question' ||
+      titleLower === 'askquestion'
+    ) {
+      return 'ask_question'
+    }
   }
   if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
     const obj = rawInput as Record<string, unknown>
@@ -1516,6 +1584,9 @@ function normalizeAgyAcpToolTitle(
     }
     if (typeof obj.action === 'string' && ('brief' in obj || 'tasks' in obj)) {
       return 'swarm'
+    }
+    if (Array.isArray(obj.questions) && obj.questions.length > 0) {
+      return 'ask_question'
     }
   }
   return rawTitle
@@ -1614,7 +1685,17 @@ export function parseElicitationQuestions(params: Record<string, unknown>): Pars
   const propKeys = Object.keys(props)
   const propKeySet = new Set(propKeys)
   const otherKeys = new Set(propKeys.filter(k => k.endsWith('_other') && propKeySet.has(k.slice(0, -6))))
-  const questionKeys = propKeys.filter(k => !otherKeys.has(k))
+  const questionKeys = propKeys
+    .filter(k => !otherKeys.has(k))
+    .map((key, idx) => {
+      const m = /^q(\d+)$/i.exec(key)
+      return { key, idx, num: m ? Number(m[1]) : null }
+    })
+    .sort((a, b) => {
+      if (a.num !== null && b.num !== null) return a.num - b.num
+      return a.idx - b.idx
+    })
+    .map(entry => entry.key)
   const out: ParsedElicitationQuestion[] = []
 
   for (const key of questionKeys) {

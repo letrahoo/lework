@@ -37,6 +37,7 @@ import {
   type CachedTranscript,
   type HostTranscriptEntry,
   type ParsedHostTranscript,
+  type PendingAskQuestionPrompt,
 } from './host-history/common.ts'
 import { parseDshTranscript, scanDshSessions } from './host-history/dsh-history.ts'
 import {
@@ -704,6 +705,7 @@ export class HostTaskInspector {
     let recentUserTexts: string[] | undefined
     let parsedModel: string | undefined
     let parsedEffort: ReasoningEffort | undefined
+    let pendingAskQuestion: PendingAskQuestionPrompt | undefined
     if (
       cached &&
       cached.mtimeMs === st.mtimeMs &&
@@ -720,6 +722,7 @@ export class HostTaskInspector {
       recentUserTexts = cached.recentUserTexts
       parsedModel = cached.model
       parsedEffort = cached.reasoningEffort
+      pendingAskQuestion = cached.pendingAskQuestion
     } else {
       const parsed = this.parseTranscriptForEntry(sessionId, entry)
       events = parsed.events
@@ -731,6 +734,7 @@ export class HostTaskInspector {
       recentUserTexts = parsed.recentUserTexts
       parsedModel = parsed.model
       parsedEffort = parsed.reasoningEffort
+      pendingAskQuestion = parsed.pendingAskQuestion
       this.transcriptCache.set(sessionId, {
         mtimeMs: st.mtimeMs,
         size: st.size,
@@ -745,6 +749,7 @@ export class HostTaskInspector {
         recentUserTexts,
         model: parsedModel,
         reasoningEffort: parsedEffort,
+        pendingAskQuestion,
       })
     }
 
@@ -1032,6 +1037,8 @@ export class HostTaskInspector {
         cwd: entry.meta.cwd,
         title: entry.meta.title,
         claudeRuntime: claudeRt,
+        pendingAskQuestion:
+          engineId === 'agy' ? this.getPendingAskQuestionForHost(sessionId) : undefined,
       },
       terminalPromptText,
     )
@@ -1299,19 +1306,35 @@ export class HostTaskInspector {
     return filtered.length > 0 ? filtered : undefined
   }
 
+  private getPendingAskQuestionForHost(sessionId: string): PendingAskQuestionPrompt | undefined {
+    let cached = this.transcriptCache.get(sessionId)
+    if (!cached) {
+      this.readHostSessionEvents(sessionId, { includeTerminalLease: false })
+      cached = this.transcriptCache.get(sessionId)
+    }
+    return cached?.pendingAskQuestion
+  }
+
   async respondHostPermission(
     sessionId: string,
     requestId: string,
     optionId: string | null,
+    customInput?: string,
+    optionIds?: string[],
   ): Promise<void> {
     const entry = this.getHostSession(sessionId)
     if (!entry) {
       throw new Error(`Host session "${sessionId}" not found`)
     }
+    if (requestId.startsWith('tty_perm_unmanaged_') || requestId.startsWith('tty_unmanaged_')) {
+      throw new Error('该会话不在可交互的 tmux 或 iTerm2 终端中，请在电脑对应窗口直接完成选择')
+    }
     if (entry.meta.engineId === 'claude') {
       this.claudeRuntimeMap = this.terminalBridge.readClaudeRuntimeMap()
     }
     const claudeRt = entry.meta.engineId === 'claude' ? this.claudeRuntimeMap.get(entry.nativeId) : undefined
+    const pendingAskQuestion =
+      entry.meta.engineId === 'agy' ? this.getPendingAskQuestionForHost(sessionId) : undefined
     const sent = await this.terminalBridge.sendPermissionKeystroke(
       {
         nativeId: entry.nativeId,
@@ -1319,9 +1342,12 @@ export class HostTaskInspector {
         cwd: entry.meta.cwd,
         title: entry.meta.title,
         claudeRuntime: claudeRt,
+        pendingAskQuestion,
       },
       optionId,
       requestId,
+      customInput,
+      optionIds,
     )
     if (!sent) {
       throw new Error('未找到对应的本机 iTerm2 或 tmux 终端窗口，请在电脑终端确认')
@@ -1336,6 +1362,8 @@ export class HostTaskInspector {
       w.consecutiveIdleTerminalPolls = 0
       w.lastState = 'running'
     }
+    const isCancel =
+      optionId === null && (!optionIds || optionIds.length === 0) && !customInput?.trim()
     this.liveCallbacks?.onEvents([
       {
         seq: Math.max(0, entry.meta.lastSeq),
@@ -1343,17 +1371,21 @@ export class HostTaskInspector {
         ts: Date.now(),
         type: 'permission.resolved',
         requestId: resolvedId,
-        optionId,
-        outcome: optionId === null ? 'cancelled' : 'selected',
+        optionId: optionIds?.[0] ?? optionId,
+        outcome: isCancel ? 'cancelled' : 'selected',
       },
     ])
     entry.meta = { ...entry.meta, state: 'running', liveStatusText: undefined }
     this.liveCallbacks?.onSessionUpdated(entry.meta)
-    const t = setTimeout(() => {
-      this.pollWatchedSession(sessionId)
-      void this.pollTerminalForWatched(sessionId, true)
-    }, 320)
-    t.unref?.()
+    const followUpDelays = requestId.startsWith('tty_perm_askq_') ? [260, 750, 1_600] : [320]
+    for (const delayMs of followUpDelays) {
+      const t = setTimeout(() => {
+        if (!this.watched.has(sessionId)) return
+        this.pollWatchedSession(sessionId)
+        void this.pollTerminalForWatched(sessionId, true)
+      }, delayMs)
+      t.unref?.()
+    }
   }
 
   async syncTerminalNow(sessionId: string): Promise<void> {
@@ -1571,9 +1603,14 @@ export class HostTaskInspector {
         if (claudeRt.status === 'idle' && !claudeRt.waitingFor && !w.activePermRequestId && !forceInspect) {
           return
         }
-      } else if (
+      }
+
+      const cachedPendingAskQuestion =
+        engineId === 'agy' ? this.getPendingAskQuestionForHost(sessionId) : undefined
+      if (
         engineId === 'agy' &&
         entry.meta.state === 'idle' &&
+        !cachedPendingAskQuestion &&
         !w.activePermRequestId &&
         w.pendingPromptUntil === 0 &&
         !forceInspect
@@ -1587,6 +1624,7 @@ export class HostTaskInspector {
         cwd: entry.meta.cwd,
         title: entry.meta.title,
         claudeRuntime: claudeRt,
+        pendingAskQuestion: cachedPendingAskQuestion,
       })
       if (!this.watched.has(sessionId)) return
 
@@ -1600,6 +1638,8 @@ export class HostTaskInspector {
       // clears the cancel watermark immediately.
       const freshTranscriptState =
         this.readHostSessionEvents(sessionId, { includeTerminalLease: false })?.session.state ?? entry.meta.state
+      const freshPendingAskQuestion =
+        engineId === 'agy' ? this.transcriptCache.get(sessionId)?.pendingAskQuestion : undefined
       const nowPoll = Date.now()
       let activeWm = this.cancelledWatermarks.get(sessionId)
       if (activeWm && nowPoll - activeWm.cancelledAt > CANCEL_WATERMARK_TTL_MS) {
@@ -1636,6 +1676,36 @@ export class HostTaskInspector {
         }
       }
 
+      // Guaranteed closure invariant for native AGY terminal `ask_question` prompts running in an
+      // unreachable terminal/IDE window (e.g. Ghostty / VS Code / Terminal.app): only surface when
+      // a live AGY process actually holds the conversation lock, so historical closed sessions never
+      // show stale question banners.
+      if (!perm && engineId === 'agy' && freshPendingAskQuestion && !inspected?.targetReachable && !inCancelGrace) {
+        const lock = await this.terminalBridge.checkAgyPresenceLock(entry.nativeId)
+        if (!this.watched.has(sessionId)) return
+        if (lock.locked) {
+          const firstQ = freshPendingAskQuestion.questions[0]!
+          const totalQ = freshPendingAskQuestion.questions.length
+          const header = totalQ > 1 ? `等待回答问题 (共 ${totalQ} 题)：${firstQ.question}` : firstQ.question
+          const optionLines = firstQ.options
+            .slice(0, 6)
+            .map((opt, idx) => `${idx + 1}. ${opt}`)
+            .join('\n')
+          const appName = lock.hostAppHint ?? inspected?.hostAppHint
+          const hint = appName
+            ? `该会话在 ${appName} 中运行，暂不支持远程代点，请切回电脑 ${appName} 窗口完成选择；若需在 Lework 内直接点选，请新建会话或在 tmux / iTerm2 中运行 AGY。`
+            : '该会话不在 iTerm2 或 tmux 窗口中运行，暂不支持远程代点，请切回电脑对应终端窗口完成选择；若需在 Lework 内直接点选，请新建会话或在 tmux / iTerm2 中运行 AGY。'
+          perm = {
+            requestId: `tty_perm_unmanaged_askq_${freshPendingAskQuestion.toolCallId.slice(0, 12)}`,
+            toolCallId: freshPendingAskQuestion.toolCallId,
+            title: [header, optionLines, hint].filter(Boolean).join('\n'),
+            options: [],
+            interactionKind: 'question',
+            allowCustomInput: false,
+          }
+        }
+      }
+
       if (activeWm) {
         if (inCancelGrace) {
           perm = undefined
@@ -1663,7 +1733,7 @@ export class HostTaskInspector {
           ...entry.meta,
           state: 'waiting_permission',
           mode: liveMode,
-          liveStatusText: '等待执行审批…',
+          liveStatusText: perm.interactionKind === 'question' ? '等待回答问题…' : '等待执行审批…',
         }
         if (w.activePermRequestId !== perm.requestId || forcePush) {
           const prevPermId = w.activePermRequestId
@@ -1674,8 +1744,12 @@ export class HostTaskInspector {
             ts: Date.now(),
             type: 'permission.requested',
             requestId: perm.requestId,
+            ...(perm.toolCallId ? { toolCallId: perm.toolCallId } : {}),
             title: perm.title,
             options: perm.options,
+            ...(perm.interactionKind ? { interactionKind: perm.interactionKind } : {}),
+            ...(perm.allowCustomInput !== undefined ? { allowCustomInput: perm.allowCustomInput } : {}),
+            ...(perm.multiSelect ? { multiSelect: true } : {}),
           }
           w.activePermEvent = permEv
           const outEvents: AgentEvent[] = []
@@ -1750,7 +1824,13 @@ export class HostTaskInspector {
 
       let terminalConfirmedIdle = false
       if (engineId === 'agy') {
-        if (inspected?.targetReachable && !spinner && !hasCancelHint && w.pendingPromptUntil === 0) {
+        if (
+          inspected?.targetReachable &&
+          !spinner &&
+          !hasCancelHint &&
+          !freshPendingAskQuestion &&
+          w.pendingPromptUntil === 0
+        ) {
           w.consecutiveIdleTerminalPolls++
           if (freshTranscriptState === 'running' && w.consecutiveIdleTerminalPolls >= 2) {
             try {

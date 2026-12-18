@@ -498,7 +498,13 @@ private class FakeSelfUpdateTransport(
         limit: Int?,
     ): StreamSubscribeResult = error("unused")
     override suspend fun unsubscribeSession(sessionId: String) = Unit
-    override suspend fun respondApproval(sessionId: String, requestId: String, optionId: String?, customInput: String?) = Unit
+    override suspend fun respondApproval(
+        sessionId: String,
+        requestId: String,
+        optionId: String?,
+        customInput: String?,
+        optionIds: List<String>?,
+    ) = Unit
     override suspend fun listCheckpoints(sessionId: String): List<CheckpointInfo> = emptyList()
     override suspend fun createCheckpoint(sessionId: String, label: String?): CheckpointInfo = error("unused")
     override suspend fun restoreCheckpoint(sessionId: String, checkpointId: String) = Unit

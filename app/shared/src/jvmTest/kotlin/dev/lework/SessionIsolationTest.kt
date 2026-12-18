@@ -262,6 +262,7 @@ class SessionIsolationTest {
                     requestId: String,
                     optionId: String?,
                     customInput: String?,
+                    optionIds: List<String>?,
                 ) {
                     releaseApproval.await()
                     error("终端审批已过期")

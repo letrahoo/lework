@@ -300,6 +300,7 @@ interface HubTransport {
         requestId: String,
         optionId: String?,
         customInput: String? = null,
+        optionIds: List<String>? = null,
     )
     suspend fun listCheckpoints(sessionId: String): List<CheckpointInfo>
     suspend fun createCheckpoint(sessionId: String, label: String? = null): CheckpointInfo
@@ -1233,6 +1234,7 @@ class HubRpcClient(
         requestId: String,
         optionId: String?,
         customInput: String?,
+        optionIds: List<String>?,
     ) {
         call<OkResult>(
             "approval.respond",
@@ -1241,6 +1243,7 @@ class HubRpcClient(
                     sessionId = sessionId,
                     requestId = requestId,
                     optionId = optionId,
+                    optionIds = optionIds?.takeIf { it.isNotEmpty() },
                     customInput = customInput?.takeIf { it.isNotBlank() },
                 ),
             ),

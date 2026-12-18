@@ -789,6 +789,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     requestId: z.string(), toolCallId: z.string().optional(), title: z.string(), options: z.array(PermissionOption),
     interactionKind: InteractionKind.optional(),
     allowCustomInput: z.boolean().optional(),
+    multiSelect: z.boolean().optional(),
   }),
   z.object({
     ...base, type: z.literal('permission.resolved'),
@@ -1869,6 +1870,7 @@ export const Methods = {
       sessionId: z.string(),
       requestId: z.string(),
       optionId: z.string().nullish(),
+      optionIds: z.array(z.string()).max(64).optional(),
       customInput: z.string().max(4000).optional(),
     }),
     result: z.object({ ok: z.literal(true) }),

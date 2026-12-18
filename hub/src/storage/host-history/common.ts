@@ -12,6 +12,52 @@ export interface HostTranscriptEntry {
   nativeTitleKind?: NativeHostTitleKind
 }
 
+export interface PendingAskQuestionItem {
+  question: string
+  options: string[]
+  isMultiSelect: boolean
+}
+
+export interface PendingAskQuestionPrompt {
+  toolCallId: string
+  questions: PendingAskQuestionItem[]
+}
+
+export function parseAskQuestionArgs(rawArgs: unknown): PendingAskQuestionItem[] {
+  let obj: Record<string, unknown> | null = null
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim()
+    if (!trimmed.startsWith('{')) return []
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>
+      }
+    } catch {
+      return []
+    }
+  } else if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    obj = rawArgs as Record<string, unknown>
+  }
+  if (!obj || !Array.isArray(obj.questions)) return []
+
+  const out: PendingAskQuestionItem[] = []
+  for (const item of obj.questions) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const qObj = item as Record<string, unknown>
+    const question = typeof qObj.question === 'string' ? qObj.question.trim() : ''
+    if (!question) continue
+    const rawOpts = Array.isArray(qObj.options) ? qObj.options : []
+    const options = rawOpts
+      .map(o => (typeof o === 'string' ? o.trim() : ''))
+      .filter(Boolean)
+    const isMultiSelect =
+      qObj.is_multi_select === true || qObj.isMultiSelect === true
+    out.push({ question, options, isMultiSelect })
+  }
+  return out
+}
+
 export interface CachedTranscript {
   mtimeMs: number
   size: number
@@ -26,6 +72,7 @@ export interface CachedTranscript {
   recentUserTexts?: string[]
   model?: string
   reasoningEffort?: SessionMeta['reasoningEffort']
+  pendingAskQuestion?: PendingAskQuestionPrompt
 }
 
 export interface ParsedHostTranscript {
@@ -38,6 +85,7 @@ export interface ParsedHostTranscript {
   recentUserTexts?: string[]
   model?: string
   reasoningEffort?: SessionMeta['reasoningEffort']
+  pendingAskQuestion?: PendingAskQuestionPrompt
 }
 
 export function collectRecentFiles(
@@ -280,7 +328,7 @@ export function classifyRawToolCall(
     return { title: short, kind: 'fetch', input: rawInput }
   }
 
-  if (lower === 'ask_question') {
+  if (lower === 'ask_question' || lower === 'ask question' || lower === 'askquestion') {
     return { title: 'Question', kind: 'other', input: rawInput }
   }
 
@@ -339,7 +387,7 @@ export function describeToolActivity(rawName: string, rawInput?: string): string
   const short = rawName.replace(/^default_api:/, '').trim()
   const lower = short.toLowerCase()
   if (lower === 'send_message') return '回报结果'
-  if (lower === 'ask_question') return '等待回答问题'
+  if (lower === 'ask_question' || lower === 'ask question' || lower === 'askquestion') return '等待回答问题'
   if (lower === 'schedule') return '设置定时任务'
   if (lower === 'call_mcp_tool' || lower === 'read_resource' || lower === 'list_resources') {
     return '调用扩展工具'
