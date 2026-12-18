@@ -220,11 +220,13 @@ internal fun formatMarkdownBlockAsMarkdown(block: MdBlock): String = when (block
     is MdBlock.Heading -> "${"#".repeat(block.level.coerceIn(1, 6))} ${block.text}"
     is MdBlock.Paragraph -> block.text
     is MdBlock.CodeFence -> buildString {
-        append("```")
+        val fence = chooseCodeFenceDelimiter(block.code, block.lang)
+        append(fence)
         append(block.lang)
         append('\n')
         append(block.code)
-        append("\n```")
+        append('\n')
+        append(fence)
     }
     is MdBlock.MathBlock -> "$$\n${block.latex}\n$$"
     is MdBlock.Quote -> buildString {
@@ -274,4 +276,19 @@ internal fun formatQuoteAsPlainText(quote: MdBlock.Quote): String = buildString 
         if (quote.lines.isNotEmpty()) append('\n')
     }
     append(quote.lines.joinToString("\n") { stripInlineMarkdownToPlainText(it) })
+}
+
+private fun chooseCodeFenceDelimiter(code: String, lang: String): String {
+    val marker = if (lang.contains('`')) '~' else '`'
+    var maxRun = 0
+    var curRun = 0
+    for (ch in code) {
+        if (ch == marker) {
+            curRun++
+            if (curRun > maxRun) maxRun = curRun
+        } else {
+            curRun = 0
+        }
+    }
+    return marker.toString().repeat(maxOf(3, maxRun + 1))
 }
