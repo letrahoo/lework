@@ -353,7 +353,7 @@ export class HostTaskInspector {
     }
 
     if (engineId === 'dsh') {
-      const dshEfforts: ReasoningEffort[] = ['low', 'high', 'max']
+      const dshEfforts: ReasoningEffort[] = ['off', 'low', 'high', 'max']
       const cachedDsh = (getCachedDshCatalog() ?? []).map(s => ({
         ...s,
         providerId: s.providerId ?? 'sub_dsh',

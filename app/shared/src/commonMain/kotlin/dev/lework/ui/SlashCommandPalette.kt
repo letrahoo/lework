@@ -62,6 +62,8 @@ internal sealed interface LocalSlashAction {
     data object ToggleTerminal : LocalSlashAction
     data class OpenSearch(val query: String) : LocalSlashAction
     data class RenameSession(val newTitle: String?) : LocalSlashAction
+    data class CompactSession(val instructions: String?) : LocalSlashAction
+    data class ForkSession(val title: String?) : LocalSlashAction
     data class SwitchMode(val mode: SessionMode?) : LocalSlashAction
     data class SwitchEffort(val effort: ReasoningEffort?) : LocalSlashAction
     data object ShowHelp : LocalSlashAction
@@ -163,18 +165,20 @@ internal fun buildAvailableSlashCommands(
                 executeImmediatelyOnSelect = true,
             ),
         )
-        val modeNames = state.availableModes.joinToString(" / ") { modeDisplayLabel(it, state.selectedEngineId) }
-        add(
-            ResolvedSlashCommand(
-                name = "mode",
-                description = if (SessionMode.FULL_ACCESS in state.availableModes) {
-                    "切换审批方式（$modeNames），输入 /mode plan 仅规划"
-                } else "切换执行模式（$modeNames）",
-                category = SlashCommandCategory.LOCAL,
-                isLocal = true,
-                executeImmediatelyOnSelect = true,
-            ),
-        )
+        if (state.selectedEngineSupportsModes) {
+            val modeNames = state.availableModes.joinToString(" / ") { modeDisplayLabel(it, state.selectedEngineId) }
+            add(
+                ResolvedSlashCommand(
+                    name = "mode",
+                    description = if (SessionMode.FULL_ACCESS in state.availableModes) {
+                        "切换审批方式（$modeNames），输入 /mode plan 仅规划"
+                    } else "切换执行模式（$modeNames）",
+                    category = SlashCommandCategory.LOCAL,
+                    isLocal = true,
+                    executeImmediatelyOnSelect = true,
+                ),
+            )
+        }
         if (state.availableEfforts.size > 1) {
             val effortNames = state.availableEfforts.joinToString(" / ") { effortDisplayLabel(it) }
             add(
@@ -224,6 +228,30 @@ internal fun buildAvailableSlashCommands(
                     executeImmediatelyOnSelect = true,
                 ),
             )
+            if (state.selectedEngineSupportsCompact) {
+                add(
+                    ResolvedSlashCommand(
+                        name = "compact",
+                        description = "压缩当前会话上下文，释放上下文窗口",
+                        inputHint = "保留重点（可选）",
+                        category = SlashCommandCategory.LOCAL,
+                        isLocal = true,
+                        executeImmediatelyOnSelect = true,
+                    ),
+                )
+            }
+            if (state.selectedEngineSupportsFork) {
+                add(
+                    ResolvedSlashCommand(
+                        name = "fork",
+                        description = "从当前进度创建独立分支会话",
+                        inputHint = "分支名称（可选）",
+                        category = SlashCommandCategory.LOCAL,
+                        isLocal = true,
+                        executeImmediatelyOnSelect = true,
+                    ),
+                )
+            }
         }
         add(
             ResolvedSlashCommand(
@@ -335,7 +363,13 @@ internal fun parseLocalSlashAction(
         "terminal", "term" -> if (isDesktopPlatform()) LocalSlashAction.ToggleTerminal else null
         "search" -> LocalSlashAction.OpenSearch(arg)
         "rename" -> if (hasActiveSession) LocalSlashAction.RenameSession(arg.takeIf { it.isNotEmpty() }) else null
-        "mode" -> LocalSlashAction.SwitchMode(parseModeArg(arg))
+        "compact" -> if (hasActiveSession && state.selectedEngineSupportsCompact) {
+            LocalSlashAction.CompactSession(arg.takeIf { it.isNotEmpty() })
+        } else null
+        "fork" -> if (hasActiveSession && state.selectedEngineSupportsFork) {
+            LocalSlashAction.ForkSession(arg.takeIf { it.isNotEmpty() })
+        } else null
+        "mode" -> if (state.selectedEngineSupportsModes) LocalSlashAction.SwitchMode(parseModeArg(arg)) else null
         "effort" -> LocalSlashAction.SwitchEffort(parseEffortArg(arg))
         "help" -> LocalSlashAction.ShowHelp
         else -> null
@@ -355,6 +389,8 @@ private fun parseModeArg(raw: String): SessionMode? = when (raw.lowercase()) {
 }
 
 private fun parseEffortArg(raw: String): ReasoningEffort? = when (raw.lowercase()) {
+    "off", "none", "关", "关闭" -> ReasoningEffort.OFF
+    "minimal", "min", "极简" -> ReasoningEffort.MINIMAL
     "low", "低", "轻量" -> ReasoningEffort.LOW
     "medium", "med", "中", "标准" -> ReasoningEffort.MEDIUM
     "high", "高", "深度" -> ReasoningEffort.HIGH
@@ -399,6 +435,8 @@ internal fun executeLocalSlashAction(
     onToggleTerminal: () -> Unit = {},
     onOpenSearch: (String) -> Unit,
     onRenameSession: (String?) -> Unit,
+    onCompactSession: (String?) -> Unit = {},
+    onForkSession: (String?) -> Unit = {},
     onSelectMode: (SessionMode) -> Unit,
     onSelectEffort: (ReasoningEffort) -> Unit,
     onShowNotice: (String) -> Unit,
@@ -414,6 +452,8 @@ internal fun executeLocalSlashAction(
         LocalSlashAction.ToggleTerminal -> onToggleTerminal()
         is LocalSlashAction.OpenSearch -> onOpenSearch(action.query)
         is LocalSlashAction.RenameSession -> onRenameSession(action.newTitle)
+        is LocalSlashAction.CompactSession -> onCompactSession(action.instructions)
+        is LocalSlashAction.ForkSession -> onForkSession(action.title)
         is LocalSlashAction.SwitchMode -> {
             val targetMode = action.mode ?: run {
                 // Cycling must never escalate to unrestricted host access.

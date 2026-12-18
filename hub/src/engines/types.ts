@@ -38,6 +38,8 @@ export interface StagedPromptFile extends PromptFileAttachment {
 export interface EngineSessionInit {
   sessionId: string
   cwd: string
+  /** Optional extra workspace roots beyond `cwd` for multi-repo sessions. */
+  additionalWorkspaces?: string[]
   providerId?: string
   modelId?: string
   reasoningEffort?: ReasoningEffort
@@ -68,6 +70,10 @@ export interface EngineSession {
   ): Promise<void>
   /** Deliver a reply to the current turn without cancelling it or draining its queue. */
   steer?(text: string): Promise<void>
+  /** Request explicit context compaction when supported by the engine. */
+  compact?(instructions?: string): Promise<void>
+  /** Fork the current native session into a new branch, returning the forked native session ID. */
+  fork?(): Promise<{ nativeSessionId: string }>
   cancel(): Promise<void>
   respondPermission(
     requestId: string,

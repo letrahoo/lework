@@ -1807,6 +1807,30 @@ export class HubServer {
         })
         return { session }
       }
+      case 'session.setMode': {
+        const p = params as { sessionId: string; mode: SessionMode }
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        const session = await this.sessionManager.setMode(p.sessionId, p.mode)
+        return { session }
+      }
+      case 'session.setEffort': {
+        const p = params as { sessionId: string; reasoningEffort: ReasoningEffort }
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        const session = await this.sessionManager.setEffort(p.sessionId, p.reasoningEffort)
+        return { session }
+      }
+      case 'session.compact': {
+        const p = params as { sessionId: string; instructions?: string }
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        await this.sessionManager.compactSession(p.sessionId, p.instructions)
+        return { ok: true }
+      }
+      case 'session.fork': {
+        const p = params as { sessionId: string; title?: string }
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        const session = await this.sessionManager.forkSession(p.sessionId, p.title)
+        return { session }
+      }
       case 'session.rename': {
         const p = params as { sessionId: string; title: string }
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)

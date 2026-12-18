@@ -159,6 +159,8 @@ internal fun modeAccentColor(mode: SessionMode): Color = when (mode) {
 }
 
 internal fun effortDisplayLabel(effort: ReasoningEffort): String = when (effort) {
+    ReasoningEffort.OFF -> "关闭"
+    ReasoningEffort.MINIMAL -> "极简"
     ReasoningEffort.LOW -> "轻量"
     ReasoningEffort.MEDIUM -> "标准"
     ReasoningEffort.HIGH -> "深度"
@@ -169,6 +171,8 @@ internal fun effortDisplayLabel(effort: ReasoningEffort): String = when (effort)
 }
 
 internal fun effortDescription(effort: ReasoningEffort): String = when (effort) {
+    ReasoningEffort.OFF -> "关闭扩展思考，直接快速生成响应"
+    ReasoningEffort.MINIMAL -> "极少思考预算，兼顾响应速度与基础推理"
     ReasoningEffort.LOW -> "快速响应，适合轻量问答与小范围调整"
     ReasoningEffort.MEDIUM -> "均衡响应速度与多步推理质量"
     ReasoningEffort.HIGH -> "投入更多思考预算，适合复杂设计与排查"

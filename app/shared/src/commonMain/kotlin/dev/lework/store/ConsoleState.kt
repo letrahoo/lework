@@ -1077,20 +1077,46 @@ data class ConsoleUiState(
         }
 
     val availableEfforts: List<ReasoningEffort>
-        get() = selectedModelSpec?.efforts
-            ?.let(::sortedReasoningEfforts)
-            ?.ifEmpty { null }
-            ?: listOf(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
+        get() {
+            val spec = selectedModelSpec
+            val explicit = spec?.efforts?.let(::sortedReasoningEfforts).orEmpty()
+            if (explicit.isNotEmpty()) return explicit
+            val engine = selectedEngine
+            if (engine != null && engine.models.isNotEmpty()) {
+                val anyModelHasEfforts = engine.models.any { it.efforts.isNotEmpty() }
+                if (!anyModelHasEfforts && engine.defaultEffort == null) {
+                    return emptyList()
+                }
+                if (spec != null && anyModelHasEfforts && engine.models.any { it.id == spec.id }) {
+                    return emptyList()
+                }
+            }
+            return listOf(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
+        }
 
     val availableModes: List<SessionMode>
         get() {
-            val modes = selectedEngine?.supportedModes.orEmpty()
+            val engine = selectedEngine
+            if (engine != null && !engine.capabilities.modes) return emptyList()
+            val modes = engine?.supportedModes.orEmpty()
             if (selectedEngineId == "codex" && SessionMode.FULL_ACCESS in modes) {
                 return listOf(SessionMode.AUTO, SessionMode.AUTO_REVIEW, SessionMode.FULL_ACCESS).filter { it in modes }
             }
             val available = if (selectedEngineId == "codex") modes else modes.filterNot { it.codexOnly }
             return available.ifEmpty { listOf(SessionMode.AUTO, SessionMode.ACCEPT_EDITS, SessionMode.PLAN, SessionMode.DEFAULT) }
         }
+
+    val selectedEngineSupportsImages: Boolean
+        get() = selectedEngine?.capabilities?.images != false
+
+    val selectedEngineSupportsCompact: Boolean
+        get() = selectedEngine?.capabilities?.compact == true
+
+    val selectedEngineSupportsFork: Boolean
+        get() = selectedEngine?.capabilities?.fork == true
+
+    val selectedEngineSupportsModes: Boolean
+        get() = selectedEngine?.capabilities?.modes != false && availableModes.isNotEmpty()
 
     val activeWorkspaces: List<String>
         get() {

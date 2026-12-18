@@ -5006,6 +5006,70 @@ class ConsoleStore(
         }
     }
 
+    fun compactActiveSession(instructions: String? = null) {
+        val cur = _state.value
+        val active = cur.activeSession?.takeIf { it.id == cur.activeSessionId } ?: return
+        if (active.state == SessionState.RUNNING || active.state == SessionState.WAITING_PERMISSION) {
+            showPromptNotice("当前任务仍在执行，请等待完成后再压缩上下文")
+            return
+        }
+        val targetHostId = resolveHostIdForSession(active.id, cur.effectiveActiveHostId)
+        val targetTransport = transportForHost(targetHostId)
+        val isTargetActive = targetHostId == null || targetHostId == cur.effectiveActiveHostId
+        showPromptNotice("正在压缩当前会话上下文…")
+        scope.launch {
+            try {
+                if (isTargetActive && _state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                    ensureConnectedForSend(forceReconnect = false)
+                }
+                targetTransport.compactSession(active.id, instructions?.takeIf { it.isNotBlank() })
+                showPromptNotice("已触发上下文压缩")
+            } catch (ce: CancellationException) {
+                if (!isActive) throw ce
+            } catch (t: Throwable) {
+                showPromptNotice("压缩上下文失败：${t.message ?: "当前引擎或主机版本暂不支持"}")
+            }
+        }
+    }
+
+    fun forkActiveSession(title: String? = null) {
+        val cur = _state.value
+        val active = cur.activeSession?.takeIf { it.id == cur.activeSessionId } ?: return
+        if (active.state == SessionState.RUNNING || active.state == SessionState.WAITING_PERMISSION) {
+            showPromptNotice("当前任务仍在执行，请等待完成后再创建分支")
+            return
+        }
+        val targetHostId = resolveHostIdForSession(active.id, cur.effectiveActiveHostId)
+        val targetTransport = transportForHost(targetHostId)
+        val isTargetActive = targetHostId == null || targetHostId == cur.effectiveActiveHostId
+        showPromptNotice("正在创建会话分支…")
+        scope.launch {
+            try {
+                if (isTargetActive && _state.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                    ensureConnectedForSend(forceReconnect = false)
+                }
+                val forked = targetTransport.forkSession(active.id, title?.takeIf { it.isNotBlank() })
+                _state.update { s ->
+                    if (isTargetActive) {
+                        val merged = (listOf(forked) + s.sessions.filterNot { it.id == forked.id })
+                        s.copy(sessions = merged)
+                    } else {
+                        val hostKey = targetHostId ?: return@update s
+                        val slot = s.connectedHosts[hostKey] ?: return@update s
+                        val merged = listOf(forked) + slot.sessions.filterNot { it.id == forked.id }
+                        s.copy(connectedHosts = s.connectedHosts + (hostKey to slot.copy(sessions = merged)))
+                    }
+                }
+                selectSession(forked.id, targetHostId)
+                showPromptNotice("已创建并切换到分支会话「${forked.title}」")
+            } catch (ce: CancellationException) {
+                if (!isActive) throw ce
+            } catch (t: Throwable) {
+                showPromptNotice("创建会话分支失败：${t.message ?: "当前引擎或主机版本暂不支持"}")
+            }
+        }
+    }
+
     fun moveSessionToWorkspace(sessionId: String, targetCwd: String, hostId: String? = null) {
         if (sessionId.isBlank()) return
         val cleanCwd = targetCwd.trim()

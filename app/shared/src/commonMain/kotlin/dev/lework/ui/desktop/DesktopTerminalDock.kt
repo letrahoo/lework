@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lework.protocol.EngineKind
 import dev.lework.protocol.SessionState
 import dev.lework.protocol.TerminalTargetKind
 import dev.lework.store.ConsoleUiState
@@ -101,8 +102,9 @@ internal fun DesktopTerminalDock(
     }
 
     val activeSess = consoleState.activeSession?.takeIf { it.id == consoleState.activeSessionId }
+    val activeSessEngine = activeSess?.let { s -> consoleState.engines.firstOrNull { it.id == s.engineId } }
     val canAttachEngineCli = activeSess != null &&
-        activeSess.engineId in setOf("claude", "agy", "codex") &&
+        (activeSess.engineId in setOf("claude", "agy", "codex", "dsh") || activeSessEngine?.kind == EngineKind.CLI) &&
         terminalState.tabs.none {
             it.running &&
                 it.sessionId == activeSess.id &&

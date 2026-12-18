@@ -162,7 +162,7 @@ export const SessionMode = z.enum([
 export type SessionMode = z.infer<typeof SessionMode>
 
 // Declaration order is also the picker order in the Hub and generated clients.
-export const ReasoningEffort = z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
+export const ReasoningEffort = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
 export type ReasoningEffort = z.infer<typeof ReasoningEffort>
 
 export const EngineModelSpec = z.object({
@@ -206,6 +206,9 @@ export const EngineCapabilities = z.object({
   history: z.boolean(),
   cancel: z.boolean(),
   requiresWorkspace: z.boolean().optional(),
+  compact: z.boolean().optional(),
+  fork: z.boolean().optional(),
+  steer: z.boolean().optional(),
 })
 export type EngineCapabilities = z.infer<typeof EngineCapabilities>
 
@@ -808,7 +811,12 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ ...base, type: z.literal('plan.updated'), entries: z.array(PlanEntry) }),
   z.object({
     ...base, type: z.literal('usage'),
-    inputTokens: z.number().int().optional(), outputTokens: z.number().int().optional(),
+    inputTokens: z.number().int().optional(),
+    outputTokens: z.number().int().optional(),
+    cacheReadTokens: z.number().int().optional(),
+    cacheWriteTokens: z.number().int().optional(),
+    contextWindow: z.number().int().optional(),
+    costUsd: z.number().optional(),
   }),
   z.object({
     ...base, type: z.literal('turn.done'), turnId: z.string(),
@@ -1819,6 +1827,34 @@ export const Methods = {
       modelId: z.string(),
       reasoningEffort: ReasoningEffort.optional(),
       mode: SessionMode.optional(),
+    }),
+    result: z.object({ session: SessionMeta }),
+  },
+  'session.setMode': {
+    params: z.object({
+      sessionId: z.string().min(1).max(256),
+      mode: SessionMode,
+    }),
+    result: z.object({ session: SessionMeta }),
+  },
+  'session.setEffort': {
+    params: z.object({
+      sessionId: z.string().min(1).max(256),
+      reasoningEffort: ReasoningEffort,
+    }),
+    result: z.object({ session: SessionMeta }),
+  },
+  'session.compact': {
+    params: z.object({
+      sessionId: z.string().min(1).max(256),
+      instructions: z.string().max(2000).optional(),
+    }),
+    result: z.object({ ok: z.literal(true) }),
+  },
+  'session.fork': {
+    params: z.object({
+      sessionId: z.string().min(1).max(256),
+      title: z.string().max(200).optional(),
     }),
     result: z.object({ session: SessionMeta }),
   },

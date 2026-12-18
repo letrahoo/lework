@@ -162,6 +162,7 @@ export class DshEngineAdapter implements EngineAdapter {
       modes: true,
       history: true,
       cancel: true,
+      compact: true,
     }
   }
 
@@ -508,6 +509,12 @@ class DshAcpSession implements EngineSession {
     } finally {
       this.activeTurn = false
     }
+  }
+
+  async compact(instructions?: string): Promise<void> {
+    const clean = instructions?.trim()
+    const cmd = clean ? `/compact ${clean}` : '/compact'
+    await this.prompt(`compact_${crypto.randomUUID()}`, cmd)
   }
 
   async cancel(): Promise<void> {
