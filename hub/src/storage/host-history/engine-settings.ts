@@ -227,6 +227,16 @@ export function setCachedAgyCatalog(models: EngineModelSpec[] | null): void {
   cachedAgyCatalog = models
 }
 
+let cachedClaudeCatalog: EngineModelSpec[] | null = null
+
+export function getCachedClaudeCatalog(): EngineModelSpec[] | undefined {
+  return cachedClaudeCatalog ?? undefined
+}
+
+export function setCachedClaudeCatalog(models: EngineModelSpec[] | null): void {
+  cachedClaudeCatalog = models
+}
+
 export function parseAgyModelsCliOutput(stdout: string): EngineModelSpec[] {
   const grouped = new Map<
     string,

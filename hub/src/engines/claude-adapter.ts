@@ -1,19 +1,42 @@
-import { readClaudeLocalSettings } from '../storage/host-history/engine-settings.ts'
-import { probeCliAuth } from './cli-auth-status.ts'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
   EngineCapabilities,
+  EngineModelSpec,
   EngineStatus,
-  ModelOption,
   PermissionOption,
+  ReasoningEffort,
+  SessionMode,
 } from '@lework/protocol'
 import { findExecutable, isExecutableFile, probeCommandVersion } from '../platform/index.ts'
 import { mergeSessionEnv } from '../registry/provider-adapters.ts'
 import { buildPromptTextWithAttachments } from '../storage/attachment-store.ts'
+import {
+  normalizeHostMode,
+  parseHostEffort,
+  readClaudeLocalSettings,
+  setCachedClaudeCatalog,
+  sortReasoningEfforts,
+} from '../storage/host-history/engine-settings.ts'
+import { HUB_VERSION } from '../version.ts'
+import {
+  buildElicitationStepPermissionPayload,
+  extractAcpLocations,
+  extractAcpModelsFromPayload,
+  extractAcpToolOutput,
+  extractAcpTurnUsage,
+  mapEffortToAcpOption,
+  parseAcpConfigOptions,
+  parseAcpElicitationQuestions,
+  resolveAcpElicitationStepAnswer,
+  type AcpTurnUsage,
+  type ParsedAcpConfigOption,
+  type PendingAcpElicitation,
+} from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
+import { probeCliAuth } from './cli-auth-status.ts'
 import { formatEngineTurnError } from './network-error.ts'
 import { discoverEngineSlashCommands, mergeSlashCommands, parseAcpAvailableCommands } from './slash-commands.ts'
 import type {
@@ -38,9 +61,14 @@ export interface ClaudeAdapterOptions {
 }
 
 interface PendingPermission {
+  kind: 'permission'
   upstreamId: string | number
   options: PermissionOption[]
 }
+
+type PendingClaudeInteraction = PendingPermission | PendingAcpElicitation
+
+const DEFAULT_CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 export class ClaudeCodeAdapter implements EngineAdapter {
   readonly id = 'claude'
@@ -64,7 +92,15 @@ export class ClaudeCodeAdapter implements EngineAdapter {
     const installed = Boolean(acpBin && (claudeBin || this.opts.acpBinary))
     let authStatus = installed && claudeBin ? await probeCliAuth(claudeBin, 'claude') : 'unknown'
     // CLI login covers its built-in provider, not all user-configured credentials.
-    if (authStatus === 'required' && (process.env.ANTHROPIC_BASE_URL || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || readClaudeLocalSettings().usesExternalAuth)) authStatus = 'unknown'
+    if (
+      authStatus === 'required' &&
+      (process.env.ANTHROPIC_BASE_URL ||
+        process.env.ANTHROPIC_API_KEY ||
+        process.env.ANTHROPIC_AUTH_TOKEN ||
+        readClaudeLocalSettings().usesExternalAuth)
+    ) {
+      authStatus = 'unknown'
+    }
     return {
       installed,
       ready: installed && authStatus === 'authenticated',
@@ -122,9 +158,20 @@ class ClaudeAcpSession implements EngineSession {
   private acpSessionId: string | null = null
   private lastNativeSessionId: string | undefined
   private selectedModel: string | undefined
-  private activeMode: import('@lework/protocol').SessionMode | undefined
+  private selectedEffort: ReasoningEffort | undefined
+  private activeMode: SessionMode | undefined
+  private availableEffortLevels: string[] = [...DEFAULT_CLAUDE_EFFORT_LEVELS]
+  private effortConfigId = 'effort'
+  private hasEffortConfigOption = false
+  private supportsLoadSession = false
+  private supportsClose = false
   private currentMsgId = `msg_${crypto.randomUUID()}`
-  private readonly pendingPermissions = new Map<string, PendingPermission>()
+  private readonly pendingInteractions = new Map<string, PendingClaudeInteraction>()
+  private readonly activeSubagentToolIds = new Set<string>()
+  private readonly seenCompactions = new Set<string>()
+  private latestTurnUsage: AcpTurnUsage | null = null
+  private lastSubagentsHintAt = 0
+  private syncingInitialConfig = false
   private activeTurn = false
   private cancelled = false
   private closed = false
@@ -139,6 +186,7 @@ class ClaudeAcpSession implements EngineSession {
     this.cwd = init.cwd
     this.lastNativeSessionId = init.resumeNativeId
     this.selectedModel = init.modelId
+    this.selectedEffort = init.reasoningEffort
     this.activeMode = init.mode
   }
 
@@ -159,7 +207,7 @@ class ClaudeAcpSession implements EngineSession {
       env: childEnv,
       onInbound: msg => this.handleInbound(msg),
       onExit: (code, signal) => {
-        this.pendingPermissions.clear()
+        this.clearPendingInteractions(!this.closed, false)
         if (this.rpc === rpc) {
           this.acpSessionId = null
         }
@@ -179,21 +227,34 @@ class ClaudeAcpSession implements EngineSession {
     this.rpc = rpc
     rpc.start()
 
-    await rpc.request(
+    const initRes = (await rpc.request(
       'initialize',
       {
         protocolVersion: 1,
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
+          elicitation: { form: {} },
+          session: { compaction: {} },
         },
         clientInfo: {
           name: 'lework',
-          version: '0.1.0',
+          version: HUB_VERSION,
         },
       },
       25_000,
-    )
+    )) as Record<string, unknown> | null
+
+    const agentCaps =
+      initRes?.agentCapabilities && typeof initRes.agentCapabilities === 'object'
+        ? (initRes.agentCapabilities as Record<string, unknown>)
+        : null
+    const sessionCaps =
+      agentCaps?.sessionCapabilities && typeof agentCaps.sessionCapabilities === 'object'
+        ? (agentCaps.sessionCapabilities as Record<string, unknown>)
+        : null
+    this.supportsLoadSession = agentCaps?.loadSession === true
+    this.supportsClose = Boolean(sessionCaps?.close)
 
     let created: Record<string, unknown> | null = null
     let upstreamId: string | null = null
@@ -214,6 +275,7 @@ class ClaudeAcpSession implements EngineSession {
       : []
 
     if (resumeTarget) {
+      let resumeErr: unknown = null
       try {
         created = (await rpc.request(
           'session/resume',
@@ -224,11 +286,38 @@ class ClaudeAcpSession implements EngineSession {
           },
           30_000,
         )) as Record<string, unknown> | null
-        upstreamId =
-          typeof created?.sessionId === 'string' ? created.sessionId : resumeTarget
-      } catch {
+        upstreamId = typeof created?.sessionId === 'string' ? created.sessionId : resumeTarget
+      } catch (err) {
+        resumeErr = err
         created = null
         upstreamId = null
+      }
+
+      if (!upstreamId && this.supportsLoadSession) {
+        try {
+          created = (await rpc.request(
+            'session/load',
+            {
+              sessionId: resumeTarget,
+              cwd: this.cwd,
+              mcpServers,
+            },
+            30_000,
+          )) as Record<string, unknown> | null
+          upstreamId = typeof created?.sessionId === 'string' ? created.sessionId : resumeTarget
+        } catch (loadErr) {
+          resumeErr = loadErr
+          created = null
+          upstreamId = null
+        }
+      }
+
+      // Never silently lose conversation history when explicitly resuming a native session.
+      if (!upstreamId && this.init.resumeNativeId) {
+        await rpc.close().catch(() => undefined)
+        if (this.rpc === rpc) this.rpc = null
+        const reason = resumeErr instanceof Error ? resumeErr.message : String(resumeErr ?? 'unknown error')
+        throw new Error(`恢复 Claude 历史会话失败（${reason}），请确认该会话未被其他终端占用后重试。`)
       }
     }
 
@@ -249,33 +338,67 @@ class ClaudeAcpSession implements EngineSession {
       if (this.rpc === rpc) this.rpc = null
       throw new Error('Claude ACP session/new did not return a valid sessionId')
     }
+
     this.acpSessionId = upstreamId
     this.lastNativeSessionId = upstreamId
     this.init.onNativeSessionLinked?.(upstreamId)
-    const reportedCurrentModel = this.extractModels(created ?? {})
-    if (this.selectedModel && this.selectedModel !== reportedCurrentModel) {
-      await rpc
-        .request(
-          'session/set_model',
-          {
-            sessionId: this.acpSessionId,
-            modelId: this.selectedModel,
-          },
-          3_000,
-        )
-        .catch(() => undefined)
+
+    this.syncingInitialConfig = true
+    try {
+      const reportedCurrentModel = this.extractSessionMetadata(created ?? {})
+      if (this.selectedModel && this.selectedModel !== reportedCurrentModel) {
+        await this.applyModelOnRpc(rpc, this.acpSessionId, this.selectedModel).catch(() => undefined)
+      }
+      if (this.selectedEffort && this.hasEffortConfigOption) {
+        const mapped = mapEffortToAcpOption(this.selectedEffort, this.availableEffortLevels)
+        await rpc
+          .request(
+            'session/set_config_option',
+            {
+              sessionId: this.acpSessionId,
+              configId: this.effortConfigId,
+              value: mapped,
+            },
+            5_000,
+          )
+          .catch(() => undefined)
+      }
+      if (this.activeMode) {
+        await rpc
+          .request(
+            'session/set_mode',
+            {
+              sessionId: this.acpSessionId,
+              modeId: this.activeMode,
+            },
+            3_000,
+          )
+          .catch(() => undefined)
+      }
+    } finally {
+      this.syncingInitialConfig = false
     }
-    if (this.activeMode) {
-      await rpc
-        .request(
-          'session/set_mode',
-          {
-            sessionId: this.acpSessionId,
-            modeId: this.activeMode,
-          },
-          3_000,
+  }
+
+  private async applyModelOnRpc(
+    rpc: StdioJsonRpcProcess,
+    sessionId: string,
+    modelId: string,
+  ): Promise<void> {
+    try {
+      await rpc.request('session/set_model', { sessionId, modelId }, 5_000)
+      return
+    } catch (firstErr) {
+      try {
+        await rpc.request(
+          'session/set_config_option',
+          { sessionId, configId: 'model', value: modelId },
+          5_000,
         )
-        .catch(() => undefined)
+        return
+      } catch {
+        throw firstErr
+      }
     }
   }
 
@@ -284,7 +407,7 @@ class ClaudeAcpSession implements EngineSession {
     const stale = this.rpc
     this.rpc = null
     this.acpSessionId = null
-    this.pendingPermissions.clear()
+    this.clearPendingInteractions(!this.closed, false)
     await stale?.close().catch(() => undefined)
     await this.start()
   }
@@ -298,6 +421,9 @@ class ClaudeAcpSession implements EngineSession {
     this.currentMsgId = `msg_${turnId}`
     this.activeTurn = true
     this.cancelled = false
+    this.latestTurnUsage = null
+    this.activeSubagentToolIds.clear()
+    this.seenCompactions.clear()
     this.init.emit({ type: 'session.state', state: 'running' })
 
     const promptBlocks: Array<Record<string, unknown>> = []
@@ -322,14 +448,25 @@ class ClaudeAcpSession implements EngineSession {
       }
       rpc.clearStderrTail()
 
+      // Pass timeoutMs=0 so active long-running tasks and interactive approvals never hit a fixed cutoff.
       const res = (await rpc.request(
         'session/prompt',
         {
           sessionId: acpSessionId,
           prompt: promptBlocks,
         },
-        10 * 60_000,
+        0,
       )) as Record<string, unknown> | null
+
+      const resultUsage = extractAcpTurnUsage(res)
+      if (resultUsage) {
+        this.latestTurnUsage = resultUsage
+      }
+      this.flushLatestTurnUsage()
+
+      if (this.pendingInteractions.size > 0) {
+        this.clearPendingInteractions(true, false)
+      }
 
       const rawStop = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
       const stopReason = this.cancelled
@@ -342,15 +479,7 @@ class ClaudeAcpSession implements EngineSession {
       this.init.emit({ type: 'session.state', state: 'idle' })
     } catch (err) {
       const stderr = this.rpc?.getStderrTail()
-      for (const [reqId] of this.pendingPermissions.entries()) {
-        this.pendingPermissions.delete(reqId)
-        this.init.emit({
-          type: 'permission.resolved',
-          requestId: reqId,
-          optionId: null,
-          outcome: 'cancelled',
-        })
-      }
+      this.clearPendingInteractions(true, false)
       if (this.cancelled) {
         this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
         this.init.emit({ type: 'session.state', state: 'idle' })
@@ -368,56 +497,116 @@ class ClaudeAcpSession implements EngineSession {
   async cancel(): Promise<void> {
     this.cancelled = true
     if (!this.rpc || !this.acpSessionId) return
-    // Fail-closed any pending permission requests on cancel
-    for (const [reqId, pending] of this.pendingPermissions.entries()) {
-      this.pendingPermissions.delete(reqId)
-      try {
-        this.rpc.respond(pending.upstreamId, { outcome: { outcome: 'cancelled' } })
-      } catch {
-        // ignore
-      }
-      this.init.emit({
-        type: 'permission.resolved',
-        requestId: reqId,
-        optionId: null,
-        outcome: 'cancelled',
-      })
+    this.clearPendingInteractions(true, true)
+    try {
+      this.rpc.notify('session/cancel', { sessionId: this.acpSessionId })
+    } catch {
+      // ignore if pipe closed
     }
-    this.rpc.notify('session/cancel', { sessionId: this.acpSessionId })
   }
 
-  async respondPermission(requestId: string, optionId: string | null): Promise<void> {
-    const pending = this.pendingPermissions.get(requestId)
+  async respondPermission(
+    requestId: string,
+    optionId: string | null,
+    customInput?: string,
+    selectedOptionIds?: string[],
+  ): Promise<void> {
+    const pending = this.pendingInteractions.get(requestId)
     if (!pending || !this.rpc) {
       throw new Error(`No pending permission request with id "${requestId}"`)
     }
-    this.pendingPermissions.delete(requestId)
 
-    if (optionId === null) {
-      this.rpc.respond(pending.upstreamId, { outcome: { outcome: 'cancelled' } })
+    if (pending.kind === 'permission') {
+      if (optionId === null) {
+        this.pendingInteractions.delete(requestId)
+        this.rpc.respond(pending.upstreamId, { outcome: { outcome: 'cancelled' } })
+        this.init.emit({
+          type: 'permission.resolved',
+          requestId,
+          optionId: null,
+          outcome: 'cancelled',
+        })
+      } else {
+        const matched = pending.options.find(o => o.id === optionId)
+        if (!matched) {
+          throw new Error(`Invalid permission option "${optionId}"`)
+        }
+        this.pendingInteractions.delete(requestId)
+        this.rpc.respond(pending.upstreamId, {
+          outcome: { outcome: 'selected', optionId: matched.id },
+        })
+        this.init.emit({
+          type: 'permission.resolved',
+          requestId,
+          optionId: matched.id,
+          outcome: 'selected',
+        })
+      }
+
+      if (this.pendingInteractions.size === 0) {
+        this.init.emit({ type: 'session.state', state: 'running' })
+      }
+      return
+    }
+
+    // Elicitation (`AskUserQuestion` / MCP form / refusal fallback)
+    const question = pending.questions[pending.currentIndex]
+    if (!question) {
+      this.pendingInteractions.delete(requestId)
+      this.rpc.respond(pending.upstreamId, { action: 'decline' })
       this.init.emit({
         type: 'permission.resolved',
         requestId,
         optionId: null,
         outcome: 'cancelled',
       })
-    } else {
-      const matched = pending.options.find(o => o.id === optionId)
-      if (!matched) {
-        throw new Error(`Invalid permission option "${optionId}"`)
+      if (this.pendingInteractions.size === 0) {
+        this.init.emit({ type: 'session.state', state: 'running' })
       }
-      this.rpc.respond(pending.upstreamId, {
-        outcome: { outcome: 'selected', optionId: matched.id },
-      })
+      return
+    }
+
+    const stepResult = resolveAcpElicitationStepAnswer(
+      question,
+      optionId,
+      customInput,
+      selectedOptionIds,
+    )
+    this.pendingInteractions.delete(requestId)
+
+    if (stepResult.action === 'decline') {
+      this.rpc.respond(pending.upstreamId, { action: 'decline' })
       this.init.emit({
         type: 'permission.resolved',
         requestId,
-        optionId: matched.id,
-        outcome: 'selected',
+        optionId: stepResult.resolvedOptionId,
+        outcome: optionId === null ? 'cancelled' : 'selected',
       })
+      if (this.pendingInteractions.size === 0) {
+        this.init.emit({ type: 'session.state', state: 'running' })
+      }
+      return
     }
 
-    if (this.pendingPermissions.size === 0) {
+    Object.assign(pending.answers, stepResult.answerPatch)
+    this.init.emit({
+      type: 'permission.resolved',
+      requestId,
+      optionId: stepResult.resolvedOptionId,
+      outcome: 'selected',
+    })
+
+    if (pending.currentIndex + 1 < pending.questions.length) {
+      pending.currentIndex += 1
+      this.presentElicitationStep(pending)
+      return
+    }
+
+    this.rpc.respond(pending.upstreamId, {
+      action: 'accept',
+      content: pending.answers,
+    })
+    if (this.pendingInteractions.size === 0) {
       this.init.emit({ type: 'session.state', state: 'running' })
     }
   }
@@ -425,13 +614,25 @@ class ClaudeAcpSession implements EngineSession {
   async setModel(modelId: string): Promise<void> {
     this.selectedModel = modelId
     if (!this.isAlive() || !this.rpc || !this.acpSessionId) return
-    await this.rpc.request('session/set_model', {
-      sessionId: this.acpSessionId,
-      modelId,
-    })
+    await this.applyModelOnRpc(this.rpc, this.acpSessionId, modelId)
   }
 
-  async setMode(mode: import('@lework/protocol').SessionMode): Promise<void> {
+  async setEffort(effort: ReasoningEffort): Promise<void> {
+    this.selectedEffort = effort
+    if (!this.isAlive() || !this.rpc || !this.acpSessionId) return
+    const mapped = mapEffortToAcpOption(effort, this.availableEffortLevels)
+    await this.rpc.request(
+      'session/set_config_option',
+      {
+        sessionId: this.acpSessionId,
+        configId: this.effortConfigId,
+        value: mapped,
+      },
+      10_000,
+    )
+  }
+
+  async setMode(mode: SessionMode): Promise<void> {
     this.activeMode = mode
     if (!this.isAlive() || !this.rpc || !this.acpSessionId) return
     await this.rpc.request('session/set_mode', {
@@ -442,16 +643,54 @@ class ClaudeAcpSession implements EngineSession {
 
   async close(): Promise<void> {
     this.closed = true
-    for (const [, pending] of this.pendingPermissions) {
-      try {
-        this.rpc?.respond(pending.upstreamId, { outcome: { outcome: 'cancelled' } })
-      } catch {
-        // ignore
-      }
+    this.clearPendingInteractions(false, true)
+    if (this.supportsClose && this.rpc?.isAlive() && this.acpSessionId) {
+      await this.rpc
+        .request('session/close', { sessionId: this.acpSessionId }, 2_000)
+        .catch(() => undefined)
     }
-    this.pendingPermissions.clear()
     await this.rpc?.close()
     this.rpc = null
+    this.acpSessionId = null
+  }
+
+  private clearPendingInteractions(emitEvents: boolean, respondUpstream: boolean): void {
+    for (const [reqId, pending] of this.pendingInteractions.entries()) {
+      this.pendingInteractions.delete(reqId)
+      if (respondUpstream) {
+        try {
+          if (pending.kind === 'permission') {
+            this.rpc?.respond(pending.upstreamId, { outcome: { outcome: 'cancelled' } })
+          } else {
+            this.rpc?.respond(pending.upstreamId, { action: 'cancel' })
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (emitEvents) {
+        this.init.emit({
+          type: 'permission.resolved',
+          requestId: reqId,
+          optionId: null,
+          outcome: 'cancelled',
+        })
+      }
+    }
+  }
+
+  private flushLatestTurnUsage(): void {
+    const u = this.latestTurnUsage
+    this.latestTurnUsage = null
+    if (!u) return
+    const hasInput = typeof u.inputTokens === 'number' && u.inputTokens > 0
+    const hasOutput = typeof u.outputTokens === 'number' && u.outputTokens > 0
+    if (!hasInput && !hasOutput) return
+    this.init.emit({
+      type: 'usage',
+      ...(hasInput ? { inputTokens: u.inputTokens } : {}),
+      ...(hasOutput ? { outputTokens: u.outputTokens } : {}),
+    })
   }
 
   private handleInbound(msg: JsonRpcInbound): void {
@@ -466,6 +705,14 @@ class ClaudeAcpSession implements EngineSession {
 
     if (msg.kind === 'request' && msg.method === 'session/request_permission') {
       this.handlePermissionRequest(msg.id, msg.params)
+      return
+    }
+
+    if (
+      msg.kind === 'request' &&
+      (msg.method === 'elicitation/create' || msg.method === 'session/create_elicitation')
+    ) {
+      this.handleElicitationRequest(msg.id, msg.params)
       return
     }
 
@@ -485,6 +732,81 @@ class ClaudeAcpSession implements EngineSession {
         discoverEngineSlashCommands('claude', { cwd: this.cwd }),
       )
       this.init.onSlashCommandsChanged?.(merged)
+      return
+    }
+
+    if (kind === 'current_mode_update') {
+      const modeId = typeof update.currentModeId === 'string' ? update.currentModeId : ''
+      if (modeId) {
+        const mapped = normalizeHostMode(modeId, this.activeMode ?? 'default')
+        this.activeMode = mapped
+        if (!this.syncingInitialConfig) {
+          this.init.onModeChanged?.(mapped)
+        }
+      }
+      return
+    }
+
+    if (kind === 'config_option_update') {
+      this.applyParsedConfigOptions(
+        parseAcpConfigOptions(update.configOptions),
+        !this.syncingInitialConfig,
+      )
+      return
+    }
+
+    // Suppress replay notifications during session/load or idle config sync so they do not
+    // duplicate transcript events already loaded from host disk history.
+    if (!this.activeTurn) return
+
+    if (kind === 'usage_update') {
+      const usage = extractAcpTurnUsage(update)
+      if (usage) {
+        this.latestTurnUsage = {
+          ...(usage.inputTokens !== undefined
+            ? { inputTokens: usage.inputTokens }
+            : this.latestTurnUsage?.inputTokens !== undefined
+              ? { inputTokens: this.latestTurnUsage.inputTokens }
+              : {}),
+          ...(usage.outputTokens !== undefined
+            ? { outputTokens: usage.outputTokens }
+            : this.latestTurnUsage?.outputTokens !== undefined
+              ? { outputTokens: this.latestTurnUsage.outputTokens }
+              : {}),
+        }
+      }
+      return
+    }
+
+    if (kind === 'compaction_update') {
+      const compId = `compact_${typeof update.id === 'string' && update.id ? update.id : this.currentMsgId}`
+      const rawStatus = typeof update.status === 'string' ? update.status : 'in_progress'
+      const status: 'in_progress' | 'completed' | 'failed' =
+        rawStatus === 'completed'
+          ? 'completed'
+          : rawStatus === 'failed' || rawStatus === 'cancelled'
+            ? 'failed'
+            : 'in_progress'
+      const summary = typeof update.summary === 'string' && update.summary.trim() ? update.summary.trim() : undefined
+      if (!this.seenCompactions.has(compId)) {
+        this.seenCompactions.add(compId)
+        this.init.emit({
+          type: 'tool.call',
+          toolCallId: compId,
+          title: 'Compact',
+          kind: 'think',
+          status: status === 'in_progress' ? 'in_progress' : 'in_progress',
+        })
+      }
+      if (status !== 'in_progress' || summary) {
+        this.init.emit({
+          type: 'tool.update',
+          toolCallId: compId,
+          title: 'Compact',
+          status,
+          output: summary ?? (status === 'completed' ? '已完成上下文压缩' : status === 'failed' ? '上下文压缩未完成' : undefined),
+        })
+      }
       return
     }
 
@@ -524,15 +846,7 @@ class ClaudeAcpSession implements EngineSession {
             ? update.rawInput
             : JSON.stringify(update.rawInput)
           : undefined
-      const locations = Array.isArray(update.locations)
-        ? update.locations
-            .map((loc: unknown) =>
-              loc && typeof loc === 'object' && typeof (loc as { path?: unknown }).path === 'string'
-                ? (loc as { path: string }).path
-                : null,
-            )
-            .filter((p): p is string => Boolean(p))
-        : undefined
+      const locations = extractAcpLocations(update.locations)
 
       this.init.emit({
         type: 'tool.call',
@@ -541,8 +855,13 @@ class ClaudeAcpSession implements EngineSession {
         kind: toolKind,
         status,
         input,
-        locations: locations?.length ? locations : undefined,
+        locations: locations.length > 0 ? locations : undefined,
       })
+
+      if (isClaudeSubagentTool(title, typeof update.name === 'string' ? update.name : '', toolKind)) {
+        this.activeSubagentToolIds.add(toolCallId)
+        this.triggerSubagentsHint()
+      }
       return
     }
 
@@ -551,7 +870,7 @@ class ClaudeAcpSession implements EngineSession {
       if (!toolCallId) return
       const status = update.status ? normalizeToolStatus(String(update.status)) : undefined
       const title = typeof update.title === 'string' ? update.title : undefined
-      const output = extractToolOutput(update)
+      const output = extractAcpToolOutput(update)
       this.init.emit({
         type: 'tool.update',
         toolCallId,
@@ -559,6 +878,13 @@ class ClaudeAcpSession implements EngineSession {
         title,
         output,
       })
+      if ((status === 'completed' || status === 'failed') && this.activeSubagentToolIds.has(toolCallId)) {
+        this.activeSubagentToolIds.delete(toolCallId)
+        const now = Date.now()
+        if (now - this.lastSubagentsHintAt > 1_500) {
+          this.triggerSubagentsHint()
+        }
+      }
       return
     }
 
@@ -574,6 +900,11 @@ class ClaudeAcpSession implements EngineSession {
         .filter((e): e is { content: string; status: 'pending' | 'in_progress' | 'completed' } => Boolean(e))
       this.init.emit({ type: 'plan.updated', entries })
     }
+  }
+
+  private triggerSubagentsHint(): void {
+    this.lastSubagentsHintAt = Date.now()
+    this.init.onSubagentsHint?.()
   }
 
   private handlePermissionRequest(upstreamId: string | number, params: Record<string, unknown>): void {
@@ -608,7 +939,7 @@ class ClaudeAcpSession implements EngineSession {
     }
 
     const requestId = `perm_${crypto.randomUUID()}`
-    this.pendingPermissions.set(requestId, { upstreamId, options })
+    this.pendingInteractions.set(requestId, { kind: 'permission', upstreamId, options })
     this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: title })
     this.init.emit({
       type: 'permission.requested',
@@ -616,31 +947,126 @@ class ClaudeAcpSession implements EngineSession {
       toolCallId,
       title,
       options,
+      interactionKind: 'permission',
+      allowCustomInput: false,
     })
   }
 
-  private extractModels(payload: Record<string, unknown>): string | undefined {
-    const modelsObj =
-      payload.models && typeof payload.models === 'object'
-        ? (payload.models as Record<string, unknown>)
-        : null
-    if (!modelsObj) return undefined
-    const current = typeof modelsObj.currentModelId === 'string' ? modelsObj.currentModelId : undefined
-    const avail = Array.isArray(modelsObj.availableModels) ? modelsObj.availableModels : []
-    const parsed: ModelOption[] = avail
-      .map((m: unknown) => {
-        if (!m || typeof m !== 'object') return null
-        const o = m as Record<string, unknown>
-        const id = String(o.modelId ?? o.id ?? '')
-        const name = String(o.name ?? id)
-        return id ? { id, name } : null
-      })
-      .filter((m): m is ModelOption => Boolean(m))
-    if (parsed.length > 0) {
-      this.init.onModelsChanged?.(current, parsed)
+  private handleElicitationRequest(upstreamId: string | number, params: Record<string, unknown>): void {
+    const questions = parseAcpElicitationQuestions(params)
+    if (questions.length === 0) {
+      this.rpc?.respondError(upstreamId, -32602, 'Unsupported elicitation schema')
+      return
     }
-    return current
+    const toolCallId =
+      typeof params.toolCallId === 'string' && params.toolCallId.trim()
+        ? params.toolCallId.trim()
+        : undefined
+    const state: PendingAcpElicitation = {
+      kind: 'elicitation',
+      upstreamId,
+      ...(toolCallId ? { toolCallId } : {}),
+      questions,
+      currentIndex: 0,
+      answers: {},
+    }
+    this.presentElicitationStep(state)
   }
+
+  private presentElicitationStep(state: PendingAcpElicitation): void {
+    const q = state.questions[state.currentIndex]
+    if (!q) return
+    const requestId = `elicit_${crypto.randomUUID()}`
+    this.pendingInteractions.set(requestId, state)
+    const { detail, event } = buildElicitationStepPermissionPayload(state, requestId)
+    this.init.emit({ type: 'session.state', state: 'waiting_permission', detail })
+    this.init.emit(event)
+  }
+
+  private extractSessionMetadata(payload: Record<string, unknown>): string | undefined {
+    const { currentModelId, models, configOptions } = extractAcpModelsFromPayload(payload)
+    this.applyParsedConfigOptions(configOptions, false)
+    if (models.length > 0) {
+      this.init.onModelsChanged?.(currentModelId, models)
+    }
+    return currentModelId
+  }
+
+  private applyParsedConfigOptions(
+    options: ParsedAcpConfigOption[],
+    notifyChanges: boolean,
+  ): void {
+    if (options.length === 0) return
+
+    const effortOpt = options.find(o => o.id === 'effort' || o.category === 'thought_level')
+    if (effortOpt) {
+      this.effortConfigId = effortOpt.id
+      this.hasEffortConfigOption = true
+      const concreteLevels = effortOpt.values
+        .map(v => v.value)
+        .filter(v => v && v !== 'default')
+      if (concreteLevels.length > 0) {
+        this.availableEffortLevels = concreteLevels
+      }
+      if (notifyChanges && effortOpt.currentValue) {
+        const parsed = parseHostEffort(effortOpt.currentValue)
+        if (parsed) this.selectedEffort = parsed
+      }
+    }
+
+    const modeOpt = options.find(o => o.id === 'mode' || o.category === 'mode')
+    if (modeOpt && notifyChanges && modeOpt.currentValue) {
+      const mapped = normalizeHostMode(modeOpt.currentValue, this.activeMode ?? 'default')
+      if (mapped !== this.activeMode) {
+        this.activeMode = mapped
+        this.init.onModeChanged?.(mapped)
+      }
+    }
+
+    const modelOpt = options.find(o => o.id === 'model' || o.category === 'model')
+    if (modelOpt && modelOpt.values.length > 0) {
+      const parsedEfforts = sortReasoningEfforts(
+        this.availableEffortLevels
+          .map(v => parseHostEffort(v))
+          .filter((e): e is ReasoningEffort => Boolean(e)),
+      )
+      const catalogSpecs: EngineModelSpec[] = modelOpt.values
+        .filter(v => v.value !== 'default')
+        .map(v => ({
+          id: v.value,
+          name: v.name,
+          providerId: 'sub_claude',
+          providerName: '官方',
+          efforts: parsedEfforts.length > 0 ? parsedEfforts : (['low', 'medium', 'high', 'xhigh', 'max'] as ReasoningEffort[]),
+          defaultEffort: parsedEfforts.includes('high') ? 'high' : (parsedEfforts[0] ?? 'medium'),
+        }))
+      if (catalogSpecs.length > 0) {
+        setCachedClaudeCatalog(catalogSpecs)
+      }
+      if (notifyChanges) {
+        this.init.onModelsChanged?.(
+          modelOpt.currentValue,
+          modelOpt.values.map(v => ({ id: v.value, name: v.name })),
+        )
+      }
+    }
+  }
+}
+
+function isClaudeSubagentTool(title: string, rawName: string, kind: string): boolean {
+  if (kind !== 'other' && kind !== 'think') return false
+  const t = title.trim().toLowerCase()
+  const n = rawName.trim().toLowerCase()
+  return (
+    t === 'agent' ||
+    t === 'task' ||
+    t.startsWith('agent:') ||
+    t.startsWith('task:') ||
+    t.includes('subagent') ||
+    n === 'agent' ||
+    n === 'task' ||
+    n.includes('subagent')
+  )
 }
 
 function extractTextContent(update: Record<string, unknown>): string | undefined {
@@ -649,29 +1075,6 @@ function extractTextContent(update: Record<string, unknown>): string | undefined
   if (content && typeof content === 'object' && !Array.isArray(content)) {
     const c = content as Record<string, unknown>
     if (typeof c.text === 'string') return c.text
-  }
-  return undefined
-}
-
-function extractToolOutput(update: Record<string, unknown>): string | undefined {
-  if (Array.isArray(update.content)) {
-    const texts: string[] = []
-    for (const item of update.content) {
-      if (item && typeof item === 'object') {
-        const obj = item as Record<string, unknown>
-        if (typeof obj.text === 'string') texts.push(obj.text)
-        else if (obj.content && typeof obj.content === 'object') {
-          const inner = obj.content as Record<string, unknown>
-          if (typeof inner.text === 'string') texts.push(inner.text)
-        }
-      }
-    }
-    if (texts.length > 0) return texts.join('\n')
-  }
-  if (update.rawOutput !== undefined) {
-    return typeof update.rawOutput === 'string'
-      ? update.rawOutput
-      : JSON.stringify(update.rawOutput)
   }
   return undefined
 }
