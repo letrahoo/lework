@@ -7950,6 +7950,34 @@
                 "partial_answer",
                 "final_answer"
               ]
+            },
+            "delivery": {
+              "type": "string",
+              "const": "async"
+            },
+            "questions": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -14897,6 +14925,10 @@
                   "maxLength": 128
                 }
               }
+            },
+            "answerTo": {
+              "type": "string",
+              "minLength": 1
             }
           },
           "required": [
@@ -17772,6 +17804,34 @@
                           "partial_answer",
                           "final_answer"
                         ]
+                      },
+                      "delivery": {
+                        "type": "string",
+                        "const": "async"
+                      },
+                      "questions": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "title": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "options": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            }
+                          },
+                          "required": [
+                            "title"
+                          ],
+                          "additionalProperties": false
+                        }
                       }
                     },
                     "required": [
@@ -24401,6 +24461,34 @@
                       "partial_answer",
                       "final_answer"
                     ]
+                  },
+                  "delivery": {
+                    "type": "string",
+                    "const": "async"
+                  },
+                  "questions": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "title": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "options": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "required": [
+                        "title"
+                      ],
+                      "additionalProperties": false
+                    }
                   }
                 },
                 "required": [

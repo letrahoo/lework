@@ -176,6 +176,7 @@ sealed interface ChatTimelineItem {
         override val ts: Long = 0L,
         override val seq: Int = -1,
         val phase: AssistantMessagePhase? = null,
+        val questions: List<AsyncUserInputQuestion> = emptyList(),
     ) : ChatTimelineItem {
         val isProgress: Boolean get() = phase == AssistantMessagePhase.COMMENTARY
     }
@@ -272,6 +273,15 @@ data class SessionTranscript(
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
 ) {
+    // A progress update does not retire a prompt. A reply, cancellation or newer
+    // question does. Search windows with a missing tail are always read-only.
+    val pendingQuestion: ChatTimelineItem.Assistant?
+        get() = if (hasMoreAfter) null else items.lastOrNull {
+            it is ChatTimelineItem.User ||
+                (it is ChatTimelineItem.Notice && it.kind == TimelineNoticeKind.CANCELLED) ||
+                (it is ChatTimelineItem.Assistant && it.questions.isNotEmpty())
+        } as? ChatTimelineItem.Assistant
+
     val endsWithCancelledTurn: Boolean
         get() = items.lastOrNull()?.let {
             it is ChatTimelineItem.Notice && it.kind == TimelineNoticeKind.CANCELLED
@@ -1714,6 +1724,7 @@ fun reduceTranscript(current: SessionTranscript, event: AgentEvent): SessionTran
                 val prev = items[idx] as ChatTimelineItem.Assistant
                 items[idx] = prev.copy(
                     phase = event.phase ?: prev.phase,
+                    questions = event.questions ?: prev.questions,
                     text = prev.text + event.text,
                     ts = if (event.ts > 0L) maxOf(prev.ts, event.ts) else prev.ts,
                 )
@@ -1722,6 +1733,7 @@ fun reduceTranscript(current: SessionTranscript, event: AgentEvent): SessionTran
                     ChatTimelineItem.Assistant(
                         id = event.messageId,
                         phase = event.phase,
+                        questions = event.questions.orEmpty(),
                         text = event.text,
                         ts = event.ts,
                         seq = event.seq,
@@ -1894,6 +1906,7 @@ fun reduceTranscriptBatch(initial: SessionTranscript, events: List<AgentEvent>):
                     val prev = items[idx] as ChatTimelineItem.Assistant
                     items[idx] = prev.copy(
                         phase = event.phase ?: prev.phase,
+                        questions = event.questions ?: prev.questions,
                         text = prev.text + event.text,
                         ts = if (event.ts > 0L) maxOf(prev.ts, event.ts) else prev.ts,
                     )
@@ -1903,6 +1916,7 @@ fun reduceTranscriptBatch(initial: SessionTranscript, events: List<AgentEvent>):
                         ChatTimelineItem.Assistant(
                             id = event.messageId,
                             phase = event.phase,
+                            questions = event.questions.orEmpty(),
                             text = event.text,
                             ts = event.ts,
                             seq = event.seq,
@@ -2021,6 +2035,7 @@ fun mergePrependedOlderItems(
                     mergedOlder.add(
                         older.copy(
                             phase = existing.phase ?: older.phase,
+                            questions = existing.questions.ifEmpty { older.questions },
                             text = older.text + existing.text,
                             ts = maxOf(older.ts, existing.ts),
                         ),

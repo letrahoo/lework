@@ -66,6 +66,8 @@ export interface EngineSession {
     files?: StagedPromptFile[],
     turnContext?: TurnExecutionContext,
   ): Promise<void>
+  /** Deliver a reply to the current turn without cancelling it or draining its queue. */
+  steer?(text: string): Promise<void>
   cancel(): Promise<void>
   respondPermission(
     requestId: string,
