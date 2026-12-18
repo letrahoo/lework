@@ -42,7 +42,7 @@ export interface ManagedSessionSnapshot {
 }
 
 function isScannedEngineId(engineId: string): engineId is ScannedEngineId {
-  return engineId === 'claude' || engineId === 'codex' || engineId === 'agy'
+  return engineId === 'claude' || engineId === 'codex' || engineId === 'agy' || engineId === 'dsh'
 }
 
 export interface UsageServiceOptions {
@@ -203,7 +203,12 @@ export class UsageService {
       r => r.timestamp >= yesterdayStartMs && r.timestamp < todayStartMs,
     )
 
-    const targetEngines = engineFilter ? [engineFilter] : ['claude', 'codex', 'agy']
+    const hasDshRecords = snapshot.records.some(r => r.engineId === 'dsh')
+    const targetEngines = engineFilter
+      ? [engineFilter]
+      : hasDshRecords
+        ? ['claude', 'codex', 'agy', 'dsh']
+        : ['claude', 'codex', 'agy']
     const windowAgg = this.aggregateScopedRecords(windowRecords, targetEngines)
     const todayAgg = this.aggregateScopedRecords(todayRecords, targetEngines, true)
     const yesterdayAcc = this.accumulateRecords(yesterdayRecords)
@@ -658,7 +663,7 @@ export class UsageService {
           : undefined
 
     const hasCompletedWithoutUsage = usageEvents.length === 0 && turnDoneCount > 0
-    const supported = !hasCompletedWithoutUsage && engineId !== 'dsh'
+    const supported = !hasCompletedWithoutUsage
 
     return {
       sessionId,

@@ -111,6 +111,26 @@ const CLAUDE_BUILTIN_COMMANDS: readonly CommandSeed[] = [
 // so we expose only discovered installed skills plus local Lework shortcuts instead of non-functional placeholders.
 const CODEX_BUILTIN_COMMANDS: readonly CommandSeed[] = []
 
+const DSH_BUILTIN_COMMANDS: readonly CommandSeed[] = [
+  {
+    name: 'compact',
+    description: '压缩当前对话上下文，释放窗口并保留核心进度',
+    source: 'builtin',
+  },
+  {
+    name: 'goal',
+    description: '设定目标并持续自主推进直到完成',
+    inputHint: '目标描述',
+    source: 'builtin',
+  },
+  {
+    name: 'plan',
+    description: '先梳理实施计划，确认后再修改代码',
+    inputHint: '任务描述',
+    source: 'builtin',
+  },
+]
+
 const AGY_LOCALIZED_HINTS = new Map<string, CommandSeed>(
   AGY_BUILTIN_COMMANDS.map(c => [c.name.toLowerCase(), c]),
 )
@@ -119,6 +139,9 @@ const CLAUDE_LOCALIZED_HINTS = new Map<string, CommandSeed>(
 )
 const CODEX_LOCALIZED_HINTS = new Map<string, CommandSeed>(
   CODEX_BUILTIN_COMMANDS.map(c => [c.name.toLowerCase(), c]),
+)
+const DSH_LOCALIZED_HINTS = new Map<string, CommandSeed>(
+  DSH_BUILTIN_COMMANDS.map(c => [c.name.toLowerCase(), c]),
 )
 
 function builtinHintsForEngine(engineId: string): Map<string, CommandSeed> {
@@ -129,6 +152,8 @@ function builtinHintsForEngine(engineId: string): Map<string, CommandSeed> {
       return CLAUDE_LOCALIZED_HINTS
     case 'codex':
       return CODEX_LOCALIZED_HINTS
+    case 'dsh':
+      return DSH_LOCALIZED_HINTS
     default:
       return new Map()
   }
@@ -407,6 +432,14 @@ export function discoverEngineSlashCommands(
       ...scanSkillDirectory(path.join(homeDir, '.agents', 'skills')),
     ]
     result = mergeSlashCommands([], extras)
+  } else if (engineId === 'dsh') {
+    const dshDir = process.env.DSH_HOME ?? path.join(homeDir, '.dsh')
+    const extras = [
+      ...scanSkillDirectory(path.join(dshDir, 'skills')),
+      ...scanSkillDirectory(path.join(homeDir, '.agents', 'skills')),
+      ...(cwd ? scanSkillDirectory(path.join(cwd, '.agents', 'skills'), cwd) : []),
+    ]
+    result = mergeSlashCommands([...DSH_BUILTIN_COMMANDS], extras)
   }
 
   if (discoveryCache.size > 64) {

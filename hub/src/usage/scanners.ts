@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 
-export type ScannedEngineId = 'claude' | 'codex' | 'agy'
+export type ScannedEngineId = 'claude' | 'codex' | 'agy' | 'dsh'
 
 export interface UsageRecord {
   engineId: ScannedEngineId
@@ -189,6 +190,17 @@ export class UsageScanner {
       }
     }
 
+    // 4. DeepSeek Harness (DSH)
+    if (!engineFilter || engineFilter === 'dsh') {
+      const dshFiles = this.collectDshTranscriptFiles(minMtimeMs)
+      for (const f of dshFiles) {
+        const entry = this.scanDshZstdFile(f.filePath, f.stat)
+        for (const r of entry.records) {
+          records.push(r)
+        }
+      }
+    }
+
     const snapshot: ScanSnapshot = {
       records,
       latestCodexRateLimits,
@@ -212,6 +224,9 @@ export class UsageScanner {
   scanHostSession(engineId: ScannedEngineId, nativeId: string): FileScanCacheEntry | null {
     const located = this.findSessionFile(engineId, nativeId)
     if (!located) return null
+    if (engineId === 'dsh') {
+      return this.scanDshZstdFile(located.filePath, located.stat)
+    }
     return this.scanFileIncremental(located.filePath, engineId, located.stat)
   }
 
@@ -271,6 +286,140 @@ export class UsageScanner {
       }
     }
     return out
+  }
+
+  private collectDshTranscriptFiles(
+    minMtimeMs: number,
+  ): Array<{ filePath: string; stat: fs.Stats }> {
+    const dshSessionsDir = path.join(this.homeDir, '.dsh', 'sessions')
+    const out: Array<{ filePath: string; stat: fs.Stats }> = []
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4) return
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const e of entries) {
+        const full = path.join(dir, e.name)
+        if (e.isDirectory()) {
+          walk(full, depth + 1)
+        } else if (e.isFile() && e.name === 'session.v4.jsonl.zstd') {
+          try {
+            const st = fs.statSync(full)
+            if (st.mtimeMs >= minMtimeMs) out.push({ filePath: full, stat: st })
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    walk(dshSessionsDir, 0)
+    return out
+  }
+
+  private scanDshZstdFile(filePath: string, stat: fs.Stats): FileScanCacheEntry {
+    const cached = this.fileCache.get(filePath)
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      return cached
+    }
+
+    const nativeId = path.basename(path.dirname(filePath))
+    const entry: FileScanCacheEntry = {
+      filePath,
+      engineId: 'dsh',
+      nativeId,
+      altIds: new Set([nativeId]),
+      isSubagent: false,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      byteOffset: stat.size,
+      records: [],
+      dedupeIndex: new Map(),
+      anyHasTokenMetrics: false,
+    }
+
+    try {
+      const compressed = fs.readFileSync(filePath)
+      this.totalBytesRead += compressed.length
+      const lines = zlib.zstdDecompressSync(compressed).toString('utf8').split('\n').filter(Boolean)
+      for (const line of lines) {
+        try {
+          const o = JSON.parse(line) as Record<string, unknown>
+          const type = typeof o.type === 'string' ? o.type : ''
+          const data =
+            o.data && typeof o.data === 'object' && !Array.isArray(o.data)
+              ? (o.data as Record<string, unknown>)
+              : undefined
+          if (type === 'session') {
+            if (typeof o.id === 'string' && o.id.trim()) {
+              entry.nativeId = o.id.trim()
+              entry.altIds.add(entry.nativeId)
+            }
+            if (typeof o.cwd === 'string' && o.cwd.trim()) {
+              entry.currentCwd = o.cwd.trim()
+            }
+            if (typeof o.delegationDepth === 'number' && o.delegationDepth > 0) {
+              entry.isSubagent = true
+            }
+          } else if (type === 'model/selection' && typeof data?.model === 'string' && data.model.trim()) {
+            entry.currentModel = data.model.trim()
+          } else if (type === 'request/header') {
+            const route =
+              data?.route && typeof data.route === 'object'
+                ? (data.route as Record<string, unknown>)
+                : undefined
+            if (typeof route?.model === 'string' && route.model.trim()) {
+              entry.currentModel = route.model.trim()
+            }
+          } else if (type === 'assistant/message') {
+            const u =
+              data?.usage && typeof data.usage === 'object'
+                ? (data.usage as Record<string, unknown>)
+                : undefined
+            if (!u) continue
+            const rawIn = toNonNegInt(u.inputTokens ?? u.input_tokens)
+            const outTok = toNonNegInt(u.outputTokens ?? u.output_tokens)
+            const cacheRead = toNonNegInt(u.cacheReadTokens ?? u.cache_read_tokens)
+            const cacheWrite = toNonNegInt(u.cacheWriteTokens ?? u.cache_write_tokens)
+            const reportedTotal = toNonNegInt(u.totalTokens ?? u.total_tokens)
+            const total = reportedTotal > 0 ? reportedTotal : rawIn + outTok + cacheRead + cacheWrite
+            if (total <= 0) continue
+            const norm = normalizeOpenAiUsageBreakdown(rawIn, cacheRead, cacheWrite, outTok, total)
+            const ts = parseTimestampMs(o.time, stat.mtimeMs)
+            const promptContextTokens = norm.inputTokens + norm.cacheReadTokens + norm.cacheWriteTokens
+            entry.anyHasTokenMetrics = true
+            entry.latestContextTokens = promptContextTokens
+            entry.records.push({
+              engineId: 'dsh',
+              sessionId: `host:dsh:${entry.nativeId}`,
+              nativeId: entry.nativeId,
+              filePath,
+              isSubagent: entry.isSubagent,
+              timestamp: ts,
+              ...(entry.currentModel ? { model: entry.currentModel } : {}),
+              ...(entry.currentCwd ? { cwd: entry.currentCwd } : {}),
+              inputTokens: norm.inputTokens,
+              outputTokens: norm.outputTokens,
+              cacheReadTokens: norm.cacheReadTokens,
+              cacheWriteTokens: norm.cacheWriteTokens,
+              totalTokens: norm.totalTokens,
+              requests: 1,
+              promptContextTokens,
+              hasTokenMetrics: true,
+            })
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    } catch {
+      // ignore corrupted/partial zstd file
+    }
+
+    this.fileCache.set(filePath, entry)
+    return entry
   }
 
   private findSessionFile(
@@ -360,6 +509,18 @@ export class UsageScanner {
         if (entry.nativeId === nativeId || entry.altIds.has(nativeId)) {
           return f
         }
+      }
+      return null
+    }
+
+    if (engineId === 'dsh') {
+      const files = this.collectDshTranscriptFiles(0)
+      for (const f of files) {
+        if (path.basename(path.dirname(f.filePath)) === nativeId) return f
+      }
+      for (const f of files) {
+        const entry = this.scanDshZstdFile(f.filePath, f.stat)
+        if (entry.nativeId === nativeId || entry.altIds.has(nativeId)) return f
       }
       return null
     }
@@ -842,6 +1003,9 @@ function inferInitialNativeId(engineId: ScannedEngineId, filePath: string): stri
   if (engineId === 'agy') {
     // .../.gemini/antigravity-cli/brain/<convId>/.system_generated/logs/transcript.jsonl
     return path.basename(path.resolve(filePath, '..', '..', '..'))
+  }
+  if (engineId === 'dsh') {
+    return path.basename(path.dirname(filePath))
   }
   if (engineId === 'codex') {
     return extractCodexNativeId(filePath)
