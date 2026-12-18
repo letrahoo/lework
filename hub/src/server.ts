@@ -1961,7 +1961,7 @@ export class HubServer {
       }
       case 'usage.quota': {
         const p = (params ?? {}) as { forceRefresh?: boolean }
-        return this.usageService.getQuota({ bypassMemo: p.forceRefresh })
+        return await this.usageService.getQuotaAsync({ bypassMemo: p.forceRefresh })
       }
       case 'usage.session': {
         const p = params as { sessionId: string }

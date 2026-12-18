@@ -247,10 +247,10 @@ export function parseAgyModelsCliOutput(stdout: string): EngineModelSpec[] {
     if (!match) continue
     const wireId = match[1]!
     const rawLabel = match[2]!
-    const suffixMatch = wireId.match(/-(low|medium|high|xhigh|max)$/)
+    const suffixMatch = wireId.match(/-(low|medium|high|xhigh|max|ultra|persistent)$/)
     const effort = suffixMatch?.[1] as ReasoningEffort | undefined
     const baseId = effort ? wireId.slice(0, -(effort.length + 1)) : wireId
-    const cleanName = rawLabel.replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim()
+    const cleanName = rawLabel.replace(/\s*\((Low|Medium|High|XHigh|Max|Ultra|Persistent)\)\s*$/i, '').trim()
     const item = grouped.get(baseId) ?? {
       name: cleanName,
       efforts: new Set<ReasoningEffort>(),
@@ -356,12 +356,12 @@ export function parseAgyModelString(
   let effort: ReasoningEffort | undefined
   let base = trimmed
 
-  const parenMatch = base.match(/\s*\((low|medium|high|xhigh|max)\)\s*$/i)
+  const parenMatch = base.match(/\s*\((low|medium|high|xhigh|max|ultra|persistent)\)\s*$/i)
   if (parenMatch?.[1]) {
     effort = parenMatch[1].toLowerCase() as ReasoningEffort
     base = base.slice(0, parenMatch.index).trim()
   } else {
-    const suffixMatch = base.match(/-(low|medium|high|xhigh|max)$/i)
+    const suffixMatch = base.match(/-(low|medium|high|xhigh|max|ultra|persistent)$/i)
     if (suffixMatch?.[1]) {
       effort = suffixMatch[1].toLowerCase() as ReasoningEffort
       base = base.slice(0, -(suffixMatch[1].length + 1)).trim()
