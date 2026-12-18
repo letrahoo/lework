@@ -131,6 +131,20 @@ const DSH_BUILTIN_COMMANDS: readonly CommandSeed[] = [
   },
 ]
 
+const PI_BUILTIN_COMMANDS: readonly CommandSeed[] = [
+  {
+    name: 'skills',
+    description: '查看本机已安装的共享与 Pi 技能目录',
+    source: 'builtin',
+  },
+  {
+    name: 'skill',
+    description: '按名称读取已安装技能的使用说明',
+    inputHint: '技能名',
+    source: 'builtin',
+  },
+]
+
 const AGY_LOCALIZED_HINTS = new Map<string, CommandSeed>(
   AGY_BUILTIN_COMMANDS.map(c => [c.name.toLowerCase(), c]),
 )
@@ -427,11 +441,13 @@ export function discoverEngineSlashCommands(
     ]
     result = mergeSlashCommands([...CODEX_BUILTIN_COMMANDS], extras)
   } else if (engineId === 'pi') {
+    const piDir = process.env.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir, '.pi', 'agent')
     const extras = [
-      ...scanSkillDirectory(path.join(homeDir, '.pi', 'agent', 'skills')),
+      ...scanSkillDirectory(path.join(piDir, 'skills')),
       ...scanSkillDirectory(path.join(homeDir, '.agents', 'skills')),
+      ...(cwd ? scanSkillDirectory(path.join(cwd, '.agents', 'skills'), cwd) : []),
     ]
-    result = mergeSlashCommands([], extras)
+    result = mergeSlashCommands([...PI_BUILTIN_COMMANDS], extras)
   } else if (engineId === 'dsh') {
     const dshDir = process.env.DSH_HOME ?? path.join(homeDir, '.dsh')
     const extras = [

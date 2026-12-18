@@ -40,11 +40,13 @@ import {
   type PendingAskQuestionPrompt,
 } from './host-history/common.ts'
 import { parseDshTranscript, scanDshSessions } from './host-history/dsh-history.ts'
+import { parsePiTranscript, scanPiSessions } from './host-history/pi-history.ts'
 import {
   codexModelReasoning,
   getCachedAgyCatalog,
   getCachedClaudeCatalog,
   getCachedDshCatalog,
+  getCachedPiCatalog,
   loadAgyModelsFromCli,
   readAgyLocalSettings,
   readClaudeLocalSettings,
@@ -349,7 +351,14 @@ export class HostTaskInspector {
     }
 
     if (engineId === 'pi') {
-      return toExternalSpecs(stdEfforts)
+      const piEfforts: ReasoningEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
+      const cachedPi = (getCachedPiCatalog() ?? []).map(s => ({
+        ...s,
+        providerId: s.providerId ?? 'sub_pi',
+        providerName: s.providerName ?? 'Pi',
+        efforts: s.efforts ?? piEfforts,
+      }))
+      return [...cachedPi, ...toExternalSpecs(piEfforts)]
     }
 
     if (engineId === 'dsh') {
@@ -388,6 +397,7 @@ export class HostTaskInspector {
     scanClaudeSessions(this.homeDir, this.claudeRuntimeMap, next, nextSubagents)
     scanAgySessions(this.homeDir, this.transcriptCache, next, this.agyModelsCache ?? undefined, nextSubagents)
     scanDshSessions(this.homeDir, next)
+    scanPiSessions(this.homeDir, next)
 
     // Retain any archived or custom-renamed host sessions even if newer tasks pushed them
     // past the top-20 mtime scan window, without ever modifying or deleting host transcript files.
@@ -545,7 +555,9 @@ export class HostTaskInspector {
           ? parseAgyTranscript(sessionId, entry.filePath, this.agyModelsCache ?? undefined)
           : entry.meta.engineId === 'dsh'
             ? parseDshTranscript(sessionId, entry.filePath)
-            : { events: [], workspaces: [], isRunning: false, turnStartedAt: undefined }
+            : entry.meta.engineId === 'pi'
+              ? parsePiTranscript(sessionId, entry.filePath)
+              : { events: [], workspaces: [], isRunning: false, turnStartedAt: undefined }
   }
 
   private hasPostCancelNewActivity(

@@ -1305,10 +1305,10 @@ private fun parseCliToolUncached(item: ChatTimelineItem.Tool): ParsedCliTool {
         )
     }
 
-    // 5. Search / Grep / Glob
+    // 5. Search / Grep / Glob / Pi find & ls
     if (
         item.kind == ToolKind.SEARCH ||
-        lowerTitle in setOf("grep", "glob", "search", "find_by_name", "grep_search")
+        lowerTitle in setOf("grep", "glob", "search", "find_by_name", "grep_search", "find", "ls")
     ) {
         val q = jsonObj?.str("pattern") ?: jsonObj?.str("Query") ?: jsonObj?.str("Pattern") ?: pathField.orEmpty()
         return ParsedCliTool(
@@ -1659,9 +1659,9 @@ private fun synthesizeEditToolDiff(
 ): Pair<String, String>? {
     val shortPath = compactPath(filePath).ifEmpty { "file" }
 
-    // Case 1: Claude `Edit` (`old_string` / `new_string`) or AGY `edit_file` (`Target` / `Replacement`)
-    val oldText = jsonObj?.str("old_string") ?: jsonObj?.str("Target")
-    val newText = jsonObj?.str("new_string") ?: jsonObj?.str("Replacement")
+    // Case 1: Claude `Edit` (`old_string`/`new_string`), AGY `edit_file` (`Target`/`Replacement`), or Pi `edit` (`oldText`/`newText`)
+    val oldText = jsonObj?.str("old_string") ?: jsonObj?.str("Target") ?: jsonObj?.str("oldText")
+    val newText = jsonObj?.str("new_string") ?: jsonObj?.str("Replacement") ?: jsonObj?.str("newText")
     if (oldText != null || newText != null) {
         val oldLines = (oldText ?: "").lines()
         val newLines = (newText ?: "").lines()

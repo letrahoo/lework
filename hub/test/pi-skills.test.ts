@@ -38,7 +38,7 @@ it('reads shared installs and hidden skill-store symlinks, including skills adde
   const cwd = path.join(home, 'workspace')
   fs.mkdirSync(cwd)
 
-  const session = await new PiEngineAdapter().openSession({
+  const session = await new PiEngineAdapter(undefined, undefined, { mode: 'embedded' }).openSession({
     sessionId: 'p',
     cwd,
     modelId: 'fake',
