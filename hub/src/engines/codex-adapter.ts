@@ -8,8 +8,18 @@ import { augmentedPathEnv, findExecutable, isExecutableFile, probeCommandVersion
 import { isExternalProviderId, mergeSessionEnv } from '../registry/provider-adapters.ts'
 import { buildPromptTextWithAttachments } from '../storage/attachment-store.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
+import {
+  computeCodexUsageIncrement,
+  formatCodexHookEvent,
+  formatGuardianReviewEvent,
+  mapCodexThreadItemEvent,
+  parseCodexModelListResponse,
+  parseCodexSkillsListResponse,
+  type CodexTokenUsageTotals,
+} from './codex-items.ts'
 import { CodexMessageStream } from './codex-messages.ts'
 import { formatEngineTurnError } from './network-error.ts'
+import { discoverEngineSlashCommands, mergeSlashCommands } from './slash-commands.ts'
 import type {
   EngineAdapter,
   EngineSession,
@@ -63,6 +73,7 @@ interface PendingCodexApproval {
   options: PermissionOption[]
   elicitation?: { timer: NodeJS.Timeout }
   permissions?: Record<string, unknown>
+  execpolicyAmendment?: string[]
   question?: {
     id: string
     labels: string[]
@@ -199,6 +210,9 @@ class CodexAppServerSession implements EngineSession {
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private assistantMessages?: CodexMessageStream
   private readonly seenTools = new Set<string>()
+  private readonly streamedOutputTools = new Set<string>()
+  private lastTokenTotals: CodexTokenUsageTotals | null = null
+  private lastSubagentsHintAt = 0
   private readonly pendingApprovals = new Map<string, PendingCodexApproval>()
   private readonly earlyConfirmations = new Map<string | number, Record<string, unknown>>()
   private turnWaiter: {
@@ -349,11 +363,47 @@ class CodexAppServerSession implements EngineSession {
     this.threadEffort = typeof threadRes?.reasoningEffort === 'string' ? threadRes.reasoningEffort : undefined
     this.init.onNativeSessionLinked?.(tid)
 
+    if (this.init.onModelsChanged) {
+      await this.refreshDynamicModels(rpc)
+    }
+    if (this.init.onSlashCommandsChanged) {
+      await this.refreshDynamicSkills(rpc)
+    }
+  }
+
+  private async refreshDynamicModels(rpc: StdioJsonRpcProcess): Promise<void> {
+    try {
+      const res = await rpc.request('model/list', { includeHidden: false }, 5_000)
+      const { models, defaultModelId } = parseCodexModelListResponse(res)
+      if (models.length > 0) {
+        this.init.onModelsChanged?.(
+          this.selectedModel ?? this.threadModel ?? defaultModelId ?? models[0]?.id,
+          models,
+        )
+        return
+      }
+    } catch {
+      // Fall back to static defaults when older app-server builds reject model/list.
+    }
     this.init.onModelsChanged?.(this.selectedModel ?? this.threadModel ?? 'gpt-5-codex', [
       { id: 'gpt-5-codex', name: 'GPT-5 Codex' },
       { id: 'o3', name: 'OpenAI o3' },
       { id: 'gpt-5', name: 'GPT-5' },
     ])
+  }
+
+  private async refreshDynamicSkills(rpc: StdioJsonRpcProcess): Promise<void> {
+    try {
+      const res = await rpc.request('skills/list', { cwds: [this.cwd] }, 5_000)
+      const liveSkills = parseCodexSkillsListResponse(res)
+      const localSkills = discoverEngineSlashCommands('codex', { cwd: this.cwd })
+      const merged = mergeSlashCommands(liveSkills, localSkills)
+      if (merged.length > 0) {
+        this.init.onSlashCommandsChanged?.(merged)
+      }
+    } catch {
+      // Ignore when older app-server builds do not support skills/list.
+    }
   }
 
   private async ensureRunning(): Promise<void> {
@@ -375,6 +425,8 @@ class CodexAppServerSession implements EngineSession {
   ): Promise<void> {
     this.currentMsgId = `msg_${turnId}`
     this.assistantMessages = new CodexMessageStream(this.currentMsgId)
+    this.seenTools.clear()
+    this.streamedOutputTools.clear()
     this.activeTurn = true
     this.turnMode = this.selectedMode
     this.cancelled = false
@@ -543,10 +595,26 @@ class CodexAppServerSession implements EngineSession {
       if (!remaining) this.rpc.respond(pending.upstreamId, { answers: Object.fromEntries(answers) })
     } else {
       if (optionId !== null && optionIndex < 0) throw new Error(`Unknown Codex approval option: ${optionId}`)
+      let decision: unknown
+      if (optionId === null) {
+        decision = 'cancel'
+      } else if (optionId === 'allow') {
+        decision = 'accept'
+      } else if (optionId === 'allow_session') {
+        decision = 'acceptForSession'
+      } else if (optionId === 'allow_rule' && pending.execpolicyAmendment?.length) {
+        decision = {
+          acceptWithExecpolicyAmendment: {
+            execpolicy_amendment: pending.execpolicyAmendment,
+          },
+        }
+      } else {
+        decision = 'decline'
+      }
       this.rpc.respond(pending.upstreamId, pending.permissions ? {
-        permissions: optionId === 'allow' ? pending.permissions : {}, scope: 'turn',
+        permissions: optionId === 'allow' || optionId === 'allow_session' ? pending.permissions : {}, scope: 'turn',
       } : {
-        decision: optionId === null ? 'cancel' : optionId === 'allow' ? 'accept' : 'decline',
+        decision,
       })
     }
     this.pendingApprovals.delete(requestId)
@@ -711,10 +779,126 @@ class CodexAppServerSession implements EngineSession {
       else this.requestUserInput(msg.id, params)
       return
     }
+    if (method === 'skills/changed') {
+      if (this.init.onSlashCommandsChanged && this.rpc?.isAlive()) {
+        void this.refreshDynamicSkills(this.rpc)
+      }
+      return
+    }
+    if (method === 'thread/tokenUsage/updated') {
+      if (cancelled) return
+      const { nextTotals, delta } = computeCodexUsageIncrement(params, this.lastTokenTotals)
+      this.lastTokenTotals = nextTotals
+      if (delta && (delta.inputTokens > 0 || delta.outputTokens > 0)) {
+        this.init.emit({
+          type: 'usage',
+          ...(delta.inputTokens > 0 ? { inputTokens: delta.inputTokens } : {}),
+          ...(delta.outputTokens > 0 ? { outputTokens: delta.outputTokens } : {}),
+        })
+      }
+      return
+    }
+    if (method === 'item/autoApprovalReview/started' || method === 'item/autoApprovalReview/completed') {
+      if (cancelled || !this.turnWaiter) return
+      for (const ev of formatGuardianReviewEvent(method, params, this.seenTools)) {
+        this.init.emit(ev)
+      }
+      return
+    }
+    if (method === 'hook/started' || method === 'hook/completed') {
+      if (cancelled || !this.turnWaiter) return
+      for (const ev of formatCodexHookEvent(method, params, this.seenTools)) {
+        this.init.emit(ev)
+      }
+      return
+    }
+    if (method === 'thread/compacted') {
+      if (cancelled) return
+      const compactId = `compact_${typeof params.turnId === 'string' && params.turnId ? params.turnId : crypto.randomUUID()}`
+      if (!this.seenTools.has(compactId)) {
+        this.seenTools.add(compactId)
+        this.init.emit({
+          type: 'tool.call',
+          toolCallId: compactId,
+          title: 'Compact',
+          kind: 'think',
+          status: 'completed',
+        })
+        this.init.emit({
+          type: 'tool.update',
+          toolCallId: compactId,
+          title: 'Compact',
+          status: 'completed',
+          output: '已完成上下文压缩',
+        })
+      }
+      return
+    }
+    if (method === 'item/fileChange/patchUpdated') {
+      if (cancelled || !this.turnWaiter) return
+      const itemId = typeof params.itemId === 'string' ? params.itemId : ''
+      if (itemId && Array.isArray(params.changes)) {
+        const mapped = mapCodexThreadItemEvent(
+          'item/started',
+          { id: itemId, type: 'fileChange', status: 'inProgress', changes: params.changes },
+          this.seenTools,
+          this.streamedOutputTools,
+        )
+        for (const ev of mapped.events) {
+          this.init.emit(ev)
+        }
+      }
+      return
+    }
+    if (method === 'item/mcpToolCall/progress') {
+      if (cancelled || !this.turnWaiter) return
+      const itemId = typeof params.itemId === 'string' ? params.itemId : ''
+      const message = typeof params.message === 'string' ? params.message.trim() : ''
+      if (itemId && message) {
+        if (!this.seenTools.has(itemId)) {
+          this.seenTools.add(itemId)
+          this.init.emit({
+            type: 'tool.call',
+            toolCallId: itemId,
+            title: 'MCP Tool',
+            kind: 'other',
+            status: 'in_progress',
+          })
+        }
+        this.streamedOutputTools.add(itemId)
+        this.init.emit({
+          type: 'tool.update',
+          toolCallId: itemId,
+          status: 'in_progress',
+          output: message,
+        })
+      }
+      return
+    }
     if (method === 'item/started' || method === 'item/agentMessage/delta' || method === 'item/completed') {
       if (cancelled || !this.turnWaiter || (this.activeTurnId && params.turnId && params.turnId !== this.activeTurnId)) return
-      const event = this.assistantMessages?.accept(method, params)
-      if (event) this.init.emit(event)
+      const item =
+        params.item && typeof params.item === 'object' && !Array.isArray(params.item)
+          ? (params.item as Record<string, unknown>)
+          : undefined
+      if (method === 'item/agentMessage/delta' || item?.type === 'agentMessage') {
+        const event = this.assistantMessages?.accept(method, params)
+        if (event) this.init.emit(event)
+        return
+      }
+      if (item) {
+        const mapped = mapCodexThreadItemEvent(method, item, this.seenTools, this.streamedOutputTools)
+        for (const ev of mapped.events) {
+          this.init.emit(ev)
+        }
+        if (mapped.triggerSubagentsHint) {
+          const now = Date.now()
+          if (now - this.lastSubagentsHintAt > 1_500) {
+            this.lastSubagentsHintAt = now
+            this.init.onSubagentsHint?.()
+          }
+        }
+      }
       return
     }
 
@@ -734,6 +918,7 @@ class CodexAppServerSession implements EngineSession {
       method === 'item/commandExecution/outputDelta' ||
       method === 'item/fileChange/outputDelta'
     ) {
+      if (cancelled || !this.turnWaiter) return
       const itemId = String(params.itemId ?? 'codex_tool')
       const delta = typeof params.delta === 'string' ? params.delta : ''
       if (!this.seenTools.has(itemId)) {
@@ -741,12 +926,13 @@ class CodexAppServerSession implements EngineSession {
         this.init.emit({
           type: 'tool.call',
           toolCallId: itemId,
-          title: method.includes('fileChange') ? 'Codex File Patch' : 'Codex Command',
+          title: method.includes('fileChange') ? 'Edit' : 'Bash',
           kind: method.includes('fileChange') ? 'edit' : 'execute',
           status: 'in_progress',
         })
       }
       if (delta) {
+        this.streamedOutputTools.add(itemId)
         this.init.emit({
           type: 'tool.update',
           toolCallId: itemId,
@@ -775,15 +961,29 @@ class CodexAppServerSession implements EngineSession {
       const reason = typeof params.reason === 'string' ? params.reason.trim() : ''
       const detail = [reason, cmd].filter(Boolean).join('\n')
       const title = detail ? `${header}\n${detail}` : header
+      const toolCallId = typeof params.itemId === 'string' && params.itemId.trim() ? params.itemId.trim() : undefined
+      const rawAmendment = Array.isArray(params.proposedExecpolicyAmendment)
+        ? params.proposedExecpolicyAmendment.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : []
+      const execpolicyAmendment = !isFileChange && rawAmendment.length > 0 ? rawAmendment : undefined
       const options: PermissionOption[] = [
-        { id: 'allow', name: '允许一次 (Approve)', kind: 'allow_once' },
-        { id: 'reject', name: '拒绝 (Deny)', kind: 'reject_once' },
+        { id: 'allow', name: '允许一次', kind: 'allow_once' },
+        { id: 'allow_session', name: '本会话始终允许', kind: 'allow_always' },
+        ...(execpolicyAmendment
+          ? [{ id: 'allow_rule', name: '记住同类规则并允许', kind: 'allow_always' as const }]
+          : []),
+        { id: 'reject', name: '拒绝', kind: 'reject_once' },
       ]
-      this.pendingApprovals.set(requestId, { upstreamId: msg.id, options })
+      this.pendingApprovals.set(requestId, {
+        upstreamId: msg.id,
+        options,
+        ...(execpolicyAmendment ? { execpolicyAmendment } : {}),
+      })
       this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: cmd || reason || header })
       this.init.emit({
         type: 'permission.requested',
         requestId,
+        ...(toolCallId ? { toolCallId } : {}),
         title,
         options,
       })

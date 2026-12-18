@@ -397,6 +397,8 @@ export function discoverEngineSlashCommands(
     const extras = [
       ...scanSkillDirectory(path.join(codexDir, 'skills')),
       ...scanSkillDirectory(path.join(homeDir, '.agents', 'skills')),
+      ...(cwd ? scanSkillDirectory(path.join(cwd, '.codex', 'skills'), cwd) : []),
+      ...(cwd ? scanSkillDirectory(path.join(cwd, '.agents', 'skills'), cwd) : []),
     ]
     result = mergeSlashCommands([...CODEX_BUILTIN_COMMANDS], extras)
   } else if (engineId === 'pi') {
