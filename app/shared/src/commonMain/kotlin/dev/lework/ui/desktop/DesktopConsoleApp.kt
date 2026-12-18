@@ -213,11 +213,29 @@ internal fun DesktopConsoleApp(
         }
     }
 
+    val thumbnailHostKey = remember(
+        state.effectiveActiveHostId,
+        state.connectionStatus,
+        state.activeSession?.cwd,
+        state.selectedWorkspacePath,
+    ) {
+        "${state.effectiveActiveHostId.orEmpty()}|${state.connectionStatus}|${state.activeSession?.cwd.orEmpty()}|${state.selectedWorkspacePath}"
+    }
+    val markdownImageThumbnailHost = remember(store, thumbnailHostKey) {
+        MarkdownImageThumbnailHost(
+            hostKey = thumbnailHostKey,
+            baseDirectory = null,
+            getCached = store::getCachedInlineImageThumbnail,
+            loadThumbnail = store::loadInlineImageThumbnail,
+        )
+    }
+
     CompositionLocalProvider(
         LocalModalEscapeDispatcher provides escapeDispatcher,
         LocalFileLinkClickHandler provides { rawTarget ->
             store.openLinkedFilePreview(rawTarget)
         },
+        LocalMarkdownImageThumbnailHost provides markdownImageThumbnailHost,
     ) {
     ModalEscapeEffect(
         enabled = state.inSessionFindOpen,

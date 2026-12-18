@@ -6,6 +6,12 @@ internal data class ParsedLocalFileLink(
     val endLine: Int? = null,
 )
 
+internal sealed interface MarkdownImageThumbnailState {
+    data object Loading : MarkdownImageThumbnailState
+    data class Loaded(val imageBase64: String) : MarkdownImageThumbnailState
+    data object FallbackLink : MarkdownImageThumbnailState
+}
+
 private val EXPLICIT_SCHEME_RE = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$")
 private val HASH_LINE_RANGE_RE = Regex("^[Ll]?(\\d+)(?:-[Ll]?(\\d+))?$")
 private val COLON_LINE_COL_RE = Regex("^(.*):(\\d+):(\\d+)$")

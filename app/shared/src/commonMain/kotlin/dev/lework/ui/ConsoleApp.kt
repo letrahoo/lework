@@ -216,11 +216,28 @@ private fun MobileConsoleApp(
             onCancelPairAnotherHost = store::cancelPairAnotherHost,
         )
     } else {
+        val thumbnailHostKey = remember(
+            state.effectiveActiveHostId,
+            state.connectionStatus,
+            state.activeSession?.cwd,
+            state.selectedWorkspacePath,
+        ) {
+            "${state.effectiveActiveHostId.orEmpty()}|${state.connectionStatus}|${state.activeSession?.cwd.orEmpty()}|${state.selectedWorkspacePath}"
+        }
+        val markdownImageThumbnailHost = remember(store, thumbnailHostKey) {
+            MarkdownImageThumbnailHost(
+                hostKey = thumbnailHostKey,
+                baseDirectory = null,
+                getCached = store::getCachedInlineImageThumbnail,
+                loadThumbnail = store::loadInlineImageThumbnail,
+            )
+        }
         CompositionLocalProvider(
             LocalFileLinkClickHandler provides { rawTarget ->
                 dismissKeyboard()
                 store.openLinkedFilePreview(rawTarget)
             },
+            LocalMarkdownImageThumbnailHost provides markdownImageThumbnailHost,
         ) {
         ModalNavigationDrawer(
             drawerState = drawerState,

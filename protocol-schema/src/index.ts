@@ -1742,7 +1742,11 @@ export const Methods = {
     result: z.object({ path: z.string(), entries: z.array(FsEntry) }),
   },
   'fs.read': {
-    params: z.object({ path: z.string().min(1).max(4096), imagePreview: z.boolean().optional() }),
+    params: z.object({
+      path: z.string().min(1).max(4096),
+      imagePreview: z.boolean().optional(),
+      imageThumbnail: z.boolean().optional(),
+    }),
     result: z.object({
       path: z.string(),
       content: z.string(),

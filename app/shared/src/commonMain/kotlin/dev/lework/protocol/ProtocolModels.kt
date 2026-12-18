@@ -777,6 +777,7 @@ data class FsListResult(
 data class FsReadParams(
     val path: String,
     val imagePreview: Boolean? = null,
+    val imageThumbnail: Boolean? = null,
 )
 
 @Serializable

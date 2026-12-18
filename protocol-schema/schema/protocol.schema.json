@@ -13832,6 +13832,9 @@
             },
             "imagePreview": {
               "type": "boolean"
+            },
+            "imageThumbnail": {
+              "type": "boolean"
             }
           },
           "required": [

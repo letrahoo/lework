@@ -236,6 +236,8 @@ describe('HubServer + ClaudeCodeAdapter M0 E2E', () => {
       fs.writeFileSync(screenshot, Buffer.from(png, 'base64'))
       const preview = await client.call('fs.read', { path: screenshot, imagePreview: true })
       expect(preview).toMatchObject({ content: '', imageBase64: png, truncated: false })
+      const thumb = await client.call('fs.read', { path: screenshot, imageThumbnail: true })
+      expect(thumb).toMatchObject({ content: '', imageBase64: png, truncated: false })
       expect(await client.call('fs.read', { path: screenshot })).not.toHaveProperty('imageBase64')
     } finally {
       fs.rmSync(previewDir, { recursive: true, force: true })

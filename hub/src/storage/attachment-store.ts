@@ -27,6 +27,10 @@ const TEXT_LIKE_FILE_EXTS = new Set([
   '.dockerfile', '.gitignore', '.properties', '.gradle', '.log', '.diff', '.patch',
 ])
 const MAX_DIRECT_PREVIEW_FILE_BYTES = 210_000
+const MAX_DIRECT_INLINE_THUMB_BYTES = 180_000
+const MAX_DIRECT_INLINE_THUMB_DIM = 960
+const MAX_FALLBACK_INLINE_THUMB_BYTES = 600_000
+const MAX_FALLBACK_INLINE_THUMB_PIXELS = 4_000_000
 const MAX_PREVIEW_B64_CHARS = 260_000
 const MAX_FALLBACK_RAW_B64_CHARS = 320_000
 const MAX_THUMB_JPEG_BYTES = 260_000
@@ -252,6 +256,74 @@ export function loadImagePreviewBase64FromFile(
   }
 }
 
+function downscaleBytesWithSips(buf: Buffer, extHint?: string, mimeType?: string): string | undefined {
+  if (process.platform !== 'darwin' || !fs.existsSync(SIPS_BIN)) return undefined
+  if (buf.length === 0 || buf.length > MAX_SOURCE_IMAGE_BYTES) return undefined
+  const normalizedHint = extHint?.trim().toLowerCase()
+  const ext =
+    normalizedHint && normalizedHint.startsWith('.') && SUPPORTED_IMAGE_EXTS.has(normalizedHint)
+      ? normalizedHint
+      : inferTempExtFromMimeOrMagic(buf, mimeType)
+  const tmpSrc = path.join(
+    os.tmpdir(),
+    `lework-sips-in-${process.pid}-${crypto.randomBytes(6).toString('hex')}${ext}`,
+  )
+  try {
+    fs.writeFileSync(tmpSrc, buf, { mode: 0o600 })
+    return downscaleFileWithSips(tmpSrc)
+  } catch {
+    return undefined
+  } finally {
+    try {
+      fs.rmSync(tmpSrc, { force: true })
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+}
+
+/**
+ * Generates or serves a disk-cached lightweight thumbnail for an already-validated image buffer.
+ * Keeps small, moderate-resolution images as-is; downscales larger/high-DPI images via macOS
+ * `sips` (<= 640px JPEG) and falls back cleanly on hosts without `sips`.
+ */
+export function createCachedImageThumbnailBase64(
+  bytes: Buffer,
+  cacheIdentity: string,
+  opts: { extHint?: string; width?: number; height?: number } = {},
+): string | undefined {
+  if (bytes.length === 0 || bytes.length > MAX_SOURCE_IMAGE_BYTES) return undefined
+  const maxDim = Math.max(opts.width ?? 0, opts.height ?? 0)
+  const pixels = (opts.width ?? 0) * (opts.height ?? 0)
+  if (
+    bytes.length <= MAX_DIRECT_INLINE_THUMB_BYTES &&
+    (maxDim === 0 || maxDim <= MAX_DIRECT_INLINE_THUMB_DIM)
+  ) {
+    return bytes.toString('base64')
+  }
+
+  const cacheKey = crypto
+    .createHash('sha256')
+    .update(`${cacheIdentity}\0${bytes.length}\0mdthumb1`)
+    .digest('hex')
+  const cached = readCachedThumb(cacheKey)
+  if (cached) return cached
+
+  const downscaled = downscaleBytesWithSips(bytes, opts.extHint)
+  if (downscaled) {
+    writeCachedThumb(cacheKey, downscaled)
+    return downscaled
+  }
+
+  if (
+    bytes.length <= MAX_FALLBACK_INLINE_THUMB_BYTES &&
+    (pixels === 0 || pixels <= MAX_FALLBACK_INLINE_THUMB_PIXELS)
+  ) {
+    return bytes.toString('base64')
+  }
+  return undefined
+}
+
 export function downscaleInlineImageBase64(
   rawBase64: string,
   mimeType?: string,
@@ -283,31 +355,11 @@ export function downscaleInlineImageBase64(
   const cached = readCachedThumb(cacheKey)
   if (cached) return cached
 
-  if (process.platform === 'darwin' && fs.existsSync(SIPS_BIN)) {
-    const buf = Buffer.from(cleanB64, 'base64')
-    if (buf.length > 0 && buf.length <= MAX_SOURCE_IMAGE_BYTES) {
-      const ext = inferTempExtFromMimeOrMagic(buf, effectiveMime)
-      const tmpSrc = path.join(
-        os.tmpdir(),
-        `lework-sips-in-${process.pid}-${crypto.randomBytes(6).toString('hex')}${ext}`,
-      )
-      try {
-        fs.writeFileSync(tmpSrc, buf, { mode: 0o600 })
-        const downscaled = downscaleFileWithSips(tmpSrc)
-        if (downscaled) {
-          writeCachedThumb(cacheKey, downscaled)
-          return downscaled
-        }
-      } catch {
-        // fall through to graceful fallback
-      } finally {
-        try {
-          fs.rmSync(tmpSrc, { force: true })
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-    }
+  const buf = Buffer.from(cleanB64, 'base64')
+  const downscaled = downscaleBytesWithSips(buf, undefined, effectiveMime)
+  if (downscaled) {
+    writeCachedThumb(cacheKey, downscaled)
+    return downscaled
   }
 
   return isDirectlyDecodableMime && cleanB64.length <= MAX_FALLBACK_RAW_B64_CHARS

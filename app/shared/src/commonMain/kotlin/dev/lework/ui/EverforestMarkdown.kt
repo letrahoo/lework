@@ -107,10 +107,17 @@ internal fun EverforestMarkdownContent(
 
     val renderBlocks: @Composable () -> Unit = {
         Column(modifier = modifier.fillMaxWidth()) {
+            var inlineImageCursor = 0
             for ((index, block) in blocks.withIndex()) {
                 // Layout spacing alone is lost when Compose joins selected Text nodes.
                 if (index > 0) MarkdownSelectionSeparator("\n", Modifier.height(9.dp).width(1.dp))
-                MarkdownBlockItemView(block = block, blockIndex = index, wrapInSelectionContainer = false)
+                MarkdownBlockItemView(
+                    block = block,
+                    blockIndex = index,
+                    inlineImageOffset = inlineImageCursor,
+                    wrapInSelectionContainer = false,
+                )
+                inlineImageCursor += countBlockInlineLocalImages(block)
             }
         }
     }
@@ -143,6 +150,7 @@ internal fun MarkdownSelectionSeparator(
 internal fun MarkdownBlockItemView(
     block: MdBlock,
     blockIndex: Int = 0,
+    inlineImageOffset: Int = 0,
     wrapInSelectionContainer: Boolean = false,
 ) {
     val managedConversationSelection = LocalConversationSelectionController.current != null
@@ -159,6 +167,7 @@ internal fun MarkdownBlockItemView(
             is MdBlock.Paragraph -> ParagraphBlockView(
                 text = block.text,
                 selectionNodeKey = msgId?.let { ConversationSelectionKeys.mdParagraph(it, resolvedBlockIdx) },
+                inlineImageOffset = inlineImageOffset,
             )
             is MdBlock.CodeFence -> {
                 if (block.lang.trim().lowercase() == "mermaid") {
@@ -182,11 +191,13 @@ internal fun MarkdownBlockItemView(
                 quote = block,
                 alertNodeKey = msgId?.let { ConversationSelectionKeys.mdQuoteAlert(it, resolvedBlockIdx) },
                 bodyNodeKey = msgId?.let { ConversationSelectionKeys.mdQuoteBody(it, resolvedBlockIdx) },
+                inlineImageOffset = inlineImageOffset,
             )
             is MdBlock.ListGroup -> ListGroupBlockView(
                 items = block.items,
                 msgId = msgId,
                 blockIndex = resolvedBlockIdx,
+                inlineImageOffset = inlineImageOffset,
             )
             is MdBlock.Table -> TableBlockView(
                 table = block,
@@ -263,7 +274,24 @@ private fun HeadingBlockView(
 private fun ParagraphBlockView(
     text: String,
     selectionNodeKey: String? = null,
+    inlineImageOffset: Int = 0,
 ) {
+    val thumbnailHost = LocalMarkdownImageThumbnailHost.current
+    val localImages = remember(text) { extractInlineLocalImages(text) }
+    val standaloneImages = remember(text, localImages) {
+        localImages.isNotEmpty() && isStandaloneLocalImageText(text)
+    }
+
+    if (thumbnailHost != null && standaloneImages) {
+        InlineMarkdownImageGallery(
+            images = localImages,
+            imageIndexOffset = inlineImageOffset,
+            standalone = true,
+            modifier = Modifier.padding(vertical = 2.dp),
+        )
+        return
+    }
+
     val highlightQuery = LocalSearchHighlightQuery.current
     val highlightPrimary = LocalSearchHighlightPrimary.current
     val onFileLinkClick = LocalFileLinkClickHandler.current
@@ -276,18 +304,41 @@ private fun ParagraphBlockView(
         )
     }
     val layoutResult = remember(selectionNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
-    Text(
-        text = annotated,
-        fontSize = 15.sp,
-        lineHeight = 23.sp,
-        color = Everforest.Fg,
-        onTextLayout = { layoutResult.value = it },
-        modifier = Modifier.conversationSelectableText(
-            nodeKey = selectionNodeKey,
-            text = annotated.text,
-            layoutResultState = layoutResult,
-        ),
-    )
+    if (thumbnailHost != null && localImages.isNotEmpty()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = annotated,
+                fontSize = 15.sp,
+                lineHeight = 23.sp,
+                color = Everforest.Fg,
+                onTextLayout = { layoutResult.value = it },
+                modifier = Modifier.conversationSelectableText(
+                    nodeKey = selectionNodeKey,
+                    text = annotated.text,
+                    layoutResultState = layoutResult,
+                ),
+            )
+            InlineMarkdownImageGallery(
+                images = localImages,
+                imageIndexOffset = inlineImageOffset,
+                standalone = false,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    } else {
+        Text(
+            text = annotated,
+            fontSize = 15.sp,
+            lineHeight = 23.sp,
+            color = Everforest.Fg,
+            onTextLayout = { layoutResult.value = it },
+            modifier = Modifier.conversationSelectableText(
+                nodeKey = selectionNodeKey,
+                text = annotated.text,
+                layoutResultState = layoutResult,
+            ),
+        )
+    }
 }
 
 @Composable
@@ -295,9 +346,15 @@ private fun ListGroupBlockView(
     items: List<MdListItem>,
     msgId: String? = null,
     blockIndex: Int = 0,
+    inlineImageOffset: Int = 0,
 ) {
+    val thumbnailHost = LocalMarkdownImageThumbnailHost.current
     Column(modifier = Modifier.fillMaxWidth()) {
+        var itemImageCursor = inlineImageOffset
         for ((index, item) in items.withIndex()) {
+            val itemLocalImages = remember(item.text) { extractInlineLocalImages(item.text) }
+            val currentItemImageOffset = itemImageCursor
+            itemImageCursor += itemLocalImages.size
             if (index > 0) MarkdownSelectionSeparator("\n", Modifier.height(5.dp).width(1.dp))
             val startPad = (item.indent.coerceIn(0, 4) * 14).dp
             Row(
@@ -356,20 +413,43 @@ private fun ListGroupBlockView(
                 }
                 val itemNodeKey = msgId?.let { ConversationSelectionKeys.mdListItem(it, blockIndex, index) }
                 val layoutResult = remember(itemNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
-                Text(
-                    text = annotated,
-                    fontSize = 15.sp,
-                    lineHeight = 23.sp,
-                    color = if (item.taskChecked == true) Everforest.CommentGrey else Everforest.Fg,
-                    onTextLayout = { layoutResult.value = it },
-                    modifier = Modifier
-                        .weight(1f)
-                        .conversationSelectableText(
-                            nodeKey = itemNodeKey,
-                            text = annotated.text,
-                            layoutResultState = layoutResult,
-                        ),
-                )
+                if (thumbnailHost != null && itemLocalImages.isNotEmpty()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = annotated,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                            color = if (item.taskChecked == true) Everforest.CommentGrey else Everforest.Fg,
+                            onTextLayout = { layoutResult.value = it },
+                            modifier = Modifier.conversationSelectableText(
+                                nodeKey = itemNodeKey,
+                                text = annotated.text,
+                                layoutResultState = layoutResult,
+                            ),
+                        )
+                        InlineMarkdownImageGallery(
+                            images = itemLocalImages,
+                            imageIndexOffset = currentItemImageOffset,
+                            standalone = false,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = annotated,
+                        fontSize = 15.sp,
+                        lineHeight = 23.sp,
+                        color = if (item.taskChecked == true) Everforest.CommentGrey else Everforest.Fg,
+                        onTextLayout = { layoutResult.value = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .conversationSelectableText(
+                                nodeKey = itemNodeKey,
+                                text = annotated.text,
+                                layoutResultState = layoutResult,
+                            ),
+                    )
+                }
             }
         }
     }
@@ -380,6 +460,7 @@ private fun QuoteBlockView(
     quote: MdBlock.Quote,
     alertNodeKey: String? = null,
     bodyNodeKey: String? = null,
+    inlineImageOffset: Int = 0,
 ) {
     val accent = when (quote.alertKind) {
         "WARNING", "IMPORTANT" -> Everforest.SoftSand
@@ -422,34 +503,56 @@ private fun QuoteBlockView(
                 }
             }
             val joined = quote.lines.joinToString("\n")
-            val highlightQuery = LocalSearchHighlightQuery.current
-            val highlightPrimary = LocalSearchHighlightPrimary.current
-            val onFileLinkClick = LocalFileLinkClickHandler.current
-            val palette = Everforest.activePalette
-            val annotated = remember(joined, highlightQuery, highlightPrimary, onFileLinkClick, palette) {
-                applySearchTermHighlights(
-                    source = parseEverforestInline(
-                        text = joined,
-                        baseColor = Everforest.Grey2,
-                        onFileLinkClick = onFileLinkClick,
-                    ),
-                    query = highlightQuery,
-                    primary = highlightPrimary,
-                )
+            val thumbnailHost = LocalMarkdownImageThumbnailHost.current
+            val quoteLocalImages = remember(joined) { extractInlineLocalImages(joined) }
+            val standaloneQuoteImages = remember(joined, quoteLocalImages) {
+                quoteLocalImages.isNotEmpty() && isStandaloneLocalImageText(joined)
             }
-            val bodyLayout = remember(bodyNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
-            Text(
-                text = annotated,
-                fontSize = 14.sp,
-                lineHeight = 21.sp,
-                color = Everforest.Grey2,
-                onTextLayout = { bodyLayout.value = it },
-                modifier = Modifier.conversationSelectableText(
-                    nodeKey = bodyNodeKey,
-                    text = annotated.text,
-                    layoutResultState = bodyLayout,
-                ),
-            )
+            if (thumbnailHost != null && standaloneQuoteImages) {
+                InlineMarkdownImageGallery(
+                    images = quoteLocalImages,
+                    imageIndexOffset = inlineImageOffset,
+                    standalone = true,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+                )
+            } else {
+                val highlightQuery = LocalSearchHighlightQuery.current
+                val highlightPrimary = LocalSearchHighlightPrimary.current
+                val onFileLinkClick = LocalFileLinkClickHandler.current
+                val palette = Everforest.activePalette
+                val annotated = remember(joined, highlightQuery, highlightPrimary, onFileLinkClick, palette) {
+                    applySearchTermHighlights(
+                        source = parseEverforestInline(
+                            text = joined,
+                            baseColor = Everforest.Grey2,
+                            onFileLinkClick = onFileLinkClick,
+                        ),
+                        query = highlightQuery,
+                        primary = highlightPrimary,
+                    )
+                }
+                val bodyLayout = remember(bodyNodeKey) { mutableStateOf<TextLayoutResult?>(null) }
+                Text(
+                    text = annotated,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    color = Everforest.Grey2,
+                    onTextLayout = { bodyLayout.value = it },
+                    modifier = Modifier.conversationSelectableText(
+                        nodeKey = bodyNodeKey,
+                        text = annotated.text,
+                        layoutResultState = bodyLayout,
+                    ),
+                )
+                if (thumbnailHost != null && quoteLocalImages.isNotEmpty()) {
+                    InlineMarkdownImageGallery(
+                        images = quoteLocalImages,
+                        imageIndexOffset = inlineImageOffset,
+                        standalone = false,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -1330,7 +1433,7 @@ private fun matchHeading(trimmed: String): Pair<Int, String>? {
 
 private val HTML_BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
 
-private fun findMatchingBacktickRun(text: String, startIndex: Int, runLength: Int): Int {
+internal fun findMatchingBacktickRun(text: String, startIndex: Int, runLength: Int): Int {
     var j = startIndex
     val n = text.length
     while (j < n) {
@@ -1587,8 +1690,9 @@ private fun AnnotatedString.Builder.appendInlineRec(
         }
 
         // 2. Markdown Link [label](url) -> Understated underlined foreground (CLI style, no loud blue)
-        // Image syntax stays a user-activated link. Rendering a reply must not
-        // read a file on the Hub or contact an external image host on its own.
+        // Inline text parsing stays pure & side-effect-free: external URLs and regular file links
+        // remain user-activated, while trusted local `![alt](path)` thumbnails are loaded lazily
+        // by `InlineMarkdownImageGallery` at the block level via `fs.read(..., imageThumbnail = true)`.
         val imageLink = ch == '!' && text.getOrNull(i + 1) == '['
         if (ch == '[' || imageLink) {
             val labelStart = if (imageLink) i + 2 else i + 1
@@ -1755,7 +1859,7 @@ private fun AnnotatedString.Builder.appendInlineRec(
     }
 }
 
-private fun findMatchingLinkCloseParen(text: String, openParenIdx: Int): Int {
+internal fun findMatchingLinkCloseParen(text: String, openParenIdx: Int): Int {
     var depth = 0
     var i = openParenIdx
     while (i < text.length) {

@@ -464,10 +464,15 @@ internal fun FileLinkPreviewContent(
 
                 isMarkdown && !markdownShowSource -> {
                     val docBaseDir = remember(entry.resolvedPath) { parentDirectoryOf(entry.resolvedPath) }
+                    val parentThumbHost = LocalMarkdownImageThumbnailHost.current
+                    val docThumbHost = remember(parentThumbHost, docBaseDir) {
+                        parentThumbHost?.copy(baseDirectory = docBaseDir)
+                    }
                     CompositionLocalProvider(
                         LocalFileLinkClickHandler provides { target ->
                             onOpenNestedLink(target, docBaseDir)
                         },
+                        LocalMarkdownImageThumbnailHost provides docThumbHost,
                     ) {
                         Column(
                             modifier = Modifier
@@ -501,10 +506,15 @@ internal fun FileLinkPreviewContent(
                     val docBaseDir = remember(entry.companionMarkdownPath, entry.resolvedPath) {
                         parentDirectoryOf(entry.companionMarkdownPath ?: entry.resolvedPath)
                     }
+                    val parentThumbHost = LocalMarkdownImageThumbnailHost.current
+                    val docThumbHost = remember(parentThumbHost, docBaseDir) {
+                        parentThumbHost?.copy(baseDirectory = docBaseDir)
+                    }
                     CompositionLocalProvider(
                         LocalFileLinkClickHandler provides { target ->
                             onOpenNestedLink(target, docBaseDir)
                         },
+                        LocalMarkdownImageThumbnailHost provides docThumbHost,
                     ) {
                         Column(
                             modifier = Modifier
