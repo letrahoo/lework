@@ -205,6 +205,7 @@ internal fun DesktopComposer(
 
     ModalEscapeEffect(
         enabled = (slashPopupVisible || mentionPopupVisible) && fieldValue.composition == null,
+        blocksComposerFocus = false,
         onDismiss = {
             if (slashPopupVisible) {
                 dismissSlashPopup()

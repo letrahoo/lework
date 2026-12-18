@@ -511,6 +511,7 @@ internal fun RemoveProjectDirectoryDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    ModalEscapeEffect(onDismiss = onDismiss)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Everforest.Bg1,

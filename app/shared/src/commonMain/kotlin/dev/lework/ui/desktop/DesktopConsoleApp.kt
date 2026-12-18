@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.installGlobalCliCommand
+import dev.lework.platform.observeAppForeground
 import dev.lework.protocol.AgentEvent
 import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
@@ -89,12 +91,42 @@ internal fun DesktopConsoleApp(
     val composerFocusRequester = remember { FocusRequester() }
     val promptText = state.activeDraftText
     val escapeDispatcher = LocalModalEscapeDispatcher.current ?: remember { ModalEscapeDispatcher() }
+    val appForegroundFlow = remember { observeAppForeground() }
+    val isAppForeground by appForegroundFlow.collectAsState()
+    var wasInBackground by remember { mutableStateOf(false) }
+    var backgroundedFocusRegion by remember { mutableStateOf<DesktopNonComposerFocusRegion?>(null) }
+    var sidebarSearchFocused by remember { mutableStateOf(false) }
+    var inspectorHasFocus by remember { mutableStateOf(false) }
+    var approvalBannerHasFocus by remember { mutableStateOf(false) }
+    var approvalBannerVisible by remember { mutableStateOf(false) }
     val anyModalBlockingComposerFocus =
         showGlobalSearchDialog || showModelPicker || showWorkspaceDialog ||
             showUsageDialog || showAutomationsDialog || showSettingsDialog || state.hostDirBrowserOpen ||
             state.inSessionFindOpen || state.inspectedSubagent != null ||
             state.activeFilePreview != null || state.pendingDeepLinkPairing != null ||
-            state.appUpdate.showUpdateDialog || renamingSessionId != null || movingSessionId != null
+            state.appUpdate.showUpdateDialog || state.activeQuickAction != null ||
+            state.pluginPanel.receipt != null || (state.pluginPanel.homeOpen && state.hasPluginHome) ||
+            renamingSessionId != null || movingSessionId != null
+    val latestHasEnteredWorkspace by rememberUpdatedState(state.hasEnteredWorkspace)
+    val latestAnyModalBlockingComposerFocus by rememberUpdatedState(anyModalBlockingComposerFocus)
+
+    fun updateNonComposerFocus(
+        region: DesktopNonComposerFocusRegion,
+        wasFocused: Boolean,
+        isFocused: Boolean,
+        setter: (Boolean) -> Unit,
+    ) {
+        setter(isFocused)
+        if (isFocused) {
+            if (backgroundedFocusRegion == region) {
+                backgroundedFocusRegion = null
+            }
+        } else if (wasFocused && !appForegroundFlow.value) {
+            // Focus was released while transitioning to background (e.g. hiding window with Cmd+W).
+            // Remember the region so returning to foreground does not steal focus to the composer.
+            backgroundedFocusRegion = region
+        }
+    }
 
     LaunchedEffect(state.activeSessionId) {
         if (state.activeSessionId == null && activeInspectorTab == DesktopInspectorTab.ARTIFACTS) {
@@ -114,6 +146,58 @@ internal fun DesktopConsoleApp(
     ) {
         if (state.hasEnteredWorkspace && !anyModalBlockingComposerFocus && !terminalFocused) {
             withFrameNanos {}
+            if (
+                latestHasEnteredWorkspace &&
+                !latestAnyModalBlockingComposerFocus &&
+                !terminalFocused &&
+                !escapeDispatcher.hasBlockingModals()
+            ) {
+                runCatching { composerFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    LaunchedEffect(isAppForeground) {
+        if (!isAppForeground) {
+            wasInBackground = true
+            if (backgroundedFocusRegion == null) {
+                backgroundedFocusRegion = resolveActiveNonComposerFocusRegion(
+                    sidebarSearchFocused = sidebarSearchFocused,
+                    terminalOpenAndFocused = terminalState.isOpen && terminalFocused,
+                    inspectorOpenAndFocused = activeInspectorTab != null && inspectorHasFocus,
+                    approvalBannerFocused = approvalBannerHasFocus,
+                )
+            }
+            return@LaunchedEffect
+        }
+        if (!wasInBackground) return@LaunchedEffect
+        withFrameNanos {}
+        withFrameNanos {}
+        if (!appForegroundFlow.value) return@LaunchedEffect
+        wasInBackground = false
+        val priorNonComposerRegion = backgroundedFocusRegion
+        backgroundedFocusRegion = null
+        val stillActivePriorRegion = isNonComposerRegionStillEligible(
+            region = priorNonComposerRegion,
+            sidebarExpanded = sidebarExpanded,
+            terminalOpen = terminalState.isOpen,
+            inspectorOpen = activeInspectorTab != null,
+            approvalBannerVisible = approvalBannerVisible,
+        )
+        val focusCtx = DesktopComposerFocusContext(
+            hasEnteredWorkspace = latestHasEnteredWorkspace,
+            hasBlockingModal = latestAnyModalBlockingComposerFocus,
+            hasActiveEscapeOverlay = escapeDispatcher.hasBlockingModals(),
+            hasOtherFocusedInput =
+                sidebarSearchFocused ||
+                    inspectorHasFocus ||
+                    approvalBannerHasFocus,
+            hadNonComposerFocusBeforeBackground = stillActivePriorRegion,
+            terminalOpenAndFocusedOrMaximized =
+                terminalState.isOpen && (terminalFocused || terminalState.isMaximized),
+            isDraggingSidebar = sidebarDragState != null,
+        )
+        if (shouldAutoFocusComposerOnForeground(focusCtx)) {
             runCatching { composerFocusRequester.requestFocus() }
         }
     }
@@ -569,6 +653,14 @@ internal fun DesktopConsoleApp(
                                     onRenameHost = store::renamePairedHost,
                                     onPairAnotherHost = store::preparePairAnotherHost,
                                     onSearchQueryChange = store::setDrawerSearchQuery,
+                                    onSearchFocusChanged = { focused ->
+                                        updateNonComposerFocus(
+                                            region = DesktopNonComposerFocusRegion.SIDEBAR_SEARCH,
+                                            wasFocused = sidebarSearchFocused,
+                                            isFocused = focused,
+                                            setter = { sidebarSearchFocused = it },
+                                        )
+                                    },
                                     onOpenGlobalSearch = { query -> openGlobalSearchPalette(query) },
                                     onToggleArchivedView = store::setDrawerShowArchived,
                                     onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
@@ -777,6 +869,15 @@ internal fun DesktopConsoleApp(
                                 }
                             },
                             onOpenGlobalSearch = { q -> openGlobalSearchPalette(q) },
+                            onApprovalBannerVisibleChanged = { visible -> approvalBannerVisible = visible },
+                            onApprovalBannerFocusChanged = { focused ->
+                                updateNonComposerFocus(
+                                    region = DesktopNonComposerFocusRegion.APPROVAL_BANNER,
+                                    wasFocused = approvalBannerHasFocus,
+                                    isFocused = focused,
+                                    setter = { approvalBannerHasFocus = it },
+                                )
+                            },
                             modifier = Modifier.weight(1f),
                         )
 
@@ -1033,13 +1134,28 @@ internal fun DesktopConsoleApp(
                         consoleState = state,
                         availableHeightDp = (containerHeightDp - DesktopHeaderHeight.value).coerceAtLeast(240f),
                         focusNonce = terminalFocusNonce,
-                        onTerminalFocusChanged = { focused -> terminalFocused = focused },
+                        onTerminalFocusChanged = { focused ->
+                            updateNonComposerFocus(
+                                region = DesktopNonComposerFocusRegion.TERMINAL,
+                                wasFocused = terminalFocused,
+                                isFocused = focused,
+                                setter = { terminalFocused = it },
+                            )
+                        },
                     )
                 }
 
                 // ── Right Docked Inspector Pane (Unified Top Chrome Side Drawer) ──
                 val inspectorTab = activeInspectorTab
                 if (inspectorTab != null && canDockInspector) {
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            inspectorHasFocus = false
+                            if (backgroundedFocusRegion == DesktopNonComposerFocusRegion.INSPECTOR) {
+                                backgroundedFocusRegion = null
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .width(1.dp)
@@ -1064,6 +1180,14 @@ internal fun DesktopConsoleApp(
                             store.updateSessionDraft("关于方案《$title》，请调整以下部分：", updateMentions = false)
                         },
                         store = store,
+                        modifier = Modifier.onFocusChanged { fs ->
+                            updateNonComposerFocus(
+                                region = DesktopNonComposerFocusRegion.INSPECTOR,
+                                wasFocused = inspectorHasFocus,
+                                isFocused = fs.hasFocus,
+                                setter = { inspectorHasFocus = it },
+                            )
+                        },
                     )
                 }
             }
@@ -1572,11 +1696,12 @@ private fun DesktopRightInspectorPane(
     onOpenWorkspaceDialog: () -> Unit,
     onPrefillRevisePrompt: (String) -> Unit,
     store: ConsoleStore,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         color = Everforest.BgDim,
         contentColor = Everforest.Fg,
-        modifier = Modifier
+        modifier = modifier
             .width(420.dp)
             .fillMaxHeight()
             .testTag("desktop_right_inspector_pane"),
@@ -1794,12 +1919,23 @@ private fun DesktopActiveConversationSection(
     onOpenUsageDialog: () -> Unit,
     onToggleTerminal: () -> Unit = {},
     onOpenGlobalSearch: (String?) -> Unit,
+    onApprovalBannerVisibleChanged: (Boolean) -> Unit = {},
+    onApprovalBannerFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Isolated transcript subscription: streaming token deltas recompose ONLY this region,
     // leaving DesktopSidebar, DesktopWorkspaceHeader, and DesktopComposer at 0 recompositions.
     val transcript by store.activeTranscript.collectAsState()
     val activeKey = state.activeSessionId ?: "draft"
+    val latestOnApprovalBannerVisibleChanged by rememberUpdatedState(onApprovalBannerVisibleChanged)
+    val latestOnApprovalBannerFocusChanged by rememberUpdatedState(onApprovalBannerFocusChanged)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnApprovalBannerVisibleChanged(false)
+            latestOnApprovalBannerFocusChanged(false)
+        }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val approvalMaxHeight = computeInlineApprovalMaxHeight(maxHeight)
@@ -1939,6 +2075,13 @@ private fun DesktopActiveConversationSection(
             } else {
                 null
             }
+        val approvalBannerShown = pendingPerm != null
+        LaunchedEffect(approvalBannerShown) {
+            latestOnApprovalBannerVisibleChanged(approvalBannerShown)
+            if (!approvalBannerShown) {
+                latestOnApprovalBannerFocusChanged(false)
+            }
+        }
         if (pendingPerm != null) {
             InlineApprovalBanner(
                 permission = pendingPerm,
@@ -1954,6 +2097,9 @@ private fun DesktopActiveConversationSection(
                     store.respondApproval(reqId, "__custom__", sessId, customInput)
                 },
                 maxHeight = approvalMaxHeight,
+                modifier = Modifier.onFocusChanged { fs ->
+                    latestOnApprovalBannerFocusChanged(fs.hasFocus)
+                },
             )
         }
 
