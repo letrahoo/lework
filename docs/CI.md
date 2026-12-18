@@ -22,7 +22,14 @@ PR 的 `Detect Changed Scope` 摘要会列出预测和实际执行的任务。�
 1. main 推送和手动 Release 由 `release.yml` 串行解析版本，调用 `ci.yml` 检查同一提交。通过后才构建签名制品。自动 patch 只在上次版本以来存在产品改动时发布。保留 `[skip release]`、`[no release]` 与手动版本覆盖。
 2. 发布前核对 APK、DMG 和四份 Hub 包，生成 SHA256SUMS。禁止把已有 tag 的制品替换成其他提交的构建。
 3. 发布成功后，TestFlight 和双语 Changelog 各自独立触发。仅验证或跳过发布的运行不会生成上传或日志条目。手动运行 Sync Bilingual Changelog 可补历史版本。日志 PR 的自动检查依赖 `CHANGELOG_PR_TOKEN` 及仓库权限。
-4. TestFlight 仅处理 main 的已发布提交。检查 tag 与已验证 SHA 一致后，相对上次成功上传的 SHA 比较 iOS 产品代码。缺少上传记录、手动发布和大版本都会构建。若找不到最近 20 次成功工作流里的上传记录，也保守构建。上传失败可直接重跑该 TestFlight 工作流，不用重发 GitHub Release。
+4. TestFlight 仅处理 main 的已发布提交。检查 tag 与已验证 SHA 一致后，相对上次成功上传的 SHA 比较 iOS 产品代码。缺少上传记录、手动发布和大版本都会构建。若找不到最近 20 次成功工作流里的上传记录，也保守构建。上传失败时不用重发 GitHub Release。
 5. `Publish GitHub Release` 任务及 `Publish vX.Y.Z (full|patch)`、`Upload TestFlight <SHA>` 步骤名称供下游识别。改名时同步更新 `scripts/ci/testflight.mjs`、`changelog-sync.yml` 与测试。JVM 失败时查看 `kmp-test-results` 中的 XML，特别是协程的 suppressed exceptions。
+
+## TestFlight 内部测试
+
+- iOS 验证和上传使用 Apple Silicon 的 `macos-15`，优先选择 Xcode 26.3。镜像移除该版本时检查默认工具链，iOS SDK 低于 26 会在编译前失败。
+- 自动上传仅供内部测试。保留 Release 签名，仅本次构建通过 `leworkInternalTestFlight=true` 关闭 Kotlin/Native 的优化，限制 Gradle 堆为 4 GB。本地和其他发布构建保持原有设置。
+- 在 App Store Connect 的内部测试组启用自动分发。上传后，`confirm-internal-testing` 按 App、版本号和构建号查询 Apple，直到处理状态为 `VALID` 且内部测试状态为 `IN_BETA_TESTING`。这表示构建已进入内部测试，具体设备是否自动安装取决于 TestFlight 设置。
+- 如果只有确认任务超时或失败，先检查 Apple 的处理状态、合规提示和测试组设置，再选择 **Re-run failed jobs**。单独重试确认任务不会重复上传。只有确认 Apple 未收到构建或已拒绝构建时才重新打包。
 
 本地用 `node --test scripts/ci/*.test.mjs` 验证路径、版本、门禁和发布行为。使用 `actionlint` 校验工作流。

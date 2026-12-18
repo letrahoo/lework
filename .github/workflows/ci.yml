@@ -118,6 +118,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Select and check iOS SDK
+        run: bash scripts/ci/ios-sdk.sh
       - uses: ./.github/actions/setup-gradle
       - uses: ./.github/actions/tsnet
         with:
