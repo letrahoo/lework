@@ -24,6 +24,7 @@ import dev.lework.ui.ConsoleThemeMode
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -194,6 +195,9 @@ class ConsoleStore(
     private var promptNoticeAutoClearJob: Job? = null
     private var filePreviewJob: Job? = null
     private var filePreviewRequestToken: Long = 0L
+    private val inlineImageThumbnailCache = LinkedHashMap<String, MarkdownImageThumbnailState>(64)
+    private val inlineImageThumbnailInFlight = mutableMapOf<String, Deferred<MarkdownImageThumbnailState>>()
+    private val inlineThumbnailUnsupportedHosts = mutableSetOf<String>()
     private var fsRequestToken: Long = 0L
     private var lastFailedFsEntry: FsEntry? = null
     private var lastFailedFsDirPath: String? = null
@@ -3280,6 +3284,7 @@ class ConsoleStore(
                 filePreviewStack = emptyList(),
             )
         }
+        clearInlineImageThumbnailCache()
         scope.launch {
             rpc.disconnect()
             bootstrapOrConnectToHost(hubId)
@@ -4060,6 +4065,7 @@ class ConsoleStore(
                 filePreviewStack = emptyList(),
             )
         }
+        clearInlineImageThumbnailCache()
         scope.launch {
             hostPool.disconnectAll()
             runCatching { primaryRpc.disconnect() }
@@ -8629,6 +8635,108 @@ class ConsoleStore(
         filePreviewJob?.cancel()
         filePreviewRequestToken++
         _state.update { it.copy(filePreviewStack = emptyList()) }
+    }
+
+    internal fun clearInlineImageThumbnailCache() {
+        inlineImageThumbnailCache.clear()
+        inlineThumbnailUnsupportedHosts.clear()
+        val running = inlineImageThumbnailInFlight.values.toList()
+        inlineImageThumbnailInFlight.clear()
+        running.forEach { it.cancel() }
+    }
+
+    private fun resolveInlineImageThumbnailTarget(
+        rawTarget: String,
+        baseDirectory: String?,
+    ): Pair<String, String>? {
+        val parsed = parseLocalFileLink(rawTarget) ?: return null
+        val snap = _state.value
+        val effectiveBase = baseDirectory?.takeIf { it.isNotBlank() }
+            ?: snap.activeSession?.cwd?.takeIf { it.isNotBlank() }
+            ?: snap.activeWorkspaces.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: snap.selectedWorkspacePath.takeIf { it.isNotBlank() }
+        val resolvedPath = resolveLocalFilePath(parsed.path, effectiveBase)
+        if (!isPreviewImagePath(resolvedPath)) return null
+        val isAbsoluteLike = resolvedPath.startsWith("/") ||
+            resolvedPath.startsWith("~/") ||
+            (resolvedPath.length >= 3 && resolvedPath[0].isLetter() && resolvedPath[1] == ':' &&
+                (resolvedPath[2] == '/' || resolvedPath[2] == '\\'))
+        if (!isAbsoluteLike) return null
+        val hostScope = snap.effectiveActiveHostId?.takeIf { it.isNotBlank() }
+            ?: snap.hub?.id?.takeIf { it.isNotBlank() }
+            ?: "default"
+        return hostScope to resolvedPath
+    }
+
+    private fun putInlineThumbnailCache(key: String, value: MarkdownImageThumbnailState) {
+        inlineImageThumbnailCache.remove(key)
+        while (inlineImageThumbnailCache.size >= 64) {
+            val eldest = inlineImageThumbnailCache.keys.firstOrNull() ?: break
+            inlineImageThumbnailCache.remove(eldest)
+        }
+        inlineImageThumbnailCache[key] = value
+    }
+
+    internal fun getCachedInlineImageThumbnail(
+        rawTarget: String,
+        baseDirectory: String? = null,
+    ): MarkdownImageThumbnailState? {
+        val (hostScope, resolvedPath) = resolveInlineImageThumbnailTarget(rawTarget, baseDirectory)
+            ?: return MarkdownImageThumbnailState.FallbackLink
+        if (hostScope in inlineThumbnailUnsupportedHosts) {
+            return MarkdownImageThumbnailState.FallbackLink
+        }
+        return inlineImageThumbnailCache["$hostScope\u0000$resolvedPath"]
+    }
+
+    internal suspend fun loadInlineImageThumbnail(
+        rawTarget: String,
+        baseDirectory: String? = null,
+    ): MarkdownImageThumbnailState {
+        val (hostScope, resolvedPath) = resolveInlineImageThumbnailTarget(rawTarget, baseDirectory)
+            ?: return MarkdownImageThumbnailState.FallbackLink
+        if (hostScope in inlineThumbnailUnsupportedHosts) {
+            return MarkdownImageThumbnailState.FallbackLink
+        }
+        val cacheKey = "$hostScope\u0000$resolvedPath"
+        inlineImageThumbnailCache[cacheKey]?.let { return it }
+
+        val existing = inlineImageThumbnailInFlight[cacheKey]
+        if (existing != null && !existing.isCancelled) {
+            return existing.await()
+        }
+
+        val previewRpc = rpc
+        val deferred = scope.async {
+            try {
+                val res = previewRpc.readImageThumbnail(resolvedPath)
+                val image = res.imageBase64?.takeIf { it.isNotBlank() }
+                val next = when {
+                    image != null && !res.truncated -> MarkdownImageThumbnailState.Loaded(image)
+                    image == null && res.content.isNotEmpty() -> {
+                        // Older Hub ignored `imageThumbnail` and returned text bytes; skip future auto-fetches on this host.
+                        inlineThumbnailUnsupportedHosts.add(hostScope)
+                        MarkdownImageThumbnailState.FallbackLink
+                    }
+                    else -> MarkdownImageThumbnailState.FallbackLink
+                }
+                putInlineThumbnailCache(cacheKey, next)
+                next
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                    putInlineThumbnailCache(cacheKey, MarkdownImageThumbnailState.FallbackLink)
+                }
+                MarkdownImageThumbnailState.FallbackLink
+            } finally {
+                if (inlineImageThumbnailInFlight[cacheKey] === coroutineContext[Job]) {
+                    inlineImageThumbnailInFlight.remove(cacheKey)
+                }
+            }
+        }
+        inlineImageThumbnailInFlight[cacheKey] = deferred
+        return deferred.await()
     }
 
     private suspend fun subscribeAndCatchUp(

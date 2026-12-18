@@ -113,6 +113,7 @@ private sealed interface TimelineSegment {
         val timestampMs: Long,
         override val seq: Int,
         val block: MdBlock,
+        val inlineImageOffset: Int = 0,
         val isLastBlockOfMessage: Boolean,
     ) : TimelineSegment {
         override val contentType: String = "md_${block::class.simpleName}"
@@ -162,6 +163,7 @@ private fun groupTimelineSegments(
             flushProcess()
             val blocks = parseMarkdownBlocks(item.text)
             if (blocks.size > maxInlineBlocks || (item.text.length > virtualizeMinChars && blocks.size >= virtualizeMinBlocks)) {
+                var inlineImageCursor = 0
                 blocks.forEachIndexed { idx, block ->
                     out.add(
                         TimelineSegment.AssistantBlock(
@@ -173,9 +175,11 @@ private fun groupTimelineSegments(
                             timestampMs = item.ts,
                             seq = item.seq,
                             block = block,
+                            inlineImageOffset = inlineImageCursor,
                             isLastBlockOfMessage = idx == blocks.lastIndex,
                         ),
                     )
+                    inlineImageCursor += countBlockInlineLocalImages(block)
                 }
             } else {
                 out.add(TimelineSegment.Single(item))
@@ -999,7 +1003,11 @@ internal fun ConversationStreamView(
                                 }
                                 if (segment.isLastBlockOfMessage) {
                                     Column(modifier = Modifier.fillMaxWidth().then(blockModifier)) {
-                                        MarkdownBlockItemView(segment.block, wrapInSelectionContainer = true)
+                                        MarkdownBlockItemView(
+                                            block = segment.block,
+                                            inlineImageOffset = segment.inlineImageOffset,
+                                            wrapInSelectionContainer = true,
+                                        )
                                         MessageTimestampCaption(
                                             prefix = if (segment.isProgress) "进度" else "回复",
                                             timestampMs = segment.timestampMs,
@@ -1012,7 +1020,11 @@ internal fun ConversationStreamView(
                                     }
                                 } else {
                                     Box(modifier = Modifier.fillMaxWidth().then(blockModifier)) {
-                                        MarkdownBlockItemView(segment.block, wrapInSelectionContainer = true)
+                                        MarkdownBlockItemView(
+                                            block = segment.block,
+                                            inlineImageOffset = segment.inlineImageOffset,
+                                            wrapInSelectionContainer = true,
+                                        )
                                     }
                                 }
                             }

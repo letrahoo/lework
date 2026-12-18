@@ -805,7 +805,11 @@ internal fun WorkspaceFileTreeSheet(
             ) {
                 if (ext == "md" || ext == "markdown") {
                     val parentHandler = LocalFileLinkClickHandler.current
+                    val parentThumbHost = LocalMarkdownImageThumbnailHost.current
                     val fileBaseDir = remember(filePath) { dev.lework.store.parentDirectoryOf(filePath) }
+                    val docThumbHost = remember(parentThumbHost, fileBaseDir) {
+                        parentThumbHost?.copy(baseDirectory = fileBaseDir)
+                    }
                     CompositionLocalProvider(
                         LocalFileLinkClickHandler provides parentHandler?.let { handler ->
                             { target ->
@@ -815,6 +819,7 @@ internal fun WorkspaceFileTreeSheet(
                                 handler(resolved)
                             }
                         },
+                        LocalMarkdownImageThumbnailHost provides docThumbHost,
                     ) {
                         Column(
                             modifier = Modifier

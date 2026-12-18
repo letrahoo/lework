@@ -15,6 +15,7 @@ import {
   type SessionWorktreeInfo,
 } from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
+import { createCachedImageThumbnailBase64 } from './attachment-store.ts'
 import {
   HubRpcError,
   assertNotSensitive,
@@ -188,6 +189,66 @@ export function getReadableFileRoots(workspaceRoots: string[]): string[] {
     // ~/.agent-memory does not exist on this host
   }
   return [...new Set(roots)]
+}
+
+/**
+ * Trusted directories eligible for automatic inline Markdown image thumbnails (`imageThumbnail: true`).
+ * Includes active workspaces/projects/session cwds, OS temp directories, standard agent artifact
+ * directories, and standard user media/screenshot folders — never filesystem root or `$HOME` itself.
+ * Every target still goes through `assertNotSensitiveReadTarget` and image header validation.
+ */
+export function getAutoThumbnailRoots(workspaceRoots: string[]): string[] {
+  const home = os.homedir()
+  let realHome = path.resolve(home)
+  try {
+    realHome = fs.realpathSync(home)
+  } catch {
+    // keep resolved home
+  }
+
+  const candidates: string[] = [
+    ...getReadableFileRoots(workspaceRoots),
+    os.tmpdir(),
+    ...(process.platform !== 'win32' ? ['/tmp'] : []),
+    path.join(home, '.gemini'),
+    path.join(home, '.claude'),
+    path.join(home, '.codex'),
+    path.join(home, '.agents'),
+    path.join(home, 'Desktop'),
+    path.join(home, 'Pictures'),
+    path.join(home, 'Downloads'),
+  ]
+
+  const out: string[] = []
+  for (const dir of candidates) {
+    if (!dir) continue
+    try {
+      const realDir = fs.realpathSync(dir)
+      if (!fs.statSync(realDir).isDirectory()) continue
+      if (isFilesystemRootDir(realDir) || realDir === realHome) continue
+      out.push(realDir)
+    } catch {
+      // directory does not exist on this host
+    }
+  }
+  return [...new Set(out)]
+}
+
+function isPathWithinRoots(realPath: string, roots: string[]): boolean {
+  for (const root of roots) {
+    if (!root) continue
+    let realRoot: string
+    try {
+      realRoot = fs.realpathSync(root)
+    } catch {
+      continue
+    }
+    const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`
+    if (realPath === realRoot || realPath.startsWith(prefix)) {
+      return true
+    }
+  }
+  return false
 }
 
 function expandHomeShortcut(filePath: string, homeDir = os.homedir()): string {
@@ -377,12 +438,24 @@ export function browseHostDirectories(
  * `~/.claude/plans`, `~/.gemini/skills`, `~/.agent-memory`, etc.) can be previewed freely.
  * Hard credential/secret files remain blocked via `assertNotSensitiveReadTarget`.
  */
-export function readWorkspaceFile(filePath: string, _workspaceRoots: string[] = [], imagePreview = false): {
+export interface ReadWorkspaceFileOptions {
+  imagePreview?: boolean
+  imageThumbnail?: boolean
+  allowedThumbnailRoots?: string[]
+}
+
+export function readWorkspaceFile(
+  filePath: string,
+  workspaceRoots: string[] = [],
+  options: boolean | ReadWorkspaceFileOptions = false,
+): {
   path: string
   content: string
   truncated: boolean
   imageBase64?: string
 } {
+  const opts: ReadWorkspaceFileOptions =
+    typeof options === 'boolean' ? { imagePreview: options } : options
   const expandedPath = typeof filePath === 'string' ? expandHomeShortcut(filePath.trim()) : ''
   if (!expandedPath || !path.isAbsolute(expandedPath) || expandedPath.includes('\0')) {
     throw new HubRpcError(ErrorCode.PathNotAllowed, 'Invalid file path.')
@@ -398,9 +471,31 @@ export function readWorkspaceFile(filePath: string, _workspaceRoots: string[] = 
     if (!st.isFile()) {
       throw new HubRpcError(ErrorCode.InvalidParams, 'Target path is not a regular file.')
     }
+    const ext = path.extname(normalizedPath).toLowerCase()
+    const isImageExt = PREVIEW_IMAGE_EXTS.has(ext)
+    if (opts.imageThumbnail) {
+      if (!isImageExt) {
+        throw new HubRpcError(ErrorCode.InvalidParams, '仅支持预览图片文件。')
+      }
+      const allowedRoots = opts.allowedThumbnailRoots ?? getAutoThumbnailRoots(workspaceRoots)
+      if (!isPathWithinRoots(realFile, allowedRoots)) {
+        throw new HubRpcError(ErrorCode.PathNotAllowed, '图片不在自动缩略图预览目录范围内，请点击手动预览。')
+      }
+    }
     const fd = fs.openSync(realFile, 'r')
     try {
-      if (imagePreview && PREVIEW_IMAGE_EXTS.has(path.extname(normalizedPath).toLowerCase())) {
+      if (opts.imageThumbnail) {
+        const { bytes, type, width, height } = readValidatedImageBytes(fd)
+        const imageBase64 = createCachedImageThumbnailBase64(bytes, `${realFile}\0${st.mtimeMs}`, {
+          extHint: `.${type}`,
+          width,
+          height,
+        })
+        return imageBase64
+          ? { path: realFile, content: '', truncated: false, imageBase64 }
+          : { path: realFile, content: '', truncated: false }
+      }
+      if (opts.imagePreview && isImageExt) {
         const imageBase64 = readPreviewImage(fd)
         return { path: realFile, content: '', truncated: false, imageBase64 }
       }
@@ -423,7 +518,12 @@ export function readWorkspaceFile(filePath: string, _workspaceRoots: string[] = 
 
 // Keep the path checks and the open descriptor shared with text reads. Never
 // send a partial image or interpret a renamed document as an image.
-function readPreviewImage(fd: number): string {
+function readValidatedImageBytes(fd: number): {
+  bytes: Buffer
+  type: string
+  width: number
+  height: number
+} {
   const { size } = fs.fstatSync(fd)
   if (size > MAX_IMAGE_BYTES) {
     throw new HubRpcError(ErrorCode.InvalidParams, '图片超过 4 MB，请压缩后再预览。')
@@ -447,7 +547,11 @@ function readPreviewImage(fd: number): string {
   if (width * height > MAX_IMAGE_PIXELS || Math.max(width, height) > 16_384) {
     throw new HubRpcError(ErrorCode.InvalidParams, '图片分辨率过高，请缩小尺寸后再预览。')
   }
-  return bytes.toString('base64')
+  return { bytes, type, width, height }
+}
+
+function readPreviewImage(fd: number): string {
+  return readValidatedImageBytes(fd).bytes.toString('base64')
 }
 
 export type GitChangeKind = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked'

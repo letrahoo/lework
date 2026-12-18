@@ -460,6 +460,11 @@ class FakeHubTransport : HubTransport {
     override suspend fun readFile(path: String): FsReadResult =
         readFileHandler?.invoke(path) ?: FsReadResult(path = path, content = "", truncated = false)
 
+    var readImageThumbnailHandler: (suspend (String) -> FsReadResult)? = null
+
+    override suspend fun readImageThumbnail(path: String): FsReadResult =
+        readImageThumbnailHandler?.invoke(path) ?: FsReadResult(path = path, content = "", truncated = false)
+
     override suspend fun upsertProfile(profile: ProfileInfo): List<ProfileInfo> = listOf(profile)
 
     override suspend fun listSessions(engineId: String?): List<SessionMeta> {

@@ -183,6 +183,8 @@ interface HubTransport {
     ): WorkspaceFilesResult = WorkspaceFilesResult(path = path, files = emptyList())
     suspend fun listDirectory(path: String): FsListResult
     suspend fun readFile(path: String): FsReadResult
+    suspend fun readImageThumbnail(path: String): FsReadResult =
+        FsReadResult(path = path, content = "", truncated = false)
     suspend fun upsertProfile(profile: ProfileInfo): List<ProfileInfo>
     suspend fun listSessions(engineId: String? = null): List<SessionMeta>
 
@@ -965,6 +967,9 @@ class HubRpcClient(
 
     override suspend fun readFile(path: String): FsReadResult =
         call("fs.read", encodeParams(FsReadParams(path = path, imagePreview = true)))
+
+    override suspend fun readImageThumbnail(path: String): FsReadResult =
+        call("fs.read", encodeParams(FsReadParams(path = path, imageThumbnail = true)))
 
     override suspend fun upsertProfile(profile: ProfileInfo): List<ProfileInfo> =
         call<ProfileListResult>("profile.upsert", encodeParams(ProfileUpsertParams(profile))).profiles

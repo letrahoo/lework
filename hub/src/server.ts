@@ -501,6 +501,14 @@ export class HubServer {
     ]
   }
 
+  private effectiveThumbnailWorkspaceRoots(viewerRole: ViewerRole): string[] {
+    const sessionCwds = this.sessionManager
+      .listSessions(undefined, viewerRole)
+      .map(s => s.cwd)
+      .filter((cwd): cwd is string => typeof cwd === 'string' && cwd.trim().length > 0)
+    return [...new Set([...this.effectiveWorkspaceRoots(), ...sessionCwds])]
+  }
+
   private persistProjectsConfig(): void {
     if (this.configFilePath === null) return
     try {
@@ -1636,8 +1644,14 @@ export class HubServer {
         return listWorkspaceDirectory(p.path, this.effectiveWorkspaceRoots())
       }
       case 'fs.read': {
-        const p = params as { path: string; imagePreview?: boolean }
-        return readWorkspaceFile(p.path, getReadableFileRoots(this.effectiveWorkspaceRoots()), p.imagePreview)
+        const p = params as { path: string; imagePreview?: boolean; imageThumbnail?: boolean }
+        const workspaceRoots = p.imageThumbnail
+          ? this.effectiveThumbnailWorkspaceRoots(conn.viewerRole)
+          : this.effectiveWorkspaceRoots()
+        return readWorkspaceFile(p.path, getReadableFileRoots(workspaceRoots), {
+          imagePreview: p.imagePreview,
+          imageThumbnail: p.imageThumbnail,
+        })
       }
       case 'session.list': {
         const p = (params ?? {}) as { engineId?: string }
