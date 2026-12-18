@@ -227,8 +227,14 @@ export class TerminalManager {
             childEnv = cliSpec.env
             title = `${engineDisplayLabel(ctx.engineId)} · ${folderName}`
           } else if (mode === 'engine') {
+            const hasPiCli =
+              ctx.engineId === 'pi' &&
+              Boolean(
+                (this.opts.engineBinaries?.pi && isExecutableFile(this.opts.engineBinaries.pi)) ||
+                  findExecutable('pi'),
+              )
             const reason =
-              ctx.engineId === 'pi' || ctx.engineId === 'echo'
+              ctx.engineId === 'echo' || (ctx.engineId === 'pi' && !hasPiCli)
                 ? `${engineDisplayLabel(ctx.engineId)} 为内嵌引擎，无独立命令行交互界面，请直接使用工作区 Shell。`
                 : !ctx.nativeId
                   ? '当前会话尚未产生可续连的原生记录，请先发送一条消息或使用工作区 Shell。'
@@ -435,6 +441,18 @@ export class TerminalManager {
         command: bin,
         args,
         preview: `codex resume ${nativeId}`,
+        env: ctx.extraEnv ? mergeSessionEnv(process.env, ctx.extraEnv) : undefined,
+      }
+    }
+    if (ctx.engineId === 'pi') {
+      const override = this.opts.engineBinaries?.pi
+      const bin = override && isExecutableFile(override) ? override : findExecutable('pi')
+      if (!bin) return null
+      const args = ['--session', nativeId]
+      return {
+        command: bin,
+        args,
+        preview: `pi --session ${nativeId}`,
         env: ctx.extraEnv ? mergeSessionEnv(process.env, ctx.extraEnv) : undefined,
       }
     }

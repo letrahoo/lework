@@ -2,9 +2,17 @@ import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { EngineCapabilities, EngineStatus, SessionMode } from '@lework/protocol'
+import type {
+  EngineCapabilities,
+  EngineInfo,
+  EngineStatus,
+  ReasoningEffort,
+  SessionMode,
+} from '@lework/protocol'
+import { findExecutable, isExecutableFile, probeCommandVersion } from '../platform/index.ts'
 import type { ModelRegistry } from '../registry/model-registry.ts'
 import {
+  mergeSessionEnv,
   normalizeBaseUrlForAnthropic,
   normalizeBaseUrlForOpenAi,
 } from '../registry/provider-adapters.ts'
@@ -14,6 +22,7 @@ import type {
 } from '../browser/types.ts'
 import { buildPiFileContextBlock } from '../storage/attachment-store.ts'
 import { formatEngineTurnError } from './network-error.ts'
+import { PiRpcSession } from './pi-rpc-session.ts'
 import { PiSkillCatalog } from './pi-skills.ts'
 import type {
   EngineAdapter,
@@ -23,29 +32,156 @@ import type {
   StagedPromptImage,
 } from './types.ts'
 
+export interface PiAdapterOptions {
+  /** Override `pi` CLI binary path (e.g. in tests or custom installs). */
+  binary?: string
+  /** Override args passed to `pi` (defaults to `['--mode', 'rpc']`). */
+  args?: string[]
+  /** Force `'rpc'` CLI mode, `'embedded'` fallback, or `'auto'` (CLI when installed, embedded otherwise). */
+  mode?: 'auto' | 'rpc' | 'embedded'
+  /** Extra environment variables for `pi --mode rpc`. */
+  env?: NodeJS.ProcessEnv
+}
+
+interface EmbeddedTurnUsage {
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+}
+
+const DATA_URL_RE = /^data:([^;,]+);base64,(.+)$/i
+
 /**
- * Self-built embedded Pi Engine (§5 of PLAN.md).
- * - Runs in-process inside Hub (`kind: 'embedded'`)
- * - Connects directly to CLIProxyAPI (`127.0.0.1:8317`) or any configured endpoint
- * - Provides workspace tools (read/list/grep/write/bash) with risk-graded mobile approval
- *   ("allow once" / "allow for session" / "reject")
- * - Supports Plan Mode (`plan.updated`) and reads workspace `AGENTS.md` automatically
+ * Converts OpenAI-style multimodal content parts (text + data-URL image_url) into native
+ * Anthropic Messages API content blocks so image attachments never get stringified as text.
+ */
+export function toAnthropicMessageContent(content: unknown): unknown {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return JSON.stringify(content)
+  const blocks: Array<Record<string, unknown>> = []
+  for (const part of content) {
+    if (!part || typeof part !== 'object' || Array.isArray(part)) continue
+    const p = part as Record<string, unknown>
+    if (p.type === 'text' && typeof p.text === 'string') {
+      blocks.push({ type: 'text', text: p.text })
+    } else if (p.type === 'image_url' && p.image_url && typeof p.image_url === 'object') {
+      const url = (p.image_url as Record<string, unknown>).url
+      if (typeof url === 'string') {
+        const match = DATA_URL_RE.exec(url)
+        if (match?.[1] && match[2]) {
+          blocks.push({
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: match[1],
+              data: match[2],
+            },
+          })
+        }
+      }
+    } else if (p.type === 'image' && p.source && typeof p.source === 'object') {
+      blocks.push(p)
+    }
+  }
+  return blocks.length > 0 ? blocks : JSON.stringify(content)
+}
+
+function mapEmbeddedOpenAiEffort(effort: ReasoningEffort): 'low' | 'medium' | 'high' | undefined {
+  switch (effort) {
+    case 'off':
+      return undefined
+    case 'minimal':
+    case 'low':
+      return 'low'
+    case 'medium':
+      return 'medium'
+    case 'high':
+    case 'xhigh':
+    case 'max':
+    case 'ultra':
+    case 'persistent':
+      return 'high'
+  }
+}
+
+async function readHttpErrorDetail(res: Response): Promise<string> {
+  let detail = ''
+  try {
+    const raw = (await res.text()).trim()
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: { message?: string } | string; message?: string }
+        if (typeof parsed.error === 'string') detail = parsed.error
+        else if (parsed.error && typeof parsed.error.message === 'string') detail = parsed.error.message
+        else if (typeof parsed.message === 'string') detail = parsed.message
+        else detail = raw
+      } catch {
+        detail = raw
+      }
+    }
+  } catch {
+    // ignore body read error
+  }
+  const clean = detail.replace(/\s+/g, ' ').trim().slice(0, 240)
+  return clean ? `HTTP ${res.status}: ${clean}` : `HTTP ${res.status} ${res.statusText || ''}`.trim()
+}
+
+/**
+ * Dual-mode Pi Engine adapter:
+ * - **CLI RPC mode (`pi --mode rpc`)**: auto-enabled when the `pi` CLI binary is installed on the host.
+ *   Drives real Pi coding-agent sessions with streaming thinking/text, bash/read/edit/write/grep/find/ls tools,
+ *   `steer`, `compact`, `fork`, `set_thinking_level`, `extension_ui_request`, and native `~/.pi/agent/sessions` history.
+ * - **Embedded mode (`kind: 'embedded'`)**: automatic fallback when `pi` CLI is absent; connects directly to
+ *   configured external model endpoints / CLIProxyAPI with risk-graded approvals, browser tools, and skill reading.
  */
 export class PiEngineAdapter implements EngineAdapter {
   readonly id = 'pi'
-  readonly displayName = 'Pi Engine (自建)'
-  readonly kind = 'embedded' as const
 
   constructor(
     private readonly cpaEndpoint: string = 'http://127.0.0.1:8317',
     private readonly registry?: ModelRegistry,
+    private readonly opts: PiAdapterOptions = {},
   ) {}
 
+  private resolveCliBinary(): string | null {
+    if (this.opts.mode === 'embedded') return null
+    if (this.opts.binary) return isExecutableFile(this.opts.binary) ? this.opts.binary : null
+    return findExecutable('pi')
+  }
+
+  get displayName(): string {
+    return this.resolveCliBinary() ? 'Pi' : 'Pi Engine (自建)'
+  }
+
+  get kind(): EngineInfo['kind'] {
+    return this.resolveCliBinary() ? 'cli' : 'embedded'
+  }
+
   async probe(): Promise<EngineStatus> {
+    const bin = this.resolveCliBinary()
+    if (bin) {
+      const version = probeCommandVersion(bin, ['--version'])
+      return {
+        installed: true,
+        ready: true,
+        authStatus: 'authenticated',
+        version,
+        detail: `${bin} --mode rpc (JSONL stdio)`,
+      }
+    }
+    if (this.opts.mode === 'rpc') {
+      return {
+        installed: false,
+        ready: false,
+        detail: 'Missing pi CLI in PATH',
+      }
+    }
     return this.registry?.getExternalEngineStatus('pi') ?? { installed: false, ready: false }
   }
 
   capabilities(): EngineCapabilities {
+    const hasCli = Boolean(this.resolveCliBinary())
     return {
       permissions: true,
       images: true,
@@ -53,12 +189,26 @@ export class PiEngineAdapter implements EngineAdapter {
       modes: true,
       history: true,
       cancel: true,
+      compact: true,
+      ...(hasCli ? { fork: true, steer: true } : {}),
     }
   }
 
   async openSession(init: EngineSessionInit): Promise<EngineSession> {
+    const bin = this.resolveCliBinary()
+    if (bin) {
+      const args = this.opts.args ?? ['--mode', 'rpc']
+      const mergedEnv = mergeSessionEnv(process.env, { ...this.opts.env, ...init.env })
+      const rpcSession = new PiRpcSession(init, bin, args, mergedEnv)
+      await rpcSession.start()
+      return rpcSession
+    }
+    if (this.opts.mode === 'rpc') {
+      throw new Error('pi CLI binary is not available on this host')
+    }
+
     const extModels = this.registry?.getExternalModelsForEngine('pi') ?? []
-    const modelOptions = extModels.slice(0, 24).map(m => ({ id: m.id, name: `${m.providerName} · ${m.id}` }))
+    const modelOptions = extModels.map(m => ({ id: m.id, name: `${m.providerName} · ${m.id}` }))
     const initialModel = init.modelId ?? modelOptions[0]?.id
     if (!initialModel) throw new Error('当前主机没有可用的外部模型服务')
     init.onModelsChanged?.(initialModel, modelOptions)
@@ -72,6 +222,8 @@ class PiEmbeddedSession implements EngineSession {
   private readonly skills = new PiSkillCatalog()
   private selectedModel: string
   private mode: SessionMode
+  private effort: ReasoningEffort | undefined
+  private effortExplicitlySet = false
   private readonly sessionAllowedWriteOrExec = new Set<string>()
   private readonly history: Array<Record<string, unknown>> = []
   private pendingApprovalResolve: ((opt: string | null) => void) | null = null
@@ -89,6 +241,8 @@ class PiEmbeddedSession implements EngineSession {
     this.cwd = init.cwd
     this.selectedModel = initialModel
     this.mode = init.mode ?? 'default'
+    this.effort = init.reasoningEffort
+    this.effortExplicitlySet = Boolean(init.reasoningEffort)
 
     const agentsMdPath = path.join(this.cwd, 'AGENTS.md')
     let agentsNote = ''
@@ -240,7 +394,7 @@ class PiEmbeddedSession implements EngineSession {
         })
       }
 
-      // 4. Query CLIProxyAPI (:8317)
+      // 4. Query configured model endpoint / CLIProxyAPI
       const fileContext = files?.length ? `${buildPiFileContextBlock(files)}\n\n` : ''
       const effectiveText =
         text.trim() ||
@@ -264,15 +418,19 @@ class PiEmbeddedSession implements EngineSession {
       } else {
         this.history.push({ role: 'user', content: textPrompt })
       }
-      const streamedFromCpa = await this.tryStreamFromCpa(msgId, this.abortController.signal)
+      const apiUsage = await this.streamFromEndpoint(msgId, this.abortController.signal)
       if (this.cancelled || this.abortController.signal.aborted) {
         this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
         this.init.emit({ type: 'session.state', state: 'idle' })
         return
       }
-      if (!streamedFromCpa) throw new Error('本机代理未返回模型回复，请在主机上检查连接和授权')
 
-      this.init.emit({ type: 'usage', inputTokens: text.length + 60, outputTokens: 96 })
+      if (apiUsage && (apiUsage.inputTokens || apiUsage.outputTokens)) {
+        this.init.emit({
+          type: 'usage',
+          ...apiUsage,
+        })
+      }
       this.init.emit({ type: 'turn.done', turnId, stopReason: 'end_turn' })
       this.init.emit({ type: 'session.state', state: 'idle' })
     } catch (err) {
@@ -388,7 +546,8 @@ class PiEmbeddedSession implements EngineSession {
     return result
   }
 
-  private async tryStreamFromCpa(msgId: string, signal: AbortSignal): Promise<boolean> {
+  private async streamFromEndpoint(msgId: string, signal: AbortSignal): Promise<EmbeddedTurnUsage | null> {
+    let lastUsage: EmbeddedTurnUsage | null = null
     const conn = this.registry?.resolveProviderConnection(this.init.providerId)
     const baseUrl = conn?.baseUrl ?? this.cpaEndpoint
     const apiKey = conn?.apiKey ?? this.registry?.getCpaApiKey()
@@ -414,196 +573,299 @@ class PiEmbeddedSession implements EngineSession {
       }
     }
 
-    try {
-      if (useAnthropicOnly) {
-        const systemEntry = this.history.find(h => h.role === 'system')
-        const anthTools =
-          browserTools.length > 0
-            ? browserTools.map(t => ({
-                name: t.name,
-                description: t.description,
-                input_schema: t.inputSchema,
-              }))
-            : undefined
-        const messages: Array<{ role: string; content: unknown }> = this.history
-          .filter(h => h.role !== 'system')
-          .slice(-10)
-          .map(h => ({
-            role: String(h.role),
-            content: typeof h.content === 'string' ? h.content : JSON.stringify(h.content),
-          }))
-
-        for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-          const res = await fetchWithTimeout(`${normalizeBaseUrlForAnthropic(baseUrl)}/v1/messages`, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'anthropic-version': '2023-06-01',
-              ...(apiKey ? { 'x-api-key': apiKey, authorization: `Bearer ${apiKey}` } : {}),
-            },
-            body: JSON.stringify({
-              model: this.selectedModel,
-              max_tokens: 4096,
-              ...(typeof systemEntry?.content === 'string' ? { system: systemEntry.content } : {}),
-              ...(anthTools ? { tools: anthTools } : {}),
-              messages,
-            }),
-          })
-          if (!res.ok) return false
-          const data = (await res.json()) as {
-            content?: Array<{
-              type?: string
-              text?: string
-              id?: string
-              name?: string
-              input?: Record<string, unknown>
-            }>
-          }
-          const blocks = data.content ?? []
-          const toolUses = blocks.filter(b => b.type === 'tool_use' && typeof b.name === 'string')
-          const textOut = blocks
-            .filter(b => b.type === 'text' && typeof b.text === 'string')
-            .map(b => b.text)
-            .join('\n')
-
-          if (toolUses.length > 0 && browserTools.length > 0) {
-            if (textOut.trim()) {
-              this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${textOut}\n` })
-            }
-            messages.push({ role: 'assistant', content: blocks })
-            const resultBlocks: Array<Record<string, unknown>> = []
-            for (const tu of toolUses) {
-              if (this.cancelled || signal.aborted) return true
-              const toolRes = await this.executeBrowserToolCall(
-                tu.name!,
-                tu.input && typeof tu.input === 'object' ? tu.input : {},
-                toolMap,
-                signal,
-              )
-              resultBlocks.push({
-                type: 'tool_result',
-                tool_use_id: tu.id ?? `tu_${round}`,
-                ...(toolRes.isError ? { is_error: true } : {}),
-                content: toolRes.content.map(b =>
-                  b.type === 'image'
-                    ? {
-                        type: 'image',
-                        source: { type: 'base64', media_type: b.mimeType, data: b.data },
-                      }
-                    : { type: 'text', text: b.text },
-                ),
-              })
-            }
-            messages.push({ role: 'user', content: resultBlocks })
-            continue
-          }
-
-          if (textOut.trim().length > 0) {
-            this.init.emit({
-              type: 'message.assistant.delta',
-              messageId: msgId,
-              text: textOut,
-            })
-            this.history.push({ role: 'assistant', content: textOut })
-            return true
-          }
-          return false
-        }
-        return false
-      }
-
-      const openAiTools =
+    if (useAnthropicOnly) {
+      const systemEntry = this.history.find(h => h.role === 'system')
+      const anthTools =
         browserTools.length > 0
           ? browserTools.map(t => ({
-              type: 'function' as const,
-              function: {
-                name: t.name,
-                description: t.description,
-                parameters: t.inputSchema,
-              },
+              name: t.name,
+              description: t.description,
+              input_schema: t.inputSchema,
             }))
           : undefined
-      const workingMessages: Array<Record<string, unknown>> = this.history.slice(-10)
+      const messages: Array<{ role: string; content: unknown }> = this.history
+        .filter(h => h.role !== 'system')
+        .slice(-10)
+        .map(h => ({
+          role: String(h.role),
+          content: toAnthropicMessageContent(h.content),
+        }))
 
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const res = await fetchWithTimeout(`${normalizeBaseUrlForOpenAi(baseUrl)}/chat/completions`, {
+        const res = await fetchWithTimeout(`${normalizeBaseUrlForAnthropic(baseUrl)}/v1/messages`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+            'anthropic-version': '2023-06-01',
+            ...(apiKey ? { 'x-api-key': apiKey, authorization: `Bearer ${apiKey}` } : {}),
           },
           body: JSON.stringify({
             model: this.selectedModel,
-            stream: false,
-            ...(openAiTools ? { tools: openAiTools } : {}),
-            messages: workingMessages,
+            max_tokens: 4096,
+            ...(typeof systemEntry?.content === 'string' ? { system: systemEntry.content } : {}),
+            ...(anthTools ? { tools: anthTools } : {}),
+            messages,
           }),
         })
-        if (!res.ok) return false
-        const data = (await res.json()) as {
-          choices?: Array<{
-            message?: {
-              content?: string | null
-              tool_calls?: Array<{
-                id?: string
-                type?: string
-                function?: { name?: string; arguments?: string }
-              }>
-            }
-          }>
+        if (!res.ok) {
+          throw new Error(`模型接口请求失败（${await readHttpErrorDetail(res)}）`)
         }
-        const message = data.choices?.[0]?.message
-        const toolCalls = message?.tool_calls ?? []
-        const content = message?.content
-
-        if (toolCalls.length > 0 && browserTools.length > 0) {
-          if (typeof content === 'string' && content.trim()) {
-            this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${content}\n` })
+        const data = (await res.json()) as {
+          content?: Array<{
+            type?: string
+            text?: string
+            thinking?: string
+            id?: string
+            name?: string
+            input?: Record<string, unknown>
+          }>
+          usage?: {
+            input_tokens?: number
+            output_tokens?: number
+            cache_read_input_tokens?: number
+            cache_creation_input_tokens?: number
           }
-          workingMessages.push({
-            role: 'assistant',
-            content: content ?? null,
-            tool_calls: toolCalls,
-          })
-          for (const tc of toolCalls) {
-            if (this.cancelled || signal.aborted) return true
-            const toolName = tc.function?.name?.trim() ?? ''
-            let parsedArgs: Record<string, unknown> = {}
-            if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
-              try {
-                const parsed = JSON.parse(tc.function.arguments) as unknown
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                  parsedArgs = parsed as Record<string, unknown>
-                }
-              } catch {
-                parsedArgs = {}
-              }
-            }
-            const toolRes = await this.executeBrowserToolCall(toolName, parsedArgs, toolMap, signal)
-            workingMessages.push({
-              role: 'tool',
-              tool_call_id: tc.id ?? `call_${round}`,
-              content: this.formatToolOutputForText(toolRes),
+        }
+        if (data.usage) {
+          lastUsage = {
+            ...(typeof data.usage.input_tokens === 'number' ? { inputTokens: data.usage.input_tokens } : {}),
+            ...(typeof data.usage.output_tokens === 'number' ? { outputTokens: data.usage.output_tokens } : {}),
+            ...(typeof data.usage.cache_read_input_tokens === 'number'
+              ? { cacheReadTokens: data.usage.cache_read_input_tokens }
+              : {}),
+            ...(typeof data.usage.cache_creation_input_tokens === 'number'
+              ? { cacheWriteTokens: data.usage.cache_creation_input_tokens }
+              : {}),
+          }
+        }
+        const blocks = data.content ?? []
+        const thinkingOut = blocks
+          .filter(b => b.type === 'thinking' && typeof b.thinking === 'string')
+          .map(b => b.thinking!)
+          .join('\n')
+        if (thinkingOut.trim()) {
+          this.init.emit({ type: 'reasoning.delta', messageId: msgId, text: thinkingOut })
+        }
+        const toolUses = blocks.filter(b => b.type === 'tool_use' && typeof b.name === 'string')
+        const textOut = blocks
+          .filter(b => b.type === 'text' && typeof b.text === 'string')
+          .map(b => b.text)
+          .join('\n')
+
+        if (toolUses.length > 0 && browserTools.length > 0) {
+          if (textOut.trim()) {
+            this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${textOut}\n` })
+          }
+          messages.push({ role: 'assistant', content: blocks })
+          const resultBlocks: Array<Record<string, unknown>> = []
+          for (const tu of toolUses) {
+            if (this.cancelled || signal.aborted) return lastUsage
+            const toolRes = await this.executeBrowserToolCall(
+              tu.name!,
+              tu.input && typeof tu.input === 'object' ? tu.input : {},
+              toolMap,
+              signal,
+            )
+            resultBlocks.push({
+              type: 'tool_result',
+              tool_use_id: tu.id ?? `tu_${round}`,
+              ...(toolRes.isError ? { is_error: true } : {}),
+              content: toolRes.content.map(b =>
+                b.type === 'image'
+                  ? {
+                      type: 'image',
+                      source: { type: 'base64', media_type: b.mimeType, data: b.data },
+                    }
+                  : { type: 'text', text: b.text },
+              ),
             })
           }
+          messages.push({ role: 'user', content: resultBlocks })
           continue
         }
 
-        if (typeof content === 'string' && content.trim().length > 0) {
+        if (textOut.trim().length > 0) {
           this.init.emit({
             type: 'message.assistant.delta',
             messageId: msgId,
-            text: content,
+            text: textOut,
           })
-          this.history.push({ role: 'assistant', content })
-          return true
+          this.history.push({ role: 'assistant', content: textOut })
+          return lastUsage
         }
-        return false
+        throw new Error('模型未返回有效文本回复，请检查模型配置后重试。')
       }
-      return false
-    } catch {
-      return false
+      throw new Error('工具调用轮次超过上限，未获得最终回复。')
     }
+
+    const openAiTools =
+      browserTools.length > 0
+        ? browserTools.map(t => ({
+            type: 'function' as const,
+            function: {
+              name: t.name,
+              description: t.description,
+              parameters: t.inputSchema,
+            },
+          }))
+        : undefined
+    const workingMessages: Array<Record<string, unknown>> = this.history.slice(-10)
+    let includeEffort = Boolean(this.effortExplicitlySet && this.effort && mapEmbeddedOpenAiEffort(this.effort))
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const openAiEffort = includeEffort && this.effort ? mapEmbeddedOpenAiEffort(this.effort) : undefined
+      const makePayload = (withEffort: boolean) =>
+        JSON.stringify({
+          model: this.selectedModel,
+          stream: false,
+          ...(withEffort && openAiEffort ? { reasoning_effort: openAiEffort } : {}),
+          ...(openAiTools ? { tools: openAiTools } : {}),
+          messages: workingMessages,
+        })
+      const endpointUrl = `${normalizeBaseUrlForOpenAi(baseUrl)}/chat/completions`
+      const headers = {
+        'content-type': 'application/json',
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      }
+      let res = await fetchWithTimeout(endpointUrl, {
+        method: 'POST',
+        headers,
+        body: makePayload(Boolean(openAiEffort)),
+      })
+      // Fallback cleanly if an endpoint rejects `reasoning_effort` with HTTP 400.
+      if (res.status === 400 && openAiEffort) {
+        includeEffort = false
+        res = await fetchWithTimeout(endpointUrl, {
+          method: 'POST',
+          headers,
+          body: makePayload(false),
+        })
+      }
+      if (!res.ok) {
+        throw new Error(`模型接口请求失败（${await readHttpErrorDetail(res)}）`)
+      }
+      const data = (await res.json()) as {
+        choices?: Array<{
+          message?: {
+            content?: string | null
+            reasoning_content?: string | null
+            tool_calls?: Array<{
+              id?: string
+              type?: string
+              function?: { name?: string; arguments?: string }
+            }>
+          }
+        }>
+        usage?: {
+          prompt_tokens?: number
+          completion_tokens?: number
+          prompt_tokens_details?: { cached_tokens?: number }
+        }
+      }
+      if (data.usage) {
+        lastUsage = {
+          ...(typeof data.usage.prompt_tokens === 'number' ? { inputTokens: data.usage.prompt_tokens } : {}),
+          ...(typeof data.usage.completion_tokens === 'number'
+            ? { outputTokens: data.usage.completion_tokens }
+            : {}),
+          ...(typeof data.usage.prompt_tokens_details?.cached_tokens === 'number'
+            ? { cacheReadTokens: data.usage.prompt_tokens_details.cached_tokens }
+            : {}),
+        }
+      }
+      const message = data.choices?.[0]?.message
+      const toolCalls = message?.tool_calls ?? []
+      const content = message?.content
+      if (typeof message?.reasoning_content === 'string' && message.reasoning_content.trim()) {
+        this.init.emit({
+          type: 'reasoning.delta',
+          messageId: msgId,
+          text: message.reasoning_content,
+        })
+      }
+
+      if (toolCalls.length > 0 && browserTools.length > 0) {
+        if (typeof content === 'string' && content.trim()) {
+          this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${content}\n` })
+        }
+        workingMessages.push({
+          role: 'assistant',
+          content: content ?? null,
+          tool_calls: toolCalls,
+        })
+        for (const tc of toolCalls) {
+          if (this.cancelled || signal.aborted) return lastUsage
+          const toolName = tc.function?.name?.trim() ?? ''
+          let parsedArgs: Record<string, unknown> = {}
+          if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
+            try {
+              const parsed = JSON.parse(tc.function.arguments) as unknown
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                parsedArgs = parsed as Record<string, unknown>
+              }
+            } catch {
+              parsedArgs = {}
+            }
+          }
+          const toolRes = await this.executeBrowserToolCall(toolName, parsedArgs, toolMap, signal)
+          workingMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id ?? `call_${round}`,
+            content: this.formatToolOutputForText(toolRes),
+          })
+        }
+        continue
+      }
+
+      if (typeof content === 'string' && content.trim().length > 0) {
+        this.init.emit({
+          type: 'message.assistant.delta',
+          messageId: msgId,
+          text: content,
+        })
+        this.history.push({ role: 'assistant', content })
+        return lastUsage
+      }
+      throw new Error('模型未返回有效文本回复，请检查模型配置后重试。')
+    }
+    throw new Error('工具调用轮次超过上限，未获得最终回复。')
+  }
+
+  async compact(instructions?: string): Promise<void> {
+    const callId = `pi_compact_${crypto.randomUUID().slice(0, 8)}`
+    this.init.emit({
+      type: 'tool.call',
+      toolCallId: callId,
+      title: '压缩上下文',
+      kind: 'think',
+      status: 'in_progress',
+    })
+    const systemPrompt = this.history[0]
+    const conversation = this.history.slice(1)
+    if (conversation.length > 4) {
+      const older = conversation.slice(0, -2)
+      const recent = conversation.slice(-2)
+      const digest = older
+        .map(m => {
+          const text = typeof m.content === 'string' ? m.content : '[multimodal content]'
+          return `- ${String(m.role)}: ${text.replace(/\s+/g, ' ').slice(0, 160)}`
+        })
+        .join('\n')
+      const note = instructions?.trim() ? `\n保留重点：${instructions.trim()}` : ''
+      this.history.length = 0
+      if (systemPrompt) this.history.push(systemPrompt)
+      this.history.push({
+        role: 'assistant',
+        content: `[历史对话压缩摘要]\n${digest}${note}`,
+      })
+      this.history.push(...recent)
+    }
+    this.init.emit({
+      type: 'tool.update',
+      toolCallId: callId,
+      status: 'completed',
+      output: `已压缩上下文，当前保留 ${Math.max(0, this.history.length - 1)} 条对话消息。`,
+    })
   }
 
   async cancel(): Promise<void> {
@@ -643,6 +905,16 @@ class PiEmbeddedSession implements EngineSession {
 
   async setModel(modelId: string): Promise<void> {
     this.selectedModel = modelId
+  }
+
+  async setEffort(effort: ReasoningEffort): Promise<void> {
+    this.effort = effort
+    this.effortExplicitlySet = true
+  }
+
+  async setMode(mode: SessionMode): Promise<void> {
+    this.mode = mode
+    this.init.onModeChanged?.(mode)
   }
 
   async close(): Promise<void> {

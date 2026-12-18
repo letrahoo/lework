@@ -72,19 +72,19 @@ function isAllowedSkillDir(
  * paths, scan the whole home directory, or follow symlinks on `SKILL.md` itself.
  * Revalidate on each read.
  */
-function readEntry(
+function readEntryFromRoot(
   home: string,
+  rootDir: string,
   name: string,
   limit: number,
   extraRoots: string[],
 ): string | undefined {
   if (!VALID_SKILL_NAME.test(name)) return undefined
-  const shared = path.join(home, '.agents', 'skills')
-  const sharedReal = resolveCanonicalDir(shared)
+  const rootReal = resolveCanonicalDir(rootDir)
   let fd: number | undefined
   try {
-    const dir = fs.realpathSync(path.join(shared, name))
-    if (!isAllowedSkillDir(home, sharedReal, dir, extraRoots)) return undefined
+    const dir = fs.realpathSync(path.join(rootDir, name))
+    if (!isAllowedSkillDir(home, rootReal, dir, extraRoots)) return undefined
     const file = path.join(dir, 'SKILL.md')
     const flags =
       fs.constants.O_RDONLY |
@@ -100,6 +100,26 @@ function readEntry(
   } finally {
     if (fd !== undefined) fs.closeSync(fd)
   }
+}
+
+function skillRootsForHome(home: string): string[] {
+  return [
+    path.join(home, '.agents', 'skills'),
+    path.join(home, '.pi', 'agent', 'skills'),
+  ]
+}
+
+function readEntry(
+  home: string,
+  name: string,
+  limit: number,
+  extraRoots: string[],
+): string | undefined {
+  for (const root of skillRootsForHome(home)) {
+    const found = readEntryFromRoot(home, root, name, limit, extraRoots)
+    if (found !== undefined) return found
+  }
+  return undefined
 }
 
 export class PiSkillCatalog {
@@ -118,26 +138,31 @@ export class PiSkillCatalog {
 
   list(): PiSkill[] {
     const skills: PiSkill[] = []
-    let entries: string[]
-    try {
-      entries = fs.readdirSync(path.join(this.home, '.agents', 'skills')).sort()
-    } catch {
-      return []
-    }
+    const seen = new Set<string>()
     const extraRoots = this.getExtraStoreRoots()
-    for (const name of entries) {
-      const header = readEntry(this.home, name, MAX_LIST_HEADER_BYTES, extraRoots)
-      if (!header?.trim()) continue
-      const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(header)?.[1] ?? ''
-      const desc = /^description:[ \t]*(.*(?:\r?\n[ \t]+[^\r\n]*)*)/m.exec(front)?.[1] ?? ''
-      const description = desc
-        .replace(/^[>|][-+]?\s*/, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/^["']|["']$/g, '')
-        .slice(0, 320)
-      skills.push({ name, description })
-      if (skills.length >= MAX_LIST_SKILLS) break
+    for (const rootDir of skillRootsForHome(this.home)) {
+      let entries: string[]
+      try {
+        entries = fs.readdirSync(rootDir).sort()
+      } catch {
+        continue
+      }
+      for (const name of entries) {
+        if (seen.has(name)) continue
+        const header = readEntryFromRoot(this.home, rootDir, name, MAX_LIST_HEADER_BYTES, extraRoots)
+        if (!header?.trim()) continue
+        const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(header)?.[1] ?? ''
+        const desc = /^description:[ \t]*(.*(?:\r?\n[ \t]+[^\r\n]*)*)/m.exec(front)?.[1] ?? ''
+        const description = desc
+          .replace(/^[>|][-+]?\s*/, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .replace(/^["']|["']$/g, '')
+          .slice(0, 320)
+        seen.add(name)
+        skills.push({ name, description })
+        if (skills.length >= MAX_LIST_SKILLS) return skills
+      }
     }
     return skills
   }
