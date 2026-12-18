@@ -16,6 +16,7 @@ import {
   type UsageTotals,
 } from '@lework/protocol'
 import { HubRpcError } from '../security/path-guard.ts'
+import { fetchAgyOfficialQuota } from './agy-quota.ts'
 import {
   calculateTokenCostUsd,
   resolveContextWindow,
@@ -58,6 +59,7 @@ export interface UsageServiceOptions {
   scanner?: UsageScanner
   getSessionSnapshot?: (sessionId: string) => ManagedSessionSnapshot | null
   fetchImpl?: typeof fetch
+  fetchAgyQuota?: (opts?: { bypassMemo?: boolean }) => Promise<QuotaWindowInfo[]>
 }
 
 interface MutableAccumulator {
@@ -121,10 +123,12 @@ export class UsageService {
   private readonly getCpaEndpointFn?: () => string
   private readonly getCpaApiKeyFn?: () => string | undefined
   private readonly dataDir?: string
+  private readonly homeDir?: string
   private readonly now: () => number
   private readonly scanner: UsageScanner
   private getSessionSnapshotFn?: (sessionId: string) => ManagedSessionSnapshot | null
   private readonly fetchImpl: typeof fetch
+  private readonly fetchAgyQuotaFn?: (opts?: { bypassMemo?: boolean }) => Promise<QuotaWindowInfo[]>
 
   constructor(opts: UsageServiceOptions) {
     this.cpaEndpoint = opts.cpaEndpoint.replace(/\/+$/, '')
@@ -132,6 +136,7 @@ export class UsageService {
     this.getCpaEndpointFn = opts.getCpaEndpoint
     this.getCpaApiKeyFn = opts.getCpaApiKey
     this.dataDir = opts.dataDir
+    this.homeDir = opts.homeDir
     this.now = opts.now ?? (() => Date.now())
     this.scanner =
       opts.scanner ??
@@ -143,6 +148,7 @@ export class UsageService {
       })
     this.getSessionSnapshotFn = opts.getSessionSnapshot
     this.fetchImpl = opts.fetchImpl ?? fetch
+    this.fetchAgyQuotaFn = opts.fetchAgyQuota
   }
 
   setSessionSnapshotProvider(fn: (sessionId: string) => ManagedSessionSnapshot | null): void {
@@ -347,6 +353,27 @@ export class UsageService {
     return {
       generatedAt: now,
       windows: [claude5h, claude7d, codex5h, codex7d],
+    }
+  }
+
+  /**
+   * Async quota query that augments Claude & Codex windows with live official AGY
+   * quota buckets from `agy usage --json` (cached 60s, fail-safe).
+   */
+  async getQuotaAsync(opts?: { bypassMemo?: boolean }): Promise<UsageQuotaResult> {
+    const base = this.getQuota(opts)
+    const agyWindows = await (this.fetchAgyQuotaFn
+      ? this.fetchAgyQuotaFn(opts).catch(() => [] as QuotaWindowInfo[])
+      : fetchAgyOfficialQuota({
+          homeDir: this.homeDir,
+          bypassMemo: opts?.bypassMemo,
+          now: this.now,
+        }).catch(() => [] as QuotaWindowInfo[]))
+
+    if (agyWindows.length === 0) return base
+    return {
+      generatedAt: base.generatedAt,
+      windows: [...base.windows, ...agyWindows],
     }
   }
 

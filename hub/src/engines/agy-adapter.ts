@@ -26,6 +26,7 @@ import {
 import { isPlanStepToolName, parsePlanEntriesFromRaw } from '../storage/host-history/plan-steps.ts'
 import { buildPromptTextWithAttachments, buildTerminalImagePrompt } from '../storage/attachment-store.ts'
 import { HUB_VERSION } from '../version.ts'
+import { extractAcpTurnUsage } from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
 import { probeAgyAuth } from './cli-auth-status.ts'
 import { formatEngineTurnError } from './network-error.ts'
@@ -776,6 +777,10 @@ class AgyAcpSession implements EngineSession {
 
       if (this.activeTurnToken !== myToken) return
 
+      const promptTurnUsage = extractAcpTurnUsage(res)
+      if (promptTurnUsage) {
+        this.latestTurnUsage = promptTurnUsage
+      }
       this.flushLatestTurnUsage()
       if (this.pendingInteractions.size > 0) {
         this.clearPendingInteractions(true, false)
