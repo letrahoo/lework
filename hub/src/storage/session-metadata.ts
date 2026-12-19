@@ -51,6 +51,7 @@ export interface SessionMetadataRecord {
   diskModelAtOverride?: string
   ownerRole?: ViewerRole
   ownerTokenKid?: string
+  ownerSubject?: string
   cancelledMarks?: PersistedCancelledTurnMark[]
   updatedAt: number
   filePath?: string
@@ -627,13 +628,14 @@ export class SessionMetadataStore {
    * Returns all session IDs that are currently archived (`archived === true`) AND whose
    * `archivedAt` timestamp is at or before `cutoffMs`. Active (`!archived`) sessions are NEVER returned.
    */
-  setOwner(sessionId: string, ownerRole: ViewerRole, ownerTokenKid?: string): void {
+  setOwner(sessionId: string, ownerRole: ViewerRole, ownerTokenKid?: string, ownerSubject?: string): void {
     this.ensureLoaded()
     const prev = this.records.get(sessionId)
     this.records.set(sessionId, {
       ...prev,
       ownerRole,
       ...(ownerTokenKid ? { ownerTokenKid } : {}),
+      ...(ownerSubject ? { ownerSubject } : {}),
       updatedAt: Date.now(),
     })
     this.persist()

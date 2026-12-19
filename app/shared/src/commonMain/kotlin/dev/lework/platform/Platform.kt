@@ -68,7 +68,17 @@ data class MobileTsnetPeer(
     val os: String = "",
     val online: Boolean = false,
     val isLeworkNode: Boolean = false,
+    val sameUser: Boolean = true,
+    val ownerLoginName: String? = null,
+    val ownerDisplayName: String? = null,
     val localProxyUrl: String? = null,
+)
+
+@Serializable
+data class TsnetEnsureForwarderResult(
+    val ok: Boolean = false,
+    val localProxyUrl: String? = null,
+    val error: String? = null,
 )
 
 fun MobileTsnetPeer.isMobileClientNode(): Boolean {
@@ -126,12 +136,15 @@ fun prioritizeTsnetPeers(
         if (matchesSet(peer, activeKnownIpsOrHosts)) return 0
         if (matchesSet(peer, pairedKnownIpsOrHosts)) return 1
         val isMobile = peer.isMobileClientNode()
-        if (!isMobile && peer.isLeworkNode && peer.online) return 2
-        if (!isMobile && peer.online) return 3
-        if (!isMobile && peer.isLeworkNode) return 4
-        if (!isMobile) return 5
-        if (peer.online) return 6
-        return 7
+        if (!isMobile && peer.sameUser && peer.isLeworkNode && peer.online) return 2
+        if (!isMobile && peer.sameUser && peer.online) return 3
+        if (!isMobile && peer.isLeworkNode && peer.online) return 4
+        if (!isMobile && peer.sameUser && peer.isLeworkNode) return 5
+        if (!isMobile && peer.sameUser) return 6
+        if (!isMobile && peer.isLeworkNode) return 7
+        if (!isMobile) return 8
+        if (peer.online) return 9
+        return 10
     }
 
     return peers.withIndex()
@@ -335,6 +348,7 @@ expect suspend fun startMobileTsnet(controlUrl: String? = null): MobileTsnetStat
 expect suspend fun queryMobileTsnetStatus(): MobileTsnetStatus
 expect suspend fun loginMobileTsnet(controlUrl: String? = null, authKey: String? = null): MobileTsnetStatus
 expect suspend fun logoutMobileTsnet(): MobileTsnetStatus
+expect suspend fun ensureMobileTsnetForwarder(tailscaleIp: String): String?
 expect fun loadSavedTsnetEnabled(): Boolean
 expect fun saveTsnetEnabled(enabled: Boolean, controlUrl: String? = null)
 expect fun loadSavedTsnetControlUrl(): String?

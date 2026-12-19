@@ -52,7 +52,15 @@ import {
   type TerminalWriteParams,
   type Workspace,
 } from '@lework/protocol'
-import { loadOrCreateConfig, persistConfigPatch, type HubConfig } from './config.ts'
+import {
+  OWNER_SUBJECT,
+  loadOrCreateConfig,
+  normalizeTailscaleAllowlist,
+  normalizeTailscaleLoginName,
+  persistConfigPatch,
+  type HubConfig,
+  type TailscaleAllowlistEntry,
+} from './config.ts'
 import { BonjourAdvertiser, collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjour.ts'
 import { DeviceFlowAuth } from './auth/device-flow-auth.ts'
 import { PairingTicketManager } from './auth/pair-manager.ts'
@@ -81,7 +89,7 @@ import {
   tokenKid,
   type HubTlsMaterial,
 } from './security/tls.ts'
-import { SessionManager } from './session-manager.ts'
+import { SessionManager, type ViewerIdentity } from './session-manager.ts'
 import { AutomationManager } from './automation/scheduler.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
@@ -170,6 +178,8 @@ interface ClientConn {
   protocolVersion: number | null
   authenticated: boolean
   viewerRole: ViewerRole
+  viewerSubject: string
+  viewerLabel: string | null
   tokenKid: string | null
   isAlive: boolean
   subscribedSessions: Set<string>
@@ -317,6 +327,7 @@ export class HubServer {
         hubName: this.config.name,
         hubPort: this.config.port,
         controlUrl: this.config.tsnetControlUrl,
+        allowlist: this.config.tailscaleAllowlist,
         autoStart: this.config.tsnetEnabled,
       })
     const defaultCwd = this.discoverWorkspaces()[0]?.path
@@ -515,9 +526,9 @@ export class HubServer {
     ]
   }
 
-  private effectiveThumbnailWorkspaceRoots(viewerRole: ViewerRole): string[] {
+  private effectiveThumbnailWorkspaceRoots(viewer: ViewerIdentity): string[] {
     const sessionCwds = this.sessionManager
-      .listSessions(undefined, viewerRole)
+      .listSessions(undefined, viewer)
       .map(s => s.cwd)
       .filter((cwd): cwd is string => typeof cwd === 'string' && cwd.trim().length > 0)
     return [...new Set([...this.effectiveWorkspaceRoots(), ...sessionCwds])]
@@ -668,7 +679,23 @@ export class HubServer {
     })
   }
 
-  async buildStatus(viewerRole: ViewerRole = 'owner', supportsEmbeddedPortals = false) {
+  private viewerOf(conn: ClientConn): ViewerIdentity {
+    return {
+      role: conn.viewerRole,
+      subject: conn.viewerSubject,
+      ...(conn.viewerLabel ? { label: conn.viewerLabel } : {}),
+    }
+  }
+
+  async buildStatus(
+    viewerInput: ViewerIdentity | ViewerRole = 'owner',
+    supportsEmbeddedPortals = false,
+  ) {
+    const viewer: ViewerIdentity =
+      typeof viewerInput === 'string'
+        ? { role: viewerInput, subject: viewerInput === 'owner' ? OWNER_SUBJECT : `legacy:${viewerInput}` }
+        : viewerInput
+    const viewerRole = viewer.role
     await this.ensurePluginsLoaded()
     await this.registry.refreshProviders()
     const allEngines = await this.sessionManager.listEngines({
@@ -682,6 +709,8 @@ export class HubServer {
         if (!pluginEngineIds.has(eng.id)) continue
         const ok = await this.pluginRegistry.canAccessEngine({
           viewerRole,
+          viewerSubject: viewer.subject,
+          viewerLabel: viewer.label,
           engineId: eng.id,
         })
         if (ok) allowed.push(eng)
@@ -701,7 +730,13 @@ export class HubServer {
     }
     const slaves = viewerRole === 'owner' ? [selfSlave, ...this.remoteSlaves.values()] : [selfSlave]
     const brand = this.pluginRegistry.getBrand()
-    const portals = await this.pluginRegistry.listPortals({ viewerRole, refreshHealth: false, supportsEmbeddedPortals })
+    const portals = await this.pluginRegistry.listPortals({
+      viewerRole,
+      viewerSubject: viewer.subject,
+      viewerLabel: viewer.label,
+      refreshHealth: false,
+      supportsEmbeddedPortals,
+    })
     const quickActions = this.pluginRegistry.listQuickActions(viewerRole)
     const browser = viewerRole === 'owner' ? await this.browserManager.getState() : undefined
     return {
@@ -713,6 +748,7 @@ export class HubServer {
       ...(viewerRole === 'owner' ? { connectedClients: this.getConnectedClients() } : {}),
       ...(brand ? { brand } : {}),
       viewerRole,
+      viewerSubject: viewer.subject,
       ...(portals.length > 0 ? { portals } : {}),
       ...(quickActions.length > 0 ? { quickActions } : {}),
       ...(browser ? { browser } : {}),
@@ -838,19 +874,33 @@ export class HubServer {
 
   private resolveTokenIdentity(
     token: string,
-  ): { valid: true; role: ViewerRole; kid: string } | { valid: false } {
+  ): { valid: true; role: ViewerRole; subject: string; label?: string; kid: string } | { valid: false } {
     if (!token) return { valid: false }
     if (this.deviceAuth.verifySessionToken(token)) {
-      return { valid: true, role: 'owner', kid: tokenKid(token) }
+      return { valid: true, role: 'owner', subject: OWNER_SUBJECT, kid: tokenKid(token) }
     }
     if (token.startsWith('lework_dt.')) {
       const rec = this.deviceAuth.issued.resolveActive(token)
       if (rec) {
-        return { valid: true, role: rec.role ?? 'owner', kid: rec.kid }
+        const role: ViewerRole = rec.role ?? 'owner'
+        const rawSub = rec.sub?.trim() ?? ''
+        const subject =
+          role === 'owner'
+            ? OWNER_SUBJECT
+            : rawSub && rawSub !== 'pair:qr' && rawSub !== OWNER_SUBJECT
+              ? rawSub
+              : `pair:${rec.kid}`
+        return {
+          valid: true,
+          role,
+          subject,
+          ...(rec.name ? { label: rec.name } : {}),
+          kid: rec.kid,
+        }
       }
     }
     if (timingSafeEqualStr(token, this.config.token)) {
-      return { valid: true, role: 'owner', kid: tokenKid(this.config.token) }
+      return { valid: true, role: 'owner', subject: OWNER_SUBJECT, kid: tokenKid(this.config.token) }
     }
     return { valid: false }
   }
@@ -942,6 +992,17 @@ export class HubServer {
       const oauth = this.deviceAuth.describe()
       const tsPeer =
         url.pathname === '/v1/auth/discover' ? await this.tsnetManager.verifyInboundSocket(req.socket) : null
+      const tsIsSameUser = Boolean(tsPeer && (tsPeer.access ? tsPeer.access === 'same_user' : tsPeer.sameUser))
+      const tsAccess: 'owner' | 'allowlisted' | 'none' = tsIsSameUser
+        ? 'owner'
+        : tsPeer
+          ? 'allowlisted'
+          : 'none'
+      const tsRole: ViewerRole | undefined = tsPeer
+        ? tsIsSameUser
+          ? 'owner'
+          : (tsPeer.role ?? 'family_member')
+        : undefined
       const hubInfo = this.getHubInfo()
       json(200, {
         ok: true,
@@ -950,7 +1011,9 @@ export class HubServer {
         oauthEnabled: oauth.enabled,
         oauthProvider: oauth.provider,
         oauthDisplayName: oauth.displayName,
-        tailscaleSameUser: Boolean(tsPeer?.sameUser),
+        tailscaleSameUser: tsIsSameUser,
+        tailscaleAccess: tsAccess,
+        ...(tsRole ? { tailscaleRole: tsRole } : {}),
         tailscaleUser: tsPeer?.displayName,
         tsnetAvailable: this.tsnetManager.hasEmbeddedBinary(),
         wsPath: '/v1/ws',
@@ -959,8 +1022,9 @@ export class HubServer {
       return
     }
     if (req.method === 'POST' && url.pathname === '/v1/auth/tailscale') {
-      // Zero-touch Tailscale same-account handshake: verifies via `tsnet` / `tailscaled` LocalClient
-      // WhoIs that the TCP peer is an untagged node belonging to the exact same Tailscale user.
+      // Tailscale cryptographic WhoIs handshake: verifies via `tsnet` / `tailscaled` LocalClient
+      // WhoIs that the TCP peer is an untagged node belonging either to the exact same Tailscale user
+      // (`owner`) or an explicitly allowlisted non-owner Tailscale account (`family_member` / `member` / `viewer`).
       try {
         const parsed = JSON.parse((await readRequestBody(req)) || '{}') as {
           nonce?: unknown
@@ -972,28 +1036,36 @@ export class HubServer {
           return
         }
         const tsPeer = await this.tsnetManager.verifyInboundSocket(req.socket)
-        if (!tsPeer?.sameUser) {
+        const isSameUser = Boolean(tsPeer && (tsPeer.access ? tsPeer.access === 'same_user' : tsPeer.sameUser))
+        const isAllowlisted = Boolean(tsPeer && !isSameUser && tsPeer.access === 'allowlisted' && tsPeer.role && tsPeer.role !== 'owner')
+        if (!tsPeer || (!isSameUser && !isAllowlisted)) {
           await delay(AUTH_FAILURE_DELAY_MS)
-          json(403, { error: 'Tailscale same-account peer verification failed' })
+          json(403, { error: 'Tailscale peer verification failed' })
           return
         }
+        const issuedRole: ViewerRole = isSameUser ? 'owner' : tsPeer.role!
+        const issuedSubject = isSameUser
+          ? OWNER_SUBJECT
+          : (tsPeer.subject ?? `tailscale:${normalizeTailscaleLoginName(tsPeer.loginName)}`)
         const peerLabel =
           typeof parsed.deviceName === 'string' && parsed.deviceName.trim()
             ? parsed.deviceName.trim().slice(0, 64)
             : tsPeer.nodeName
         const accessToken = this.issueDeviceToken(
-          `tailscale:${tsPeer.loginName}`,
+          issuedSubject,
           `${tsPeer.displayName} (${peerLabel})`,
+          issuedRole,
         )
         const endpoints = await this.collectConnectableUrls()
         console.log(
-          `[lework-auth] ACCEPTED Tailscale same-account peer: user=${tsPeer.loginName} node=${peerLabel}`,
+          `[lework-auth] ACCEPTED Tailscale ${isSameUser ? 'same-account' : 'allowlisted'} peer: user=${tsPeer.loginName} role=${issuedRole} subject=${issuedSubject} node=${peerLabel}`,
         )
         json(200, {
           ok: true,
           accessToken,
+          role: issuedRole,
           user: {
-            subject: `tailscale:${tsPeer.loginName}`,
+            subject: issuedSubject,
             name: tsPeer.displayName,
             email: tsPeer.loginName,
           },
@@ -1016,10 +1088,11 @@ export class HubServer {
       }
       let requestedRole: ViewerRole = 'owner'
       let requestedLabel: string | undefined
+      let requestedSubject: string | undefined
       try {
         const rawBody = (await readRequestBody(req)).trim()
         if (rawBody) {
-          const parsedBody = JSON.parse(rawBody) as { role?: unknown; label?: unknown }
+          const parsedBody = JSON.parse(rawBody) as { role?: unknown; label?: unknown; subject?: unknown }
           if (parsedBody.role !== undefined) {
             const roleParsed = ViewerRole.safeParse(parsedBody.role)
             if (!roleParsed.success) {
@@ -1031,20 +1104,25 @@ export class HubServer {
           if (typeof parsedBody.label === 'string' && parsedBody.label.trim()) {
             requestedLabel = parsedBody.label.trim().slice(0, 64)
           }
+          if (typeof parsedBody.subject === 'string' && parsedBody.subject.trim()) {
+            requestedSubject = parsedBody.subject.trim().slice(0, 160)
+          }
         }
       } catch {
         json(400, { error: 'Bad request' })
         return
       }
-      const { pairCode, expiresInSec, role, label } = this.pairManager.issueTicket({
+      const { pairCode, expiresInSec, role, label, subject } = this.pairManager.issueTicket({
         role: requestedRole,
         label: requestedLabel,
+        subject: requestedSubject,
       })
       const endpoints = await this.collectConnectableUrls()
       json(200, {
         pairCode,
         expiresInSec,
         role,
+        subject,
         ...(label ? { label } : {}),
         endpoints,
         fingerprint: this.tls.fingerprint,
@@ -1079,16 +1157,20 @@ export class HubServer {
             ? parsed.deviceName.trim().slice(0, 64)
             : 'Mobile App'
         const issuedRole: ViewerRole = consumedTicket?.role ?? 'owner'
+        const issuedSubject = consumedTicket?.subject ?? OWNER_SUBJECT
         const displayLabel = consumedTicket?.label
           ? `${consumedTicket.label} (${devLabel})`.slice(0, 64)
           : devLabel
-        const accessToken = this.issueDeviceToken('pair:qr', displayLabel, issuedRole)
+        const accessToken = this.issueDeviceToken(issuedSubject, displayLabel, issuedRole)
         const endpoints = await this.collectConnectableUrls()
-        console.log(`[lework-auth] ACCEPTED QR pairing: device=${displayLabel} role=${issuedRole}`)
+        console.log(
+          `[lework-auth] ACCEPTED QR pairing: device=${displayLabel} role=${issuedRole} subject=${issuedSubject}`,
+        )
         json(200, {
           ok: true,
           accessToken,
-          user: { subject: 'pair:qr', name: displayLabel, email: '' },
+          role: issuedRole,
+          user: { subject: issuedSubject, name: displayLabel, email: '' },
           fingerprint: this.tls.fingerprint,
           proof: attestProof(tokenAttestKey(accessToken), this.tls.fingerprint, nonce),
           hub: this.getHubInfo(),
@@ -1108,6 +1190,49 @@ export class HubServer {
       }
       if (req.method === 'GET' && url.pathname === '/v1/tsnet/status') {
         json(200, await this.tsnetManager.getStatus())
+        return
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/tsnet/allowlist') {
+        json(200, { entries: this.tsnetManager.getAllowlist() })
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/tsnet/allowlist') {
+        try {
+          const parsed = JSON.parse((await readRequestBody(req)) || '{}') as { entries?: unknown }
+          if (!Array.isArray(parsed.entries)) {
+            json(400, { error: 'entries must be an array' })
+            return
+          }
+          for (const rawItem of parsed.entries) {
+            if (
+              !rawItem ||
+              typeof rawItem !== 'object' ||
+              Array.isArray(rawItem) ||
+              typeof (rawItem as { loginName?: unknown }).loginName !== 'string' ||
+              !(rawItem as { loginName: string }).loginName.trim()
+            ) {
+              json(400, { error: 'Invalid allowlist entry' })
+              return
+            }
+            const rawRole = (rawItem as { role?: unknown }).role
+            if (rawRole !== 'family_member' && rawRole !== 'member' && rawRole !== 'viewer') {
+              json(400, { error: 'Allowlist role must be family_member, member, or viewer (owner is forbidden)' })
+              return
+            }
+          }
+          const normalized: TailscaleAllowlistEntry[] = normalizeTailscaleAllowlist(parsed.entries) ?? []
+          const applied = await this.tsnetManager.setAllowlist(normalized)
+          this.config.tailscaleAllowlist = applied
+          if (this.configFilePath !== null) {
+            persistConfigPatch(
+              { tailscaleAllowlist: applied.length > 0 ? applied : undefined },
+              this.configFilePath,
+            )
+          }
+          json(200, { ok: true, entries: applied })
+        } catch {
+          json(400, { error: 'Bad request' })
+        }
         return
       }
       if (req.method === 'POST' && url.pathname === '/v1/tsnet/login') {
@@ -1233,7 +1358,11 @@ export class HubServer {
         res.end(JSON.stringify({ error: 'Unauthorized' }))
         return
       }
-      const status = await this.buildStatus(identity.role)
+      const status = await this.buildStatus({
+        role: identity.role,
+        subject: identity.subject,
+        label: identity.label,
+      })
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify(status, clientEnumFilter()))
       return
@@ -1326,6 +1455,8 @@ export class HubServer {
       protocolVersion: null,
       authenticated: false,
       viewerRole: 'owner',
+      viewerSubject: OWNER_SUBJECT,
+      viewerLabel: null,
       tokenKid: null,
       isAlive: true,
       subscribedSessions: new Set(),
@@ -1448,6 +1579,8 @@ export class HubServer {
     if (method !== 'hub.hello') {
       await this.pluginRegistry.enforceAccessPolicy({
         viewerRole: conn.viewerRole,
+        viewerSubject: conn.viewerSubject,
+        viewerLabel: conn.viewerLabel ?? undefined,
         tokenKid: conn.tokenKid ?? undefined,
         method,
         // Access policies can gate the operation without receiving the APNs device token.
@@ -1470,6 +1603,8 @@ export class HubServer {
         if (conn.tokenKid) this.attention.unregister(conn.id, conn.tokenKid)
         conn.authenticated = true
         conn.viewerRole = identity.role
+        conn.viewerSubject = identity.subject
+        conn.viewerLabel = identity.label ?? null
         conn.tokenKid = identity.kid
         const cName = p.client?.name?.trim() || 'client'
         const cPlatform = p.client?.platform?.trim() || 'unknown'
@@ -1502,6 +1637,7 @@ export class HubServer {
           endpoints: await this.collectConnectableUrls(),
           ...(brand ? { brand } : {}),
           viewerRole: conn.viewerRole,
+          viewerSubject: conn.viewerSubject,
           capabilities: [
             'engine.claude.v1',
             'engine.pi.v1',
@@ -1555,11 +1691,13 @@ export class HubServer {
         return { ok }
       }
       case 'hub.status':
-        return await this.buildStatus(conn.viewerRole, conn.supportsEmbeddedPortals)
+        return await this.buildStatus(this.viewerOf(conn), conn.supportsEmbeddedPortals)
       case 'portal.list': {
         const p = (params ?? {}) as { refreshHealth?: boolean }
         const portals = await this.pluginRegistry.listPortals({
           viewerRole: conn.viewerRole,
+          viewerSubject: conn.viewerSubject,
+          viewerLabel: conn.viewerLabel ?? undefined,
           refreshHealth: p.refreshHealth === true,
           supportsEmbeddedPortals: conn.supportsEmbeddedPortals,
         })
@@ -1569,6 +1707,8 @@ export class HubServer {
         const p = params as { actionId: string; values: Record<string, string> }
         return await this.pluginRegistry.invokeQuickAction(p.actionId, {
           viewerRole: conn.viewerRole,
+          viewerSubject: conn.viewerSubject,
+          viewerLabel: conn.viewerLabel ?? undefined,
           values: p.values ?? {},
         })
       }
@@ -1662,7 +1802,7 @@ export class HubServer {
       }
       case 'engine.list': {
         await this.registry.refreshProviders()
-        const status = await this.buildStatus(conn.viewerRole, conn.supportsEmbeddedPortals)
+        const status = await this.buildStatus(this.viewerOf(conn), conn.supportsEmbeddedPortals)
         return { engines: status.engines }
       }
       case 'workspace.list': {
@@ -1737,7 +1877,7 @@ export class HubServer {
       case 'fs.read': {
         const p = params as { path: string; imagePreview?: boolean; imageThumbnail?: boolean }
         const workspaceRoots = p.imageThumbnail
-          ? this.effectiveThumbnailWorkspaceRoots(conn.viewerRole)
+          ? this.effectiveThumbnailWorkspaceRoots(this.viewerOf(conn))
           : this.effectiveWorkspaceRoots()
         return readWorkspaceFile(p.path, getReadableFileRoots(workspaceRoots), {
           imagePreview: p.imagePreview,
@@ -1746,7 +1886,7 @@ export class HubServer {
       }
       case 'session.list': {
         const p = (params ?? {}) as { engineId?: string }
-        return { sessions: this.sessionManager.listSessions(p.engineId, conn.viewerRole) }
+        return { sessions: this.sessionManager.listSessions(p.engineId, this.viewerOf(conn)) }
       }
       case 'session.search': {
         const p = params as {
@@ -1759,7 +1899,7 @@ export class HubServer {
           limit?: number
           matchesPerSession?: number
         }
-        return this.sessionManager.searchSessions(p, conn.viewerRole)
+        return this.sessionManager.searchSessions(p, this.viewerOf(conn))
       }
       case 'session.create': {
         const p = params as {
@@ -1785,6 +1925,7 @@ export class HubServer {
         const session = await this.sessionManager.createSession({
           ...p,
           viewerRole: conn.viewerRole,
+          viewerSubject: conn.viewerSubject,
           tokenKid: conn.tokenKid ?? undefined,
         })
         conn.subscribedSessions.add(session.id)
@@ -1806,19 +1947,8 @@ export class HubServer {
           grants?: string[]
           grantSelections?: Record<string, string[]>
         }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
-        // Owner connections can also open a family member's conversation. Its transcript
-        // stays visible to family, so owner-only data must never enter this turn.
-        const sharedWithFamily = this.sessionManager.canViewerAccessSession(p.sessionId, 'family_member')
-        const turnRole = sharedWithFamily ? 'family_member' : conn.viewerRole
-        if (sharedWithFamily && (p.grants?.length || p.grantSelections)) {
-          const engineId = p.engineId || this.sessionManager.getSessionMeta(p.sessionId)?.engineId
-          const requested = new Set([...(p.grants ?? []), ...Object.keys(p.grantSelections ?? {})])
-          if (engineId && this.pluginRegistry.getGrantSpecsForEngine(engineId)
-            .some(spec => spec.ownerOnly && requested.has(spec.id))) {
-            throw new HubRpcError(ErrorCode.Unauthorized, '请在主人的私密会话中使用这项授权')
-          }
-        }
+        const viewer = this.viewerOf(conn)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, viewer)
         if (conn.viewerRole !== 'owner' && p.engineId) {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
@@ -1844,7 +1974,9 @@ export class HubServer {
           reasoningEffort: p.reasoningEffort,
           mode: legacyFullAccess ? 'auto' : p.mode,
           turnContext: {
-            viewerRole: turnRole,
+            viewerRole: conn.viewerRole,
+            viewerSubject: conn.viewerSubject,
+            viewerLabel: conn.viewerLabel ?? undefined,
             tokenKid: conn.tokenKid ?? undefined,
             grants: p.grants,
             grantSelections: p.grantSelections,
@@ -1853,13 +1985,13 @@ export class HubServer {
       }
       case 'session.cancel': {
         const p = params as { sessionId: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         await this.sessionManager.cancel(p.sessionId)
         return { ok: true as const }
       }
       case 'session.cancelQueued': {
         const p = params as { sessionId: string; index?: number; all?: boolean }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         return this.sessionManager.cancelQueuedPrompt(p.sessionId, {
           index: p.index,
           all: p.all,
@@ -1867,7 +1999,7 @@ export class HubServer {
       }
       case 'session.editQueued': {
         const p = params as { sessionId: string; index: number; text: string; expectedText?: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         return this.sessionManager.editQueuedPrompt(p.sessionId, {
           index: p.index,
           text: p.text,
@@ -1876,7 +2008,7 @@ export class HubServer {
       }
       case 'session.sendQueuedNow': {
         const p = params as { sessionId: string; index: number; expectedText?: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         return await this.sessionManager.sendQueuedPromptNow(p.sessionId, {
           index: p.index,
           expectedText: p.expectedText,
@@ -1890,7 +2022,7 @@ export class HubServer {
           reasoningEffort?: ReasoningEffort
           mode?: SessionMode
         }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = await this.sessionManager.setModel(p.sessionId, p.modelId, {
           providerId: p.providerId,
           reasoningEffort: p.reasoningEffort,
@@ -1900,37 +2032,37 @@ export class HubServer {
       }
       case 'session.setMode': {
         const p = params as { sessionId: string; mode: SessionMode }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = await this.sessionManager.setMode(p.sessionId, p.mode)
         return { session }
       }
       case 'session.setEffort': {
         const p = params as { sessionId: string; reasoningEffort: ReasoningEffort }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = await this.sessionManager.setEffort(p.sessionId, p.reasoningEffort)
         return { session }
       }
       case 'session.compact': {
         const p = params as { sessionId: string; instructions?: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         await this.sessionManager.compactSession(p.sessionId, p.instructions)
         return { ok: true }
       }
       case 'session.fork': {
         const p = params as { sessionId: string; title?: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = await this.sessionManager.forkSession(p.sessionId, p.title)
         return { session }
       }
       case 'session.rename': {
         const p = params as { sessionId: string; title: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = this.sessionManager.renameSession(p.sessionId, p.title)
         return { session }
       }
       case 'session.setWorkspace': {
         const p = params as { sessionId: string; cwd: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const rawCwd = typeof p.cwd === 'string' ? p.cwd.trim() : ''
         if (!rawCwd) {
           const session = this.sessionManager.setSessionWorkspace(p.sessionId, '')
@@ -1959,26 +2091,26 @@ export class HubServer {
       }
       case 'session.regenerateTitle': {
         const p = params as { sessionId: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = await this.sessionManager.regenerateSessionTitle(p.sessionId)
         return { session }
       }
       case 'session.archive': {
         const p = params as { sessionId: string; archived: boolean }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = this.sessionManager.archiveSession(p.sessionId, p.archived)
         return { session }
       }
       case 'session.close': {
         const p = params as { sessionId: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         conn.subscribedSessions.delete(p.sessionId)
         await this.sessionManager.closeSession(p.sessionId)
         return { ok: true as const }
       }
       case 'artifact.list': {
         const p = params as { sessionId: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         return {
           sessionId: p.sessionId,
           artifacts: this.sessionManager.listArtifacts(p.sessionId),
@@ -1986,7 +2118,7 @@ export class HubServer {
       }
       case 'artifact.read': {
         const p = params as { sessionId: string; artifactId: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         return this.sessionManager.readArtifact(p.sessionId, p.artifactId)
       }
       case 'stream.subscribe': {
@@ -1997,7 +2129,7 @@ export class HubServer {
           aroundSeq?: number
           limit?: number
         }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         if (!conn.subscribedSessions.has(p.sessionId)) {
           conn.subscribedSessions.add(p.sessionId)
           this.sessionManager.retainHostWatch(p.sessionId)
@@ -2029,7 +2161,7 @@ export class HubServer {
           optionIds?: string[]
           customInput?: string
         }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, conn.viewerRole)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const normalizedOptionId = p.optionId ?? null
         const normalizedOptionIds = Array.isArray(p.optionIds)
           ? p.optionIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
@@ -2356,7 +2488,9 @@ export class HubServer {
 
   private broadcastSessionEvent(event: AgentEvent): void {
     this.automationManager?.onAgentEvent(event)
-    this.notificationService.onEvent(event)
+    if (this.sessionManager.canViewerAccessSession(event.sessionId, { role: 'owner', subject: OWNER_SUBJECT })) {
+      this.notificationService.onEvent(event)
+    }
     const msg = {
       jsonrpc: '2.0',
       method: 'stream.event',
@@ -2366,7 +2500,7 @@ export class HubServer {
       if (
         c.authenticated &&
         c.subscribedSessions.has(event.sessionId) &&
-        this.sessionManager.canViewerAccessSession(event.sessionId, c.viewerRole)
+        this.sessionManager.canViewerAccessSession(event.sessionId, this.viewerOf(c))
       ) {
         this.sendJson(c.ws, msg)
       }
@@ -2380,7 +2514,7 @@ export class HubServer {
       params: { session },
     }
     for (const c of this.clients) {
-      if (c.authenticated && this.sessionManager.canViewerAccessSession(session.id, c.viewerRole)) {
+      if (c.authenticated && this.sessionManager.canViewerAccessSession(session.id, this.viewerOf(c))) {
         this.sendJson(c.ws, msg, c.enumFilter)
       }
     }

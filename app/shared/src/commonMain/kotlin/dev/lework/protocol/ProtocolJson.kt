@@ -187,16 +187,25 @@ data class HubDiscoverResult(
     val oauthProvider: String? = null,
     val oauthDisplayName: String? = null,
     val tailscaleSameUser: Boolean = false,
+    val tailscaleAccess: String? = null,
+    val tailscaleRole: ViewerRole? = null,
     val tailscaleUser: String? = null,
     val tsnetAvailable: Boolean = false,
     val relayUrls: List<String> = emptyList(),
     val wsPath: String = "/v1/ws",
-)
+) {
+    val isTailscaleAllowlisted: Boolean
+        get() = !tailscaleSameUser && tailscaleAccess == "allowlisted"
+
+    val supportsTailscaleHandshake: Boolean
+        get() = tailscaleSameUser || isTailscaleAllowlisted
+}
 
 @Serializable
 data class DirectTokenAuthResult(
     val ok: Boolean,
     val accessToken: String,
+    val role: ViewerRole? = null,
     val user: OAuthUser? = null,
     val fingerprint: String,
     val proof: String,

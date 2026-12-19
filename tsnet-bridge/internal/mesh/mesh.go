@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,22 +30,26 @@ type Config struct {
 	Hostname        string                       `json:"hostname"`
 	ControlURL      string                       `json:"controlUrl,omitempty"`
 	AuthKey         string                       `json:"authKey,omitempty"`
-	HubUpstreamAddr string                       `json:"hubUpstreamAddr,omitempty"`
-	HubPort         int                          `json:"hubPort,omitempty"`
-	ForwarderSecret string                       `json:"-"`
+	HubUpstreamAddr   string                       `json:"hubUpstreamAddr,omitempty"`
+	HubPort           int                          `json:"hubPort,omitempty"`
+	AllowedLoginNames []string                     `json:"allowedLoginNames,omitempty"`
+	ForwarderSecret   string                       `json:"-"`
 	OnNetworkChange func(dns, interfaces string) `json:"-"`
 	VerboseLog      bool                         `json:"verboseLog,omitempty"`
 	ForwarderDiag   io.Writer                    `json:"-"` // Android launcher only; must support concurrent writes.
 }
 
 type PeerCandidate struct {
-	HostName      string `json:"hostName"`
-	DNSName       string `json:"dnsName"`
-	TailscaleIP   string `json:"tailscaleIp"`
-	OS            string `json:"os,omitempty"`
-	Online        bool   `json:"online"`
-	IsLeworkNode  bool   `json:"isLeworkNode"`
-	LocalProxyURL string `json:"localProxyUrl,omitempty"`
+	HostName         string `json:"hostName"`
+	DNSName          string `json:"dnsName"`
+	TailscaleIP      string `json:"tailscaleIp"`
+	OS               string `json:"os,omitempty"`
+	Online           bool   `json:"online"`
+	IsLeworkNode     bool   `json:"isLeworkNode"`
+	SameUser         bool   `json:"sameUser"`
+	OwnerLoginName   string `json:"ownerLoginName,omitempty"`
+	OwnerDisplayName string `json:"ownerDisplayName,omitempty"`
+	LocalProxyURL    string `json:"localProxyUrl,omitempty"`
 }
 
 type StatusSnapshot struct {
@@ -89,13 +94,15 @@ type EngineBackend interface {
 }
 
 type RawPeerInfo struct {
-	UserID       int64
-	IsTagged     bool
-	HostName     string
-	DNSName      string
-	OS           string
-	Online       bool
-	TailscaleIPs []string
+	UserID           int64
+	IsTagged         bool
+	HostName         string
+	DNSName          string
+	OS               string
+	Online           bool
+	TailscaleIPs     []string
+	OwnerLoginName   string
+	OwnerDisplayName string
 }
 
 type RawTailnetStatus struct {
@@ -269,14 +276,22 @@ func (b *realTsnetBackend) QueryStatus(ctx context.Context) (*RawTailnetStatus, 
 				ips = append(ips, ip.String())
 			}
 		}
+		ownerLogin := ""
+		ownerDisplay := ""
+		if prof, ok := st.User[p.UserID]; ok {
+			ownerLogin = prof.LoginName
+			ownerDisplay = prof.DisplayName
+		}
 		out.Peers = append(out.Peers, RawPeerInfo{
-			UserID:       int64(p.UserID),
-			IsTagged:     isTagged,
-			HostName:     p.HostName,
-			DNSName:      strings.TrimSuffix(p.DNSName, "."),
-			OS:           p.OS,
-			Online:       p.Online,
-			TailscaleIPs: ips,
+			UserID:           int64(p.UserID),
+			IsTagged:         isTagged,
+			HostName:         p.HostName,
+			DNSName:          strings.TrimSuffix(p.DNSName, "."),
+			OS:               p.OS,
+			Online:           p.Online,
+			TailscaleIPs:     ips,
+			OwnerLoginName:   ownerLogin,
+			OwnerDisplayName: ownerDisplay,
 		})
 	}
 	return out, nil
@@ -429,6 +444,9 @@ type Manager struct {
 	inboundBySrc map[int]VerifiedInboundPeer
 	pendingDials atomic.Int32
 
+	allowMu       sync.RWMutex
+	allowedLogins map[string]struct{}
+
 	forwardMu  sync.Mutex
 	forwarders map[string]*localForwarder
 
@@ -474,12 +492,76 @@ func NewManager(cfg Config, factory func(Config) (EngineBackend, error)) (*Manag
 		cfg:            cfg,
 		backendFactory: factory,
 		inboundBySrc:   make(map[int]VerifiedInboundPeer),
+		allowedLogins:  make(map[string]struct{}),
 		forwarders:     make(map[string]*localForwarder),
 	}
+	m.SetAllowedLoginNames(cfg.AllowedLoginNames)
 	if err := m.startLocked(); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+func normalizeLoginName(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+// SetAllowedLoginNames replaces the set of non-owner Tailscale login names permitted to connect
+// to this Host's inbound tsnet proxy. Tagged machines remain rejected regardless of allowlist.
+func (m *Manager) SetAllowedLoginNames(logins []string) []string {
+	next := make(map[string]struct{}, len(logins))
+	out := make([]string, 0, len(logins))
+	for _, raw := range logins {
+		norm := normalizeLoginName(raw)
+		if norm == "" {
+			continue
+		}
+		if _, dup := next[norm]; dup {
+			continue
+		}
+		next[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	sort.Strings(out)
+	m.allowMu.Lock()
+	m.allowedLogins = next
+	m.allowMu.Unlock()
+	return out
+}
+
+func (m *Manager) isAllowedLogin(loginName string) bool {
+	norm := normalizeLoginName(loginName)
+	if norm == "" {
+		return false
+	}
+	m.allowMu.RLock()
+	_, ok := m.allowedLogins[norm]
+	m.allowMu.RUnlock()
+	return ok
+}
+
+// EnsureForwarderForIP opens or reuses a local loopback forwarder to a Tailnet peer IP in client mode.
+// Only Tailscale CGNAT/ULA addresses are permitted.
+func (m *Manager) EnsureForwarderForIP(rawIP string) (string, error) {
+	m.mu.Lock()
+	b := m.backend
+	isClientMode := m.cfg.HubUpstreamAddr == ""
+	m.mu.Unlock()
+	if !isClientMode {
+		return "", errors.New("forwarder only available in client mode")
+	}
+	if b == nil {
+		return "", errors.New("tsnet backend is not running")
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(rawIP))
+	if err != nil || !isTailnetAddr(addr) {
+		return "", errors.New("invalid Tailscale IP address")
+	}
+	port, err := m.ensureForwarder(addr.Unmap().String())
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("https://127.0.0.1:%d", port), nil
 }
 
 func (m *Manager) startLocked() error {
@@ -567,22 +649,29 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 
 	var candidates []PeerCandidate
 	for _, p := range raw.Peers {
-		// SECURITY: strictly restrict discovery to untagged nodes belonging to the EXACT SAME Tailscale user!
-		if raw.SelfUserID == 0 || p.UserID != raw.SelfUserID || p.IsTagged {
+		// SECURITY: never discover ACL-tagged shared infrastructure nodes.
+		if raw.SelfUserID == 0 || p.IsTagged || len(p.TailscaleIPs) == 0 {
 			continue
 		}
-		if len(p.TailscaleIPs) == 0 {
-			continue
-		}
+		sameUser := p.UserID == raw.SelfUserID
 		isLework := isLeworkHubHost(p.HostName, p.OS)
+		// Cross-account peers (from Tailnet ACLs or Node Sharing) are only surfaced when they
+		// explicitly advertise as a Lework Hub host; clients must still require explicit user
+		// confirmation or prior pairing before trusting any cross-account peer.
+		if !sameUser && !isLework {
+			continue
+		}
 		primaryIP := p.TailscaleIPs[0]
 		candidates = append(candidates, PeerCandidate{
-			HostName:     p.HostName,
-			DNSName:      p.DNSName,
-			TailscaleIP:  primaryIP,
-			OS:           p.OS,
-			Online:       p.Online,
-			IsLeworkNode: isLework,
+			HostName:         p.HostName,
+			DNSName:          p.DNSName,
+			TailscaleIP:      primaryIP,
+			OS:               p.OS,
+			Online:           p.Online,
+			IsLeworkNode:     isLework,
+			SameUser:         sameUser,
+			OwnerLoginName:   p.OwnerLoginName,
+			OwnerDisplayName: p.OwnerDisplayName,
 		})
 	}
 
@@ -592,6 +681,10 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 		if iMobile != jMobile {
 			// Desktop / server hosts (macOS, Linux, Windows) always rank ahead of iOS/Android mobile client nodes
 			return !iMobile
+		}
+		if candidates[i].SameUser != candidates[j].SameUser {
+			// Personal same-account hosts always rank ahead of cross-account shared hubs
+			return candidates[i].SameUser
 		}
 		if candidates[i].Online != candidates[j].Online {
 			return candidates[i].Online
@@ -838,8 +931,8 @@ func (m *Manager) handleInboundTsConn(ctx context.Context, b EngineBackend, tsCo
 	whoCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	verified, err := b.WhoIs(whoCtx, tsConn.RemoteAddr().String())
 	cancel()
-	if err != nil || verified == nil || !verified.SameUser {
-		// Reject connections from different Tailscale accounts or ACL-tagged shared machines right at TCP layer!
+	if err != nil || verified == nil || verified.IsTagged || (!verified.SameUser && !m.isAllowedLogin(verified.LoginName)) {
+		// Reject connections from untrusted Tailscale accounts or ACL-tagged shared machines right at TCP layer!
 		return
 	}
 
@@ -964,6 +1057,45 @@ func (m *Manager) ServeControlHTTP(secret string) (int, *http.Server, error) {
 	mux.HandleFunc("/v1/whois", auth(func(w http.ResponseWriter, r *http.Request) {
 		port, _ := strconv.Atoi(r.URL.Query().Get("localPort"))
 		_ = json.NewEncoder(w).Encode(m.LookupInboundByLocalPort(port))
+	}))
+
+	mux.HandleFunc("/v1/allowlist", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Logins []string `json:"logins"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid allowlist payload"})
+			return
+		}
+		updated := m.SetAllowedLoginNames(body.Logins)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "logins": updated})
+	}))
+
+	mux.HandleFunc("/v1/forwarder/ensure", auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			TailscaleIP string `json:"tailscaleIp"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid forwarder payload"})
+			return
+		}
+		localURL, err := m.EnsureForwarderForIP(body.TailscaleIP)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "localProxyUrl": localURL})
 	}))
 
 	mux.HandleFunc("/v1/netchange", auth(func(w http.ResponseWriter, r *http.Request) {

@@ -256,6 +256,7 @@ func main() {
 	dnsServers := flag.String("dns", "", "Comma-separated DNS servers (used on Android where /etc/resolv.conf is absent)")
 	interfacesSpec := flag.String("interfaces", "", "Comma-separated ifname=cidr entries (used on Android 11+ where netlink is restricted)")
 	hubPort := flag.Int("hub-port", 64450, "Virtual tsnet port to listen/connect on")
+	allowLogins := flag.String("allow-logins", "", "Comma-separated non-owner Tailscale login names permitted to connect to this Host")
 	verbose := flag.Bool("verbose", false, "Enable verbose tsnet logging")
 	oneShotLogin := flag.Bool("login", false, "Run interactive login in foreground and exit once Running")
 	flag.Parse()
@@ -272,15 +273,22 @@ func main() {
 	if *clientOnly && (runtime.GOOS == "android" || androidELFFallback == "1") {
 		diag = os.Stderr
 	}
+	var parsedAllowLogins []string
+	for _, entry := range strings.Split(*allowLogins, ",") {
+		if clean := strings.TrimSpace(entry); clean != "" {
+			parsedAllowLogins = append(parsedAllowLogins, clean)
+		}
+	}
 	mgr, err := mesh.NewManager(mesh.Config{
-		ForwarderDiag:   diag,
-		StateDir:        *stateDir,
-		Hostname:        *hostname,
-		ControlURL:      *controlURL,
-		AuthKey:         *authKey,
-		HubUpstreamAddr: resolvedUpstream,
-		HubPort:         *hubPort,
-		ForwarderSecret: strings.TrimSpace(os.Getenv("LEWORK_FORWARDER_SECRET")),
+		ForwarderDiag:     diag,
+		StateDir:          *stateDir,
+		Hostname:          *hostname,
+		ControlURL:        *controlURL,
+		AuthKey:           *authKey,
+		HubUpstreamAddr:   resolvedUpstream,
+		HubPort:           *hubPort,
+		AllowedLoginNames: parsedAllowLogins,
+		ForwarderSecret:   strings.TrimSpace(os.Getenv("LEWORK_FORWARDER_SECRET")),
 		OnNetworkChange: func(dns, interfaces string) {
 			if strings.TrimSpace(dns) != "" {
 				updateCustomDNSResolver(dns)
