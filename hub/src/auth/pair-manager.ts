@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import type { ViewerRole } from '@lework/protocol'
+import { OWNER_SUBJECT } from '../config.ts'
 
 const PAIR_CODE_TTL_MS = 5 * 60 * 1000
 const MAX_ACTIVE_PAIR_CODES = 16
@@ -9,11 +10,13 @@ interface PendingPairTicket {
   expiresAt: number
   role: ViewerRole
   label?: string
+  subject: string
 }
 
 export interface ConsumedPairTicket {
   role: ViewerRole
   label?: string
+  subject: string
 }
 
 export interface QrPairingPayload {
@@ -46,7 +49,8 @@ export class PairingTicketManager {
   issueTicket(opts?: {
     role?: ViewerRole
     label?: string
-  }): { pairCode: string; expiresInSec: number; role: ViewerRole; label?: string } {
+    subject?: string
+  }): { pairCode: string; expiresInSec: number; role: ViewerRole; label?: string; subject: string } {
     this.prune()
     if (this.tickets.size >= MAX_ACTIVE_PAIR_CODES) {
       const oldestKey = this.tickets.keys().next().value
@@ -58,16 +62,25 @@ export class PairingTicketManager {
     const codeHash = crypto.createHash('sha256').update(pairCode, 'utf8').digest()
     const role: ViewerRole = opts?.role ?? 'owner'
     const label = opts?.label?.trim().slice(0, 64) || undefined
+    const explicitSubject = opts?.subject?.trim().slice(0, 160)
+    const subject =
+      role === 'owner'
+        ? OWNER_SUBJECT
+        : explicitSubject && explicitSubject !== OWNER_SUBJECT
+          ? explicitSubject
+          : `pair:${id}`
     this.tickets.set(id, {
       codeHash,
       expiresAt: Date.now() + PAIR_CODE_TTL_MS,
       role,
+      subject,
       ...(label ? { label } : {}),
     })
     return {
       pairCode,
       expiresInSec: Math.floor(PAIR_CODE_TTL_MS / 1000),
       role,
+      subject,
       ...(label ? { label } : {}),
     }
   }
@@ -89,6 +102,7 @@ export class PairingTicketManager {
     if (!matched) return null
     return {
       role: entry.role,
+      subject: entry.subject,
       ...(entry.label ? { label: entry.label } : {}),
     }
   }

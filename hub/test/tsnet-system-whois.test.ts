@@ -59,7 +59,10 @@ describe('TsnetManager macOS/userspace netstack proxyMapper & WhoIs verification
     // 1. Proxied macOS Tailscale.app netstack socket on 127.0.0.1:54321 -> verified with peer's real Tailscale IP!
     const proxied = await mgr.verifyInboundSocket(mockSocket('::ffff:127.0.0.1', 54321))
     expect(proxied).toEqual({
+      access: 'same_user',
       sameUser: true,
+      role: 'owner',
+      subject: 'owner',
       loginName: 'owner@example.com',
       displayName: 'Owner',
       nodeName: 'lework-android-phone',

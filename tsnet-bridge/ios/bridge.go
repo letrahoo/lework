@@ -213,6 +213,34 @@ func LeworkTsnetPortalProxyStatus() *C.char {
 	return toCStringJson(mgr.PortalProxyStatus())
 }
 
+//export LeworkTsnetEnsureForwarder
+func LeworkTsnetEnsureForwarder(tailscaleIP *C.char) *C.char {
+	bridgeMu.Lock()
+	mgr := bridgeMgr
+	bridgeMu.Unlock()
+	if mgr == nil {
+		return toCStringJson(map[string]any{
+			"ok":    false,
+			"error": "tsnet not started",
+		})
+	}
+	ip := ""
+	if tailscaleIP != nil {
+		ip = C.GoString(tailscaleIP)
+	}
+	localURL, err := mgr.EnsureForwarderForIP(ip)
+	if err != nil {
+		return toCStringJson(map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+	}
+	return toCStringJson(map[string]any{
+		"ok":            true,
+		"localProxyUrl": localURL,
+	})
+}
+
 //export LeworkTsnetFreeString
 func LeworkTsnetFreeString(ptr *C.char) {
 	if ptr != nil {

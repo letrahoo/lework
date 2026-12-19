@@ -20,6 +20,8 @@ export type EmitAgentEvent = (body: AgentEventBody) => void
 
 export interface TurnExecutionContext {
   viewerRole: ViewerRole
+  viewerSubject?: string
+  viewerLabel?: string
   tokenKid?: string
   grants?: string[]
   grantSelections?: Record<string, string[]>

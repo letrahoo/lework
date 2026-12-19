@@ -52,6 +52,7 @@ object JvmPlatformTestHooks {
     var tsnetEnabled: Boolean = false
     var tsnetControlUrl: String? = null
     var tsnetStatus: MobileTsnetStatus = MobileTsnetStatus()
+    var tsnetForwardersByIp: MutableMap<String, String> = mutableMapOf()
     var qrScanSupported: Boolean = false
     var nextScannedQrResult: String? = null
     var pairedHosts: List<PairedHost> = emptyList()
@@ -169,6 +170,7 @@ object JvmPlatformTestHooks {
         tsnetEnabled = false
         tsnetControlUrl = null
         tsnetStatus = MobileTsnetStatus()
+        tsnetForwardersByIp.clear()
         qrScanSupported = false
         nextScannedQrResult = null
         pairedHosts = emptyList()
@@ -554,6 +556,13 @@ actual suspend fun logoutMobileTsnet(): MobileTsnetStatus {
     JvmPlatformTestHooks.tsnetStatus = MobileTsnetStatus(available = JvmPlatformTestHooks.tsnetAvailable, backendState = "NeedsLogin")
     return JvmPlatformTestHooks.tsnetStatus
 }
+
+actual suspend fun ensureMobileTsnetForwarder(tailscaleIp: String): String? =
+    if (JvmDesktopRuntime.isEnabled) {
+        DesktopTsnetDaemon.ensureForwarder(tailscaleIp)
+    } else {
+        JvmPlatformTestHooks.tsnetForwardersByIp[tailscaleIp.trim()]
+    }
 
 actual fun loadSavedTsnetEnabled(): Boolean =
     if (JvmDesktopRuntime.isEnabled) {

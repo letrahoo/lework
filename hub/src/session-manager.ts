@@ -29,6 +29,7 @@ import {
   type SessionWorktreeInfo,
   type ViewerRole,
 } from '@lework/protocol'
+import { OWNER_SUBJECT } from './config.ts'
 import type {
   EngineAdapter,
   EngineSession,
@@ -36,6 +37,30 @@ import type {
   StagedPromptImage,
   TurnExecutionContext,
 } from './engines/types.ts'
+
+export interface ViewerIdentity {
+  role: ViewerRole
+  subject: string
+  label?: string
+}
+
+export function normalizeViewerIdentity(viewer?: ViewerIdentity | ViewerRole): ViewerIdentity {
+  if (!viewer) {
+    return { role: 'owner', subject: OWNER_SUBJECT }
+  }
+  if (typeof viewer === 'string') {
+    return {
+      role: viewer,
+      subject: viewer === 'owner' ? OWNER_SUBJECT : `legacy:${viewer}`,
+    }
+  }
+  const trimmed = viewer.subject?.trim() ?? ''
+  return {
+    role: viewer.role,
+    subject: trimmed || (viewer.role === 'owner' ? OWNER_SUBJECT : `legacy:${viewer.role}`),
+    ...(viewer.label ? { label: viewer.label } : {}),
+  }
+}
 import type { BrowserManager } from './browser/manager.ts'
 import { formatEngineTurnError } from './engines/network-error.ts'
 import { discoverEngineSlashCommands } from './engines/slash-commands.ts'
@@ -130,6 +155,7 @@ interface ManagedSession {
   pendingProviderReopen?: boolean
   ownerRole?: ViewerRole
   ownerTokenKid?: string
+  ownerSubject?: string
 }
 
 export interface SessionManagerCallbacks {
@@ -261,18 +287,23 @@ export class SessionManager {
     }
   }
 
-  canViewerAccessSession(sessionId: string, viewerRole: ViewerRole = 'owner'): boolean {
-    if (viewerRole === 'owner') return true
-    if (sessionId.startsWith('host:')) return false
-    const role =
-      this.sessions.get(sessionId)?.ownerRole ??
-      this.metaStore.get(sessionId)?.ownerRole ??
-      'owner'
-    return role === viewerRole
+  private resolveSessionOwnerSubject(sessionId: string): string {
+    const managed = this.sessions.get(sessionId)
+    const stored = this.metaStore.get(sessionId)
+    const explicit = managed?.ownerSubject ?? stored?.ownerSubject
+    if (explicit && explicit.trim()) return explicit.trim()
+    const role = managed?.ownerRole ?? stored?.ownerRole ?? 'owner'
+    return role === 'owner' ? OWNER_SUBJECT : `legacy:${role}`
   }
 
-  assertViewerCanAccessSession(sessionId: string, viewerRole: ViewerRole = 'owner'): void {
-    if (!this.canViewerAccessSession(sessionId, viewerRole)) {
+  canViewerAccessSession(sessionId: string, viewerInput: ViewerIdentity | ViewerRole = 'owner'): boolean {
+    const viewer = normalizeViewerIdentity(viewerInput)
+    if (sessionId.startsWith('host:')) return viewer.role === 'owner'
+    return this.resolveSessionOwnerSubject(sessionId) === viewer.subject
+  }
+
+  assertViewerCanAccessSession(sessionId: string, viewerInput: ViewerIdentity | ViewerRole = 'owner'): void {
+    if (!this.canViewerAccessSession(sessionId, viewerInput)) {
       throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权访问该会话')
     }
   }
@@ -440,12 +471,13 @@ export class SessionManager {
     return count
   }
 
-  listSessions(engineId?: string, viewerRole: ViewerRole = 'owner'): SessionMeta[] {
+  listSessions(engineId?: string, viewerInput: ViewerIdentity | ViewerRole = 'owner'): SessionMeta[] {
+    const viewer = normalizeViewerIdentity(viewerInput)
     const hubSessions = [...this.sessions.values()]
-      .filter(s => this.canViewerAccessSession(s.meta.id, viewerRole))
+      .filter(s => this.canViewerAccessSession(s.meta.id, viewer))
       .map(s => this.decorateManagedMeta(s))
     const hostSessions =
-      viewerRole === 'owner'
+      viewer.role === 'owner'
         ? this.hostInspector
             .discoverHostSessions()
             .filter(s => !this.isSupersededByHubSession(s.id))
@@ -453,7 +485,7 @@ export class SessionManager {
         : []
 
     const restored = [...this.tasks.values()]
-      .filter(r => !this.sessions.has(r.meta.id) && this.canViewerAccessSession(r.meta.id, viewerRole))
+      .filter(r => !this.sessions.has(r.meta.id) && this.canViewerAccessSession(r.meta.id, viewer))
       .map(r => this.metaStore.applyToMeta(r.meta))
     const merged = [...hubSessions, ...restored, ...hostSessions]
     const filtered = engineId ? merged.filter(s => s.engineId === engineId) : merged
@@ -526,6 +558,7 @@ export class SessionManager {
     resumeNativeId?: string
     seedEvents?: AgentEvent[]
     viewerRole?: ViewerRole
+    viewerSubject?: string
     tokenKid?: string
   }): Promise<SessionMeta> {
     checkModeForEngine(params.engineId, params.mode)
@@ -614,8 +647,10 @@ export class SessionManager {
       this.metaStore.setAutomation(sessionId, params.automation, { baseMeta: meta })
     }
     const ownerRole: ViewerRole = params.viewerRole ?? 'owner'
-    if (ownerRole !== 'owner' || params.tokenKid) {
-      this.metaStore.setOwner(sessionId, ownerRole, params.tokenKid)
+    const ownerSubject =
+      params.viewerSubject?.trim() || (ownerRole === 'owner' ? OWNER_SUBJECT : `legacy:${ownerRole}`)
+    if (ownerRole !== 'owner' || params.tokenKid || ownerSubject !== OWNER_SUBJECT) {
+      this.metaStore.setOwner(sessionId, ownerRole, params.tokenKid, ownerSubject)
     }
 
     const managed: ManagedSession = {
@@ -632,6 +667,7 @@ export class SessionManager {
       ...(params.providerId ? { providerId: params.providerId } : {}),
       extraEnv,
       ownerRole,
+      ownerSubject,
       ...(params.tokenKid ? { ownerTokenKid: params.tokenKid } : {}),
     }
     this.sessions.set(sessionId, managed)
@@ -2242,6 +2278,7 @@ export class SessionManager {
       resumeNativeId: forkedNativeId,
       seedEvents,
       viewerRole: managed.ownerRole,
+      viewerSubject: managed.ownerSubject,
       tokenKid: managed.ownerTokenKid,
     })
     return forkedMeta
@@ -3082,12 +3119,10 @@ export class SessionManager {
     return out
   }
 
-  searchSessions(params: SessionSearchParams, viewerRole: ViewerRole = 'owner'): SessionSearchResult {
+  searchSessions(params: SessionSearchParams, viewerInput: ViewerIdentity | ViewerRole = 'owner'): SessionSearchResult {
+    const viewer = normalizeViewerIdentity(viewerInput)
     const allSources = this.collectSearchableSources()
-    const sources =
-      viewerRole === 'owner'
-        ? allSources
-        : allSources.filter(s => this.canViewerAccessSession(s.meta.id, viewerRole))
+    const sources = allSources.filter(s => this.canViewerAccessSession(s.meta.id, viewer))
     return this.searchIndex.search(params, sources)
   }
 
