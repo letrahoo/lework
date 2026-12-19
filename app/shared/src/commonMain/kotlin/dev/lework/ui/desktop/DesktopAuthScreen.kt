@@ -489,10 +489,13 @@ internal fun DesktopAuthScreen(
                                 if (state.tsnetStatus.backendState == "Running") {
                                     val totalPeers = state.tsnetStatus.peers.size
                                     val onlinePeers = state.tsnetStatus.peers.count { it.online }
+                                    val hasSharedPeers = state.tsnetStatus.peers.any { !it.sameUser }
                                     val peerHint = when {
+                                        onlinePeers > 0 && hasSharedPeers -> "在线可用节点 $onlinePeers 台"
                                         onlinePeers > 0 -> "同账号在线节点 $onlinePeers 台"
+                                        totalPeers > 0 && hasSharedPeers -> "已发现节点 $totalPeers 台"
                                         totalPeers > 0 -> "同账号已注册节点 $totalPeers 台"
-                                        else -> "暂未发现其他同账号节点"
+                                        else -> "暂未发现可用节点"
                                     }
                                     Text(
                                         text = "当前账号：${state.tsnetStatus.loginName ?: "已登录"} · $peerHint",

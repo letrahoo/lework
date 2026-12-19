@@ -258,6 +258,8 @@ export class PluginRegistry {
 
   async listPortals(opts: {
     viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
     refreshHealth?: boolean
     supportsEmbeddedPortals?: boolean
   }): Promise<PortalItem[]> {
@@ -266,6 +268,8 @@ export class PluginRegistry {
     for (const provider of this.portalProviders) {
       const items = await provider.listPortals({
         viewerRole: opts.viewerRole,
+        viewerSubject: opts.viewerSubject,
+        viewerLabel: opts.viewerLabel,
         refreshHealth: opts.refreshHealth,
         supportsEmbeddedPortals: opts.supportsEmbeddedPortals === true,
       })
@@ -274,9 +278,6 @@ export class PluginRegistry {
         if (parsed.embeddedOnly && !opts.supportsEmbeddedPortals) continue
         if (parsed.roles && parsed.roles.length > 0 && !parsed.roles.includes(opts.viewerRole)) {
           continue
-        }
-        if (parsed.healthArchive && opts.viewerRole !== 'owner') {
-          delete parsed.healthArchive
         }
         byId.set(parsed.id, parsed)
       }
@@ -298,7 +299,7 @@ export class PluginRegistry {
 
   async invokeQuickAction(
     actionId: string,
-    opts: { viewerRole: ViewerRole; values: Record<string, string> },
+    opts: { viewerRole: ViewerRole; viewerSubject?: string; viewerLabel?: string; values: Record<string, string> },
   ): Promise<QuickActionInvokeResult> {
     const handler = this.quickActions.get(actionId)
     if (!handler) {
@@ -318,6 +319,8 @@ export class PluginRegistry {
     }
     const rawRes = await handler.invoke({
       viewerRole: opts.viewerRole,
+      viewerSubject: opts.viewerSubject,
+      viewerLabel: opts.viewerLabel,
       values: opts.values,
     })
     return QuickActionInvokeResult.parse(rawRes)
@@ -325,6 +328,8 @@ export class PluginRegistry {
 
   async enforceAccessPolicy(opts: {
     viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
     tokenKid?: string
     method: MethodName
     params: unknown
@@ -349,6 +354,8 @@ export class PluginRegistry {
 
   async canAccessEngine(opts: {
     viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
     tokenKid?: string
     engineId: string
   }): Promise<boolean> {
@@ -358,6 +365,8 @@ export class PluginRegistry {
     try {
       await this.enforceAccessPolicy({
         viewerRole: opts.viewerRole,
+        viewerSubject: opts.viewerSubject,
+        viewerLabel: opts.viewerLabel,
         tokenKid: opts.tokenKid,
         method: 'session.create',
         params: { engineId: opts.engineId, cwd: '' },

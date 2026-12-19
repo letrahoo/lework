@@ -30,6 +30,7 @@ import dev.lework.platform.appVersionLabel
 import dev.lework.platform.canScanQrCode
 import dev.lework.platform.loadSavedTsnetControlUrl
 import dev.lework.protocol.PlatformType
+import dev.lework.protocol.ViewerRole
 import dev.lework.store.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -301,10 +302,13 @@ internal fun AuthEntryView(
                                 if (state.tsnetStatus.backendState == "Running") {
                                     val totalPeers = state.tsnetStatus.peers.size
                                     val onlinePeers = state.tsnetStatus.peers.count { it.online }
+                                    val hasSharedPeers = state.tsnetStatus.peers.any { !it.sameUser }
                                     val peerHint = when {
+                                        onlinePeers > 0 && hasSharedPeers -> "在线可用节点 $onlinePeers 台"
                                         onlinePeers > 0 -> "同账号在线节点 $onlinePeers 台"
+                                        totalPeers > 0 && hasSharedPeers -> "已发现节点 $totalPeers 台"
                                         totalPeers > 0 -> "同账号已注册节点 $totalPeers 台"
-                                        else -> "暂未发现其他同账号节点"
+                                        else -> "暂未发现可用节点"
                                     }
                                     Text(
                                         text = "当前账号：${state.tsnetStatus.loginName ?: "已登录"} · $peerHint",
@@ -636,6 +640,13 @@ internal fun tsnetPlatformLabel(platform: PlatformType, fallbackOs: String? = nu
     PlatformType.OTHER -> fallbackOs?.trim()?.takeIf { it.isNotEmpty() }
 }
 
+internal fun tsnetRoleLabel(role: ViewerRole?): String = when (role) {
+    ViewerRole.FAMILY_MEMBER -> "家庭成员"
+    ViewerRole.MEMBER -> "成员授权"
+    ViewerRole.VIEWER -> "只读授权"
+    ViewerRole.OWNER, null -> "共享授权"
+}
+
 @Composable
 internal fun TsnetDiscoveredHubList(
     hubs: List<DiscoveredTsnetHub>,
@@ -643,6 +654,9 @@ internal fun TsnetDiscoveredHubList(
     onSelectHub: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val singlePendingShared = hubs.size == 1 &&
+        (hubs[0].isAllowlistedSharedHost || !hubs[0].sameUserPeer) &&
+        !hubs[0].alreadyPaired
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -650,7 +664,11 @@ internal fun TsnetDiscoveredHubList(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "发现 ${hubs.size} 台可用主机 · 点击选择连接",
+            text = if (singlePendingShared) {
+                "发现共享主机 · 请确认归属后点击连接"
+            } else {
+                "发现 ${hubs.size} 台可用主机 · 点击选择连接"
+            },
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             color = Everforest.BoldGold,
@@ -661,9 +679,16 @@ internal fun TsnetDiscoveredHubList(
             val isConnectingThis = connectingHubId == key
             val shape = RoundedCornerShape(10.dp)
             val platformLabel = tsnetPlatformLabel(item.hub.platform, item.os)
-            val subtitle = listOf(item.hostName.trim(), item.tailscaleIp.trim())
-                .filter { it.isNotEmpty() }
-                .joinToString(" · ")
+            val sharedBy = item.sharedByDisplay
+            val subtitle = buildList {
+                if (item.isAllowlistedSharedHost && sharedBy != null) {
+                    add("由 $sharedBy 共享")
+                }
+                val cleanHost = item.hostName.trim()
+                val cleanIp = item.tailscaleIp.trim()
+                if (cleanHost.isNotEmpty()) add(cleanHost)
+                if (cleanIp.isNotEmpty()) add(cleanIp)
+            }.joinToString(" · ")
             Surface(
                 shape = shape,
                 color = if (isConnectingThis) Everforest.Bg2 else Everforest.Bg1,
@@ -710,7 +735,7 @@ internal fun TsnetDiscoveredHubList(
                                 )
                             }
                         }
-                        if (item.tailscaleSameUser || item.isCurrentActive || item.alreadyPaired) {
+                        if (item.tailscaleSameUser || item.isAllowlistedSharedHost || item.isCurrentActive || item.alreadyPaired) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -721,6 +746,13 @@ internal fun TsnetDiscoveredHubList(
                                         containerColor = Everforest.BgGreen,
                                         borderColor = Everforest.Green.copy(alpha = 0.45f),
                                         textColor = Everforest.Green,
+                                    )
+                                } else if (item.isAllowlistedSharedHost) {
+                                    TsnetHostPill(
+                                        label = tsnetRoleLabel(item.tailscaleRole),
+                                        containerColor = Everforest.BgBlue,
+                                        borderColor = Everforest.Aqua.copy(alpha = 0.5f),
+                                        textColor = Everforest.Aqua,
                                     )
                                 }
                                 if (item.isCurrentActive) {

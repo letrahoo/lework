@@ -79,11 +79,13 @@ func TestSameAccountDiscoveryAndForwarding(t *testing.T) {
 			LoginName:    "owner@example.com",
 			DisplayName:  "Owner",
 			Peers: []RawPeerInfo{
-				// 1. Same user, lework host -> MUST be discovered first with LocalProxyURL!
-				{UserID: 42, HostName: "lework-hub-mac", DNSName: "lework-hub-mac.ts.net", Online: true, TailscaleIPs: []string{"100.64.0.1"}},
-				// 2. Different user on shared tailnet -> MUST be rejected!
-				{UserID: 99, HostName: "lework-hub-colleague", DNSName: "colleague.ts.net", Online: true, TailscaleIPs: []string{"100.64.0.2"}},
-				// 3. Tagged shared server -> MUST be rejected!
+				// 1. Same user, lework host -> MUST be discovered first with SameUser=true and LocalProxyURL!
+				{UserID: 42, HostName: "lework-hub-mac", DNSName: "lework-hub-mac.ts.net", Online: true, TailscaleIPs: []string{"100.64.0.1"}, OwnerLoginName: "owner@example.com", OwnerDisplayName: "Owner"},
+				// 2. Different user, explicit Lework Hub -> discovered AFTER same-user with SameUser=false!
+				{UserID: 99, HostName: "lework-hub-shared", DNSName: "shared.ts.net", Online: true, TailscaleIPs: []string{"100.64.0.2"}, OwnerLoginName: "family-host@example.com", OwnerDisplayName: "Family Host"},
+				// 3. Different user, generic non-Lework machine -> MUST be rejected!
+				{UserID: 99, HostName: "colleague-macbook", DNSName: "colleague.ts.net", Online: true, TailscaleIPs: []string{"100.64.0.4"}},
+				// 4. Tagged shared server -> MUST be rejected!
 				{UserID: 42, IsTagged: true, HostName: "lework-tagged-ci", DNSName: "ci.ts.net", Online: true, TailscaleIPs: []string{"100.64.0.3"}},
 			},
 		},
@@ -100,12 +102,16 @@ func TestSameAccountDiscoveryAndForwarding(t *testing.T) {
 	defer mgr.Close()
 
 	snap := mgr.Status(context.Background())
-	if len(snap.Peers) != 1 {
-		t.Fatalf("expected exactly 1 same-account untagged peer, got %d: %+v", len(snap.Peers), snap.Peers)
+	if len(snap.Peers) != 2 {
+		t.Fatalf("expected 1 same-account peer + 1 cross-account Lework Hub peer, got %d: %+v", len(snap.Peers), snap.Peers)
 	}
 	peer := snap.Peers[0]
-	if peer.HostName != "lework-hub-mac" || !strings.HasPrefix(peer.LocalProxyURL, "https://127.0.0.1:") {
-		t.Fatalf("unexpected peer candidate: %+v", peer)
+	if peer.HostName != "lework-hub-mac" || !peer.SameUser || !strings.HasPrefix(peer.LocalProxyURL, "https://127.0.0.1:") {
+		t.Fatalf("unexpected primary peer candidate: %+v", peer)
+	}
+	shared := snap.Peers[1]
+	if shared.HostName != "lework-hub-shared" || shared.SameUser || shared.OwnerLoginName != "family-host@example.com" || !strings.HasPrefix(shared.LocalProxyURL, "https://127.0.0.1:") {
+		t.Fatalf("unexpected cross-account shared peer candidate: %+v", shared)
 	}
 
 	// Verify local TCP forwarder pipes bytes end-to-end

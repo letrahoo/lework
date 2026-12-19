@@ -19,6 +19,8 @@ export interface PortalProvider {
   id: string
   listPortals(ctx: {
     viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
     refreshHealth?: boolean
     supportsEmbeddedPortals?: boolean
   }): Promise<PortalItem[]> | PortalItem[]
@@ -28,12 +30,16 @@ export interface QuickActionHandler {
   spec: QuickActionSpec
   invoke(ctx: {
     viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
     values: Record<string, string>
   }): Promise<QuickActionInvokeResult> | QuickActionInvokeResult
 }
 
 export type AccessPolicyHook = (ctx: {
   viewerRole: ViewerRole
+  viewerSubject?: string
+  viewerLabel?: string
   tokenKid?: string
   method: MethodName | string
   params: unknown

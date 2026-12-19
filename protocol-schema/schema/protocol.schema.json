@@ -8761,6 +8761,11 @@
                 "member",
                 "viewer"
               ]
+            },
+            "viewerSubject": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
             }
           },
           "required": [
@@ -9423,6 +9428,11 @@
                 "member",
                 "viewer"
               ]
+            },
+            "viewerSubject": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
             },
             "portals": {
               "type": "array",
