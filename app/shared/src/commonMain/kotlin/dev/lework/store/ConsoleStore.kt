@@ -8632,27 +8632,50 @@ class ConsoleStore(
             )
         }
         appUpdateCheckJob = scope.launch {
-            val result = fetchLatestGitHubReleasePayload(
-                apiUrl = LEWORK_RELEASES_API_URL,
-                fallbackWebUrl = LEWORK_RELEASES_LATEST_WEB_URL,
-            )
+            val appleStorePayload = fetchAppleAppStoreLookupPayload().getOrNull()
+            val appleStoreListing = appleStorePayload
+                ?.takeIf { it.supported }
+                ?.jsonBody
+                ?.let { parseAppStoreLookupJson(it, expectedBundleId = appleStorePayload.bundleId) }
+            val skipGitHubFetch = appleStorePayload?.supported == true && (
+                appleStorePayload.installChannel == IosInstallChannel.APP_STORE ||
+                    (appleStoreListing != null && curSemVer != null && appleStoreListing.version > curSemVer)
+                )
+            val githubResult = if (skipGitHubFetch) {
+                null
+            } else {
+                fetchLatestGitHubReleasePayload(
+                    apiUrl = LEWORK_RELEASES_API_URL,
+                    fallbackWebUrl = LEWORK_RELEASES_LATEST_WEB_URL,
+                )
+            }
             val checkedAt = epochMillis()
-            val release = result.getOrNull()?.let(::resolveGitHubReleasePayload)
-            if (release != null) {
-                val hasUpdate = curSemVer != null && release.version > curSemVer
+            val outcome = resolveAppUpdateCheck(
+                currentVersion = curSemVer,
+                githubResult = githubResult,
+                appleStorePayload = appleStorePayload,
+            )
+            if (outcome.errorMessage == null) {
+                val release = outcome.release
                 logRuntimeEvent(
                     "UPDATE",
-                    "checked manual=$manual current=$curVerStr latest=${release.tagName} hasUpdate=$hasUpdate",
+                    "checked manual=$manual current=$curVerStr latest=${release?.tagName ?: "none"} " +
+                        "hasUpdate=${outcome.hasUpdate} source=${outcome.sourceSummary} " +
+                        "dest=${release?.destinationKind ?: AppUpdateDestinationKind.GITHUB_RELEASE}",
                 )
                 _state.update { s ->
                     val prev = s.appUpdate
-                    val nextDismissed = if (prev.dismissedTag == release.tagName) prev.dismissedTag else null
+                    val nextDismissed = if (release != null && prev.dismissedTag == release.tagName) {
+                        prev.dismissedTag
+                    } else {
+                        null
+                    }
                     s.copy(
                         appUpdate = prev.copy(
                             currentVersion = curVerStr,
                             checking = false,
                             latestRelease = release,
-                            hasUpdate = hasUpdate,
+                            hasUpdate = outcome.hasUpdate,
                             dismissedTag = nextDismissed,
                             lastCheckedAtMs = checkedAt,
                             manualCheckSeq = if (manual) prev.manualCheckSeq + 1 else prev.manualCheckSeq,
@@ -8662,9 +8685,8 @@ class ConsoleStore(
                     )
                 }
             } else {
-                val rawErr = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
                 if (manual) {
-                    logRuntimeEvent("UPDATE", "manual check failed err=${rawErr ?: "parse_empty"}")
+                    logRuntimeEvent("UPDATE", "manual check failed err=${outcome.errorMessage}")
                 }
                 _state.update { s ->
                     val prev = s.appUpdate
@@ -8674,11 +8696,7 @@ class ConsoleStore(
                             checking = false,
                             lastCheckedAtMs = if (manual) checkedAt else prev.lastCheckedAtMs,
                             manualCheckSeq = if (manual) prev.manualCheckSeq + 1 else prev.manualCheckSeq,
-                            checkError = if (manual) {
-                                "检查更新失败：${rawErr ?: "无法解析 GitHub Release 信息，请检查网络连接"}"
-                            } else {
-                                prev.checkError
-                            },
+                            checkError = if (manual) outcome.errorMessage else prev.checkError,
                         ),
                     )
                 }
@@ -8815,9 +8833,25 @@ class ConsoleStore(
             return
         }
 
+        if (release.destinationKind == AppUpdateDestinationKind.APPLE_APP_STORE ||
+            release.destinationKind == AppUpdateDestinationKind.APPLE_TESTFLIGHT
+        ) {
+            val launched = openIosAppUpdateDestination(
+                IosAppUpdateLaunchRequest(
+                    destination = release.destinationKind,
+                    appStoreUrl = release.appStoreUrl,
+                    testFlightUrl = release.testFlightUrl,
+                    appleAppId = release.appleAppId,
+                    fallbackWebUrl = release.htmlUrl,
+                ),
+            )
+            if (launched) return
+        }
+
         val isAndroid = platformName().contains("android", ignoreCase = true)
         val targetUrl = when {
             isAndroid && release.androidApkAsset != null -> release.androidApkAsset.downloadUrl
+            release.destinationKind == AppUpdateDestinationKind.APPLE_APP_STORE && release.appStoreUrl != null -> release.appStoreUrl
             else -> release.htmlUrl
         }
         if (isSafeExternalLink(targetUrl)) {

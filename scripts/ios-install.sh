@@ -139,6 +139,18 @@ cp "$IOS_DIR/iosApp/Info.plist" "$GENERATED_INFO_PLIST"
 /usr/libexec/PlistBuddy -c "Set :LeworkBuildChannel $EFFECTIVE_IOS_CHANNEL" "$GENERATED_INFO_PLIST" 2>/dev/null || \
   /usr/libexec/PlistBuddy -c "Add :LeworkBuildChannel string $EFFECTIVE_IOS_CHANNEL" "$GENERATED_INFO_PLIST"
 
+EFFECTIVE_IOS_APP_STORE_ID="${LEWORK_IOS_APP_STORE_ID:-}"
+EFFECTIVE_IOS_TESTFLIGHT_URL="${LEWORK_IOS_TESTFLIGHT_URL:-}"
+apply_ios_update_meta() {
+  if [[ -n "$EFFECTIVE_IOS_APP_STORE_ID" ]]; then
+    plutil -replace LeworkAppleAppId -string "$EFFECTIVE_IOS_APP_STORE_ID" "$GENERATED_INFO_PLIST"
+  fi
+  if [[ -n "$EFFECTIVE_IOS_TESTFLIGHT_URL" ]]; then
+    plutil -replace LeworkTestFlightUrl -string "$EFFECTIVE_IOS_TESTFLIGHT_URL" "$GENERATED_INFO_PLIST"
+  fi
+}
+apply_ios_update_meta
+
 if [[ "$MODE" == "--simulator" ]]; then
   echo "==> Building iosApp v$EFFECTIVE_IOS_VERSION ($EFFECTIVE_IOS_BUILD) for iOS Simulator (arm64)..."
   xcodebuild \
@@ -322,6 +334,34 @@ if [[ "$MODE" == "--testflight" ]]; then
 
   rm -rf "$ARCHIVE_PATH" "$EXPORT_DIR"
   mkdir -p "$EXPORT_DIR"
+
+  # Best-effort resolution of App Store Connect App ID & active TestFlight Public Link
+  # so the iOS app can deep-link directly to its TestFlight app page when not yet on the App Store.
+  if [[ "$API_KEY_COUNT" -eq 3 && ( -z "$EFFECTIVE_IOS_APP_STORE_ID" || -z "$EFFECTIVE_IOS_TESTFLIGHT_URL" ) && -f "$REPO_ROOT/scripts/apple-app-meta.mjs" ]]; then
+    ASC_META="$(node "$REPO_ROOT/scripts/apple-app-meta.mjs" \
+      --bundle-id "$BUNDLE_ID" \
+      --api-key "$API_KEY_ABS_PATH" \
+      --api-key-id "$API_KEY_ID" \
+      --api-issuer "$API_ISSUER_ID" 2>/dev/null | node -e '
+        let raw = "";
+        process.stdin.on("data", c => (raw += c));
+        process.stdin.on("end", () => {
+          try {
+            const m = JSON.parse(raw);
+            process.stdout.write(`${m.appleAppId || ""}|${m.testFlightUrl || ""}`);
+          } catch {}
+        });
+      ' || true)"
+    if [[ -n "$ASC_META" && "$ASC_META" != "|" ]]; then
+      IFS='|' read -r _ASC_APP_ID _ASC_TF_URL <<< "$ASC_META"
+      [[ -z "$EFFECTIVE_IOS_APP_STORE_ID" && -n "${_ASC_APP_ID:-}" ]] && EFFECTIVE_IOS_APP_STORE_ID="$_ASC_APP_ID"
+      [[ -z "$EFFECTIVE_IOS_TESTFLIGHT_URL" && -n "${_ASC_TF_URL:-}" ]] && EFFECTIVE_IOS_TESTFLIGHT_URL="$_ASC_TF_URL"
+      apply_ios_update_meta
+      _TF_LINK_STATE="none"
+      [[ -n "$EFFECTIVE_IOS_TESTFLIGHT_URL" ]] && _TF_LINK_STATE="configured"
+      echo "==> Resolved App Store Connect update metadata (appleAppId=${EFFECTIVE_IOS_APP_STORE_ID:-none}, testFlightPublicLink=${_TF_LINK_STATE})"
+    fi
+  fi
 
   # Prefer deterministic Manual App Store Distribution signing whenever an App Store Connect API Key
   # and a local/CI "Apple Distribution" identity are both available. This reuses the installed

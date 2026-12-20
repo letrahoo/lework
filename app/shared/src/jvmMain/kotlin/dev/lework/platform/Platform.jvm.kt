@@ -85,6 +85,9 @@ object JvmPlatformTestHooks {
     var localTimezoneOverride: String? = null
     var clientDiagnosticsOverride: ClientDiagnosticInfo? = null
     var onFetchLatestRelease: (suspend (apiUrl: String, fallbackWebUrl: String) -> Result<GitHubReleaseFetchPayload>)? = null
+    var onFetchAppleAppStoreLookup: (suspend () -> Result<AppleAppStoreLookupPayload>)? = null
+    var onOpenIosAppUpdateDestination: ((IosAppUpdateLaunchRequest) -> Boolean)? = null
+    val iosUpdateLaunchRequests = mutableListOf<IosAppUpdateLaunchRequest>()
     var canInstallDesktopUpdate: Boolean = false
     var onInstallDesktopUpdate: (
         suspend (
@@ -210,6 +213,9 @@ object JvmPlatformTestHooks {
         localTimezoneOverride = null
         clientDiagnosticsOverride = null
         onFetchLatestRelease = null
+        onFetchAppleAppStoreLookup = null
+        onOpenIosAppUpdateDestination = null
+        iosUpdateLaunchRequests.clear()
         canInstallDesktopUpdate = false
         onInstallDesktopUpdate = null
         canInstallAndroidUpdate = false
@@ -740,6 +746,20 @@ actual suspend fun fetchLatestGitHubReleasePayload(
         JvmPlatformTestHooks.onFetchLatestRelease?.invoke(apiUrl, fallbackWebUrl)
             ?: Result.failure(UnsupportedOperationException("Release check hook not configured in test mode"))
     }
+
+actual suspend fun fetchAppleAppStoreLookupPayload(): Result<AppleAppStoreLookupPayload> =
+    if (JvmDesktopRuntime.isEnabled) {
+        Result.success(AppleAppStoreLookupPayload(supported = false))
+    } else {
+        JvmPlatformTestHooks.onFetchAppleAppStoreLookup?.invoke()
+            ?: Result.success(AppleAppStoreLookupPayload(supported = false))
+    }
+
+actual fun openIosAppUpdateDestination(request: IosAppUpdateLaunchRequest): Boolean {
+    if (JvmDesktopRuntime.isEnabled) return false
+    JvmPlatformTestHooks.iosUpdateLaunchRequests.add(request)
+    return JvmPlatformTestHooks.onOpenIosAppUpdateDestination?.invoke(request) ?: true
+}
 
 actual fun canInstallDesktopDmgUpdate(): Boolean =
     if (JvmDesktopRuntime.isEnabled) {

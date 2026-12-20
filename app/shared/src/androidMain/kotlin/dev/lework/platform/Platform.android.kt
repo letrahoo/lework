@@ -1353,6 +1353,11 @@ actual suspend fun fetchLatestGitHubReleasePayload(
 ): Result<GitHubReleaseFetchPayload> =
     AndroidReleaseUpdater.fetchLatestReleasePayload(apiUrl, fallbackWebUrl)
 
+actual suspend fun fetchAppleAppStoreLookupPayload(): Result<AppleAppStoreLookupPayload> =
+    Result.success(AppleAppStoreLookupPayload(supported = false))
+
+actual fun openIosAppUpdateDestination(request: IosAppUpdateLaunchRequest): Boolean = false
+
 actual fun canInstallDesktopDmgUpdate(): Boolean = false
 
 actual suspend fun installDesktopDmgUpdate(
