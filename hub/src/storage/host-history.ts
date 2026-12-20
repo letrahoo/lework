@@ -186,7 +186,8 @@ export class HostTaskInspector {
       }
     }
     if (engineId === 'codex') {
-      const cfg = readCodexLocalSettings(this.homeDir, models)
+      // Only new drafts opt into automatic review by default, never imported threads.
+      const cfg = readCodexLocalSettings(this.homeDir, models, 'autoReview')
       return {
         defaultModel: cfg.model,
         defaultMode: cfg.defaultMode === 'autoReview' && !supportsAutoReview ? 'auto' : cfg.defaultMode,
