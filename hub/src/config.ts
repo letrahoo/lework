@@ -3,10 +3,51 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { HubRole } from '@lework/protocol'
+import type { HubRole, ViewerRole } from '@lework/protocol'
 import type { LegacyNotificationConfig } from './notifications/store.ts'
 import type { HubBrowserConfig } from './browser/types.ts'
 import { defaultDataDir, detectPlatform } from './platform/index.ts'
+
+export const OWNER_SUBJECT = 'owner'
+export type RestrictedViewerRole = Exclude<ViewerRole, 'owner'>
+
+const RESTRICTED_VIEWER_ROLES = new Set<string>(['family_member', 'member', 'viewer'])
+
+export interface TailscaleAllowlistEntry {
+  loginName: string
+  role: RestrictedViewerRole
+  label?: string
+  subject?: string
+}
+
+export function normalizeTailscaleLoginName(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+export function normalizeTailscaleAllowlist(raw: unknown): TailscaleAllowlistEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const byLogin = new Map<string, TailscaleAllowlistEntry>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const rawLogin = typeof rec.loginName === 'string' ? normalizeTailscaleLoginName(rec.loginName) : ''
+    if (!rawLogin || rawLogin.length > 160 || /\s/.test(rawLogin)) continue
+    const rawRole = typeof rec.role === 'string' ? rec.role.trim() : ''
+    // SECURITY: allowlist entries may never escalate a foreign Tailscale account to `owner`.
+    if (!RESTRICTED_VIEWER_ROLES.has(rawRole)) continue
+    const label =
+      typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim().slice(0, 64) : undefined
+    const rawSubject = typeof rec.subject === 'string' ? rec.subject.trim().slice(0, 160) : ''
+    const subject = rawSubject && rawSubject !== OWNER_SUBJECT ? rawSubject : undefined
+    byLogin.set(rawLogin, {
+      loginName: rawLogin,
+      role: rawRole as RestrictedViewerRole,
+      ...(label ? { label } : {}),
+      ...(subject ? { subject } : {}),
+    })
+  }
+  return [...byLogin.values()]
+}
 
 function normalizeHostnameForComparison(raw: string): string {
   return raw.trim().replace(/\.local$/i, '').toLowerCase()
@@ -153,6 +194,8 @@ export interface HubConfig {
   /** Optional embedded Tailscale tsnet mesh configuration. */
   tsnetEnabled?: boolean
   tsnetControlUrl?: string
+  /** Optional allowlist of non-owner Tailscale accounts permitted to access this Hub with restricted roles. */
+  tailscaleAllowlist?: TailscaleAllowlistEntry[]
   /** Retained for existing installations and rollback. */
   notifications?: LegacyNotificationConfig
   /** Optional pluggable browser capability & custom MCP providers configuration. */
@@ -226,6 +269,9 @@ export function loadOrCreateConfig(
     slaveJoinToken: overrides.slaveJoinToken ?? stored.slaveJoinToken ?? crypto.randomBytes(24).toString('base64url'),
     tsnetEnabled: overrides.tsnetEnabled ?? stored.tsnetEnabled,
     tsnetControlUrl: overrides.tsnetControlUrl ?? stored.tsnetControlUrl ?? (process.env.LEWORK_TSNET_CONTROL_URL?.trim() || undefined),
+    ...(normalizeTailscaleAllowlist(overrides.tailscaleAllowlist ?? stored.tailscaleAllowlist)
+      ? { tailscaleAllowlist: normalizeTailscaleAllowlist(overrides.tailscaleAllowlist ?? stored.tailscaleAllowlist) }
+      : {}),
     notifications: overrides.notifications ?? stored.notifications,
     browser: overrides.browser ?? stored.browser,
     cpaEndpoint: overrides.cpaEndpoint ?? stored.cpaEndpoint ?? 'http://127.0.0.1:8317',

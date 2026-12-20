@@ -1777,6 +1777,8 @@ export const Methods = {
       brand: HubBrand.optional(),
       /** Effective role bound to the authenticated bearer token (`owner` by default). */
       viewerRole: ViewerRole.optional(),
+      /** Stable principal subject bound to the authenticated viewer (e.g. `owner` or `tailscale:<login>`). */
+      viewerSubject: z.string().min(1).max(160).optional(),
     }),
   },
   'hub.status': {
@@ -1790,6 +1792,7 @@ export const Methods = {
       connectedClients: z.array(ConnectedClientInfo).optional(),
       brand: HubBrand.optional(),
       viewerRole: ViewerRole.optional(),
+      viewerSubject: z.string().min(1).max(160).optional(),
       portals: z.array(PortalItem).optional(),
       quickActions: z.array(QuickActionSpec).optional(),
       browser: BrowserStateResult.optional(),

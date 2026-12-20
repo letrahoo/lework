@@ -17,7 +17,13 @@ import type {
 } from '@lework/protocol'
 import { collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjour.ts'
 import { callLocalHubAdmin, callLocalHubAdminDetailed, probeLocalHubStatus, type LocalHubAdminRequestOptions } from './cli-status.ts'
-import { loadOrCreateConfig } from './config.ts'
+import {
+  loadOrCreateConfig,
+  normalizeTailscaleAllowlist,
+  normalizeTailscaleLoginName,
+  type RestrictedViewerRole,
+  type TailscaleAllowlistEntry,
+} from './config.ts'
 import { HUB_BUILD_CHANNEL, HUB_VERSION } from './version.ts'
 import {
   atomicSymlink,
@@ -315,6 +321,7 @@ async function main(): Promise<void> {
     const explicitHost = parseStringFlag(args, '--host')
     const pairRoleFlag = parseStringFlag(args, '--role')
     const pairLabelFlag = parseStringFlag(args, '--label')
+    const pairSubjectFlag = parseStringFlag(args, '--subject')
     const allowedViewerRoles = new Set(['owner', 'family_member', 'member', 'viewer'])
     if (pairRoleFlag && !allowedViewerRoles.has(pairRoleFlag)) {
       console.error(
@@ -329,6 +336,7 @@ async function main(): Promise<void> {
       expiresInSec: number
       role?: string
       label?: string
+      subject?: string
       endpoints: string[]
       fingerprint: string
       hub: { id: string; name: string; role: string }
@@ -341,6 +349,7 @@ async function main(): Promise<void> {
       body: {
         role: requestedPairRole,
         ...(pairLabelFlag ? { label: pairLabelFlag } : {}),
+        ...(pairSubjectFlag ? { subject: pairSubjectFlag } : {}),
       },
     })
     if (!liveTicket && requestedPairRole !== 'owner') {
@@ -545,7 +554,114 @@ async function main(): Promise<void> {
       return
     }
 
-    console.log('Usage: hub tsnet <status|login|logout> [--control-url <url>] [--auth-key <key>]')
+    if (action === 'allow') {
+      const subAction = args[2] ?? 'list'
+      const currentEntries: TailscaleAllowlistEntry[] = normalizeTailscaleAllowlist(cfg.tailscaleAllowlist) ?? []
+      const printAllowlist = (entries: TailscaleAllowlistEntry[]) => {
+        if (entries.length === 0) {
+          console.log('Tailscale Allowlist: (empty — only same-account owner peers are permitted)')
+          return
+        }
+        console.log('Tailscale Allowlist:')
+        for (const e of entries) {
+          const subject = e.subject ?? `tailscale:${e.loginName}`
+          const labelPart = e.label ? ` (${e.label})` : ''
+          console.log(`  - ${e.loginName}${labelPart}  role=${e.role}  subject=${subject}`)
+        }
+      }
+
+      if (subAction === 'list') {
+        const remote = await callLocalHubAdmin<{ entries: TailscaleAllowlistEntry[] }>({
+          port: cfg.port,
+          expectedFp: tls.fingerprint,
+          token: cfg.token,
+          method: 'GET',
+          pathname: '/v1/tsnet/allowlist',
+        })
+        printAllowlist(remote?.entries ?? currentEntries)
+        return
+      }
+
+      if (subAction === 'add') {
+        const rawLogin = args[3]?.trim()
+        if (!rawLogin || rawLogin.startsWith('--')) {
+          console.error(
+            'Usage: lework tsnet allow add <tailscale-login> [--role family_member|member|viewer] [--label <name>] [--subject <subject>]',
+          )
+          process.exit(1)
+        }
+        const loginName = normalizeTailscaleLoginName(rawLogin)
+        const roleFlag = parseStringFlag(args, '--role') ?? 'family_member'
+        if (roleFlag !== 'family_member' && roleFlag !== 'member' && roleFlag !== 'viewer') {
+          console.error(
+            `Invalid --role "${roleFlag}". Allowlist only permits restricted roles: family_member, member, viewer (owner is forbidden).`,
+          )
+          process.exit(1)
+        }
+        const labelFlag = parseStringFlag(args, '--label')?.trim()
+        const subjectFlag = parseStringFlag(args, '--subject')?.trim()
+        const nextEntries = [
+          ...currentEntries.filter(e => e.loginName !== loginName),
+          {
+            loginName,
+            role: roleFlag as RestrictedViewerRole,
+            ...(labelFlag ? { label: labelFlag.slice(0, 64) } : {}),
+            ...(subjectFlag && subjectFlag !== 'owner' ? { subject: subjectFlag.slice(0, 160) } : {}),
+          },
+        ]
+        updateStoredConfig({ tailscaleAllowlist: nextEntries })
+        const remote = await callLocalHubAdmin<{ ok: boolean; entries: TailscaleAllowlistEntry[] }>({
+          port: cfg.port,
+          expectedFp: tls.fingerprint,
+          token: cfg.token,
+          method: 'POST',
+          pathname: '/v1/tsnet/allowlist',
+          body: { entries: nextEntries },
+        })
+        console.log(
+          remote?.ok
+            ? `Added ${loginName} (${roleFlag}) and synced live to running hubd.`
+            : `Added ${loginName} (${roleFlag}) to config.json (hubd offline; takes effect on next start).`,
+        )
+        printAllowlist(remote?.entries ?? nextEntries)
+        return
+      }
+
+      if (subAction === 'remove' || subAction === 'rm') {
+        const rawLogin = args[3]?.trim()
+        if (!rawLogin || rawLogin.startsWith('--')) {
+          console.error('Usage: lework tsnet allow remove <tailscale-login>')
+          process.exit(1)
+        }
+        const loginName = normalizeTailscaleLoginName(rawLogin)
+        const nextEntries = currentEntries.filter(e => e.loginName !== loginName)
+        if (nextEntries.length === currentEntries.length) {
+          console.log(`"${loginName}" was not in the Tailscale allowlist.`)
+          return
+        }
+        updateStoredConfig({ tailscaleAllowlist: nextEntries.length > 0 ? nextEntries : undefined })
+        const remote = await callLocalHubAdmin<{ ok: boolean; entries: TailscaleAllowlistEntry[] }>({
+          port: cfg.port,
+          expectedFp: tls.fingerprint,
+          token: cfg.token,
+          method: 'POST',
+          pathname: '/v1/tsnet/allowlist',
+          body: { entries: nextEntries },
+        })
+        console.log(
+          remote?.ok
+            ? `Removed ${loginName} and synced live to running hubd. (Also run \`lework tokens revoke\` to invalidate any existing device tokens.)`
+            : `Removed ${loginName} from config.json (hubd offline).`,
+        )
+        printAllowlist(remote?.entries ?? nextEntries)
+        return
+      }
+
+      console.log('Usage: lework tsnet allow <list|add|remove> ...')
+      process.exit(1)
+    }
+
+    console.log('Usage: hub tsnet <status|login|logout|allow> [--control-url <url>] [--auth-key <key>]')
     process.exit(1)
   }
 

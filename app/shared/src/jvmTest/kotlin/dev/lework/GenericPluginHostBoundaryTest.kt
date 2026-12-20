@@ -223,11 +223,15 @@ class GenericPluginHostBoundaryTest {
         assertFalse(hasPluginHomeCapabilities(listOf(journalPortal), listOf(syncAction), ViewerRole.FAMILY_MEMBER))
         assertTrue(hasPluginHomeCapabilities(listOf(journalPortal), listOf(syncAction), ViewerRole.OWNER))
 
-        // Health archive config is forwarded only for owner role.
+        // Health archive config is forwarded whenever the plugin explicitly declared it for this viewer.
         val ownerReq = assertNotNull(buildInAppPortalRequest(journalPortal, emptyList(), ViewerRole.OWNER))
         assertEquals(sampleArchive, ownerReq.healthArchive)
         val memberReq = assertNotNull(buildInAppPortalRequest(journalPortal, emptyList(), ViewerRole.FAMILY_MEMBER))
-        assertNull(memberReq.healthArchive)
+        assertEquals(sampleArchive, memberReq.healthArchive)
+        val plainPortalReq = assertNotNull(
+            buildInAppPortalRequest(journalPortal.copy(healthArchive = null), emptyList(), ViewerRole.FAMILY_MEMBER),
+        )
+        assertNull(plainPortalReq.healthArchive)
 
         // Generic icon mapping, engine formatting, and no legacy levi-remote peer prefix.
         assertEquals(Icons.Rounded.Refresh, quickActionIcon("sync"))

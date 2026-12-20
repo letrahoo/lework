@@ -7,6 +7,13 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import type { ViewerRole } from '@lework/protocol'
+import {
+  OWNER_SUBJECT,
+  normalizeTailscaleAllowlist,
+  normalizeTailscaleLoginName,
+  type TailscaleAllowlistEntry,
+} from '../config.ts'
 import { defaultDataDir, findExecutable } from '../platform/index.ts'
 
 const execFileAsync = promisify(execFile)
@@ -19,6 +26,9 @@ export interface TsnetPeerCandidate {
   tailscaleIp: string
   online: boolean
   isLeworkNode: boolean
+  sameUser?: boolean
+  ownerLoginName?: string
+  ownerDisplayName?: string
   localProxyUrl?: string
 }
 
@@ -37,8 +47,13 @@ export interface TsnetStatusSnapshot {
   error?: string
 }
 
+export type TailscalePeerAccess = 'same_user' | 'allowlisted'
+
 export interface VerifiedTailscalePeer {
+  access?: TailscalePeerAccess
   sameUser: boolean
+  role?: ViewerRole
+  subject?: string
   loginName: string
   displayName: string
   nodeName: string
@@ -51,6 +66,7 @@ export interface TsnetManagerOptions {
   hubPort?: number
   controlUrl?: string
   authKey?: string
+  allowlist?: TailscaleAllowlistEntry[]
   binaryPath?: string | null
   autoStart?: boolean
   systemTailscaleCli?: string | null
@@ -134,6 +150,7 @@ export class TsnetManager {
   private secret = ''
   private starting: Promise<boolean> | null = null
   private stopped = false
+  private allowlistByLogin = new Map<string, TailscaleAllowlistEntry>()
 
   constructor(opts: TsnetManagerOptions = {}) {
     this.dataDir = opts.dataDir ?? defaultDataDir()
@@ -148,6 +165,26 @@ export class TsnetManager {
       opts.autoStart ?? (hasAuthenticatedTsnetState(this.stateDir) || Boolean(this.authKey))
     this.customSystemCli = opts.systemTailscaleCli
     this.execCli = opts.execCli ?? ((file, args, execOpts) => execFileAsync(file, args, execOpts))
+    this.applyAllowlistMap(opts.allowlist ?? [])
+  }
+
+  private applyAllowlistMap(entries: TailscaleAllowlistEntry[]): void {
+    const normalized = normalizeTailscaleAllowlist(entries) ?? []
+    this.allowlistByLogin = new Map(normalized.map(entry => [entry.loginName, entry]))
+  }
+
+  getAllowlist(): TailscaleAllowlistEntry[] {
+    return [...this.allowlistByLogin.values()]
+  }
+
+  async setAllowlist(entries: TailscaleAllowlistEntry[]): Promise<TailscaleAllowlistEntry[]> {
+    this.applyAllowlistMap(entries)
+    if (this.controlPort > 0) {
+      await this.callBridge('/v1/allowlist', 'POST', {
+        logins: [...this.allowlistByLogin.keys()],
+      })
+    }
+    return this.getAllowlist()
   }
 
   hasEmbeddedBinary(): boolean {
@@ -197,6 +234,9 @@ export class TsnetManager {
     ]
     if (this.controlUrl) args.push('--control-url', this.controlUrl)
     if (this.authKey) args.push('--auth-key', this.authKey)
+    if (this.allowlistByLogin.size > 0) {
+      args.push('--allow-logins', [...this.allowlistByLogin.keys()].join(','))
+    }
 
     return await new Promise<boolean>(resolve => {
       let settled = false
@@ -469,13 +509,31 @@ export class TsnetManager {
           nodeName?: string
           tailscaleIp?: string
         }>(`/v1/whois?localPort=${remotePort}`)
-        if (res?.found && res.sameUser && !res.isTagged && res.loginName) {
-          return {
-            sameUser: true,
-            loginName: res.loginName,
-            displayName: res.displayName || res.loginName,
-            nodeName: res.nodeName || 'tailscale-peer',
-            tailscaleIp: res.tailscaleIp || '',
+        if (res?.found && !res.isTagged && res.loginName) {
+          if (res.sameUser) {
+            return {
+              access: 'same_user',
+              sameUser: true,
+              role: 'owner',
+              subject: OWNER_SUBJECT,
+              loginName: res.loginName,
+              displayName: res.displayName || res.loginName,
+              nodeName: res.nodeName || 'tailscale-peer',
+              tailscaleIp: res.tailscaleIp || '',
+            }
+          }
+          const allowed = this.allowlistByLogin.get(normalizeTailscaleLoginName(res.loginName))
+          if (allowed) {
+            return {
+              access: 'allowlisted',
+              sameUser: false,
+              role: allowed.role,
+              subject: allowed.subject ?? `tailscale:${allowed.loginName}`,
+              loginName: res.loginName,
+              displayName: allowed.label || res.displayName || res.loginName,
+              nodeName: res.nodeName || 'tailscale-peer',
+              tailscaleIp: res.tailscaleIp || '',
+            }
           }
         }
       }
@@ -561,7 +619,13 @@ export class TsnetManager {
       }
       const peerUid = who.UserProfile?.ID
       const isTagged = Array.isArray(who.Node?.Tags) && who.Node!.Tags!.length > 0
-      if (!selfUid || !peerUid || selfUid !== peerUid || isTagged || !who.UserProfile?.LoginName) {
+      const peerLogin = who.UserProfile?.LoginName
+      if (!selfUid || !peerUid || isTagged || !peerLogin) {
+        return null
+      }
+      const sameUser = selfUid === peerUid
+      const allowed = sameUser ? undefined : this.allowlistByLogin.get(normalizeTailscaleLoginName(peerLogin))
+      if (!sameUser && !allowed) {
         return null
       }
       const resolvedPeerIp = isTailscaleIp(remoteIp)
@@ -572,10 +636,25 @@ export class TsnetManager {
       if (!isTailscaleIp(resolvedPeerIp)) {
         return null
       }
+      if (sameUser) {
+        return {
+          access: 'same_user',
+          sameUser: true,
+          role: 'owner',
+          subject: OWNER_SUBJECT,
+          loginName: peerLogin,
+          displayName: who.UserProfile?.DisplayName || peerLogin,
+          nodeName: who.Node?.ComputedName || who.Node?.Name?.replace(/\.$/, '') || resolvedPeerIp,
+          tailscaleIp: resolvedPeerIp,
+        }
+      }
       return {
-        sameUser: true,
-        loginName: who.UserProfile.LoginName,
-        displayName: who.UserProfile.DisplayName || who.UserProfile.LoginName,
+        access: 'allowlisted',
+        sameUser: false,
+        role: allowed!.role,
+        subject: allowed!.subject ?? `tailscale:${allowed!.loginName}`,
+        loginName: peerLogin,
+        displayName: allowed!.label || who.UserProfile?.DisplayName || peerLogin,
         nodeName: who.Node?.ComputedName || who.Node?.Name?.replace(/\.$/, '') || resolvedPeerIp,
         tailscaleIp: resolvedPeerIp,
       }

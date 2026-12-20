@@ -98,6 +98,18 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
         }
     }
 
+    func tsnetEnsureForwarder(tailscaleIp: String, reqId: Int64) {
+        tsnetQueue.async { [weak self] in
+            guard let self else { return }
+            let cIp = strdup(tailscaleIp)
+            defer { free(cIp) }
+            let json = self.consumeGoCString(LeworkTsnetEnsureForwarder(cIp))
+            DispatchQueue.main.async {
+                IosNativeBridge.shared.completeTsnetRequest(reqId: reqId, json: json)
+            }
+        }
+    }
+
     func tsnetLogin(controlUrl: String, authKey: String, reqId: Int64) {
         tsnetQueue.async { [weak self] in
             guard let self else { return }

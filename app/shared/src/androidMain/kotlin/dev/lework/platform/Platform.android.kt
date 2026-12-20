@@ -647,6 +647,38 @@ private object AndroidTsnetDaemon {
     }
 
     @Serializable
+    private data class EnsureForwarderPayload(
+        val tailscaleIp: String,
+    )
+
+    suspend fun ensureForwarder(tailscaleIp: String): String? {
+        val cleanIp = tailscaleIp.trim()
+        if (cleanIp.isEmpty() || !isAvailable()) return null
+        if (proc?.isAlive != true || controlPort <= 0 || secret.isEmpty()) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val body = ProtocolJson.encodeToString(
+                    EnsureForwarderPayload.serializer(),
+                    EnsureForwarderPayload(tailscaleIp = cleanIp),
+                )
+                val conn = (URL("http://127.0.0.1:$controlPort/v1/forwarder/ensure").openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5_000
+                    readTimeout = 8_000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $secret")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(body.encodeToByteArray()) }
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                val parsed = ProtocolJson.decodeFromString(TsnetEnsureForwarderResult.serializer(), raw)
+                if (parsed.ok) parsed.localProxyUrl?.takeIf { it.isNotBlank() } else null
+            }.getOrNull()
+        }
+    }
+
+    @Serializable
     private data class PortalProxyConfigurePayload(
         val rules: List<PortalProxyRulePayload>,
         val allowPublicPassthrough: Boolean = false,
@@ -1062,6 +1094,9 @@ actual suspend fun logoutMobileTsnet(): MobileTsnetStatus {
     AndroidTsnetDaemon.stopAndPurgeState()
     return MobileTsnetStatus(available = AndroidTsnetDaemon.isAvailable(), backendState = "NeedsLogin")
 }
+
+actual suspend fun ensureMobileTsnetForwarder(tailscaleIp: String): String? =
+    AndroidTsnetDaemon.ensureForwarder(tailscaleIp)
 
 actual fun loadSavedTsnetEnabled(): Boolean = prefs()?.getBoolean("tsnet_enabled", memTsnetEnabled) ?: memTsnetEnabled
 

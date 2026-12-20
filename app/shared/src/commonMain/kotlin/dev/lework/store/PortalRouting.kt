@@ -155,6 +155,6 @@ internal fun buildInAppPortalRequest(
         useTailnetProxy = useTailnetProxy,
         proxyRules = rules,
         embeddedOnly = item.embeddedOnly,
-        healthArchive = if (viewerRole == ViewerRole.OWNER) item.healthArchive else null,
+        healthArchive = item.healthArchive,
     )
 }

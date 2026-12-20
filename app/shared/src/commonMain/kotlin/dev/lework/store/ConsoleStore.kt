@@ -2040,7 +2040,7 @@ class ConsoleStore(
             for ((index, host) in candidates.withIndex()) {
                 if (!isActive) break
                 val token = loadHostAccessToken(host.hubId)?.takeIf { it.isNotBlank() } ?: continue
-                val endpointCandidates = buildEndpointCandidatesForPairedHost(host, tsnetPeers)
+                val endpointCandidates = buildEndpointCandidatesWithOnDemandTsnet(host, tsnetPeers)
                 if (endpointCandidates.isEmpty()) continue
                 if (index > 0) {
                     delay(120L)
@@ -2187,6 +2187,94 @@ class ConsoleStore(
             }
         }
         return out.toList()
+    }
+
+    private fun extractTailscaleIpFromUrl(rawUrl: String): String? {
+        val afterScheme = rawUrl.substringAfter("://", rawUrl).substringBefore('/')
+        val host = if (afterScheme.startsWith("[")) {
+            afterScheme.substringAfter('[').substringBefore(']')
+        } else {
+            afterScheme.substringBefore(':')
+        }.trim()
+        if (host.lowercase().startsWith("fd7a:115c:a1e0:")) return host
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val nums = parts.map { it.toIntOrNull() ?: return null }
+        if (nums.any { it < 0 || it > 255 }) return null
+        return if (nums[0] == 100 && nums[1] in 64..127) host else null
+    }
+
+    private suspend fun buildEndpointCandidatesWithOnDemandTsnet(
+        host: PairedHost,
+        tsnetPeers: List<MobileTsnetPeer>,
+    ): List<String> {
+        val base = buildEndpointCandidatesForPairedHost(host, tsnetPeers)
+        if (!isMobileTsnetAvailable() || !loadSavedTsnetEnabled()) return base
+        if (base.any { isEmbeddedTsnetProxyUrl(it) }) return base
+        if (_state.value.tsnetStatus.backendState != "Running") return base
+        val out = LinkedHashSet(base)
+        for (ep in host.endpoints) {
+            val tsIp = extractTailscaleIpFromUrl(ep) ?: continue
+            val proxy = runCatching { ensureMobileTsnetForwarder(tsIp) }.getOrNull()
+                ?.let(::normalizeHubBaseUrl)
+                .orEmpty()
+            if (proxy.isNotEmpty()) {
+                out.add(proxy)
+            }
+        }
+        return out.toList()
+    }
+
+    private fun pinnedFingerprintForHub(hubId: String): String? =
+        loadPairedHosts()
+            .firstOrNull { it.hubId == hubId }
+            ?.fingerprint
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.length == 64 }
+
+    private fun canSilentTailscaleRenew(hubId: String, discover: HubDiscoverResult): Boolean {
+        if (discover.tailscaleSameUser) return true
+        return discover.isTailscaleAllowlisted && pinnedFingerprintForHub(hubId) != null
+    }
+
+    private fun matchesPinnedRenewal(
+        hs: DirectTokenAuthResult,
+        expectedHubId: String,
+        expectedPinnedFp: String?,
+    ): Boolean {
+        if (hs.hub.id != expectedHubId) return false
+        if (expectedPinnedFp.isNullOrBlank()) return true
+        return hs.fingerprint.trim().equals(expectedPinnedFp, ignoreCase = true)
+    }
+
+    private fun buildDiscoveredTsnetHub(
+        peer: MobileTsnetPeer?,
+        ep: DiscoveredEndpoint,
+        pairedHostIds: Set<String>,
+        activeHostId: String?,
+    ): DiscoveredTsnetHub {
+        val hub = ep.discover.hub
+        return DiscoveredTsnetHub(
+            hub = hub,
+            baseUrl = ep.baseUrl,
+            wsUrl = ep.wsUrl,
+            hostName = peer?.hostName?.takeIf { it.isNotBlank() } ?: hub.name,
+            tailscaleIp = peer?.tailscaleIp.orEmpty(),
+            os = peer?.os?.takeIf { it.isNotBlank() },
+            tailscaleSameUser = ep.discover.tailscaleSameUser,
+            tailscaleAccess = ep.discover.tailscaleAccess,
+            tailscaleRole = ep.discover.tailscaleRole,
+            tailscaleUser = ep.discover.tailscaleUser,
+            ownerLoginName = peer?.ownerLoginName,
+            ownerDisplayName = peer?.ownerDisplayName,
+            sameUserPeer = peer?.sameUser ?: ep.discover.tailscaleSameUser,
+            oauthEnabled = ep.discover.oauthEnabled,
+            oauthProvider = ep.discover.oauthProvider,
+            oauthDisplayName = ep.discover.oauthDisplayName,
+            alreadyPaired = hub.id in pairedHostIds,
+            isCurrentActive = activeHostId != null && hub.id == activeHostId,
+        )
     }
 
     /**
@@ -2424,6 +2512,7 @@ class ConsoleStore(
                 )
             }
 
+            val allowSilentRenew = canSilentTailscaleRenew(found.discover.hub.id, found.discover)
             val hostToken = loadHostAccessToken(found.discover.hub.id)
             val cachedToken = hostToken ?: loadSavedAccessToken()
             if (!cachedToken.isNullOrBlank()) {
@@ -2431,25 +2520,36 @@ class ConsoleStore(
                 if (ok) return@launch
                 val stillHasToken =
                     !(loadHostAccessToken(found.discover.hub.id) ?: loadSavedAccessToken()).isNullOrBlank()
-                if (stillHasToken && !found.discover.tailscaleSameUser) {
+                if (stillHasToken && !allowSilentRenew) {
                     // Network/transport failure rather than invalid token: stay on retry screen without wiping token
                     return@launch
                 }
             }
 
-            // Zero-touch Tailscale same-account handshake: when both ends belong to the exact same
-            // Tailscale user, automatically verify, mint a revocable device token, pin TLS, and enter!
-            if (found.discover.tailscaleSameUser) {
+            // Zero-touch Tailscale handshake:
+            // - Same-account owner nodes: always auto-handshake.
+            // - Cross-account allowlisted nodes: ONLY auto-renew if previously paired & pinned by fingerprint;
+            //   first-time connection ALWAYS requires explicit user confirmation in the discovered host card!
+            if (allowSilentRenew) {
+                val pinnedFp = if (found.discover.isTailscaleAllowlisted) {
+                    pinnedFingerprintForHub(found.discover.hub.id)
+                } else {
+                    null
+                }
                 _state.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.CONNECTING,
-                        authStatusText = "已识别同账号 Tailscale 主机 ${found.discover.hub.name}，正在自动握手建联…",
+                        authStatusText = if (found.discover.tailscaleSameUser) {
+                            "已识别同账号 Tailscale 主机 ${found.discover.hub.name}，正在自动握手建联…"
+                        } else {
+                            "已识别已信任共享主机 ${found.discover.hub.name}，正在自动续期建联…"
+                        },
                     )
                 }
                 val hs = runCatching {
                     rpc.authenticateViaTailscale(found.baseUrl, platformName())
                 }.getOrNull()
-                if (hs != null) {
+                if (hs != null && matchesPinnedRenewal(hs, found.discover.hub.id, pinnedFp)) {
                     val userName = hs.user?.name ?: found.discover.tailscaleUser ?: "Owner"
                     saveAuthSession(hs.accessToken, userName)
                     saveHostAccessToken(hs.hub.id, hs.accessToken)
@@ -2459,10 +2559,42 @@ class ConsoleStore(
                         found.wsUrl,
                         hs.accessToken,
                         expectedHubId = hs.hub.id,
-                        expectedFingerprint = hs.fingerprint,
+                        expectedFingerprint = pinnedFp ?: hs.fingerprint,
                     )
                     if (ok) return@launch
+                } else if (hs != null && !pinnedFp.isNullOrBlank()) {
+                    _state.update {
+                        it.copy(
+                            connectionStatus = ConnectionStatus.ERROR,
+                            connectionError = "共享主机 ${found.discover.hub.name} 证书指纹与已配对记录不一致，已阻止自动续期",
+                        )
+                    }
+                    return@launch
                 }
+            }
+
+            if (found.discover.isTailscaleAllowlisted) {
+                val matchedPeer = _state.value.tsnetStatus.peers.firstOrNull { peer ->
+                    val proxy = peer.localProxyUrl?.let(::normalizeHubBaseUrl).orEmpty()
+                    proxy.isNotEmpty() && proxy == normalizeHubBaseUrl(found.baseUrl)
+                }
+                val pairedIds = loadPairedHosts().map { it.hubId }.toSet()
+                val discoveredCard = buildDiscoveredTsnetHub(
+                    peer = matchedPeer,
+                    ep = found,
+                    pairedHostIds = pairedIds,
+                    activeHostId = loadActiveHostId(),
+                )
+                _state.update {
+                    it.copy(
+                        connectionStatus = ConnectionStatus.NEEDS_AUTH,
+                        discoveredTsnetHubs = listOf(discoveredCard),
+                        connectingTsnetHubId = null,
+                        oauthChallenge = null,
+                        authStatusText = "发现共享主机 ${found.discover.hub.name}，请确认归属后点击连接",
+                    )
+                }
+                return@launch
             }
 
             if (found.discover.oauthEnabled) {
@@ -2656,7 +2788,7 @@ class ConsoleStore(
                         }
                     }.mapNotNull { it.await() }
                 }
-                if (primaryBatch.size < currentCandidates.size && probed.none { it.second.discover.tailscaleSameUser }) {
+                if (primaryBatch.size < currentCandidates.size && probed.none { it.second.discover.supportsTailscaleHandshake }) {
                     val fallbackBatch = currentCandidates.filter { it.isMobileClientNode() }
                     // Keep primary responders first for the saved-token path if neither batch supports the handshake.
                     probed += coroutineScope {
@@ -2670,7 +2802,7 @@ class ConsoleStore(
                     }
                 }
 
-                if (probed.any { it.second.discover.tailscaleSameUser } || (probed.isNotEmpty() && probeRound == 2)) {
+                if (probed.any { it.second.discover.supportsTailscaleHandshake } || (probed.isNotEmpty() && probeRound == 2)) {
                     break
                 }
                 if (probeRound < 2) {
@@ -2705,32 +2837,42 @@ class ConsoleStore(
             for (entry in probed) {
                 val key = entry.second.discover.hub.id.ifBlank { entry.second.baseUrl }
                 val existing = dedupedByHubId[key]
-                if (existing == null || (!existing.second.discover.tailscaleSameUser && entry.second.discover.tailscaleSameUser)) {
+                val betterPriority = existing == null ||
+                    (!existing.second.discover.tailscaleSameUser && entry.second.discover.tailscaleSameUser) ||
+                    (!existing.second.discover.supportsTailscaleHandshake && entry.second.discover.supportsTailscaleHandshake)
+                if (betterPriority) {
                     dedupedByHubId[key] = entry
                 }
             }
 
             val uniqueHubs = dedupedByHubId.values.map { (peer, ep) ->
-                val hub = ep.discover.hub
-                DiscoveredTsnetHub(
-                    hub = hub,
-                    baseUrl = ep.baseUrl,
-                    wsUrl = ep.wsUrl,
-                    hostName = peer.hostName.ifBlank { hub.name },
-                    tailscaleIp = peer.tailscaleIp,
-                    os = peer.os.takeIf { it.isNotBlank() },
-                    tailscaleSameUser = ep.discover.tailscaleSameUser,
-                    tailscaleUser = ep.discover.tailscaleUser,
-                    oauthEnabled = ep.discover.oauthEnabled,
-                    oauthProvider = ep.discover.oauthProvider,
-                    oauthDisplayName = ep.discover.oauthDisplayName,
-                    alreadyPaired = hub.id in pairedHostIds,
-                    isCurrentActive = activeHostId != null && hub.id == activeHostId,
-                )
+                buildDiscoveredTsnetHub(peer, ep, pairedHostIds, activeHostId)
             }
 
             if (uniqueHubs.size == 1) {
-                connectToDiscoveredTsnetHub(uniqueHubs.single(), status.displayName)
+                val single = uniqueHubs.single()
+                val requiresFirstTimeSharedConfirmation =
+                    (single.isAllowlistedSharedHost || !single.sameUserPeer) &&
+                        pinnedFingerprintForHub(single.hub.id) == null
+                if (!requiresFirstTimeSharedConfirmation) {
+                    connectToDiscoveredTsnetHub(single, status.displayName)
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        connectionStatus = ConnectionStatus.NEEDS_AUTH,
+                        discoveredTsnetHubs = uniqueHubs,
+                        connectingTsnetHubId = null,
+                        connectionError = null,
+                        oauthEnabled = false,
+                        oauthChallenge = null,
+                        authStatusText = if (single.isAllowlistedSharedHost) {
+                            "发现共享主机 ${single.hub.name}，请确认归属后点击连接"
+                        } else {
+                            "发现跨账号主机 ${single.hub.name}，请确认归属后再连接"
+                        },
+                    )
+                }
                 return@launch
             }
 
@@ -2801,10 +2943,19 @@ class ConsoleStore(
 
         var lastErr: String? = null
         var handshakeConnectAttempted = false
-        if (target.tailscaleSameUser) {
+        if (target.supportsTailscaleHandshake) {
+            val expectedPinnedFp = if (target.isAllowlistedSharedHost) {
+                pinnedFingerprintForHub(target.hub.id)
+            } else {
+                null
+            }
             _state.update {
                 it.copy(
-                    authStatusText = "已验证同账号主机 ${target.hub.name}，正在签发设备凭证…",
+                    authStatusText = if (target.tailscaleSameUser) {
+                        "已验证同账号主机 ${target.hub.name}，正在签发设备凭证…"
+                    } else {
+                        "已验证共享主机 ${target.hub.name}，正在签发受限访问凭证…"
+                    },
                 )
             }
             val hsResult = try {
@@ -2815,32 +2966,40 @@ class ConsoleStore(
                 Result.failure(t)
             }
             hsResult.onSuccess { hs ->
-                val userName = hs.user?.name ?: target.tailscaleUser ?: statusDisplayName ?: "Owner"
-                saveAuthSession(hs.accessToken, userName)
-                saveHostAccessToken(hs.hub.id, hs.accessToken)
-                upsertPairedHost(hs.hub, hs.fingerprint, hs.endpoints, userName)
-                _state.update { it.copy(authUserName = userName) }
-                handshakeConnectAttempted = true
-                if (connectWithToken(
-                        target.wsUrl,
-                        hs.accessToken,
-                        expectedHubId = hs.hub.id,
-                        expectedFingerprint = hs.fingerprint,
-                    )
-                ) {
-                    return
+                if (!matchesPinnedRenewal(hs, target.hub.id, expectedPinnedFp)) {
+                    lastErr = "共享主机 ${target.hub.name} 证书指纹与已配对记录不一致，已阻止连接"
+                } else {
+                    val userName = hs.user?.name ?: target.tailscaleUser ?: statusDisplayName ?: "Owner"
+                    saveAuthSession(hs.accessToken, userName)
+                    saveHostAccessToken(hs.hub.id, hs.accessToken)
+                    upsertPairedHost(hs.hub, hs.fingerprint, hs.endpoints, userName)
+                    _state.update { it.copy(authUserName = userName) }
+                    handshakeConnectAttempted = true
+                    if (connectWithToken(
+                            target.wsUrl,
+                            hs.accessToken,
+                            expectedHubId = hs.hub.id,
+                            expectedFingerprint = expectedPinnedFp ?: hs.fingerprint,
+                        )
+                    ) {
+                        return
+                    }
+                    lastErr = _state.value.connectionError
+                        ?: if (target.tailscaleSameUser) {
+                            "已通过同账号校验，但连接主机 ${target.hub.name} 鉴权未通过，请重试或选择其他主机"
+                        } else {
+                            "已通过共享白名单校验，但连接主机 ${target.hub.name} 鉴权未通过，请重试或选择其他主机"
+                        }
                 }
-                lastErr = _state.value.connectionError
-                    ?: "已通过同账号校验，但连接主机 ${target.hub.name} 鉴权未通过，请重试或选择其他主机"
             }.onFailure { err ->
-                lastErr = err.message ?: "Tailscale 同账号握手失败"
+                lastErr = err.message ?: "Tailscale 握手失败"
             }
         }
 
         if (!handshakeConnectAttempted) {
             val activeHostId = loadActiveHostId()
             val legacyGlobalToken = loadSavedAccessToken().takeIf {
-                !target.tailscaleSameUser &&
+                !target.supportsTailscaleHandshake &&
                     (activeHostId == target.hub.id || (activeHostId == null && loadPairedHosts().isEmpty()))
             }
             val existingToken = loadHostAccessToken(target.hub.id) ?: legacyGlobalToken
@@ -2852,7 +3011,7 @@ class ConsoleStore(
             }
         }
 
-        if (!target.tailscaleSameUser && target.oauthEnabled) {
+        if (!target.supportsTailscaleHandshake && target.oauthEnabled) {
             _state.update {
                 it.copy(
                     connectingTsnetHubId = null,
@@ -2863,10 +3022,10 @@ class ConsoleStore(
             return
         }
 
-        val fallbackErr = if (target.tailscaleSameUser) {
-            "连接同账号主机 ${target.hub.name} 失败，请重试或选择其他主机"
-        } else {
-            "已连通主机 ${target.hub.name}，但主机端未开启同账号校验，请在电脑执行：lework tsnet login"
+        val fallbackErr = when {
+            target.tailscaleSameUser -> "连接同账号主机 ${target.hub.name} 失败，请重试或选择其他主机"
+            target.isAllowlistedSharedHost -> "连接共享主机 ${target.hub.name} 失败，请重试或联系主机管理员确认白名单状态"
+            else -> "已连通主机 ${target.hub.name}，但当前账号未获得该主机访问授权，请联系主机管理员加入白名单或扫码配对"
         }
         _state.update {
             it.copy(
@@ -3229,7 +3388,7 @@ class ConsoleStore(
                 logRuntimeEvent("HOST", "switchPairedHost non-destructive pool connect target=$hubId")
                 scope.launch {
                     val tsnetPeers = ensureTsnetPeersLoadedForMultiHost()
-                    val endpoints = buildEndpointCandidatesForPairedHost(hostMeta, tsnetPeers)
+                    val endpoints = buildEndpointCandidatesWithOnDemandTsnet(hostMeta, tsnetPeers)
                     if (endpoints.isNotEmpty()) {
                         val tempTransport = hostPool.getOrCreateTransport(hubId, epochMillis()).transport
                         val found = try {
@@ -3433,27 +3592,15 @@ class ConsoleStore(
         for (entry in probed) {
             val key = entry.second.discover.hub.id.ifBlank { entry.second.baseUrl }
             val existing = dedupedByHubId[key]
-            if (existing == null || (!existing.second.discover.tailscaleSameUser && entry.second.discover.tailscaleSameUser)) {
+            val betterPriority = existing == null ||
+                (!existing.second.discover.tailscaleSameUser && entry.second.discover.tailscaleSameUser) ||
+                (!existing.second.discover.supportsTailscaleHandshake && entry.second.discover.supportsTailscaleHandshake)
+            if (betterPriority) {
                 dedupedByHubId[key] = entry
             }
         }
         val uniqueHubs = dedupedByHubId.values.map { (peer, ep) ->
-            val hub = ep.discover.hub
-            DiscoveredTsnetHub(
-                hub = hub,
-                baseUrl = ep.baseUrl,
-                wsUrl = ep.wsUrl,
-                hostName = peer.hostName.ifBlank { hub.name },
-                tailscaleIp = peer.tailscaleIp,
-                os = peer.os.takeIf { it.isNotBlank() },
-                tailscaleSameUser = ep.discover.tailscaleSameUser,
-                tailscaleUser = ep.discover.tailscaleUser,
-                oauthEnabled = ep.discover.oauthEnabled,
-                oauthProvider = ep.discover.oauthProvider,
-                oauthDisplayName = ep.discover.oauthDisplayName,
-                alreadyPaired = hub.id in pairedHostIds,
-                isCurrentActive = activeHostId != null && hub.id == activeHostId,
-            )
+            buildDiscoveredTsnetHub(peer, ep, pairedHostIds, activeHostId)
         }
         if (uniqueHubs.isNotEmpty() && manualPairingMode && !_state.value.hasEnteredWorkspace) {
             _state.update { s ->
@@ -3895,20 +4042,29 @@ class ConsoleStore(
                 )
             }
 
+            val allowSilentRenew = canSilentTailscaleRenew(found.discover.hub.id, found.discover)
             val resumeToken = loadHostAccessToken(found.discover.hub.id) ?: cachedToken
             val ok = connectWithToken(
                 wsUrl = found.wsUrl,
                 token = resumeToken,
                 isForegroundResume = true,
                 expectedHubId = found.discover.hub.id,
-                deferAuthTransitionOnUnauthorized = found.discover.tailscaleSameUser,
+                deferAuthTransitionOnUnauthorized = allowSilentRenew,
             )
-            if (!ok && found.discover.tailscaleSameUser) {
-                logRuntimeEvent("RESUME", "trying Tailscale same-user fallback handshake")
+            if (!ok && allowSilentRenew) {
+                val expectedPinnedFp = if (found.discover.isTailscaleAllowlisted) {
+                    pinnedFingerprintForHub(found.discover.hub.id)
+                } else {
+                    null
+                }
+                logRuntimeEvent(
+                    "RESUME",
+                    "trying Tailscale ${if (found.discover.tailscaleSameUser) "same-user" else "allowlisted-pinned"} fallback handshake",
+                )
                 val hs = runCatching {
                     rpc.authenticateViaTailscale(found.baseUrl, platformName())
                 }.getOrNull()
-                if (hs != null) {
+                if (hs != null && matchesPinnedRenewal(hs, found.discover.hub.id, expectedPinnedFp)) {
                     val userName = hs.user?.name ?: found.discover.tailscaleUser ?: "Owner"
                     saveAuthSession(hs.accessToken, userName)
                     saveHostAccessToken(hs.hub.id, hs.accessToken)
@@ -3918,7 +4074,7 @@ class ConsoleStore(
                         token = hs.accessToken,
                         isForegroundResume = true,
                         expectedHubId = hs.hub.id,
-                        expectedFingerprint = hs.fingerprint,
+                        expectedFingerprint = expectedPinnedFp ?: hs.fingerprint,
                     )
                 } else if (_state.value.connectionStatus != ConnectionStatus.NEEDS_AUTH &&
                     (loadHostAccessToken(found.discover.hub.id) ?: loadSavedAccessToken()).isNullOrBlank()

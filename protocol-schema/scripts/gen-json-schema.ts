@@ -1082,6 +1082,7 @@ data class HubHelloResult(
     val endpoints: List<String> = emptyList(),
     val brand: HubBrand? = null,
     val viewerRole: ViewerRole? = null,
+    val viewerSubject: String? = null,
 )
 
 @Serializable
@@ -1094,6 +1095,7 @@ data class HubStatusResult(
     val connectedClients: List<ConnectedClientInfo> = emptyList(),
     val brand: HubBrand? = null,
     val viewerRole: ViewerRole? = null,
+    val viewerSubject: String? = null,
     val portals: List<PortalItem> = emptyList(),
     val quickActions: List<QuickActionSpec> = emptyList(),
     val browser: BrowserStateResult? = null,

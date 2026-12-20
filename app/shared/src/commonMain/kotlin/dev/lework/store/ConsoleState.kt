@@ -149,7 +149,12 @@ data class DiscoveredTsnetHub(
     val tailscaleIp: String,
     val os: String? = null,
     val tailscaleSameUser: Boolean,
+    val tailscaleAccess: String? = null,
+    val tailscaleRole: ViewerRole? = null,
     val tailscaleUser: String? = null,
+    val ownerLoginName: String? = null,
+    val ownerDisplayName: String? = null,
+    val sameUserPeer: Boolean = true,
     val oauthEnabled: Boolean = false,
     val oauthProvider: String? = null,
     val oauthDisplayName: String? = null,
@@ -158,6 +163,16 @@ data class DiscoveredTsnetHub(
 ) {
     val selectionKey: String
         get() = hub.id.ifBlank { baseUrl }
+
+    val isAllowlistedSharedHost: Boolean
+        get() = !tailscaleSameUser && tailscaleAccess == "allowlisted"
+
+    val supportsTailscaleHandshake: Boolean
+        get() = tailscaleSameUser || isAllowlistedSharedHost
+
+    val sharedByDisplay: String?
+        get() = ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ownerLoginName?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 enum class TimelineNoticeKind {

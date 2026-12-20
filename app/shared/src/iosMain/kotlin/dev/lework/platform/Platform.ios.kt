@@ -154,6 +154,7 @@ interface IosNativeDelegate {
     fun tsnetStatus(reqId: Long)
     fun tsnetLogin(controlUrl: String, authKey: String, reqId: Long)
     fun tsnetLogout(reqId: Long)
+    fun tsnetEnsureForwarder(tailscaleIp: String, reqId: Long)
     fun presentQrScanner(reqId: Long)
     fun presentImagePicker(reqId: Long, useCamera: Boolean, maxCount: Int)
     fun presentFilePicker(reqId: Long, maxCount: Int)
@@ -1126,6 +1127,32 @@ actual suspend fun queryMobileTsnetStatus(): MobileTsnetStatus {
             )
         }
     }
+}
+
+actual suspend fun ensureMobileTsnetForwarder(tailscaleIp: String): String? {
+    val cleanIp = tailscaleIp.trim()
+    if (cleanIp.isEmpty()) return null
+    val d = IosNativeBridge.delegate ?: return null
+    val raw = suspendCancellableCoroutine<String> { cont ->
+        var reqId: Long? = null
+        cont.invokeOnCancellation {
+            dispatch_async(dispatch_get_main_queue()) {
+                reqId?.let { IosNativeBridge.cancelTsnetCallback(it) }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue()) {
+            if (!cont.isActive) return@dispatch_async
+            val id = IosNativeBridge.allocTsnetCallback { json ->
+                if (cont.isActive) cont.resume(json)
+            }
+            reqId = id
+            d.tsnetEnsureForwarder(cleanIp, id)
+        }
+    }
+    return runCatching {
+        val parsed = ProtocolJson.decodeFromString(TsnetEnsureForwarderResult.serializer(), raw)
+        if (parsed.ok) parsed.localProxyUrl?.takeIf { it.isNotBlank() } else null
+    }.getOrNull()
 }
 
 actual suspend fun loginMobileTsnet(controlUrl: String?, authKey: String?): MobileTsnetStatus {
