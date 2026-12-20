@@ -66,12 +66,33 @@ struct ContentView: View {
                 }
             )
             .fullScreenCover(item: $bridge.activePortalPresentation) { presentation in
-                PortalWebViewSheet(presentation: presentation) {
-                    bridge.dismissPortalBrowser()
-                }
+                ActivePortalCoverView(bridge: bridge, initialPresentation: presentation)
             }
             .onOpenURL { url in
                 IosNativeBridge.shared.handleIncomingUrl(url: url.absoluteString)
             }
+    }
+}
+
+private struct ActivePortalCoverView: View {
+    @ObservedObject var bridge: NativeBridgeCoordinator
+    let initialPresentation: PortalBrowserPresentation
+
+    var body: some View {
+        let livePresentation = (bridge.activePortalPresentation?.id == initialPresentation.id)
+            ? (bridge.activePortalPresentation ?? initialPresentation)
+            : initialPresentation
+        PortalWebViewSheet(
+            presentation: livePresentation,
+            onRecoverProxy: { completion in
+                bridge.recoverActivePortalProxy(
+                    presentationId: livePresentation.id,
+                    completion: completion
+                )
+            },
+            onDismiss: {
+                bridge.dismissPortalBrowser()
+            }
+        )
     }
 }

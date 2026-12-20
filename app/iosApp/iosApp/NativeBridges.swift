@@ -23,16 +23,97 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "dev.lework.pathmonitor", qos: .utility)
     private var lastPathSignature: String?
+    private var lastPathIsWifi = false
+    private var needsForegroundTsnetWake = false
+    private var lastKnownTsnetProxyUrls: [String] = []
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     override init() {
         super.init()
         IosNativeBridge.shared.registerDelegate(delegate: self)
         UNUserNotificationCenter.current().delegate = self
         startPathMonitor()
+        startLifecycleObservers()
+    }
+
+    deinit {
+        pathMonitor.cancel()
+        lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        lifecycleObservers.removeAll()
     }
 
     func requestApnsRegistration() {
         DispatchQueue.main.async { ApnsRegistration.requestAuthorizationIfNeeded() }
+    }
+
+    private func startLifecycleObservers() {
+        let center = NotificationCenter.default
+        let bgObs = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.tsnetQueue.async {
+                self.needsForegroundTsnetWake = true
+            }
+        }
+        let fgObs = center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleAppDidBecomeActive()
+        }
+        lifecycleObservers = [bgObs, fgObs]
+    }
+
+    private func handleAppDidBecomeActive() {
+        let activePortal = activePortalPresentation
+        tsnetQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.needsForegroundTsnetWake else { return }
+            self.needsForegroundTsnetWake = false
+
+            let currentStatusRaw = self.consumeGoCString(LeworkTsnetStatus())
+            let currentState = Self.extractTsnetBackendState(from: currentStatusRaw)
+            guard currentState != nil && currentState != "Stopped" else { return }
+
+            let refreshedJson = self.consumeGoCString(LeworkTsnetNotifyLinkChange())
+            let nextProxyUrls = Self.extractTsnetProxyUrls(from: refreshedJson)
+            let proxyUrlsChanged = !self.lastKnownTsnetProxyUrls.isEmpty && nextProxyUrls != self.lastKnownTsnetProxyUrls
+            if !nextProxyUrls.isEmpty {
+                self.lastKnownTsnetProxyUrls = nextProxyUrls
+            }
+            if proxyUrlsChanged {
+                let isWifi = self.lastPathIsWifi
+                DispatchQueue.main.async {
+                    IosNativeBridge.shared.notifyNetworkChanged(tsnetJson: refreshedJson, isWifi: isWifi)
+                }
+            }
+
+            guard let portal = activePortal, portal.useTailnetProxy else { return }
+            let proxyStatusRaw = self.consumeGoCString(LeworkTsnetPortalProxyStatus())
+            let proxyStatus = proxyStatusRaw.data(using: .utf8)
+                .flatMap { try? JSONDecoder().decode(IosPortalProxyInfo.self, from: $0) }
+            let needsRebuild = proxyStatus == nil || !proxyStatus!.running || proxyStatus!.port != portal.proxyPort
+            guard needsRebuild else { return }
+
+            let rebuilt = self.configurePortalProxyOnQueue(
+                rulesJson: portal.proxyRulesJson,
+                embeddedOnly: portal.embeddedOnly,
+                forceRestart: false
+            )
+            guard case let .success(info) = rebuilt else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let cur = self.activePortalPresentation, cur.id == portal.id else { return }
+                self.activePortalPresentation = cur.withRefreshedProxy(
+                    port: info.port,
+                    username: info.username,
+                    password: info.password
+                )
+            }
+        }
     }
 
     private func startPathMonitor() {
@@ -42,6 +123,9 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
             let isCell = path.usesInterfaceType(.cellular)
             let ifaceNames = path.availableInterfaces.map(\.name).joined(separator: ",")
             let sig = "\(path.status)-\(isWifi)-\(isCell)-\(ifaceNames)"
+            self.tsnetQueue.async { [weak self] in
+                self?.lastPathIsWifi = isWifi
+            }
             if self.lastPathSignature == nil {
                 self.lastPathSignature = sig
                 return
@@ -50,13 +134,32 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
             self.lastPathSignature = sig
             self.tsnetQueue.async { [weak self] in
                 guard let self else { return }
+                self.needsForegroundTsnetWake = false
                 let json = self.consumeGoCString(LeworkTsnetNotifyLinkChange())
+                let urls = Self.extractTsnetProxyUrls(from: json)
+                if !urls.isEmpty {
+                    self.lastKnownTsnetProxyUrls = urls
+                }
                 DispatchQueue.main.async {
                     IosNativeBridge.shared.notifyNetworkChanged(tsnetJson: json, isWifi: isWifi)
                 }
             }
         }
         pathMonitor.start(queue: pathQueue)
+    }
+
+    private static func extractTsnetBackendState(from json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              let snap = try? JSONDecoder().decode(IosTsnetSnapshotSummary.self, from: data)
+        else { return nil }
+        return snap.backendState
+    }
+
+    private static func extractTsnetProxyUrls(from json: String) -> [String] {
+        guard let data = json.data(using: .utf8),
+              let snap = try? JSONDecoder().decode(IosTsnetSnapshotSummary.self, from: data)
+        else { return [] }
+        return (snap.peers ?? []).compactMap(\.localProxyUrl).filter { !$0.isEmpty }.sorted()
     }
 
     private func consumeGoCString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
@@ -82,6 +185,10 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                 defer { free(cKey) }
                 json = self.consumeGoCString(LeworkTsnetConfigure(cCtrl, cKey))
             }
+            let urls = Self.extractTsnetProxyUrls(from: json)
+            if !urls.isEmpty {
+                self.lastKnownTsnetProxyUrls = urls
+            }
             DispatchQueue.main.async {
                 IosNativeBridge.shared.completeTsnetRequest(reqId: reqId, json: json)
             }
@@ -92,6 +199,10 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
         tsnetQueue.async { [weak self] in
             guard let self else { return }
             let json = self.consumeGoCString(LeworkTsnetStatus())
+            let urls = Self.extractTsnetProxyUrls(from: json)
+            if !urls.isEmpty {
+                self.lastKnownTsnetProxyUrls = urls
+            }
             DispatchQueue.main.async {
                 IosNativeBridge.shared.completeTsnetRequest(reqId: reqId, json: json)
             }
@@ -123,6 +234,10 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                 _ = self.consumeGoCString(LeworkTsnetConfigure(cCtrl, cKey))
             }
             let json = self.consumeGoCString(LeworkTsnetLogin())
+            let urls = Self.extractTsnetProxyUrls(from: json)
+            if !urls.isEmpty {
+                self.lastKnownTsnetProxyUrls = urls
+            }
             DispatchQueue.main.async {
                 IosNativeBridge.shared.completeTsnetRequest(reqId: reqId, json: json)
             }
@@ -132,6 +247,8 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
     func tsnetLogout(reqId: Int64) {
         tsnetQueue.async { [weak self] in
             guard let self else { return }
+            self.lastKnownTsnetProxyUrls = []
+            self.needsForegroundTsnetWake = false
             let json = self.consumeGoCString(LeworkTsnetLogout())
             DispatchQueue.main.async {
                 IosNativeBridge.shared.completeTsnetRequest(reqId: reqId, json: json)
@@ -316,6 +433,88 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
         }
     }
 
+    private struct ReadyPortalProxy {
+        let port: Int
+        let username: String
+        let password: String
+    }
+
+    private func configurePortalProxyOnQueue(
+        rulesJson: String,
+        embeddedOnly: Bool,
+        forceRestart: Bool
+    ) -> Result<ReadyPortalProxy, Error> {
+        let trimmedRules = rulesJson.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rulesArrayLiteral = trimmedRules.isEmpty ? "[]" : trimmedRules
+        let configPayload = "{\"rules\":\(rulesArrayLiteral),\"allowPublicPassthrough\":\(!embeddedOnly),\"forceRestart\":\(forceRestart)}"
+        let cConfig = strdup(configPayload)
+        defer { free(cConfig) }
+        let rawJson = consumeGoCString(LeworkTsnetConfigurePortalProxy(cConfig))
+        guard let data = rawJson.data(using: .utf8),
+              let info = try? JSONDecoder().decode(IosPortalProxyInfo.self, from: data),
+              info.running,
+              info.port > 0,
+              let username = info.username, !username.isEmpty,
+              let password = info.password, !password.isEmpty
+        else {
+            let parsedErr = rawJson.data(using: .utf8)
+                .flatMap { try? JSONDecoder().decode(IosPortalProxyInfo.self, from: $0) }?
+                .error
+            let msg = (parsedErr?.isEmpty == false ? parsedErr! : nil)
+                ?? "本地内网代理未就绪，请先确认内嵌 Tailscale 已连接"
+            return .failure(NSError(domain: "dev.lework.portal", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success(ReadyPortalProxy(port: info.port, username: username, password: password))
+    }
+
+    func recoverActivePortalProxy(
+        presentationId: UUID,
+        completion: @escaping (String?) -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let cur = self.activePortalPresentation, cur.id == presentationId else {
+                completion(nil)
+                return
+            }
+            guard cur.useTailnetProxy else {
+                completion(nil)
+                return
+            }
+            let rulesJson = cur.proxyRulesJson
+            let embeddedOnly = cur.embeddedOnly
+            self.tsnetQueue.async { [weak self] in
+                guard let self else {
+                    completion("内网代理不可用")
+                    return
+                }
+                self.needsForegroundTsnetWake = false
+                _ = self.consumeGoCString(LeworkTsnetNotifyLinkChange())
+                let result = self.configurePortalProxyOnQueue(
+                    rulesJson: rulesJson,
+                    embeddedOnly: embeddedOnly,
+                    forceRestart: true
+                )
+                switch result {
+                case let .success(ready):
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, let latest = self.activePortalPresentation, latest.id == presentationId else {
+                            completion(nil)
+                            return
+                        }
+                        self.activePortalPresentation = latest.withRefreshedProxy(
+                            port: ready.port,
+                            username: ready.username,
+                            password: ready.password
+                        )
+                        completion(nil)
+                    }
+                case let .failure(err):
+                    completion(err.localizedDescription)
+                }
+            }
+        }
+    }
+
     func presentPortalWebView(
         portalId: String,
         title: String,
@@ -339,41 +538,36 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
             }
             tsnetQueue.async { [weak self] in
                 guard let self else { return }
-                let trimmedRules = proxyRulesJson.trimmingCharacters(in: .whitespacesAndNewlines)
-                let rulesArrayLiteral = trimmedRules.isEmpty ? "[]" : trimmedRules
-                let configPayload = "{\"rules\":\(rulesArrayLiteral),\"allowPublicPassthrough\":\(!embeddedOnly)}"
-                let cConfig = strdup(configPayload)
-                defer { free(cConfig) }
-                let rawJson = self.consumeGoCString(LeworkTsnetConfigurePortalProxy(cConfig))
-                guard let data = rawJson.data(using: .utf8),
-                      let info = try? JSONDecoder().decode(IosPortalProxyInfo.self, from: data),
-                      info.running,
-                      info.port > 0,
-                      let username = info.username, !username.isEmpty,
-                      let password = info.password, !password.isEmpty
-                else {
-                    let parsedErr = rawJson.data(using: .utf8)
-                        .flatMap { try? JSONDecoder().decode(IosPortalProxyInfo.self, from: $0) }?
-                        .error
-                    let msg = (parsedErr?.isEmpty == false ? parsedErr! : nil)
-                        ?? "本地内网代理未就绪，请先确认内嵌 Tailscale 已连接"
-                    IosNativeBridge.shared.reportPortalError(reqId: reqId, message: msg)
-                    return
+                if self.needsForegroundTsnetWake {
+                    self.needsForegroundTsnetWake = false
+                    _ = self.consumeGoCString(LeworkTsnetNotifyLinkChange())
                 }
-                let presentation = PortalBrowserPresentation(
-                    portalId: portalId,
-                    title: title,
-                    url: url,
-                    useTailnetProxy: true,
+                let configured = self.configurePortalProxyOnQueue(
+                    rulesJson: proxyRulesJson,
                     embeddedOnly: embeddedOnly,
-                    proxyPort: info.port,
-                    proxyUsername: username,
-                    proxyPassword: password,
-                    healthArchive: healthArchive
+                    forceRestart: false
                 )
-                DispatchQueue.main.async {
-                    IosNativeBridge.shared.clearPortalErrorCallback(reqId: reqId)
-                    self.activePortalPresentation = presentation
+                switch configured {
+                case let .failure(err):
+                    IosNativeBridge.shared.reportPortalError(reqId: reqId, message: err.localizedDescription)
+                    return
+                case let .success(ready):
+                    let presentation = PortalBrowserPresentation(
+                        portalId: portalId,
+                        title: title,
+                        url: url,
+                        useTailnetProxy: true,
+                        embeddedOnly: embeddedOnly,
+                        proxyRulesJson: proxyRulesJson,
+                        proxyPort: ready.port,
+                        proxyUsername: ready.username,
+                        proxyPassword: ready.password,
+                        healthArchive: healthArchive
+                    )
+                    DispatchQueue.main.async {
+                        IosNativeBridge.shared.clearPortalErrorCallback(reqId: reqId)
+                        self.activePortalPresentation = presentation
+                    }
                 }
             }
             return
@@ -388,6 +582,7 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
                 url: url,
                 useTailnetProxy: false,
                 embeddedOnly: embeddedOnly,
+                proxyRulesJson: proxyRulesJson,
                 proxyPort: nil,
                 proxyUsername: nil,
                 proxyPassword: nil,
@@ -401,6 +596,14 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
             self?.activePortalPresentation = nil
         }
     }
+}
+
+private struct IosTsnetSnapshotSummary: Decodable {
+    struct Peer: Decodable {
+        let localProxyUrl: String?
+    }
+    let backendState: String?
+    let peers: [Peer]?
 }
 
 private struct IosPortalProxyInfo: Decodable {

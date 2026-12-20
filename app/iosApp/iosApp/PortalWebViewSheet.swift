@@ -6,16 +6,67 @@ import WebKit
 import Shared
 
 struct PortalBrowserPresentation: Identifiable, Equatable {
-    let id = UUID()
+    let id: UUID
     let portalId: String
     let title: String
     let url: String
     let useTailnetProxy: Bool
     let embeddedOnly: Bool
+    let proxyRulesJson: String
     let proxyPort: Int?
     let proxyUsername: String?
     let proxyPassword: String?
     let healthArchive: HealthArchiveConfig?
+    let proxyEpoch: Int
+
+    init(
+        id: UUID = UUID(),
+        portalId: String,
+        title: String,
+        url: String,
+        useTailnetProxy: Bool,
+        embeddedOnly: Bool,
+        proxyRulesJson: String = "[]",
+        proxyPort: Int?,
+        proxyUsername: String?,
+        proxyPassword: String?,
+        healthArchive: HealthArchiveConfig?,
+        proxyEpoch: Int = 0
+    ) {
+        self.id = id
+        self.portalId = portalId
+        self.title = title
+        self.url = url
+        self.useTailnetProxy = useTailnetProxy
+        self.embeddedOnly = embeddedOnly
+        self.proxyRulesJson = proxyRulesJson
+        self.proxyPort = proxyPort
+        self.proxyUsername = proxyUsername
+        self.proxyPassword = proxyPassword
+        self.healthArchive = healthArchive
+        self.proxyEpoch = proxyEpoch
+    }
+
+    var webViewIdentity: String {
+        "\(id.uuidString)-\(proxyEpoch)-\(proxyPort ?? 0)"
+    }
+
+    func withRefreshedProxy(port: Int, username: String, password: String) -> PortalBrowserPresentation {
+        PortalBrowserPresentation(
+            id: id,
+            portalId: portalId,
+            title: title,
+            url: url,
+            useTailnetProxy: useTailnetProxy,
+            embeddedOnly: embeddedOnly,
+            proxyRulesJson: proxyRulesJson,
+            proxyPort: port,
+            proxyUsername: username,
+            proxyPassword: password,
+            healthArchive: healthArchive,
+            proxyEpoch: proxyEpoch + 1
+        )
+    }
 }
 
 final class PortalWebViewModel: ObservableObject {
@@ -25,6 +76,7 @@ final class PortalWebViewModel: ObservableObject {
     @Published var canGoForward: Bool = false
     @Published var estimatedProgress: Double = 0
     @Published var isLoading: Bool = true
+    @Published var isRecoveringProxy: Bool = false
     @Published var errorMessage: String?
 
     weak var webView: WKWebView?
@@ -61,6 +113,7 @@ final class PortalWebViewModel: ObservableObject {
 
 struct PortalWebViewSheet: View {
     let presentation: PortalBrowserPresentation
+    let onRecoverProxy: ((@escaping (String?) -> Void) -> Void)?
     let onDismiss: () -> Void
 
     @State private var showHealth = false
@@ -76,10 +129,35 @@ struct PortalWebViewSheet: View {
     private let green = Color(red: 167.0 / 255.0, green: 192.0 / 255.0, blue: 128.0 / 255.0)
     private let red = Color(red: 230.0 / 255.0, green: 126.0 / 255.0, blue: 128.0 / 255.0)
 
-    init(presentation: PortalBrowserPresentation, onDismiss: @escaping () -> Void) {
+    init(
+        presentation: PortalBrowserPresentation,
+        onRecoverProxy: ((@escaping (String?) -> Void) -> Void)? = nil,
+        onDismiss: @escaping () -> Void
+    ) {
         self.presentation = presentation
+        self.onRecoverProxy = onRecoverProxy
         self.onDismiss = onDismiss
         _model = StateObject(wrappedValue: PortalWebViewModel(title: presentation.title, url: presentation.url))
+    }
+
+    private func triggerRetryWithProxyRecovery() {
+        guard presentation.useTailnetProxy, let onRecoverProxy else {
+            model.reload()
+            return
+        }
+        guard !model.isRecoveringProxy else { return }
+        model.isRecoveringProxy = true
+        model.errorMessage = nil
+        model.isLoading = true
+        onRecoverProxy { err in
+            DispatchQueue.main.async {
+                model.isRecoveringProxy = false
+                if let err, !err.isEmpty {
+                    model.isLoading = false
+                    model.errorMessage = err
+                }
+            }
+        }
     }
 
     private var currentHost: String {
@@ -141,12 +219,19 @@ struct PortalWebViewSheet: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Button(action: model.reload) {
+                    Button(action: {
+                        if model.errorMessage != nil && presentation.useTailnetProxy {
+                            triggerRetryWithProxyRecovery()
+                        } else {
+                            model.reload()
+                        }
+                    }) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundColor(fg)
                             .frame(width: 32, height: 34)
                     }
+                    .disabled(model.isRecoveringProxy)
 
                     if !presentation.embeddedOnly {
                         Button(action: model.openInSystemBrowser) {
@@ -189,9 +274,20 @@ struct PortalWebViewSheet: View {
 
             ZStack {
                 PortalWKWebViewContainer(presentation: presentation, model: model)
+                    .id(presentation.webViewIdentity)
                     .ignoresSafeArea(edges: .bottom)
 
-                if let err = model.errorMessage {
+                if model.isRecoveringProxy {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .tint(green)
+                        Text("正在重新建立内网通道…")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(muted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(bgDim.opacity(0.92))
+                } else if let err = model.errorMessage {
                     VStack(spacing: 12) {
                         Text("页面加载遇到问题")
                             .font(.system(size: 16, weight: .semibold))
@@ -203,7 +299,7 @@ struct PortalWebViewSheet: View {
                             .padding(.horizontal, 24)
                         HStack(spacing: 12) {
                             Button("重试") {
-                                model.reload()
+                                triggerRetryWithProxyRecovery()
                             }
                             .font(.system(size: 14, weight: .semibold))
                             .padding(.horizontal, 18)
@@ -234,6 +330,13 @@ struct PortalWebViewSheet: View {
         }
         .background(bgDim.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .onChange(of: presentation.proxyEpoch) { _ in
+            model.errorMessage = nil
+            model.isLoading = true
+            if presentation.healthArchive != nil {
+                HealthSync.shared.attach(presentation)
+            }
+        }
     }
 }
 
@@ -282,7 +385,10 @@ private struct PortalWKWebViewContainer: UIViewRepresentable {
         context.coordinator.observe(webView)
         model.webView = webView
 
-        if let initialUrl = URL(string: presentation.url) {
+        let initialTarget = presentation.embeddedOnly
+            ? presentation.url
+            : (model.currentUrl.isEmpty ? presentation.url : model.currentUrl)
+        if let initialUrl = URL(string: initialTarget) {
             webView.load(URLRequest(url: initialUrl))
         }
         return webView
