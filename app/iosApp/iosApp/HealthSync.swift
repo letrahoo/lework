@@ -120,7 +120,7 @@ final class HealthSync: ObservableObject {
     func attach(_ presentation: PortalBrowserPresentation) {
         restore()
         guard let target = ArchiveDestination(presentation), canAttach(target) else { return }
-        if portal?.id != presentation.id && worker != nil { stopWorker() }
+        if (portal?.id != presentation.id || portal?.proxyPort != presentation.proxyPort) && worker != nil { stopWorker() }
         portal = presentation
         if state != nil && needsReconfirmation(for: presentation) {
             message = "同步配置已更新，请打开设置确认目标地址与范围（已有进度会保留）"

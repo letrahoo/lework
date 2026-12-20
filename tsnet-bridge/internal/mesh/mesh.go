@@ -462,6 +462,7 @@ type localForwarder struct {
 	peerIP string
 	port   int
 	ln     net.Listener
+	dead   atomic.Bool
 }
 
 func NewManager(cfg Config, factory func(Config) (EngineBackend, error)) (*Manager, error) {
@@ -594,6 +595,7 @@ func (m *Manager) closeLocked() error {
 	}
 	m.forwardMu.Lock()
 	for k, f := range m.forwarders {
+		f.dead.Store(true)
 		_ = f.ln.Close()
 		delete(m.forwarders, k)
 	}
@@ -782,6 +784,8 @@ func (m *Manager) NotifyNetworkChange(ctx context.Context, dns, interfaces strin
 	hook := m.cfg.OnNetworkChange
 	b := m.backend
 	m.mu.Unlock()
+	m.pruneDeadPortalProxy()
+	m.pruneDeadForwarders()
 	if hook != nil {
 		hook(dns, interfaces)
 	}
@@ -807,11 +811,41 @@ func (m *Manager) LookupInboundByLocalPort(localPort int) VerifiedInboundPeer {
 	return VerifiedInboundPeer{Found: false}
 }
 
+func (m *Manager) dropForwarderIfSame(f *localForwarder) {
+	if f == nil {
+		return
+	}
+	f.dead.Store(true)
+	_ = f.ln.Close()
+	m.forwardMu.Lock()
+	if existing, ok := m.forwarders[f.peerIP]; ok && existing == f {
+		delete(m.forwarders, f.peerIP)
+	}
+	m.forwardMu.Unlock()
+}
+
+func (m *Manager) pruneDeadForwarders() {
+	m.forwardMu.Lock()
+	defer m.forwardMu.Unlock()
+	for peerIP, f := range m.forwarders {
+		if f == nil || f.dead.Load() {
+			if f != nil {
+				_ = f.ln.Close()
+			}
+			delete(m.forwarders, peerIP)
+		}
+	}
+}
+
 func (m *Manager) ensureForwarder(peerIP string) (int, error) {
 	m.forwardMu.Lock()
 	defer m.forwardMu.Unlock()
 	if existing, ok := m.forwarders[peerIP]; ok {
-		return existing.port, nil
+		if !existing.dead.Load() {
+			return existing.port, nil
+		}
+		_ = existing.ln.Close()
+		delete(m.forwarders, peerIP)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -825,6 +859,7 @@ func (m *Manager) ensureForwarder(peerIP string) (int, error) {
 }
 
 func (m *Manager) serveForwarder(f *localForwarder) {
+	defer m.dropForwarderIfSame(f)
 	for {
 		clientConn, err := f.ln.Accept()
 		if err != nil {

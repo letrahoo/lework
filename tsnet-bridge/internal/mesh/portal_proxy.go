@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type PortalProxyRule struct {
 type PortalProxyConfig struct {
 	Rules                  []PortalProxyRule `json:"rules"`
 	AllowPublicPassthrough bool              `json:"allowPublicPassthrough,omitempty"`
+	ForceRestart           bool              `json:"forceRestart,omitempty"`
 }
 
 // PortalProxyInfo reports loopback listener coordinates and per-process credentials.
@@ -63,6 +65,7 @@ type portalProxyState struct {
 	expectedAuthHeader     string
 	rules                  map[portalRuleKey]PortalProxyRule
 	allowPublicPassthrough bool
+	dead                   atomic.Bool
 	resolveIPs             func(ctx context.Context, host string) ([]netip.Addr, error)
 	directDial             func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -194,6 +197,56 @@ func sanitizePortalRules(raw []PortalProxyRule) map[portalRuleKey]PortalProxyRul
 	return out
 }
 
+func isPortalProxyAlive(port int) bool {
+	if port <= 0 {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 250*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(250 * time.Millisecond))
+	if _, err := io.WriteString(conn, "HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"); err != nil {
+		return false
+	}
+	line, err := bufio.NewReaderSize(conn, 256).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(line, "HTTP/1.1 407 ")
+}
+
+func (m *Manager) dropPortalProxyIfSame(target *portalProxyState) {
+	if target == nil {
+		return
+	}
+	m.portalMu.Lock()
+	if m.portalProxy == target {
+		m.portalProxy = nil
+	}
+	m.portalMu.Unlock()
+	target.dead.Store(true)
+	_ = target.ln.Close()
+	target.mu.Lock()
+	target.rules = nil
+	target.mu.Unlock()
+}
+
+func (m *Manager) pruneDeadPortalProxy() bool {
+	m.portalMu.Lock()
+	ps := m.portalProxy
+	m.portalMu.Unlock()
+	if ps == nil {
+		return false
+	}
+	if !ps.dead.Load() && isPortalProxyAlive(ps.port) {
+		return false
+	}
+	m.dropPortalProxyIfSame(ps)
+	return true
+}
+
 func (m *Manager) ConfigurePortalProxy(cfg PortalProxyConfig) PortalProxyInfo {
 	m.mu.Lock()
 	b := m.backend
@@ -218,7 +271,21 @@ func (m *Manager) ConfigurePortalProxy(cfg PortalProxyConfig) PortalProxyInfo {
 	rules := sanitizePortalRules(cfg.Rules)
 
 	m.portalMu.Lock()
+	existing := m.portalProxy
+	m.portalMu.Unlock()
+
+	if existing != nil && (cfg.ForceRestart || existing.dead.Load() || !isPortalProxyAlive(existing.port)) {
+		m.dropPortalProxyIfSame(existing)
+	}
+
+	m.portalMu.Lock()
 	defer m.portalMu.Unlock()
+
+	if m.portalProxy != nil && m.portalProxy.dead.Load() {
+		old := m.portalProxy
+		m.portalProxy = nil
+		_ = old.ln.Close()
+	}
 
 	if m.portalProxy == nil {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -270,6 +337,8 @@ func (m *Manager) PortalProxyStatus() PortalProxyInfo {
 		return PortalProxyInfo{Available: false, Running: false}
 	}
 
+	m.pruneDeadPortalProxy()
+
 	m.portalMu.Lock()
 	defer m.portalMu.Unlock()
 	if m.portalProxy == nil {
@@ -280,7 +349,7 @@ func (m *Manager) PortalProxyStatus() PortalProxyInfo {
 
 func (m *Manager) portalProxyInfoLocked() PortalProxyInfo {
 	ps := m.portalProxy
-	if ps == nil {
+	if ps == nil || ps.dead.Load() {
 		return PortalProxyInfo{Available: true, Running: false}
 	}
 	ps.mu.RLock()
@@ -305,6 +374,7 @@ func (m *Manager) closePortalProxy() {
 	m.portalProxy = nil
 	m.portalMu.Unlock()
 	if ps != nil {
+		ps.dead.Store(true)
 		_ = ps.ln.Close()
 		ps.mu.Lock()
 		ps.rules = nil
@@ -313,6 +383,7 @@ func (m *Manager) closePortalProxy() {
 }
 
 func (m *Manager) servePortalProxy(ps *portalProxyState) {
+	defer m.dropPortalProxyIfSame(ps)
 	for {
 		conn, err := ps.ln.Accept()
 		if err != nil {
