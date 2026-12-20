@@ -395,11 +395,47 @@ data class GitHubReleaseFetchPayload(
     val resolvedWebUrl: String? = null,
 )
 
-// GitHub Releases update checker & Desktop/Android one-click in-app updaters
+enum class IosInstallChannel {
+    NONE,
+    APP_STORE,
+    TESTFLIGHT,
+    DEVELOPMENT,
+}
+
+@Serializable
+data class AppleAppStoreLookupPayload(
+    val supported: Boolean = false,
+    val bundleId: String? = null,
+    val countryCode: String? = null,
+    val jsonBody: String? = null,
+    val lookupError: String? = null,
+    val testFlightUrl: String? = null,
+    val appleAppId: String? = null,
+    val installChannel: IosInstallChannel = IosInstallChannel.NONE,
+)
+
+enum class AppUpdateDestinationKind {
+    GITHUB_RELEASE,
+    APPLE_APP_STORE,
+    APPLE_TESTFLIGHT,
+}
+
+data class IosAppUpdateLaunchRequest(
+    val destination: AppUpdateDestinationKind,
+    val appStoreUrl: String? = null,
+    val testFlightUrl: String? = null,
+    val appleAppId: String? = null,
+    val fallbackWebUrl: String? = null,
+)
+
+// GitHub Releases / Apple App Store update checker & Desktop/Android/iOS platform updaters
 expect suspend fun fetchLatestGitHubReleasePayload(
     apiUrl: String,
     fallbackWebUrl: String,
 ): Result<GitHubReleaseFetchPayload>
+
+expect suspend fun fetchAppleAppStoreLookupPayload(): Result<AppleAppStoreLookupPayload>
+expect fun openIosAppUpdateDestination(request: IosAppUpdateLaunchRequest): Boolean
 
 expect fun canInstallDesktopDmgUpdate(): Boolean
 expect suspend fun installDesktopDmgUpdate(

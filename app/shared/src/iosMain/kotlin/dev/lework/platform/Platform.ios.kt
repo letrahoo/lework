@@ -52,7 +52,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import dev.lework.protocol.PortalHealthArchiveSpec
 import dev.lework.protocol.ProtocolJson
+import dev.lework.store.APPLE_ITUNES_LOOKUP_BASE_URL
+import dev.lework.store.APPLE_TESTFLIGHT_SCHEME_URL
+import dev.lework.store.buildIosUpdateLaunchCandidates
 import dev.lework.store.isTrustedGitHubReleaseUrl
+import dev.lework.store.normalizeAppleAppId
+import dev.lework.store.normalizeTrustedTestFlightUrl
+import dev.lework.store.parseAppStoreLookupJson
+import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +90,8 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSFilePosixPermissions
 import platform.Foundation.NSFileSize
 import platform.Foundation.NSHTTPURLResponse
+import platform.Foundation.NSLocale
+import platform.Foundation.NSLocaleCountryCode
 import platform.Foundation.NSMutableURLRequest
 import platform.Foundation.NSNetService
 import platform.Foundation.NSNetServiceBrowser
@@ -99,11 +108,14 @@ import platform.Foundation.localTimeZone
 import platform.Foundation.timeZoneWithName
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLIsExcludedFromBackupKey
+import platform.Foundation.NSURLRequestReloadIgnoringLocalCacheData
+import platform.Foundation.NSURLRequestUseProtocolCachePolicy
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.create
+import platform.Foundation.currentLocale
 import platform.Foundation.dataTaskWithRequest
 import platform.Foundation.dataUsingEncoding
 import platform.Foundation.numberWithInt
@@ -1643,21 +1655,54 @@ actual fun logRuntimeEvent(tag: String, message: String) {
 
 actual fun runtimeLogFilePath(): String? = IosRuntimeLogger.logPath()
 
+private fun detectIosInstallChannel(): IosInstallChannel {
+    if (parseIosProvisioningMetadata() != null) return IosInstallChannel.DEVELOPMENT
+    val receiptUrl = NSBundle.mainBundle.appStoreReceiptURL
+    val receiptPath = receiptUrl?.path
+    val receiptExists = receiptPath != null && NSFileManager.defaultManager.fileExistsAtPath(receiptPath)
+    return when {
+        receiptExists && receiptUrl.lastPathComponent == "sandboxReceipt" -> IosInstallChannel.TESTFLIGHT
+        receiptExists -> IosInstallChannel.APP_STORE
+        else -> IosInstallChannel.DEVELOPMENT
+    }
+}
+
+private fun readInfoPlistConfigValue(key: String): String? =
+    (NSBundle.mainBundle.objectForInfoDictionaryKey(key) as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.startsWith("$(") }
+
+private fun currentIosCountryCode(): String? {
+    val raw = (NSLocale.currentLocale.objectForKey(NSLocaleCountryCode) as? String)
+        ?.trim()
+        ?.lowercase()
+        .orEmpty()
+    return raw.takeIf { it.length == 2 && it.all { ch -> ch in 'a'..'z' } }
+}
+
 private suspend fun iosFetchHttps(
     url: String,
     accept: String,
     method: String = "GET",
+    ignoreLocalCache: Boolean = false,
 ): Triple<Int, String, String?> = suspendCancellableCoroutine { cont ->
     val nsUrl = NSURL.URLWithString(url)
     if (nsUrl == null) {
         cont.resume(Triple(0, "", null))
         return@suspendCancellableCoroutine
     }
-    val req = NSMutableURLRequest.requestWithURL(nsUrl).apply {
+    val req = NSMutableURLRequest.requestWithURL(
+        URL = nsUrl,
+        cachePolicy = if (ignoreLocalCache) {
+            NSURLRequestReloadIgnoringLocalCacheData
+        } else {
+            NSURLRequestUseProtocolCachePolicy
+        },
+        timeoutInterval = 12.0,
+    ).apply {
         setHTTPMethod(method)
         setValue(accept, forHTTPHeaderField = "Accept")
         setValue("Lework-iOS/${appVersionLabel()}", forHTTPHeaderField = "User-Agent")
-        setTimeoutInterval(12.0)
     }
     val task = NSURLSession.sharedSession.dataTaskWithRequest(req) { data, response, _ ->
         val httpResp = response as? NSHTTPURLResponse
@@ -1699,6 +1744,137 @@ actual suspend fun fetchLatestGitHubReleasePayload(
     throw ce
 } catch (e: Exception) {
     Result.failure(e)
+}
+
+actual suspend fun fetchAppleAppStoreLookupPayload(): Result<AppleAppStoreLookupPayload> = try {
+    val bundleId = NSBundle.mainBundle.bundleIdentifier?.trim()?.takeIf { it.isNotEmpty() }
+    val installChannel = detectIosInstallChannel()
+    val testFlightUrl = normalizeTrustedTestFlightUrl(readInfoPlistConfigValue("LeworkTestFlightUrl"))
+    val appleAppId = normalizeAppleAppId(readInfoPlistConfigValue("LeworkAppleAppId"))
+    val countryCode = currentIosCountryCode()
+
+    if (bundleId == null) {
+        Result.success(
+            AppleAppStoreLookupPayload(
+                supported = true,
+                bundleId = null,
+                countryCode = countryCode,
+                lookupError = "无法读取应用 Bundle ID",
+                testFlightUrl = testFlightUrl,
+                appleAppId = appleAppId,
+                installChannel = installChannel,
+            ),
+        )
+    } else {
+        val encodedBundleId = bundleId.encodeURLParameter()
+        var bestBody: String? = null
+        var matchedCountry: String? = countryCode
+        var lookupError: String? = null
+
+        val regionalUrl = countryCode?.let {
+            "$APPLE_ITUNES_LOOKUP_BASE_URL?bundleId=$encodedBundleId&country=$it&entity=software"
+        }
+        val defaultUrl = "$APPLE_ITUNES_LOOKUP_BASE_URL?bundleId=$encodedBundleId&entity=software"
+
+        if (regionalUrl != null) {
+            val (code, body, _) = iosFetchHttps(
+                url = regionalUrl,
+                accept = "application/json",
+                ignoreLocalCache = true,
+            )
+            if (code in 200..299 && body.isNotBlank()) {
+                bestBody = body
+            } else {
+                lookupError = "App Store 查询返回状态 $code"
+            }
+        }
+
+        val regionalListing = bestBody?.let { parseAppStoreLookupJson(it, expectedBundleId = bundleId) }
+        val shouldTryDefaultStorefront = regionalListing == null && (regionalUrl == null || countryCode != "us")
+        if (shouldTryDefaultStorefront) {
+            val (code, body, _) = iosFetchHttps(
+                url = defaultUrl,
+                accept = "application/json",
+                ignoreLocalCache = true,
+            )
+            if (code in 200..299 && body.isNotBlank()) {
+                val defaultListing = parseAppStoreLookupJson(body, expectedBundleId = bundleId)
+                if (defaultListing != null || bestBody == null) {
+                    bestBody = body
+                    matchedCountry = if (defaultListing != null) "us" else matchedCountry
+                    lookupError = null
+                }
+            } else if (bestBody == null) {
+                lookupError = "App Store 查询返回状态 $code"
+            }
+        }
+
+        Result.success(
+            AppleAppStoreLookupPayload(
+                supported = true,
+                bundleId = bundleId,
+                countryCode = matchedCountry,
+                jsonBody = bestBody,
+                lookupError = if (bestBody != null) null else lookupError,
+                testFlightUrl = testFlightUrl,
+                appleAppId = appleAppId,
+                installChannel = installChannel,
+            ),
+        )
+    }
+} catch (ce: CancellationException) {
+    throw ce
+} catch (e: Exception) {
+    Result.success(
+        AppleAppStoreLookupPayload(
+            supported = true,
+            bundleId = NSBundle.mainBundle.bundleIdentifier?.trim()?.takeIf { it.isNotEmpty() },
+            countryCode = currentIosCountryCode(),
+            lookupError = e.message?.takeIf { it.isNotBlank() } ?: "App Store 查询失败",
+            testFlightUrl = normalizeTrustedTestFlightUrl(readInfoPlistConfigValue("LeworkTestFlightUrl")),
+            appleAppId = normalizeAppleAppId(readInfoPlistConfigValue("LeworkAppleAppId")),
+            installChannel = detectIosInstallChannel(),
+        ),
+    )
+}
+
+private fun openIosUrlCandidatesSequentially(candidates: List<String>, index: Int) {
+    if (index >= candidates.size) return
+    val urlStr = candidates[index]
+    val nsUrl = NSURL.URLWithString(urlStr)
+    if (nsUrl == null) {
+        openIosUrlCandidatesSequentially(candidates, index + 1)
+        return
+    }
+    logRuntimeEvent("UPDATE", "ios opening candidate[$index]=${redactUrlForLog(urlStr)}")
+    dispatch_async(dispatch_get_main_queue()) {
+        UIApplication.sharedApplication.openURL(
+            nsUrl,
+            options = emptyMap<Any?, Any>(),
+            completionHandler = { ok ->
+                if (!ok) {
+                    logRuntimeEvent("UPDATE", "ios candidate[$index] open failed, trying fallback")
+                    openIosUrlCandidatesSequentially(candidates, index + 1)
+                }
+            },
+        )
+    }
+}
+
+actual fun openIosAppUpdateDestination(request: IosAppUpdateLaunchRequest): Boolean {
+    val probe = buildIosUpdateLaunchCandidates(request, testFlightAppInstalled = true)
+    if (probe.isEmpty()) return false
+    dispatch_async(dispatch_get_main_queue()) {
+        val tfSchemeUrl = NSURL.URLWithString(APPLE_TESTFLIGHT_SCHEME_URL)
+        val tfInstalled = tfSchemeUrl != null && UIApplication.sharedApplication.canOpenURL(tfSchemeUrl)
+        val candidates = buildIosUpdateLaunchCandidates(request, testFlightAppInstalled = tfInstalled)
+        logRuntimeEvent(
+            "UPDATE",
+            "ios launch destination=${request.destination} tfInstalled=$tfInstalled candidates=${candidates.size}",
+        )
+        openIosUrlCandidatesSequentially(candidates, index = 0)
+    }
+    return true
 }
 
 actual fun canInstallDesktopDmgUpdate(): Boolean = false

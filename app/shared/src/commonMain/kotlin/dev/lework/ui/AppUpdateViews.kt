@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.lework.platform.AppUpdateDestinationKind
+import dev.lework.platform.IosInstallChannel
 import dev.lework.platform.canInstallAndroidApkUpdate
 import dev.lework.platform.canInstallDesktopDmgUpdate
 import dev.lework.platform.isDesktopPlatform
@@ -480,10 +482,21 @@ internal fun AppUpdateDialog(
     val canDirectDmgInstall = canInstallDesktopDmgUpdate()
     val canDirectApkInstall = canInstallAndroidApkUpdate()
     val isAndroid = platformName().contains("android", ignoreCase = true)
+    val isIos = !isDesktop && (
+        platformName().contains("ios", ignoreCase = true) ||
+            release?.destinationKind == AppUpdateDestinationKind.APPLE_APP_STORE ||
+            release?.destinationKind == AppUpdateDestinationKind.APPLE_TESTFLIGHT
+        )
     val canDirectInstall = release != null && (
         (isDesktop && canDirectDmgInstall && release.macDmgAsset != null) ||
             (!isDesktop && canDirectApkInstall && release.androidApkAsset != null)
         )
+    val isExternalStoreJump = !canDirectInstall && (
+        release?.destinationKind == AppUpdateDestinationKind.APPLE_APP_STORE ||
+            release?.destinationKind == AppUpdateDestinationKind.APPLE_TESTFLIGHT
+        )
+    val showReleasePageAction = release?.destinationKind != AppUpdateDestinationKind.APPLE_APP_STORE &&
+        release?.iosInstallChannel != IosInstallChannel.APP_STORE
     val dismissAction = if (updateState.installing) onMinimize else onClose
 
     ModalEscapeEffect(onDismiss = dismissAction)
@@ -544,6 +557,11 @@ internal fun AppUpdateDialog(
                             )
                             val subtitle = when {
                                 updateState.hasUpdate && release != null -> {
+                                    val channelSuffix = when (release.destinationKind) {
+                                        AppUpdateDestinationKind.APPLE_APP_STORE -> " · App Store"
+                                        AppUpdateDestinationKind.APPLE_TESTFLIGHT -> " · TestFlight"
+                                        AppUpdateDestinationKind.GITHUB_RELEASE -> ""
+                                    }
                                     val date = formatReleasePublishedDate(release.publishedAt)
                                         ?.let { " · 发布于 $it" }
                                         .orEmpty()
@@ -553,9 +571,9 @@ internal fun AppUpdateDialog(
                                         else -> 0L
                                     }
                                     val sizeSuffix = formatReleaseSizeMb(assetSize)?.let { " · $it" }.orEmpty()
-                                    "${updateState.currentVersion} → ${release.tagName}$date$sizeSuffix"
+                                    "${updateState.currentVersion} → ${release.tagName}$channelSuffix$date$sizeSuffix"
                                 }
-                                updateState.checking -> "正在连接 GitHub Releases…"
+                                updateState.checking -> if (isIos) "正在检查 App Store 与最新版本…" else "正在连接 GitHub Releases…"
                                 else -> "当前版本 ${updateState.currentVersion}"
                             }
                             Text(
@@ -760,6 +778,30 @@ internal fun AppUpdateDialog(
                         }
                     }
 
+                    if (release.destinationKind == AppUpdateDestinationKind.APPLE_TESTFLIGHT && !updateState.installing) {
+                        val hintText = if (release.appStoreListed == false) {
+                            "当前应用尚未上架 App Store，将前往 TestFlight 获取更新；若刚发版可能短暂延迟，建议在 TestFlight 中开启「自动更新」。"
+                        } else {
+                            "将前往 TestFlight 获取最新测试版更新；建议在 TestFlight 中开启「自动更新」。"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Everforest.Bg0,
+                            border = BorderStroke(1.dp, Everforest.Bg2),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("app_update_ios_channel_hint"),
+                        ) {
+                            Text(
+                                text = hintText,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.5.sp,
+                                color = Everforest.Grey2,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+
                     updateState.installError?.let { err ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -784,6 +826,8 @@ internal fun AppUpdateDialog(
                 val actionLabel = when {
                     updateState.installing -> "正在更新…"
                     canDirectInstall -> "下载并安装更新"
+                    release?.destinationKind == AppUpdateDestinationKind.APPLE_APP_STORE -> "前往 App Store 更新"
+                    release?.destinationKind == AppUpdateDestinationKind.APPLE_TESTFLIGHT -> "前往 TestFlight 更新"
                     isAndroid && release?.androidApkAsset != null -> "下载新版 APK"
                     else -> "前往下载更新"
                 }
@@ -796,6 +840,8 @@ internal fun AppUpdateDialog(
                         checking = updateState.checking,
                         installing = updateState.installing,
                         actionLabel = actionLabel,
+                        isExternalAction = isExternalStoreJump,
+                        showReleasePageAction = showReleasePageAction,
                         onCheckAgain = onCheckAgain,
                         onStartUpdate = onStartUpdate,
                         onCancelInstall = onCancelInstall,
@@ -817,6 +863,8 @@ private fun AppUpdateDialogActions(
     checking: Boolean,
     installing: Boolean,
     actionLabel: String,
+    isExternalAction: Boolean = false,
+    showReleasePageAction: Boolean = true,
     onCheckAgain: () -> Unit,
     onStartUpdate: () -> Unit,
     onCancelInstall: () -> Unit,
@@ -825,6 +873,11 @@ private fun AppUpdateDialogActions(
     onDismissVersion: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val primaryActionIcon = if (isExternalAction) {
+        Icons.AutoMirrored.Rounded.OpenInNew
+    } else {
+        Icons.Rounded.Download
+    }
     if (!compact) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -864,25 +917,27 @@ private fun AppUpdateDialogActions(
                         )
                     }
                 }
-                TextButton(
-                    onClick = onOpenReleasePage,
-                    modifier = Modifier.testTag("app_update_open_release_page_btn"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        tint = Everforest.Grey2,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "GitHub 发布页",
-                        fontSize = 12.sp,
-                        color = Everforest.Grey2,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (showReleasePageAction) {
+                    TextButton(
+                        onClick = onOpenReleasePage,
+                        modifier = Modifier.testTag("app_update_open_release_page_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = Everforest.Grey2,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "GitHub 发布页",
+                            fontSize = 12.sp,
+                            color = Everforest.Grey2,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -938,7 +993,7 @@ private fun AppUpdateDialogActions(
                             modifier = Modifier.testTag("app_update_primary_action_btn"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Download,
+                                imageVector = primaryActionIcon,
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
                             )
@@ -1037,7 +1092,7 @@ private fun AppUpdateDialogActions(
                             .testTag("app_update_primary_action_btn"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
+                            imageVector = primaryActionIcon,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1069,65 +1124,74 @@ private fun AppUpdateDialogActions(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = if (hasUpdate && installing) Arrangement.End else Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (hasUpdate && !installing) {
-                TextButton(
-                    onClick = onDismissVersion,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .testTag("app_update_dismiss_version_btn"),
-                ) {
-                    Text(
-                        text = "暂不提示此版本",
-                        fontSize = 12.sp,
-                        color = Everforest.Grey1,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else if (!hasUpdate) {
-                TextButton(
-                    onClick = onCheckAgain,
-                    enabled = !checking,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f, fill = false),
-                ) {
-                    Text(
-                        text = "重新检查",
-                        fontSize = 12.sp,
-                        color = Everforest.Grey1,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            TextButton(
-                onClick = onOpenReleasePage,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                modifier = Modifier.testTag("app_update_open_release_page_btn"),
+        val hasLeftSecondaryAction = (hasUpdate && !installing) || !hasUpdate
+        if (hasLeftSecondaryAction || showReleasePageAction) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = when {
+                    !hasLeftSecondaryAction -> Arrangement.End
+                    !showReleasePageAction -> Arrangement.Start
+                    else -> Arrangement.SpaceBetween
+                },
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                    contentDescription = null,
-                    tint = Everforest.Grey2,
-                    modifier = Modifier.size(13.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "GitHub 发布页",
-                    fontSize = 12.sp,
-                    color = Everforest.Grey2,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (hasUpdate && !installing) {
+                    TextButton(
+                        onClick = onDismissVersion,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("app_update_dismiss_version_btn"),
+                    ) {
+                        Text(
+                            text = "暂不提示此版本",
+                            fontSize = 12.sp,
+                            color = Everforest.Grey1,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (!hasUpdate) {
+                    TextButton(
+                        onClick = onCheckAgain,
+                        enabled = !checking,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
+                        Text(
+                            text = "重新检查",
+                            fontSize = 12.sp,
+                            color = Everforest.Grey1,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (showReleasePageAction) {
+                    TextButton(
+                        onClick = onOpenReleasePage,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("app_update_open_release_page_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = Everforest.Grey2,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "GitHub 发布页",
+                            fontSize = 12.sp,
+                            color = Everforest.Grey2,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

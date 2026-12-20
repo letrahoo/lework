@@ -15,6 +15,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.letra.lework
         INFOPLIST_FILE: iosApp/Info.plist
         LEWORK_BOOTSTRAP_RELAY: ""
+        LEWORK_IOS_APP_STORE_ID: ""
+        LEWORK_IOS_TESTFLIGHT_URL: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: iosApp/iosApp-Bridging-Header.h
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../../tsnet-bridge/build/ios-device $(SRCROOT)/../../tsnet-bridge/build/ios-sim"

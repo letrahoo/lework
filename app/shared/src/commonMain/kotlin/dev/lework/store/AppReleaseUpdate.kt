@@ -1,9 +1,15 @@
 package dev.lework.store
 
+import dev.lework.platform.AppUpdateDestinationKind
+import dev.lework.platform.AppleAppStoreLookupPayload
 import dev.lework.platform.GitHubReleaseFetchPayload
+import dev.lework.platform.IosAppUpdateLaunchRequest
+import dev.lework.platform.IosInstallChannel
 import dev.lework.platform.appVersionLabel
 import dev.lework.protocol.ProtocolJson
+import dev.lework.security.isSafeExternalLink
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -12,16 +18,28 @@ import kotlinx.serialization.json.longOrNull
 internal const val LEWORK_GITHUB_REPO = "letrahoo/lework"
 internal const val LEWORK_RELEASES_API_URL = "https://api.github.com/repos/$LEWORK_GITHUB_REPO/releases/latest"
 internal const val LEWORK_RELEASES_LATEST_WEB_URL = "https://github.com/$LEWORK_GITHUB_REPO/releases/latest"
+internal const val APPLE_ITUNES_LOOKUP_BASE_URL = "https://itunes.apple.com/lookup"
+internal const val APPLE_TESTFLIGHT_APP_STORE_URL = "https://apps.apple.com/app/id899247664"
+internal const val APPLE_TESTFLIGHT_SCHEME_URL = "itms-beta://"
 
 private val SEMVER_REGEX = Regex("""(?<![0-9.])v?(\d+)\.(\d+)\.(\d+)(?![0-9.])""")
 private val RELEASE_TAG_URL_REGEX = Regex("""/releases/tag/(v?\d+\.\d+\.\d+)(?:[/?#]|$)""")
 private val SHA256_HEX_REGEX = Regex("""^[0-9a-f]{64}$""")
 private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
+private val APPLE_APP_ID_REGEX = Regex("""^[1-9]\d{5,19}$""")
 private val TRUSTED_GITHUB_HOSTS = setOf(
     "github.com",
     "api.github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
+)
+private val TRUSTED_APPLE_STORE_HOSTS = setOf(
+    "apps.apple.com",
+    "itunes.apple.com",
+)
+private val TRUSTED_TESTFLIGHT_HTTPS_HOSTS = setOf(
+    "testflight.apple.com",
+    "beta.itunes.apple.com",
 )
 
 data class SemVer(
@@ -61,6 +79,30 @@ data class AppReleaseInfo(
     val macDmgAsset: ReleaseAssetInfo? = null,
     val androidApkAsset: ReleaseAssetInfo? = null,
     val checksumsUrl: String? = null,
+    val destinationKind: AppUpdateDestinationKind = AppUpdateDestinationKind.GITHUB_RELEASE,
+    val appStoreUrl: String? = null,
+    val testFlightUrl: String? = null,
+    val appleAppId: String? = null,
+    val appStoreListed: Boolean? = null,
+    val iosInstallChannel: IosInstallChannel = IosInstallChannel.NONE,
+)
+
+data class AppleAppStoreListing(
+    val bundleId: String,
+    val version: SemVer,
+    val rawVersion: String,
+    val storeUrl: String,
+    val trackId: Long? = null,
+    val appName: String? = null,
+    val releaseNotes: String = "",
+    val releasedAt: String? = null,
+)
+
+internal data class ResolvedUpdateCheck(
+    val release: AppReleaseInfo?,
+    val hasUpdate: Boolean,
+    val errorMessage: String? = null,
+    val sourceSummary: String = "github",
 )
 
 data class AppUpdateState(
@@ -110,6 +152,43 @@ internal fun isTrustedGitHubReleaseUrl(url: String?): Boolean {
     if (authority.isEmpty() || authority.contains('@')) return false
     val host = authority.substringBefore(':').lowercase()
     return host in TRUSTED_GITHUB_HOSTS
+}
+
+private fun extractHttpsHost(url: String): String? {
+    if (!url.startsWith("https://", ignoreCase = true)) return null
+    val authority = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+    if (authority.isEmpty() || authority.contains('@')) return null
+    return authority.substringBefore(':').lowercase().takeIf { it.isNotEmpty() }
+}
+
+internal fun isTrustedAppleAppStoreUrl(url: String?): Boolean {
+    val clean = url?.trim().orEmpty()
+    if (clean.isEmpty() || clean.startsWith("$(")) return false
+    val host = extractHttpsHost(clean) ?: return false
+    return host in TRUSTED_APPLE_STORE_HOSTS
+}
+
+internal fun normalizeAppleAppId(raw: String?): String? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty() || clean.startsWith("$(")) return null
+    val stripped = clean.removePrefix("id").removePrefix("ID")
+    return stripped.takeIf { APPLE_APP_ID_REGEX.matches(it) }
+}
+
+internal fun normalizeTrustedTestFlightUrl(raw: String?): String? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty() || clean.startsWith("$(")) return null
+    val lower = clean.lowercase()
+    if (lower == APPLE_TESTFLIGHT_SCHEME_URL) return APPLE_TESTFLIGHT_SCHEME_URL
+    if (lower.startsWith(APPLE_TESTFLIGHT_SCHEME_URL)) {
+        val rest = clean.substring(APPLE_TESTFLIGHT_SCHEME_URL.length)
+        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty() || authority.contains('@')) return null
+        val host = authority.substringBefore(':').lowercase()
+        return clean.takeIf { host in TRUSTED_TESTFLIGHT_HTTPS_HOSTS }
+    }
+    val host = extractHttpsHost(clean) ?: return null
+    return clean.takeIf { host in TRUSTED_TESTFLIGHT_HTTPS_HOSTS }
 }
 
 internal fun normalizeSha256Digest(raw: String?): String? {
@@ -399,4 +478,286 @@ internal fun extractReleaseHighlightSummary(releaseNotes: String): String? {
         .filter { it.isNotBlank() }
         .toList()
     return lines.firstOrNull()?.take(96)
+}
+
+internal fun isAppStoreLookupEmptyResult(jsonBody: String): Boolean {
+    val root = runCatching { ProtocolJson.parseToJsonElement(jsonBody).jsonObject }.getOrNull() ?: return false
+    val count = root["resultCount"]?.jsonPrimitive?.intOrNull
+    val results = root["results"]?.jsonArray
+    return count == 0 || (count == null && results != null && results.isEmpty())
+}
+
+internal fun parseAppStoreLookupJson(
+    jsonBody: String,
+    expectedBundleId: String? = null,
+): AppleAppStoreListing? {
+    val root = runCatching { ProtocolJson.parseToJsonElement(jsonBody).jsonObject }.getOrNull() ?: return null
+    val results = root["results"]?.jsonArray ?: return null
+    val wantedBundle = expectedBundleId?.trim()?.takeIf { it.isNotEmpty() }
+
+    for (el in results) {
+        val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
+        val bundleId = obj["bundleId"]?.jsonPrimitive?.content?.trim().orEmpty()
+        if (bundleId.isEmpty()) continue
+        if (wantedBundle != null && !bundleId.equals(wantedBundle, ignoreCase = true)) continue
+
+        val rawVersion = obj["version"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val semVer = parseSemVer(rawVersion) ?: continue
+        val trackId = obj["trackId"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
+        val trackViewUrl = obj["trackViewUrl"]?.jsonPrimitive?.content?.trim()
+            ?.takeIf(::isTrustedAppleAppStoreUrl)
+        val fallbackStoreUrl = trackId?.let { "https://apps.apple.com/app/id$it" }
+        val storeUrl = trackViewUrl ?: fallbackStoreUrl ?: continue
+
+        val appName = obj["trackName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+        val releaseNotes = obj["releaseNotes"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val releasedAt = obj["currentVersionReleaseDate"]?.jsonPrimitive?.content?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: obj["releaseDate"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+
+        return AppleAppStoreListing(
+            bundleId = bundleId,
+            version = semVer,
+            rawVersion = rawVersion,
+            storeUrl = storeUrl,
+            trackId = trackId,
+            appName = appName,
+            releaseNotes = releaseNotes,
+            releasedAt = releasedAt,
+        )
+    }
+    return null
+}
+
+private fun AppleAppStoreListing.toAppReleaseInfo(
+    installChannel: IosInstallChannel,
+    testFlightUrl: String?,
+    appleAppId: String?,
+    supplementalNotes: String = "",
+): AppReleaseInfo {
+    val resolvedId = normalizeAppleAppId(appleAppId) ?: trackId?.toString()
+    val notes = releaseNotes.ifBlank { supplementalNotes }.ifBlank {
+        "App Store 已发布新版本 **${version.tagName}**，点击下方按钮前往 App Store 更新。"
+    }
+    return AppReleaseInfo(
+        tagName = version.tagName,
+        version = version,
+        title = "${appName ?: "Lework"} ${version.tagName}",
+        htmlUrl = storeUrl,
+        publishedAt = releasedAt,
+        releaseNotes = notes,
+        destinationKind = AppUpdateDestinationKind.APPLE_APP_STORE,
+        appStoreUrl = storeUrl,
+        testFlightUrl = testFlightUrl,
+        appleAppId = resolvedId,
+        appStoreListed = true,
+        iosInstallChannel = installChannel,
+    )
+}
+
+internal fun resolveAppUpdateCheck(
+    currentVersion: SemVer?,
+    githubResult: Result<GitHubReleaseFetchPayload>?,
+    appleStorePayload: AppleAppStoreLookupPayload?,
+): ResolvedUpdateCheck {
+    val githubRelease = githubResult?.getOrNull()?.let(::resolveGitHubReleasePayload)
+
+    if (appleStorePayload?.supported == true) {
+        val cleanTestFlightUrl = normalizeTrustedTestFlightUrl(appleStorePayload.testFlightUrl)
+        val cleanAppleAppId = normalizeAppleAppId(appleStorePayload.appleAppId)
+        val storeListing = appleStorePayload.jsonBody?.let {
+            parseAppStoreLookupJson(it, expectedBundleId = appleStorePayload.bundleId)
+        }
+        val storeNotFound = appleStorePayload.jsonBody != null &&
+            isAppStoreLookupEmptyResult(appleStorePayload.jsonBody)
+
+        if (storeListing != null) {
+            val storeHasUpdate = currentVersion != null && storeListing.version > currentVersion
+            if (storeHasUpdate) {
+                val supplementalNotes = if (githubRelease?.version == storeListing.version) {
+                    githubRelease.releaseNotes
+                } else {
+                    ""
+                }
+                return ResolvedUpdateCheck(
+                    release = storeListing.toAppReleaseInfo(
+                        installChannel = appleStorePayload.installChannel,
+                        testFlightUrl = cleanTestFlightUrl,
+                        appleAppId = cleanAppleAppId,
+                        supplementalNotes = supplementalNotes,
+                    ),
+                    hasUpdate = true,
+                    sourceSummary = "app_store",
+                )
+            }
+
+            // App Store production builds always use App Store as the single source of truth.
+            if (appleStorePayload.installChannel == IosInstallChannel.APP_STORE) {
+                return ResolvedUpdateCheck(
+                    release = storeListing.toAppReleaseInfo(
+                        installChannel = appleStorePayload.installChannel,
+                        testFlightUrl = cleanTestFlightUrl,
+                        appleAppId = cleanAppleAppId,
+                    ),
+                    hasUpdate = false,
+                    sourceSummary = "app_store",
+                )
+            }
+
+            // TestFlight / local development builds can be ahead of App Store; check GitHub for newer beta releases.
+            if (githubRelease != null && currentVersion != null && githubRelease.version > currentVersion) {
+                return ResolvedUpdateCheck(
+                    release = githubRelease.copy(
+                        destinationKind = AppUpdateDestinationKind.APPLE_TESTFLIGHT,
+                        appStoreUrl = storeListing.storeUrl,
+                        testFlightUrl = cleanTestFlightUrl,
+                        appleAppId = cleanAppleAppId ?: storeListing.trackId?.toString(),
+                        appStoreListed = true,
+                        iosInstallChannel = appleStorePayload.installChannel,
+                    ),
+                    hasUpdate = true,
+                    sourceSummary = "testflight",
+                )
+            }
+
+            val upToDateRelease = if (githubRelease != null && githubRelease.version > storeListing.version) {
+                githubRelease.copy(
+                    destinationKind = AppUpdateDestinationKind.APPLE_TESTFLIGHT,
+                    appStoreUrl = storeListing.storeUrl,
+                    testFlightUrl = cleanTestFlightUrl,
+                    appleAppId = cleanAppleAppId ?: storeListing.trackId?.toString(),
+                    appStoreListed = true,
+                    iosInstallChannel = appleStorePayload.installChannel,
+                )
+            } else {
+                storeListing.toAppReleaseInfo(
+                    installChannel = appleStorePayload.installChannel,
+                    testFlightUrl = cleanTestFlightUrl,
+                    appleAppId = cleanAppleAppId,
+                )
+            }
+            return ResolvedUpdateCheck(
+                release = upToDateRelease,
+                hasUpdate = false,
+                sourceSummary = "app_store",
+            )
+        }
+
+        // Production App Store builds stay strictly on the App Store channel and never route to TestFlight/GitHub.
+        if (appleStorePayload.installChannel == IosInstallChannel.APP_STORE) {
+            if (storeNotFound) {
+                return ResolvedUpdateCheck(
+                    release = null,
+                    hasUpdate = false,
+                    sourceSummary = "app_store_not_found",
+                )
+            }
+            val rawErr = appleStorePayload.lookupError?.takeIf { it.isNotBlank() }
+            return ResolvedUpdateCheck(
+                release = null,
+                hasUpdate = false,
+                errorMessage = "检查更新失败：${rawErr ?: "无法获取 App Store 版本信息，请检查网络连接"}",
+                sourceSummary = "error",
+            )
+        }
+
+        // Not yet listed on the App Store (or App Store lookup unavailable): use GitHub release info and route to TestFlight.
+        if (githubRelease != null) {
+            val hasUpdate = currentVersion != null && githubRelease.version > currentVersion
+            return ResolvedUpdateCheck(
+                release = githubRelease.copy(
+                    destinationKind = AppUpdateDestinationKind.APPLE_TESTFLIGHT,
+                    testFlightUrl = cleanTestFlightUrl,
+                    appleAppId = cleanAppleAppId,
+                    appStoreListed = if (storeNotFound) false else null,
+                    iosInstallChannel = appleStorePayload.installChannel,
+                ),
+                hasUpdate = hasUpdate,
+                sourceSummary = if (storeNotFound) "testflight" else "testflight_fallback",
+            )
+        }
+
+        val rawErr = githubResult?.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+            ?: appleStorePayload.lookupError?.takeIf { it.isNotBlank() }
+        return ResolvedUpdateCheck(
+            release = null,
+            hasUpdate = false,
+            errorMessage = "检查更新失败：${rawErr ?: "无法获取 App Store 或最新版本信息，请检查网络连接"}",
+            sourceSummary = "error",
+        )
+    }
+
+    if (githubRelease != null) {
+        val hasUpdate = currentVersion != null && githubRelease.version > currentVersion
+        return ResolvedUpdateCheck(
+            release = githubRelease,
+            hasUpdate = hasUpdate,
+            sourceSummary = "github",
+        )
+    }
+    val rawErr = githubResult?.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+    return ResolvedUpdateCheck(
+        release = null,
+        hasUpdate = false,
+        errorMessage = "检查更新失败：${rawErr ?: "无法解析 GitHub Release 信息，请检查网络连接"}",
+        sourceSummary = "error",
+    )
+}
+
+internal fun buildIosUpdateLaunchCandidates(
+    request: IosAppUpdateLaunchRequest,
+    testFlightAppInstalled: Boolean,
+): List<String> {
+    val cleanAppleAppId = normalizeAppleAppId(request.appleAppId)
+    val cleanTestFlightUrl = normalizeTrustedTestFlightUrl(request.testFlightUrl)
+    val cleanFallbackWebUrl = request.fallbackWebUrl?.trim()?.takeIf(::isSafeExternalLink)
+
+    return when (request.destination) {
+        AppUpdateDestinationKind.APPLE_APP_STORE -> buildList {
+            request.appStoreUrl?.trim()?.takeIf(::isTrustedAppleAppStoreUrl)?.let(::add)
+            if (isEmpty() && cleanAppleAppId != null) {
+                add("https://apps.apple.com/app/id$cleanAppleAppId")
+            }
+            if (isEmpty() && cleanFallbackWebUrl != null) {
+                add(cleanFallbackWebUrl)
+            }
+        }.distinct()
+
+        AppUpdateDestinationKind.APPLE_TESTFLIGHT -> buildList {
+            if (cleanTestFlightUrl != null) {
+                if (cleanTestFlightUrl.startsWith("https://", ignoreCase = true)) {
+                    // Official TestFlight Universal Link: opens TestFlight straight to the app page when installed,
+                    // or Apple's official join page in Safari when TestFlight is not installed.
+                    add(cleanTestFlightUrl)
+                    if (testFlightAppInstalled) {
+                        add(APPLE_TESTFLIGHT_SCHEME_URL)
+                    }
+                } else {
+                    // Custom `itms-beta://` URL
+                    if (testFlightAppInstalled) {
+                        add(cleanTestFlightUrl)
+                        add(APPLE_TESTFLIGHT_SCHEME_URL)
+                    } else {
+                        add(APPLE_TESTFLIGHT_APP_STORE_URL)
+                    }
+                }
+            } else if (cleanAppleAppId != null) {
+                if (testFlightAppInstalled) {
+                    add("itms-beta://testflight.apple.com/v1/app/$cleanAppleAppId")
+                    add("itms-beta://beta.itunes.apple.com/v1/app/$cleanAppleAppId")
+                    add(APPLE_TESTFLIGHT_SCHEME_URL)
+                } else {
+                    add(APPLE_TESTFLIGHT_APP_STORE_URL)
+                }
+            } else {
+                if (testFlightAppInstalled) {
+                    add(APPLE_TESTFLIGHT_SCHEME_URL)
+                } else {
+                    add(APPLE_TESTFLIGHT_APP_STORE_URL)
+                }
+            }
+        }.distinct()
+
+        AppUpdateDestinationKind.GITHUB_RELEASE -> listOfNotNull(cleanFallbackWebUrl)
+    }
 }

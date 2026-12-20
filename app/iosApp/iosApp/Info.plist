@@ -37,6 +37,14 @@
 	</array>
 	<key>LeworkBootstrapRelay</key>
 	<string>$(LEWORK_BOOTSTRAP_RELAY)</string>
+	<key>LeworkAppleAppId</key>
+	<string>$(LEWORK_IOS_APP_STORE_ID)</string>
+	<key>LeworkTestFlightUrl</key>
+	<string>$(LEWORK_IOS_TESTFLIGHT_URL)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>itms-beta</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
