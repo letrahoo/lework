@@ -6,9 +6,17 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import qrcode from 'qrcode-terminal'
 import { WebSocket } from 'ws'
-import type { ConnectedClientInfo, HubRole } from '@lework/protocol'
+import type {
+  ConnectedClientInfo,
+  HubRole,
+  NotificationChannelInput,
+  NotificationChannelType,
+  NotificationConfigSnapshot,
+  NotificationSettingsPatch,
+  NotificationTestResult,
+} from '@lework/protocol'
 import { collectLanIpv4Addresses, collectTailscaleIpv4Addresses } from './bonjour.ts'
-import { callLocalHubAdmin, probeLocalHubStatus } from './cli-status.ts'
+import { callLocalHubAdmin, callLocalHubAdminDetailed, probeLocalHubStatus, type LocalHubAdminRequestOptions } from './cli-status.ts'
 import { loadOrCreateConfig } from './config.ts'
 import { HUB_BUILD_CHANNEL, HUB_VERSION } from './version.ts'
 import {
@@ -22,9 +30,9 @@ import {
 import { encodePairingDeepLink, type QrPairingPayload } from './auth/pair-manager.ts'
 import { IssuedTokenStore } from './auth/token-store.ts'
 import { TsnetManager, type TsnetStatusSnapshot } from './auth/tsnet-manager.ts'
-import { NotificationDispatcher, type NotificationConfig } from './notifications/notifier.ts'
 import { describeScheduleHumanZh, getHostTimezone } from './automation/cron.ts'
 import { AutomationStore } from './automation/store.ts'
+import { NotificationService, NotificationStore } from './notifications/index.ts'
 import {
   defaultDataDir,
   detectPlatform,
@@ -544,101 +552,209 @@ async function main(): Promise<void> {
   if (sub === 'notify') {
     const action = args[1] ?? 'status'
     const secret = parseStringFlag(args, '--secret')
+    const customName = parseStringFlag(args, '--name')
+    const apiBaseUrl = parseStringFlag(args, '--api-base')
     const tls = loadOrCreateHubTls({ commonName: `lework-${cfg.hubId}` })
 
-    if (action === 'status') {
-      const n = cfg.notifications
-      if (!n?.enabled) {
-        console.log('Offline Notifications: DISABLED')
-        console.log('  Enable Bark   : lework notify bark https://api.day.app/<YOUR_KEY>')
-        console.log('  Enable Feishu : lework notify feishu https://open.feishu.cn/open-apis/bot/v2/hook/<ID> [--secret <SEC>]')
-        console.log('  Enable Webhook: lework notify webhook https://example.com/hook [--secret <SEC>]')
-        return
-      }
-      console.log(`Offline Notifications: ENABLED (${n.provider})`)
-      if (n.url) console.log(`  Endpoint          : ${n.url}`)
-      if (n.telegramChatId) console.log(`  Telegram Chat ID  : ${n.telegramChatId}`)
-      console.log(`  Approval Grace    : ${n.approvalDelayMs ?? 12_000}ms (1500ms when phone offline)`)
-      console.log(`  Min Turn Duration : ${n.minTurnDurationMs ?? 15_000}ms`)
-      return
-    }
-
-    if (action === 'bark' || action === 'feishu' || action === 'webhook') {
-      const targetUrl = args[2]?.trim()
-      if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-        console.error(`Usage: lework notify ${action} <https://...> [--secret <secret>]`)
-        process.exit(1)
-      }
-      const nextCfg: NotificationConfig = {
-        enabled: true,
-        provider: action,
-        url: targetUrl,
-        ...(secret ? { secret } : {}),
-      }
-      updateStoredConfig({ notifications: nextCfg })
-      console.log(`Saved ${action} notification channel. Run 'lework notify test' to verify push delivery.`)
-      return
-    }
-
-    if (action === 'telegram') {
-      const botToken = args[2]?.trim()
-      const chatId = args[3]?.trim()
-      if (!botToken || !chatId) {
-        console.error('Usage: lework notify telegram <botToken> <chatId>')
-        process.exit(1)
-      }
-      const nextCfg: NotificationConfig = {
-        enabled: true,
-        provider: 'telegram',
-        telegramBotToken: botToken,
-        telegramChatId: chatId,
-      }
-      updateStoredConfig({ notifications: nextCfg })
-      console.log(`Saved Telegram notification channel. Run 'lework notify test' to verify push delivery.`)
-      return
-    }
-
-    if (action === 'disable') {
-      updateStoredConfig({
-        notifications: cfg.notifications ? { ...cfg.notifications, enabled: false } : { enabled: false, provider: 'webhook' },
+    const createOfflineService = () =>
+      new NotificationService({
+        store: new NotificationStore({ legacy: cfg.notifications }),
+        getHubInfo: () => ({
+          id: cfg.hubId,
+          name: cfg.name,
+          role: cfg.role,
+          platform: detectPlatform(),
+          version: HUB_VERSION,
+        }),
+        getSessionMeta: () => undefined,
+        getActiveSubscriberCount: () => 0,
       })
-      console.log('Offline notifications disabled.')
+
+    const printSnapshot = (snap: NotificationConfigSnapshot) => {
+      const s = snap.settings
+      console.log(`Notification Center: ${s.enabled ? 'ENABLED' : 'DISABLED'}`)
+      console.log(`  Client OS Push     : ${s.clientPushEnabled ? 'ON' : 'OFF'} (${snap.connectedClientCount} connected client(s))`)
+      console.log(`  Host Session Watch : ${s.watchHostSessions ? 'ON' : 'OFF'} (${snap.activeWatchedHostSessions} active watched)`)
+      console.log(`  Events             : ${s.events.length > 0 ? s.events.join(', ') : '(none)'}`)
+      console.log(`  Approval Grace     : ${s.approvalDelayMs}ms (1500ms when unsubscribed/offline)`)
+      console.log(`  Min Turn Duration  : ${s.minTurnDurationMs}ms`)
+      if (snap.channels.length === 0) {
+        console.log('  External Channels  : (none)')
+        console.log('    Add Feishu   : lework notify add feishu <webhookUrl> [--name 飞书群] [--secret <SEC>]')
+        console.log('    Add WeCom    : lework notify add wecom <webhookUrl> [--name 企业微信]')
+        console.log('    Add Telegram : lework notify add telegram <botToken> <chatId> [--name Telegram]')
+        console.log('    Add Bark     : lework notify add bark https://api.day.app/<KEY> [--name Bark]')
+        console.log('    Add Webhook  : lework notify add webhook <https://...> [--name Webhook] [--secret <SEC>]')
+      } else {
+        console.log(`  External Channels  : ${snap.channels.length}`)
+        for (const ch of snap.channels) {
+          const last = ch.lastDelivery
+            ? ` | last: ${ch.lastDelivery.ok ? 'OK' : `ERR(${ch.lastDelivery.error ?? 'failed'})`}`
+            : ''
+          console.log(`    - [${ch.enabled ? 'ON ' : 'OFF'}] ${ch.id} (${ch.type}) ${ch.name} -> ${ch.endpointPreview}${last}`)
+        }
+      }
+    }
+
+    // A timeout may mean the Hub already sent the test or saved the channel.
+    // Only perform the operation offline when there was no connection at all.
+    async function callNotificationAdmin<T>(options: LocalHubAdminRequestOptions): Promise<T | null> {
+      const result = await callLocalHubAdminDetailed<T>({ timeoutMs: 12_000, ...options })
+      if (result.ok) return result.data
+      if (result.reason === 'connection_refused') return null
+      throw new Error(`主机未确认通知操作（${result.error ?? result.reason}），请先检查通知设置。`)
+    }
+
+    if (action === 'status') {
+      const liveSnap = await callNotificationAdmin<NotificationConfigSnapshot>({
+        port: cfg.port,
+        expectedFp: tls.fingerprint,
+        token: cfg.token,
+        method: 'GET',
+        pathname: '/v1/notify/config',
+      })
+      printSnapshot(liveSnap ?? createOfflineService().getSnapshot())
+      return
+    }
+
+    if (action === 'enable' || action === 'disable') {
+      const patch: NotificationSettingsPatch = { enabled: action === 'enable' }
+      const liveSnap = await callNotificationAdmin<NotificationConfigSnapshot>({
+        port: cfg.port,
+        expectedFp: tls.fingerprint,
+        token: cfg.token,
+        method: 'POST',
+        pathname: '/v1/notify/settings',
+        body: patch,
+      })
+      const snap = liveSnap ?? createOfflineService().updateSettings(patch)
+      console.log(`Notification Center ${snap.settings.enabled ? 'enabled' : 'disabled'}.`)
+      return
+    }
+
+    const isShorthandType =
+      action === 'feishu' || action === 'wecom' || action === 'telegram' || action === 'bark' || action === 'webhook'
+    if (action === 'add' || isShorthandType) {
+      const typeArg = (isShorthandType ? action : args[2]) as NotificationChannelType | undefined
+      const argOffset = isShorthandType ? 2 : 3
+      const supportedTypes = new Set<string>(['feishu', 'wecom', 'telegram', 'bark', 'webhook'])
+      if (!typeArg || !supportedTypes.has(typeArg)) {
+        console.error(
+          'Usage: lework notify add <feishu|wecom|telegram|bark|webhook> <url|botToken> [chatId] [--name N] [--secret S]',
+        )
+        process.exit(1)
+      }
+
+      const defaultLabels: Record<NotificationChannelType, string> = {
+        feishu: '飞书机器人',
+        wecom: '企业微信机器人',
+        telegram: 'Telegram Bot',
+        bark: 'Bark',
+        webhook: '自定义 Webhook',
+      }
+
+      let channelInput: NotificationChannelInput
+      if (typeArg === 'telegram') {
+        const botToken = args[argOffset]?.trim()
+        const chatId = args[argOffset + 1]?.trim()
+        if (!botToken || !chatId) {
+          console.error('Usage: lework notify add telegram <botToken> <chatId> [--name N] [--api-base URL]')
+          process.exit(1)
+        }
+        channelInput = {
+          name: customName ?? defaultLabels.telegram,
+          type: 'telegram',
+          enabled: true,
+          botToken,
+          chatId,
+          ...(apiBaseUrl ? { apiBaseUrl } : {}),
+        }
+      } else {
+        const targetUrl = args[argOffset]?.trim()
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+          console.error(`Usage: lework notify add ${typeArg} <https://...> [--name N] [--secret S]`)
+          process.exit(1)
+        }
+        channelInput = {
+          name: customName ?? defaultLabels[typeArg],
+          type: typeArg,
+          enabled: true,
+          url: targetUrl,
+          ...(secret ? { secret } : {}),
+        }
+      }
+
+      try {
+        const liveRes = await callNotificationAdmin<{
+          channel?: { id: string; name: string; type: string }
+          error?: string
+        }>({
+          port: cfg.port,
+          expectedFp: tls.fingerprint,
+          token: cfg.token,
+          method: 'POST',
+          pathname: '/v1/notify/channels',
+          body: channelInput,
+        })
+        if (liveRes?.error) {
+          throw new Error(liveRes.error)
+        }
+        const saved = liveRes?.channel ?? createOfflineService().upsertChannel(channelInput).channel
+        console.log(`Saved ${saved.type} channel "${saved.name}" (id=${saved.id}). Run 'lework notify test ${saved.id}' to verify.`)
+      } catch (err) {
+        console.error(`Failed to save notification channel: ${err instanceof Error ? err.message : String(err)}`)
+        process.exit(1)
+      }
+      return
+    }
+
+    if (action === 'remove' || action === 'rm') {
+      const channelId = args[2]?.trim()
+      if (!channelId) {
+        console.error('Usage: lework notify remove <channelId>')
+        process.exit(1)
+      }
+      const liveSnap = await callNotificationAdmin<NotificationConfigSnapshot>({
+        port: cfg.port,
+        expectedFp: tls.fingerprint,
+        token: cfg.token,
+        method: 'DELETE',
+        pathname: `/v1/notify/channels/${encodeURIComponent(channelId)}`,
+      })
+      if (!liveSnap) {
+        createOfflineService().removeChannel(channelId)
+      }
+      console.log(`Removed notification channel: ${channelId}`)
       return
     }
 
     if (action === 'test') {
-      const liveRes = await callLocalHubAdmin<{ ok: boolean; error?: string }>({
+      const channelId = args[2]?.trim() || undefined
+      const liveRes = await callNotificationAdmin<NotificationTestResult>({
         port: cfg.port,
         expectedFp: tls.fingerprint,
         token: cfg.token,
         method: 'POST',
         pathname: '/v1/notify/test',
-        body: {},
+        body: channelId ? { channelId } : {},
       })
-      const res =
-        liveRes ??
-        (await new NotificationDispatcher({
-          getConfig: () => cfg.notifications,
-          getHubInfo: () => ({
-            id: cfg.hubId,
-            name: cfg.name,
-            role: cfg.role,
-            platform: 'darwin',
-            version: HUB_VERSION,
-          }),
-          getSessionMeta: () => undefined,
-          getActiveSubscriberCount: () => 0,
-        }).sendTestNotification())
+      const res = liveRes ?? (await createOfflineService().sendTest({ channelId }))
+      for (const item of res.results) {
+        const badge = item.ok ? 'OK  ' : 'FAIL'
+        console.log(`  [${badge}] ${item.targetName} (${item.targetType}): ${item.ok ? (item.detail ?? 'delivered') : (item.error ?? 'failed')}`)
+      }
       if (res.ok) {
-        console.log('Test notification delivered!')
+        console.log(`Test notification delivered (${res.deliveredCount}/${res.results.length}).`)
       } else {
-        console.error(`Test notification failed: ${res.error ?? 'unknown error'}`)
+        console.error(res.results.length === 0 ? 'No active notification targets configured or connected.' : 'One or more notification targets failed.')
         process.exit(1)
       }
       return
     }
 
-    console.log('Usage: lework notify <status | bark <url> | feishu <url> [--secret S] | telegram <token> <chatId> | webhook <url> [--secret S] | test | disable>')
+    console.log(
+      'Usage: lework notify <status | enable | disable | add <feishu|wecom|telegram|bark|webhook> ... | remove <id> | test [id]>',
+    )
     process.exit(1)
   }
 

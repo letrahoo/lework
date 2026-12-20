@@ -3,6 +3,9 @@ package dev.lework.transport
 import dev.lework.platform.appVersionLabel
 import dev.lework.platform.isDesktopPlatform
 import dev.lework.platform.logRuntimeEvent
+import dev.lework.platform.observeAttentionEndpoint
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import dev.lework.platform.redactUrlForLog
 import dev.lework.protocol.*
 import dev.lework.security.HubAttestation
@@ -103,6 +106,8 @@ interface HubTransport {
         get() = EMPTY_TERMINAL_EXITS
     val browserUpdates: SharedFlow<BrowserStateResult>
         get() = EMPTY_BROWSER_UPDATES
+    val alerts: SharedFlow<NotificationAlert>
+        get() = EMPTY_ALERTS
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -462,9 +467,24 @@ interface HubTransport {
     suspend fun removeCustomBrowser(providerId: String): BrowserStateResult {
         throw UnsupportedOperationException("browser.removeCustom not implemented in this transport")
     }
+    suspend fun fetchNotificationConfig(): NotificationConfigSnapshot =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.getConfig not supported")
+    suspend fun updateNotificationSettings(patch: NotificationSettingsPatch): NotificationConfigSnapshot =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.updateSettings not supported")
+    suspend fun upsertNotificationChannel(input: NotificationChannelInput): NotificationUpsertChannelResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.upsertChannel not supported")
+    suspend fun removeNotificationChannel(channelId: String): NotificationConfigSnapshot =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.removeChannel not supported")
+    suspend fun sendNotificationTest(
+        channelId: String? = null,
+        includeClientPush: Boolean? = null,
+    ): NotificationTestResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.test not supported")
+    suspend fun unregisterAttention() {}
     suspend fun disconnect()
 }
 
+private val EMPTY_ALERTS: SharedFlow<NotificationAlert> = MutableSharedFlow<NotificationAlert>().asSharedFlow()
 private val EmptyAutomationUpdatesFlow: SharedFlow<AutomationUpdatedNotification> =
     MutableSharedFlow<AutomationUpdatedNotification>().asSharedFlow()
 
@@ -488,12 +508,14 @@ class HubRpcClient(
     /** Handshake only succeeds with a pinned Hub certificate. Carries the token & all RPC. */
     private val secureClient: HttpClient = SharedHubHttpClients.secureClient,
 ) : HubTransport {
+    internal var remindersEnabled: Flow<Boolean> = flowOf(false)
     private val oauthVerifiers = mutableMapOf<String, String>()
 
     // A cancelled reader can finish after its replacement has already sent hub.hello.
     // Keep its waiters local so late EOF/cancellation cannot fail calls on the new socket.
     private class Connection(val session: DefaultClientWebSocketSession) {
         val pending = mutableMapOf<Int, CompletableDeferred<JsonElement?>>()
+        var attention: AttentionRegistration? = null
     }
 
     private var connection: Connection? = null
@@ -563,6 +585,13 @@ class HubRpcClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val browserUpdates: SharedFlow<BrowserStateResult> = _browserUpdates.asSharedFlow()
+
+    private val _alerts = MutableSharedFlow<NotificationAlert>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val alerts: SharedFlow<NotificationAlert> = _alerts.asSharedFlow()
 
     private val _disconnected = MutableSharedFlow<String>(
         replay = 0,
@@ -930,6 +959,7 @@ class HubRpcClient(
             readLoop(opened)
         }
         val hello = call<HubHelloResult>(
+            current = opened,
             method = "hub.hello",
             params = encodeParams(
                 HubHelloParams(
@@ -950,6 +980,14 @@ class HubRpcClient(
             "WS",
             "hello ok url=${redactUrlForLog(targetWs)} hubId=${hello.hub.id} hubName=${hello.hub.name} ver=${hello.hub.version}",
         )
+        if (connection === opened && hello.supportsClientAttention()) {
+            opened.attention = AttentionRegistration { method, params ->
+                // This optional feature must never trigger a reconnect, even if an older Hub
+                // returns no result. Bind it to this socket, not a later replacement.
+                val ok = call<OkResult>(method, params, timeoutMs = 2_000L, current = opened, optional = true).ok
+                check(ok) { "Attention registration unavailable" }
+            }.also { it.start(scope) { observeAttentionEndpoint(remindersEnabled, hello.capabilities) } }
+        }
         return hello
     }
 
@@ -1614,6 +1652,36 @@ class HubRpcClient(
             ),
         )
 
+    override suspend fun fetchNotificationConfig(): NotificationConfigSnapshot =
+        call("notification.getConfig")
+
+    override suspend fun updateNotificationSettings(
+        patch: NotificationSettingsPatch,
+    ): NotificationConfigSnapshot =
+        call("notification.updateSettings", encodeParams(patch))
+
+    override suspend fun upsertNotificationChannel(
+        input: NotificationChannelInput,
+    ): NotificationUpsertChannelResult =
+        call("notification.upsertChannel", encodeParams(NotificationUpsertChannelParams(channel = input)))
+
+    override suspend fun removeNotificationChannel(channelId: String): NotificationConfigSnapshot =
+        call("notification.removeChannel", encodeParams(NotificationRemoveChannelParams(channelId = channelId)))
+
+    override suspend fun sendNotificationTest(
+        channelId: String?,
+        includeClientPush: Boolean?,
+    ): NotificationTestResult =
+        call(
+            "notification.test",
+            encodeParams(
+                NotificationTestParams(
+                    channelId = channelId,
+                    includeClientPush = includeClientPush,
+                ),
+            ),
+        )
+
     override suspend fun markAutomationRunReviewed(
         runId: String?,
         all: Boolean?,
@@ -1732,6 +1800,13 @@ class HubRpcClient(
             encodeParams(BrowserRemoveCustomParams(providerId = providerId)),
         )
 
+    override suspend fun unregisterAttention() {
+        val current = connection ?: return
+        val registration = current.attention ?: return
+        current.attention = null
+        runCatching { registration.userDisconnected() }
+    }
+
     override suspend fun disconnect() {
         val old = connection
         connection = null
@@ -1753,8 +1828,9 @@ class HubRpcClient(
         method: String,
         params: JsonElement? = null,
         timeoutMs: Long = 20_000L,
+        current: Connection = connection ?: error("Not connected to Hub"),
+        optional: Boolean = false,
     ): R {
-        val current = connection ?: error("Not connected to Hub")
         val deferred = CompletableDeferred<JsonElement?>()
         val id = pendingMutex.withLock {
             val allocated = nextId++
@@ -1774,13 +1850,13 @@ class HubRpcClient(
                 pendingMutex.withLock { current.pending.remove(id) }
                 throw ce
             }
-            handleCallTransportFailure(current, id, method, ce)
+            handleCallTransportFailure(current, id, method, ce, optional)
         } catch (e: RpcCallException) {
             pendingMutex.withLock { current.pending.remove(id) }
-            logRuntimeEvent("RPC", "error method=$method code=${e.code} msg=${e.message}")
+            if (!optional) logRuntimeEvent("RPC", "error method=$method code=${e.code} msg=${e.message}")
             throw e
         } catch (t: Throwable) {
-            handleCallTransportFailure(current, id, method, t)
+            handleCallTransportFailure(current, id, method, t, optional)
         }
         // Decode outside the transport-failure block so a response schema mismatch or parse error
         // NEVER kills a healthy WebSocket or triggers a reconnect storm.
@@ -1800,8 +1876,11 @@ class HubRpcClient(
         id: Int,
         method: String,
         t: Throwable,
+        optional: Boolean,
     ): Nothing {
         pendingMutex.withLock { current.pending.remove(id) }
+        // Let the reader report actual socket loss; an optional feature timeout alone isn't evidence.
+        if (optional) throw IllegalStateException("Optional RPC unavailable: $method", t)
         if (connection === current) {
             logRuntimeEvent(
                 "WS",
@@ -1862,6 +1941,9 @@ class HubRpcClient(
                         is IncomingRpcFrame.BrowserUpdated -> {
                             _browserUpdates.tryEmit(decoded.state)
                         }
+                        is IncomingRpcFrame.AlertNotification -> {
+                            _alerts.tryEmit(decoded.alert)
+                        }
                         IncomingRpcFrame.Unknown -> Unit
                     }
                 }
@@ -1891,6 +1973,7 @@ class HubRpcClient(
     }
 
     private suspend fun Connection.failPending(reason: String) {
+        attention?.socketClosed()
         val items = pendingMutex.withLock {
             val copy = pending.values.toList()
             pending.clear()

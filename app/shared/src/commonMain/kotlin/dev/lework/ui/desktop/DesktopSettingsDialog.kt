@@ -31,6 +31,10 @@ import dev.lework.platform.runtimeLogFilePath
 import dev.lework.platform.uninstallGlobalCliCommand
 import dev.lework.protocol.BrowserCustomProviderInput
 import dev.lework.protocol.HubUpdateApplyMode
+import dev.lework.protocol.NotificationChannelInput
+import dev.lework.protocol.NotificationSettingsPatch
+import dev.lework.store.ConnectionStatus
+import dev.lework.ui.NotificationSettingsSection
 import dev.lework.protocol.ProviderConfigInput
 import dev.lework.store.SidebarGroupingMode
 import dev.lework.store.ConsoleUiState
@@ -84,6 +88,15 @@ internal fun DesktopSettingsDialog(
     onSelectGrouping: (SidebarGroupingMode) -> Unit = {},
     sidebarWidth: Float = DESKTOP_SIDEBAR_DEFAULT_WIDTH_DP,
     onSetSidebarWidth: (Float) -> Unit = {},
+    onRefreshNotifications: () -> Unit = {},
+    onSetLocalNotificationsEnabled: (Boolean) -> Unit = {},
+    onSetNotifyFocusedOtherSession: (Boolean) -> Unit = {},
+    onRequestLocalNotificationPermission: () -> Unit = {},
+    onTestLocalNotification: () -> Unit = {},
+    onUpdateHubNotificationSettings: (NotificationSettingsPatch) -> Unit = {},
+    onUpsertHubNotificationChannel: (NotificationChannelInput, onSuccess: () -> Unit) -> Unit = { _, _ -> },
+    onRemoveHubNotificationChannel: (String) -> Unit = {},
+    onTestHubNotification: (channelId: String?, includeClientPush: Boolean?) -> Unit = { _, _ -> },
     autoInstallGlobalCliNonce: Int = 0,
     onLogout: () -> Unit,
 ) {
@@ -169,6 +182,25 @@ internal fun DesktopSettingsDialog(
                 state, sidebarExpanded, onExpandSidebar, onSelectGrouping, sidebarWidth, onSetSidebarWidth, navigate,
             )
             SettingsPage.APPEARANCE -> AppearanceSettings(state.themeMode, onSelectThemeMode)
+            SettingsPage.NOTIFICATIONS -> key(state.workspaceOwnerId) {
+                LaunchedEffect(state.connectionStatus, state.notificationCenter.hubSupported) {
+                    onRefreshNotifications()
+                }
+                NotificationSettingsSection(
+                    state = state.notificationCenter,
+                    hostDisplayName = state.activeHostDisplayName,
+                    isConnected = state.connectionStatus == ConnectionStatus.CONNECTED,
+                    onRefresh = onRefreshNotifications,
+                    onSetLocalEnabled = onSetLocalNotificationsEnabled,
+                    onSetNotifyFocusedOther = onSetNotifyFocusedOtherSession,
+                    onRequestLocalPermission = onRequestLocalNotificationPermission,
+                    onTestLocalNotification = onTestLocalNotification,
+                    onUpdateHubSettings = onUpdateHubNotificationSettings,
+                    onUpsertChannel = onUpsertHubNotificationChannel,
+                    onRemoveChannel = onRemoveHubNotificationChannel,
+                    onTestHubNotification = onTestHubNotification,
+                )
+            }
             SettingsPage.SHORTCUTS -> ShortcutSettings(query)
             SettingsPage.HOSTS, SettingsPage.PROVIDERS, SettingsPage.BROWSER, SettingsPage.HUB_UPDATES -> {
                 val id = requireNotNull(destination.hostId)

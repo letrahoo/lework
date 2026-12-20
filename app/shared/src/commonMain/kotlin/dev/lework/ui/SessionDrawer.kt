@@ -76,6 +76,7 @@ internal fun TasksSidebarContent(
     onOpenPortalItem: (PortalItem) -> Unit = {},
     onRefreshPortals: () -> Unit = {},
     onOpenQuickAction: (QuickActionSpec) -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
     onSelectFilter: (String?) -> Unit,
     onSelectSession: (String) -> Unit,
     onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
@@ -1788,6 +1789,11 @@ internal fun TasksSidebarContent(
                 showHostSwitcher = false
                 dismissKeyboard()
                 onOpenUsage()
+            },
+            onNotifications = {
+                showHostSwitcher = false
+                dismissKeyboard()
+                onOpenNotifications()
             },
             onAutomations = {
                 showHostSwitcher = false

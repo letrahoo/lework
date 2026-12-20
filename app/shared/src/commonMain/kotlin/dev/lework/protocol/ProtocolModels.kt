@@ -2372,3 +2372,174 @@ data class BrowserUpsertCustomResult(
 data class BrowserRemoveCustomParams(
     val providerId: String,
 )
+
+@Serializable
+enum class NotificationEventKind {
+    @SerialName("approval_needed") APPROVAL_NEEDED,
+    @SerialName("turn_completed") TURN_COMPLETED,
+    @SerialName("turn_failed") TURN_FAILED,
+}
+
+@Serializable
+enum class NotificationAlertKind {
+    @SerialName("approval_needed") APPROVAL_NEEDED,
+    @SerialName("turn_completed") TURN_COMPLETED,
+    @SerialName("turn_failed") TURN_FAILED,
+    @SerialName("test") TEST,
+}
+
+@Serializable
+enum class NotificationUrgency {
+    @SerialName("high") HIGH,
+    @SerialName("normal") NORMAL,
+}
+
+@Serializable
+enum class NotificationChannelType {
+    @SerialName("feishu") FEISHU,
+    @SerialName("wecom") WECOM,
+    @SerialName("telegram") TELEGRAM,
+    @SerialName("bark") BARK,
+    @SerialName("webhook") WEBHOOK,
+}
+
+@Serializable
+data class NotificationAlert(
+    val id: String,
+    val kind: NotificationAlertKind,
+    val urgency: NotificationUrgency,
+    val title: String,
+    val body: String,
+    val hubId: String,
+    val hubName: String,
+    val sessionId: String? = null,
+    val sessionTitle: String? = null,
+    val engineId: String? = null,
+    val requestId: String? = null,
+    val deepLink: String,
+    val ts: Long,
+)
+
+@Serializable
+data class NotificationPushNotification(
+    val alert: NotificationAlert,
+)
+
+@Serializable
+data class NotificationSettings(
+    val enabled: Boolean = true,
+    val clientPushEnabled: Boolean = true,
+    val events: List<NotificationEventKind> = listOf(
+        NotificationEventKind.APPROVAL_NEEDED,
+        NotificationEventKind.TURN_COMPLETED,
+        NotificationEventKind.TURN_FAILED,
+    ),
+    val approvalDelayMs: Int = 12_000,
+    val minTurnDurationMs: Int = 15_000,
+    val watchHostSessions: Boolean = true,
+)
+
+@Serializable
+data class NotificationSettingsPatch(
+    val enabled: Boolean? = null,
+    val clientPushEnabled: Boolean? = null,
+    val events: List<NotificationEventKind>? = null,
+    val approvalDelayMs: Int? = null,
+    val minTurnDurationMs: Int? = null,
+    val watchHostSessions: Boolean? = null,
+)
+
+@Serializable
+data class NotificationChannelInput(
+    val id: String? = null,
+    val name: String,
+    val type: NotificationChannelType,
+    val enabled: Boolean = true,
+    val events: List<NotificationEventKind>? = null,
+    val url: String? = null,
+    val secret: String? = null,
+    val clearSecret: Boolean? = null,
+    val botToken: String? = null,
+    val chatId: String? = null,
+    val apiBaseUrl: String? = null,
+)
+
+@Serializable
+data class NotificationDeliveryRecord(
+    val id: String,
+    val ts: Long,
+    val alertKind: NotificationAlertKind,
+    val targetId: String,
+    val targetName: String,
+    val targetType: String,
+    val ok: Boolean,
+    val title: String,
+    val detail: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class NotificationChannelSummary(
+    val id: String,
+    val name: String,
+    val type: NotificationChannelType,
+    val enabled: Boolean,
+    val events: List<NotificationEventKind> = emptyList(),
+    val endpointPreview: String,
+    val url: String? = null,
+    val chatId: String? = null,
+    val apiBaseUrl: String? = null,
+    val hasSecret: Boolean = false,
+    val hasBotToken: Boolean = false,
+    val lastDelivery: NotificationDeliveryRecord? = null,
+)
+
+@Serializable
+data class NotificationChannelTypeMeta(
+    val type: NotificationChannelType,
+    val label: String,
+    val description: String,
+    val requiresUrl: Boolean,
+    val supportsSecret: Boolean,
+    val requiresBotToken: Boolean,
+)
+
+@Serializable
+data class NotificationConfigSnapshot(
+    val settings: NotificationSettings = NotificationSettings(),
+    val channels: List<NotificationChannelSummary> = emptyList(),
+    val supportedChannelTypes: List<NotificationChannelTypeMeta> = emptyList(),
+    val activeWatchedHostSessions: Int = 0,
+    val connectedClientCount: Int = 0,
+    val recentDeliveries: List<NotificationDeliveryRecord> = emptyList(),
+)
+
+@Serializable
+data class NotificationUpsertChannelParams(
+    val channel: NotificationChannelInput,
+)
+
+@Serializable
+data class NotificationUpsertChannelResult(
+    val channel: NotificationChannelSummary,
+    val snapshot: NotificationConfigSnapshot,
+)
+
+@Serializable
+data class NotificationRemoveChannelParams(
+    val channelId: String,
+)
+
+@Serializable
+data class NotificationTestParams(
+    val channelId: String? = null,
+    val includeClientPush: Boolean? = null,
+)
+
+@Serializable
+data class NotificationTestResult(
+    val ok: Boolean,
+    val deliveredCount: Int,
+    val results: List<NotificationDeliveryRecord> = emptyList(),
+    val snapshot: NotificationConfigSnapshot,
+)

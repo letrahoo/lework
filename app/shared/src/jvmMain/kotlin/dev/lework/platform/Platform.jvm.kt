@@ -110,6 +110,13 @@ object JvmPlatformTestHooks {
     val openedInAppPortals = mutableListOf<InAppPortalRequest>()
     var nextInAppPortalLaunchSucceeds: Boolean = true
     var nextInAppPortalError: String? = null
+    var localNotificationsSupported: Boolean = true
+    var localNotificationLabel: String = "macOS 系统通知"
+    var localNotificationPermission: LocalNotificationPermission = LocalNotificationPermission.GRANTED
+    var nextRequestedNotificationPermission: LocalNotificationPermission? = null
+    var nextLocalNotificationResult: LocalNotificationDeliveryResult =
+        LocalNotificationDeliveryResult(delivered = true, detail = "测试通知已送达")
+    val deliveredLocalNotifications = mutableListOf<LocalNotificationRequest>()
 
     fun recordRuntimeLog(line: String) {
         synchronized(runtimeLogs) {
@@ -211,6 +218,12 @@ object JvmPlatformTestHooks {
         openedInAppPortals.clear()
         nextInAppPortalLaunchSucceeds = true
         nextInAppPortalError = null
+        localNotificationsSupported = true
+        localNotificationLabel = "macOS 系统通知"
+        localNotificationPermission = LocalNotificationPermission.GRANTED
+        nextRequestedNotificationPermission = null
+        nextLocalNotificationResult = LocalNotificationDeliveryResult(delivered = true, detail = "测试通知已送达")
+        synchronized(deliveredLocalNotifications) { deliveredLocalNotifications.clear() }
     }
 }
 
@@ -797,3 +810,46 @@ actual fun openPortalInApp(
     }
     return JvmPlatformTestHooks.nextInAppPortalLaunchSucceeds
 }
+
+actual fun canDeliverLocalNotifications(): Boolean =
+    if (JvmDesktopRuntime.isEnabled) {
+        DesktopNotificationDispatcher.isSupported()
+    } else {
+        JvmPlatformTestHooks.localNotificationsSupported
+    }
+
+actual fun localNotificationChannelLabel(): String =
+    if (JvmDesktopRuntime.isEnabled) {
+        DesktopNotificationDispatcher.channelLabel()
+    } else {
+        JvmPlatformTestHooks.localNotificationLabel
+    }
+
+actual suspend fun queryLocalNotificationPermission(): LocalNotificationPermission =
+    if (JvmDesktopRuntime.isEnabled) {
+        DesktopNotificationDispatcher.queryPermission()
+    } else {
+        JvmPlatformTestHooks.localNotificationPermission
+    }
+
+actual suspend fun requestLocalNotificationPermission(): LocalNotificationPermission =
+    if (JvmDesktopRuntime.isEnabled) {
+        DesktopNotificationDispatcher.requestPermission()
+    } else {
+        val next = JvmPlatformTestHooks.nextRequestedNotificationPermission
+            ?: LocalNotificationPermission.GRANTED
+        JvmPlatformTestHooks.localNotificationPermission = next
+        next
+    }
+
+actual suspend fun deliverLocalNotification(
+    request: LocalNotificationRequest,
+): LocalNotificationDeliveryResult =
+    if (JvmDesktopRuntime.isEnabled) {
+        DesktopNotificationDispatcher.deliver(request)
+    } else {
+        synchronized(JvmPlatformTestHooks.deliveredLocalNotifications) {
+            JvmPlatformTestHooks.deliveredLocalNotifications.add(request)
+        }
+        JvmPlatformTestHooks.nextLocalNotificationResult
+    }

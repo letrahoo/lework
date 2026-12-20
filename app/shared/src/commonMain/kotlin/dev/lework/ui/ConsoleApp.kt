@@ -110,6 +110,7 @@ private fun MobileConsoleApp(
     var showFilesSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
     var showAutomationsSheet by remember { mutableStateOf(false) }
+    var showNotificationsSheet by remember(state.hub?.id, state.viewerRole) { mutableStateOf(false) }
     var showDiffSheet by remember { mutableStateOf(false) }
     var showGitHubPrSheet by remember { mutableStateOf(false) }
     var showArtifactsSheet by remember { mutableStateOf(false) }
@@ -166,7 +167,7 @@ private fun MobileConsoleApp(
     // Automatically resign software keyboard before any modal bottom sheet or pairing dialog appears
     val anyOverlaySheetOpen =
         showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showAutomationsSheet ||
-            showDiffSheet || showGitHubPrSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
+            showNotificationsSheet || showDiffSheet || showGitHubPrSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
             state.inspectedSubagent != null || state.activeFilePreview != null ||
             state.appUpdate.showUpdateDialog || state.activeQuickAction != null ||
                 state.pluginPanel.homeOpen || state.pluginPanel.receipt != null || movingSessionId != null
@@ -300,6 +301,11 @@ private fun MobileConsoleApp(
                                 ) {
                                     store.openQuickAction(spec)
                                 }
+                            },
+                            onOpenNotifications = {
+                                store.refreshNotificationConfig()
+                                showNotificationsSheet = true
+                                scope.launch { drawerState.close() }
                             },
                             onSelectFilter = store::setDrawerEngineFilter,
                             onSelectSession = { sid ->
@@ -1030,6 +1036,34 @@ private fun MobileConsoleApp(
                         store.selectSession(sid, hostId = hostId)
                     },
                     onClearError = store::clearAutomationError,
+                )
+            }
+        }
+
+        if (showNotificationsSheet) {
+            ModalBottomSheet(
+                onDismissRequest = {
+                    store.clearNotificationFeedback()
+                    showNotificationsSheet = false
+                },
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                NotificationSettingsSheet(
+                    state = state.notificationCenter,
+                    hostDisplayName = state.activeHostDisplayName,
+                    isConnected = state.connectionStatus == ConnectionStatus.CONNECTED,
+                    onRefresh = store::refreshNotificationConfig,
+                    onSetLocalEnabled = store::setLocalNotificationsEnabled,
+                    onSetNotifyFocusedOther = store::setNotifyWhenFocusedOtherSession,
+                    onRequestLocalPermission = store::requestLocalNotificationAccess,
+                    onTestLocalNotification = store::sendLocalNotificationTest,
+                    onUpdateHubSettings = store::updateHubNotificationSettings,
+                    onUpsertChannel = store::upsertHubNotificationChannel,
+                    onRemoveChannel = store::removeHubNotificationChannel,
+                    onTestHubNotification = store::testHubNotification,
+                    onClearFeedback = store::clearNotificationFeedback,
+                    onDismiss = { showNotificationsSheet = false },
                 )
             }
         }

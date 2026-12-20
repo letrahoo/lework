@@ -21,6 +21,7 @@ import dev.lework.transport.MIN_QUICK_ACTION_TIMEOUT_MS
 import dev.lework.transport.RpcCallException
 import dev.lework.transport.SharedHubHttpClients
 import dev.lework.ui.ConsoleThemeMode
+import io.ktor.http.encodeURLParameter
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -70,6 +73,12 @@ class ConsoleStore(
     private val canSpawnAdditionalTransports: Boolean =
         transportFactory != null || primaryRpc is HubRpcClient
 
+    private fun bindReminders(client: HubRpcClient) {
+        client.remindersEnabled = _state.map {
+            it.notificationCenter.run { localEnabled && localPermission == LocalNotificationPermission.GRANTED }
+        }.distinctUntilChanged()
+    }
+
     private val hostPool = MultiHostConnectionPool(
         scope = scope,
         createTransport = transportFactory ?: { s ->
@@ -77,7 +86,7 @@ class ConsoleStore(
                 scope = s,
                 probeClient = SharedHubHttpClients.probeClient,
                 secureClient = SharedHubHttpClients.secureClient,
-            )
+            ).also(::bindReminders)
         },
     )
 
@@ -115,6 +124,10 @@ class ConsoleStore(
             appUpdate = AppUpdateState(
                 currentVersion = currentAppVersionString(),
                 dismissedTag = initialPrefs.dismissedUpdateTag,
+            ),
+            notificationCenter = NotificationCenterUiState(
+                localEnabled = initialPrefs.localNotificationsEnabled,
+                notifyWhenFocusedOtherSession = initialPrefs.notifyWhenFocusedOtherSession,
             ),
         ),
     )
@@ -233,6 +246,8 @@ class ConsoleStore(
             if (trackedActiveSessionKeys.compareAndSet(previous, next)) return true
         }
     }
+
+    private val handledAlertIds = MutableStateFlow<List<Pair<String, String>>>(emptyList())
 
     private fun currentEffectiveHubId(state: ConsoleUiState = _state.value): String =
         state.effectiveActiveHostId ?: PRIMARY_PLACEHOLDER_HUB_ID
@@ -490,6 +505,7 @@ class ConsoleStore(
     }
 
     init {
+        if (primaryRpc is HubRpcClient) bindReminders(primaryRpc)
         scope.launch {
             observeIncomingPairingUri().collect { uri ->
                 if (!uri.isNullOrBlank()) {
@@ -545,6 +561,7 @@ class ConsoleStore(
                         "foreground=false entered=${_state.value.hasEnteredWorkspace} status=${_state.value.connectionStatus}",
                     )
                 } else if (wasBackground) {
+                    refreshLocalNotificationPermission()
                     wasBackground = false
                     markActiveSessionReadIfVisible()
                     val nowMs = epochMillis()
@@ -618,10 +635,17 @@ class ConsoleStore(
                 }
             }
         }
+        refreshLocalNotificationPermission()
         hostPool.setListener(
             object : MultiHostConnectionPool.Listener {
                 override fun onHostEvent(hubId: String, event: AgentEvent) {
                     handleHostIncomingEvent(hubId, event)
+
+                }
+
+                override suspend fun onHostAlert(hubId: String, alert: NotificationAlert) {
+                    if (resolveRealHubId(hubId, _state.value) != alert.hubId) return
+                    handleIncomingNotificationAlert(alert)
                 }
 
                 override fun onHostSessionUpdated(hubId: String, session: SessionMeta) {
@@ -1553,6 +1577,7 @@ class ConsoleStore(
                 hub = freshTarget.hub,
                 hubProtocolVersion = freshTarget.protocolVersion,
                 hubCapabilities = freshTarget.capabilities,
+                notificationCenter = s.notificationCenter.forHost(freshTarget.viewerRole, freshTarget.capabilities),
                 connectedClients = freshTarget.connectedClients,
                 hubBrand = freshTarget.brand,
                 viewerRole = freshTarget.viewerRole,
@@ -2246,6 +2271,8 @@ class ConsoleStore(
                 unreadSessionKeys = st.unreadSessionKeys.take(MAX_PERSISTED_UNREAD_KEYS),
                 trackedActiveSessionKeys = trackedActiveSessionKeys.value.take(MAX_PERSISTED_UNREAD_KEYS),
                 themeMode = st.themeMode.wireId,
+                localNotificationsEnabled = st.notificationCenter.localEnabled,
+                notifyWhenFocusedOtherSession = st.notificationCenter.notifyWhenFocusedOtherSession,
             ),
         )
     }
@@ -3543,7 +3570,10 @@ class ConsoleStore(
         HubTrust.replacePins(next.mapNotNull { it.fingerprint.takeIf { fp -> fp.length == 64 } }.toSet())
         val wasActive = _state.value.effectiveActiveHostId == hubId
         if (!wasActive) {
-            hostPool.removeAndDisconnect(hubId)
+            hostPool.removeAndDisconnect(hubId, forgetAttention = true)
+        } else {
+            val removedTransport = rpc
+            scope.launch { removedTransport.unregisterAttention() }
         }
         if (loadActiveHostId() == hubId) {
             saveActiveHostId(next.firstOrNull()?.hubId)
@@ -4107,6 +4137,7 @@ class ConsoleStore(
                 connectingTsnetHubId = null,
                 pairedHosts = emptyList(),
                 activeHostId = null,
+                notificationCenter = it.notificationCenter.forHost(null, emptyList()),
                 activeSessionHostId = null,
                 pinnedPortals = emptyList(),
                 topLevelWorkspaceHostId = null,
@@ -4120,7 +4151,11 @@ class ConsoleStore(
             )
         }
         persistCurrentPrefs()
-        bootstrapOrConnect()
+        scope.launch {
+            hostPool.disconnectAll()
+            hostPool.registerExisting(PRIMARY_PLACEHOLDER_HUB_ID, primaryRpc, true, epochMillis())
+            bootstrapOrConnect()
+        }
     }
 
     private suspend fun connectWithToken(
@@ -4453,6 +4488,7 @@ class ConsoleStore(
                     workspaceActionBusy = if (switchedDifferentHost) false else it.workspaceActionBusy,
                     workspaceActionError = if (switchedDifferentHost) null else it.workspaceActionError,
                     workspaceActionNotice = if (switchedDifferentHost) null else it.workspaceActionNotice,
+                    notificationCenter = it.notificationCenter.forHost(resolvedViewerRole, hello.capabilities),
                 )
             }
             persistCurrentPrefs()
@@ -6305,6 +6341,355 @@ class ConsoleStore(
             switchPairedHost(cleanHubId)
         } else if (!cur.hasEnteredWorkspace) {
             bootstrapOrConnect()
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Notification Center v2 (client native OS notifications + Hub multi-channel push)
+    // -----------------------------------------------------------------------
+
+    private fun notificationLink(hubId: String, sessionId: String?): String = buildString {
+        append("lework://session?hubId=")
+        append(hubId.encodeURLParameter())
+        if (!sessionId.isNullOrBlank()) {
+            append("&id=")
+            append(sessionId.encodeURLParameter())
+        }
+    }
+
+    private suspend fun handleIncomingNotificationAlert(alert: NotificationAlert) {
+        if (!rememberHandledAlertId(alert.hubId, alert.id)) return
+
+        val cur = _state.value
+        val nc = cur.notificationCenter
+        val isTest = alert.kind == NotificationAlertKind.TEST
+        if (!isTest) {
+            if (!nc.localEnabled || !nc.localSupported) {
+                logRuntimeEvent("NOTIFY", "skip local delivery kind=${alert.kind} enabled=${nc.localEnabled}")
+                return
+            }
+            val isForeground = observeAppForeground().value
+            val sameHost = alert.hubId.isBlank() || alert.hubId == cur.hub?.id
+            val viewingSameSession =
+                isForeground && sameHost && !alert.sessionId.isNullOrBlank() && cur.activeSessionId == alert.sessionId
+            if (viewingSameSession) {
+                logRuntimeEvent("NOTIFY", "suppress alert=${alert.id} (actively viewing session=${alert.sessionId})")
+                return
+            }
+            if (isForeground && !nc.notifyWhenFocusedOtherSession) {
+                logRuntimeEvent("NOTIFY", "suppress alert=${alert.id} (app foreground & notifyOtherSession=false)")
+                return
+            }
+        } else if (!nc.localSupported) {
+            return
+        }
+
+        val subtitle = alert.sessionTitle
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !alert.title.contains(it) }
+            ?: alert.hubName.trim().takeIf { it.isNotEmpty() && !alert.title.contains(it) }
+
+        val res = deliverLocalNotification(
+            LocalNotificationRequest(
+                id = "${alert.hubId}:${alert.id}",
+                title = alert.title,
+                body = alert.body,
+                subtitle = subtitle,
+                deepLink = notificationLink(alert.hubId, alert.sessionId),
+                urgent = alert.urgency == NotificationUrgency.HIGH,
+            ),
+        )
+        logRuntimeEvent(
+            "NOTIFY",
+            "local delivery id=${alert.id} kind=${alert.kind} ok=${res.delivered} detail=${res.detail ?: res.error.orEmpty()}",
+        )
+    }
+
+    private fun rememberHandledAlertId(hubId: String, alertId: String): Boolean {
+        if (alertId.isBlank()) return false
+        val key = hubId to alertId
+        while (true) {
+            val previous = handledAlertIds.value
+            if (key in previous) return false
+            if (handledAlertIds.compareAndSet(previous, previous.takeLast(255) + key)) return true
+        }
+    }
+
+    fun refreshLocalNotificationPermission() {
+        scope.launch {
+            val perm = try {
+                queryLocalNotificationPermission()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                LocalNotificationPermission.UNSUPPORTED
+            }
+            _state.update { s ->
+                s.copy(
+                    notificationCenter = s.notificationCenter.copy(
+                        localSupported = canDeliverLocalNotifications(),
+                        localChannelLabel = localNotificationChannelLabel(),
+                        localPermission = perm,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun requestLocalNotificationAccess() {
+        scope.launch {
+            val perm = try {
+                requestLocalNotificationPermission()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                LocalNotificationPermission.DENIED
+            }
+            _state.update { s ->
+                val msg = when (perm) {
+                    LocalNotificationPermission.GRANTED -> "${s.notificationCenter.localChannelLabel}权限已开启"
+                    LocalNotificationPermission.DENIED -> "系统通知权限未开启，请在系统设置中允许 Lework 发送通知"
+                    else -> null
+                }
+                s.copy(
+                    notificationCenter = s.notificationCenter.copy(
+                        localPermission = perm,
+                        noticeText = if (perm == LocalNotificationPermission.GRANTED) msg else null,
+                        errorText = if (perm == LocalNotificationPermission.DENIED) msg else null,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun setLocalNotificationsEnabled(enabled: Boolean) {
+        _state.update { s ->
+            s.copy(
+                notificationCenter = s.notificationCenter.copy(
+                    localEnabled = enabled,
+                    noticeText = null,
+                    errorText = null,
+                ),
+            )
+        }
+        persistCurrentPrefs()
+        if (enabled && _state.value.notificationCenter.localPermission == LocalNotificationPermission.NOT_DETERMINED) {
+            requestLocalNotificationAccess()
+        }
+    }
+
+    fun setNotifyWhenFocusedOtherSession(enabled: Boolean) {
+        _state.update { s ->
+            s.copy(
+                notificationCenter = s.notificationCenter.copy(
+                    notifyWhenFocusedOtherSession = enabled,
+                ),
+            )
+        }
+        persistCurrentPrefs()
+    }
+
+    fun sendLocalNotificationTest() {
+        if (_state.value.notificationCenter.testingTargetId != null) return
+        scope.launch {
+            _state.update { s ->
+                s.copy(
+                    notificationCenter = s.notificationCenter.copy(
+                        testingTargetId = "local_device",
+                        noticeText = null,
+                        errorText = null,
+                    ),
+                )
+            }
+            try {
+                var perm = queryLocalNotificationPermission()
+                if (perm == LocalNotificationPermission.NOT_DETERMINED) {
+                    perm = requestLocalNotificationPermission()
+                }
+                val hub = _state.value.hub
+                val hostLabel = _state.value.activeHostDisplayName
+                val activeSid = _state.value.activeSessionId
+                val deepLink = hub?.let { notificationLink(it.id, activeSid) } ?: "lework://session"
+                if (perm != LocalNotificationPermission.GRANTED) {
+                    _state.update { s ->
+                        s.copy(notificationCenter = s.notificationCenter.copy(
+                            localPermission = perm,
+                            testingTargetId = null,
+                            errorText = "请先在系统设置中允许 Lework 发送通知",
+                        ))
+                    }
+                    return@launch
+                }
+                val res = deliverLocalNotification(
+                    LocalNotificationRequest(
+                        id = "local_test_${epochMillis()}",
+                        title = "Lework 通知测试 · $hostLabel",
+                        subtitle = localNotificationChannelLabel(),
+                        body = "本机系统通知已就绪。后台任务完成或需要审批时将自动提醒，点击可直接返回会话。",
+                        deepLink = deepLink,
+                        urgent = false,
+                    ),
+                )
+                _state.update { s ->
+                    s.copy(
+                        notificationCenter = s.notificationCenter.copy(
+                            localPermission = perm,
+                            testingTargetId = null,
+                            noticeText = if (res.delivered) (res.detail ?: "已发送本机测试通知") else null,
+                            errorText = if (!res.delivered) (res.error ?: "本机测试通知发送失败") else null,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        notificationCenter = s.notificationCenter.copy(
+                            testingTargetId = null,
+                            errorText = e.message ?: "本机测试通知发送失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun NotificationCenterUiState.forHost(role: ViewerRole?, capabilities: Collection<String>) =
+        NotificationCenterUiState(
+            localSupported = localSupported,
+            localChannelLabel = localChannelLabel,
+            localPermission = localPermission,
+            localEnabled = localEnabled,
+            notifyWhenFocusedOtherSession = notifyWhenFocusedOtherSession,
+            hubSupported = role == ViewerRole.OWNER && "notifications.v2" in capabilities,
+            needsIosPushSetup = role == ViewerRole.OWNER && !isDesktopPlatform() &&
+                !platformName().startsWith("Android") && capabilities.none { it.startsWith("client.apns.") },
+        )
+
+    private data class NotificationResult(
+        val snapshot: NotificationConfigSnapshot,
+        val notice: String? = null,
+        val error: String? = null,
+    )
+
+    // Capture the connection before launching. A host switch must never redirect a write or
+    // let a late response from the previous host replace the new host's channel list.
+    private fun requestNotificationConfig(
+        failure: String,
+        refresh: Boolean = false,
+        testTarget: String? = null,
+        onSuccess: () -> Unit = {},
+        request: suspend HubTransport.() -> NotificationResult,
+    ) {
+        val initial = _state.value
+        val hubId = initial.hub?.id ?: return
+        if (initial.connectionStatus != ConnectionStatus.CONNECTED || initial.viewerRole != ViewerRole.OWNER) return
+        val transport = hostPool.transportFor(hubId) ?: return
+        val current = initial.notificationCenter
+        if (!current.hubSupported || current.loading || current.saving || current.testingTargetId != null) return
+        val operation = Any()
+        val pending = current.copy(
+            loading = refresh,
+            saving = !refresh && testTarget == null,
+            testingTargetId = testTarget,
+            noticeText = null,
+            errorText = null,
+            pendingOperation = operation,
+        )
+        _state.update { s ->
+            if (s.hub?.id != hubId || s.viewerRole != initial.viewerRole || s.notificationCenter != current) s
+            else s.copy(notificationCenter = pending)
+        }
+        if (_state.value.notificationCenter.pendingOperation !== operation) return
+        scope.launch {
+            var result: NotificationResult? = null
+            var unsupported = false
+            var error: String? = null
+            try {
+                if (_state.value.notificationCenter.pendingOperation !== operation) return@launch
+                result = transport.request()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: RpcCallException) {
+                unsupported = e.code == ErrorCode.METHOD_NOT_FOUND
+                error = if (unsupported) {
+                    "当前 Lework Hub 主机暂不支持通知设置，升级主机后即可配置推送通道。"
+                } else {
+                    e.message.ifBlank { failure }
+                }
+            } catch (e: Throwable) {
+                error = e.message ?: failure
+            }
+            var applied = false
+            _state.update { s ->
+                val nc = s.notificationCenter
+                applied = nc.pendingOperation === operation && s.hub?.id == hubId && s.viewerRole == ViewerRole.OWNER
+                if (!applied) return@update s
+                s.copy(
+                    notificationCenter = nc.copy(
+                        pendingOperation = null,
+                        loading = false,
+                        saving = false,
+                        testingTargetId = null,
+                        hubSupported = !unsupported,
+                        snapshot = if (unsupported) null else result?.snapshot ?: nc.snapshot,
+                        noticeText = result?.notice,
+                        errorText = error ?: result?.error,
+                    ),
+                )
+            }
+            if (applied && result != null && result.error == null) onSuccess()
+        }
+    }
+
+    fun refreshNotificationConfig() {
+        refreshLocalNotificationPermission()
+        requestNotificationConfig("读取主机推送配置失败", refresh = true) {
+            NotificationResult(fetchNotificationConfig())
+        }
+    }
+
+    fun updateHubNotificationSettings(patch: NotificationSettingsPatch) {
+        requestNotificationConfig("保存主机推送设置失败") {
+            NotificationResult(updateNotificationSettings(patch), "推送规则已保存并即时生效")
+        }
+    }
+
+    fun upsertHubNotificationChannel(input: NotificationChannelInput, onSuccess: () -> Unit = {}) {
+        requestNotificationConfig("保存推送通道失败", onSuccess = onSuccess) {
+            val res = upsertNotificationChannel(input)
+            NotificationResult(res.snapshot, "已保存推送通道「${res.channel.name}」并即时生效")
+        }
+    }
+
+    fun removeHubNotificationChannel(channelId: String) {
+        requestNotificationConfig("移除推送通道失败") {
+            NotificationResult(removeNotificationChannel(channelId), "已移除推送通道")
+        }
+    }
+
+    fun testHubNotification(channelId: String? = null, includeClientPush: Boolean? = null) {
+        requestNotificationConfig("发送测试推送失败", testTarget = channelId ?: "hub_all") {
+            val res = sendNotificationTest(channelId, includeClientPush)
+            if (res.ok) {
+                val detail = res.results.firstOrNull { it.ok }?.detail
+                NotificationResult(res.snapshot, detail ?: "测试推送已送达（${res.deliveredCount}/${res.results.size}）")
+            } else {
+                val message = res.results.firstOrNull { !it.ok }?.error
+                NotificationResult(res.snapshot, error = message ?: "未找到可用的推送目标或推送发送失败")
+            }
+        }
+    }
+
+    fun clearNotificationFeedback() {
+        _state.update { s ->
+            s.copy(
+                notificationCenter = s.notificationCenter.copy(
+                    noticeText = null,
+                    errorText = null,
+                ),
+            )
         }
     }
 

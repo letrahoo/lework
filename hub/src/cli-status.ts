@@ -25,7 +25,7 @@ export interface LocalHubAdminRequestOptions {
   port: number
   expectedFp: string
   token?: string
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   pathname: string
   body?: unknown
   timeoutMs?: number

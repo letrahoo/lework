@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
     private var pendingCameraUri: Uri? = null
     private var pendingUpdateApkFile: File? = null
     private var pendingUpdateInstallCallback: ((AndroidApkInstallLaunchResult) -> Unit)? = null
+    private var notificationPermissionCallback: ((Boolean) -> Unit)? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val unknownSourcesPermissionLauncher = registerForActivityResult(
@@ -102,6 +103,14 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
             qrCallback = null
             cb?.invoke(null)
         }
+    }
+
+    private val postNotificationsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val cb = notificationPermissionCallback
+        notificationPermissionCallback = null
+        cb?.invoke(granted)
     }
 
     private val photoCameraPermissionLauncher = registerForActivityResult(
@@ -429,6 +438,31 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
                 )
             }.onFailure {
                 onResult(true)
+            }
+        }
+    }
+
+    override fun requestPostNotificationsPermission(onResult: (Boolean) -> Unit) {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                onResult(true)
+                return@runOnUiThread
+            }
+            val alreadyGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (alreadyGranted) {
+                onResult(true)
+                return@runOnUiThread
+            }
+            notificationPermissionCallback?.invoke(false)
+            notificationPermissionCallback = onResult
+            runCatching {
+                postNotificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }.onFailure {
+                notificationPermissionCallback = null
+                onResult(false)
             }
         }
     }

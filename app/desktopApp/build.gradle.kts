@@ -16,6 +16,8 @@ val repoRootDir = rootDir.parentFile
 val macosNativeResourcesDir = layout.buildDirectory.dir("generated/macosNative")
 val macosHotkeySource = layout.projectDirectory.file("src/native/macos/LeworkMacHotkey.m")
 val macosHotkeyOutput = macosNativeResourcesDir.map { it.file("native/macos/libLeworkMacHotkey.dylib") }
+val macosNotificationSource = layout.projectDirectory.file("src/native/macos/LeworkMacNotification.m")
+val macosNotificationOutput = macosNativeResourcesDir.map { it.file("native/macos/libLeworkMacNotification.dylib") }
 
 val desktopAppResourcesRootDir = layout.buildDirectory.dir("generated/desktopAppResources")
 val repoTsnetBinary = File(repoRootDir, "tsnet-bridge/bin/lework-tsnet")
@@ -62,6 +64,40 @@ val compileMacosHotkeyBridge by tasks.registering(Exec::class) {
             "-o",
             outputFile.absolutePath,
             macosHotkeySource.asFile.absolutePath,
+        )
+    }
+}
+
+val compileMacosNotificationBridge by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Compiles the macOS UserNotifications JNI bridge into a bundled dylib."
+    onlyIf { OperatingSystem.current().isMacOsX }
+    inputs.file(macosNotificationSource)
+    outputs.file(macosNotificationOutput)
+    doFirst {
+        val outputFile = macosNotificationOutput.get().asFile
+        outputFile.parentFile.mkdirs()
+        val javaHome = Jvm.current().javaHome
+        val jniInclude = File(javaHome, "include")
+        val jniDarwinInclude = File(jniInclude, "darwin")
+        commandLine(
+            "clang",
+            "-shared",
+            "-fobjc-arc",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-deprecated-declarations",
+            "-I${jniInclude.absolutePath}",
+            "-I${jniDarwinInclude.absolutePath}",
+            "-framework",
+            "Cocoa",
+            "-framework",
+            "UserNotifications",
+            "-o",
+            outputFile.absolutePath,
+            macosNotificationSource.asFile.absolutePath,
         )
     }
 }
@@ -145,7 +181,7 @@ kotlin {
 }
 
 tasks.named("jvmProcessResources") {
-    dependsOn(compileMacosHotkeyBridge)
+    dependsOn(compileMacosHotkeyBridge, compileMacosNotificationBridge)
 }
 
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
@@ -290,6 +326,21 @@ compose.desktop {
                 bundleID = desktopBundleId
                 dockName = desktopPackageName
                 iconFile.set(project.file("src/jvmMain/resources/Lework.icns"))
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>CFBundleURLTypes</key>
+                        <array>
+                            <dict>
+                                <key>CFBundleURLName</key>
+                                <string>dev.lework.desktop</string>
+                                <key>CFBundleURLSchemes</key>
+                                <array>
+                                    <string>lework</string>
+                                </array>
+                            </dict>
+                        </array>
+                    """.trimIndent()
+                }
             }
         }
     }

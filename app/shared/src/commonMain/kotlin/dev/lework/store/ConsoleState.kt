@@ -1,14 +1,17 @@
 package dev.lework.store
 
+import dev.lework.platform.LocalNotificationPermission
 import dev.lework.platform.MobileTsnetStatus
 import dev.lework.platform.PairedHost
 import dev.lework.platform.PinnedPortal
+import dev.lework.platform.canDeliverLocalNotifications
 import dev.lework.platform.isMobileTsnetAvailable
 import dev.lework.platform.isRemoteTunnelEndpoint
 import dev.lework.platform.listSshConfigHosts
 import dev.lework.platform.loadActiveHostId
 import dev.lework.platform.loadPairedHosts
 import dev.lework.platform.loadSavedAuthUserName
+import dev.lework.platform.localNotificationChannelLabel
 import dev.lework.protocol.*
 import dev.lework.ui.ConsoleThemeMode
 
@@ -119,6 +122,23 @@ data class PendingDeepLinkPairing(
     val hostName: String,
     val primaryUrl: String,
     val shortFingerprint: String?,
+)
+
+data class NotificationCenterUiState(
+    val localSupported: Boolean = canDeliverLocalNotifications(),
+    val localChannelLabel: String = localNotificationChannelLabel(),
+    val needsIosPushSetup: Boolean = false,
+    val localPermission: LocalNotificationPermission = LocalNotificationPermission.NOT_DETERMINED,
+    val localEnabled: Boolean = true,
+    val notifyWhenFocusedOtherSession: Boolean = true,
+    val hubSupported: Boolean = true,
+    val loading: Boolean = false,
+    val saving: Boolean = false,
+    val testingTargetId: String? = null,
+    val snapshot: NotificationConfigSnapshot? = null,
+    val noticeText: String? = null,
+    val errorText: String? = null,
+    internal val pendingOperation: Any? = null,
 )
 
 data class DiscoveredTsnetHub(
@@ -657,6 +677,8 @@ data class ConsoleUiState(
     val pluginPanel: PluginPanel = PluginPanel(),
     val enabledTurnGrantsByDraft: Map<String, Set<String>> = emptyMap(),
     val turnGrantSelectionsByDraft: Map<String, Map<String, List<String>>> = emptyMap(),
+    // Notification Center v2 (client native OS push + Hub multi-channel push rules)
+    val notificationCenter: NotificationCenterUiState = NotificationCenterUiState(),
 ) {
     /**
      * Strips high-frequency [transcripts] updates so root UI chrome (`DesktopSidebar`, header,

@@ -1520,6 +1520,7 @@ internal fun DesktopConsoleApp(
                 state = state,
                 onDismiss = {
                     store.hostServices.clearFeedback()
+                    store.clearNotificationFeedback()
                     autoInstallGlobalCliNonce = 0
                     showSettingsDialog = false
                 },
@@ -1559,6 +1560,15 @@ internal fun DesktopConsoleApp(
                     savedSidebarWidthDp = width
                     saveDesktopSidebarWidthDp(width)
                 },
+                onRefreshNotifications = store::refreshNotificationConfig,
+                onSetLocalNotificationsEnabled = store::setLocalNotificationsEnabled,
+                onSetNotifyFocusedOtherSession = store::setNotifyWhenFocusedOtherSession,
+                onRequestLocalNotificationPermission = store::requestLocalNotificationAccess,
+                onTestLocalNotification = store::sendLocalNotificationTest,
+                onUpdateHubNotificationSettings = store::updateHubNotificationSettings,
+                onUpsertHubNotificationChannel = store::upsertHubNotificationChannel,
+                onRemoveHubNotificationChannel = store::removeHubNotificationChannel,
+                onTestHubNotification = store::testHubNotification,
                 autoInstallGlobalCliNonce = autoInstallGlobalCliNonce,
                 onLogout = store::logout,
             )

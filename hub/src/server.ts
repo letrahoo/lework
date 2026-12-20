@@ -35,6 +35,9 @@ import {
   type HubUpdateStatus,
   type MethodName,
   type MethodParams,
+  type NotificationAlert,
+  type NotificationChannelInput,
+  type NotificationSettingsPatch,
   type ProfileInfo,
   type PromptFileAttachment,
   type PromptImageAttachment,
@@ -54,8 +57,10 @@ import { BonjourAdvertiser, collectLanIpv4Addresses, collectTailscaleIpv4Address
 import { DeviceFlowAuth } from './auth/device-flow-auth.ts'
 import { PairingTicketManager } from './auth/pair-manager.ts'
 import { TsnetManager } from './auth/tsnet-manager.ts'
-import { NotificationDispatcher } from './notifications/notifier.ts'
 import { BrowserManager } from './browser/index.ts'
+import { AttentionRouter } from './notifications/attention.ts'
+import { createApnsProvider } from './notifications/apns.ts'
+import { HostNotificationWatchdog, NotificationService, NotificationStore } from './notifications/index.ts'
 import { AgyEngineAdapter } from './engines/agy-adapter.ts'
 import { ClaudeCodeAdapter } from './engines/claude-adapter.ts'
 import { CodexEngineAdapter } from './engines/codex-adapter.ts'
@@ -224,7 +229,7 @@ export interface HubServerOptions {
   usageService?: UsageService
   githubService?: GitHubService
   tsnetManager?: TsnetManager
-  notificationDispatcher?: NotificationDispatcher
+  notificationService?: NotificationService
   /** Optional isolated directory for automation persistence (used in tests). */
   automationDataDir?: string
   /** TLS identity; defaults to the persistent self-signed identity under `~/.lework/tls`. */
@@ -278,7 +283,10 @@ export class HubServer {
   private readonly deviceAuth: DeviceFlowAuth
   private readonly pairManager = new PairingTicketManager()
   private readonly tsnetManager: TsnetManager
-  private readonly notifier: NotificationDispatcher
+  private readonly apns = createApnsProvider()
+  private readonly attention = new AttentionRouter(this.apns, kid => this.attestKeyForKid(kid) !== null)
+  private readonly notificationService: NotificationService
+  private readonly hostWatchdog: HostNotificationWatchdog
   private readonly automationManager: AutomationManager
   private readonly updateManager: HubUpdateManager
   private readonly terminalManager: TerminalManager
@@ -362,30 +370,36 @@ export class HubServer {
     }
 
     this.githubService = opts.githubService ?? new GitHubService()
-    this.notifier =
-      opts.notificationDispatcher ??
-      new NotificationDispatcher({
-        getConfig: () => {
-          if (this.config.notifications) return this.config.notifications
-          try {
-            return loadOrCreateConfig().notifications
-          } catch {
-            return undefined
-          }
-        },
+    this.hostWatchdog = new HostNotificationWatchdog({
+      shouldRun: () => !this.stopping && this.notificationService.shouldWatchHostSessions(
+        this.countNotificationClients() || Number(this.attention.hasBackgroundTarget()),
+      ),
+      discoverActiveHostSessions: () => this.sessionManager.discoverActiveHostSessions(),
+      retainHostWatch: sid => this.sessionManager.retainHostWatch(sid),
+      releaseHostWatch: sid => this.sessionManager.releaseHostWatch(sid),
+    })
+
+    this.notificationService =
+      opts.notificationService ??
+      new NotificationService({
+        store: new NotificationStore({ legacy: this.config.notifications }),
         getHubInfo: () => this.getHubInfo(),
         getSessionMeta: sid => this.sessionManager.getSessionMeta(sid),
         getActiveSubscriberCount: sid => this.countSubscribers(sid),
         isAutomationSession: sid => this.automationManager?.isAutomationSession(sid) ?? false,
         shouldSuppressPermissionNotification: sid =>
           this.automationManager?.shouldSuppressPermissionNotification(sid) ?? false,
+        getConnectedClientCount: () => this.countNotificationClients(),
+        getActiveWatchedHostSessionCount: () => this.hostWatchdog.activeCount,
+        routeClientAlert: async alert => Number(await this.attention.route(alert)),
+        onConfigChanged: () => this.hostWatchdog.sync(),
       })
 
     this.automationManager = new AutomationManager({
       workspaceRoots: () => this.effectiveWorkspaceRoots(),
       sessionBridge: this.sessionManager,
       getHubInfo: () => this.getHubInfo(),
-      notifier: this.notifier,
+      notifier: this.notificationService,
       onAutomationsUpdated: payload => this.broadcastAutomationUpdated(payload),
       onRunUpdated: payload => this.broadcastAutomationRunUpdated(payload),
       ...(opts.automationDataDir ? { dataDir: opts.automationDataDir } : {}),
@@ -588,6 +602,7 @@ export class HubServer {
     this.automationManager.start()
     this.updateManager.start()
     await this.browserManager.start()
+    this.hostWatchdog.sync()
     if (!this.wsHeartbeatTimer) {
       this.wsHeartbeatTimer = setInterval(() => {
         for (const c of this.clients) {
@@ -628,7 +643,9 @@ export class HubServer {
       this.wsHeartbeatTimer = null
     }
     await this.automationManager.stop()
-    this.notifier.dispose()
+    this.hostWatchdog.stop()
+    this.notificationService.dispose()
+    this.apns?.dispose()
     this.bonjour?.stop()
     this.bonjour = null
     await this.tsnetManager.stop()
@@ -1082,7 +1099,7 @@ export class HubServer {
       }
       return
     }
-    if (url.pathname.startsWith('/v1/tsnet/') || url.pathname === '/v1/notify/test') {
+    if (url.pathname.startsWith('/v1/tsnet/') || url.pathname.startsWith('/v1/notify/')) {
       const auth = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
       if (!this.isAdminToken(auth)) {
         await delay(AUTH_FAILURE_DELAY_MS)
@@ -1109,8 +1126,48 @@ export class HubServer {
         json(200, await this.tsnetManager.logout())
         return
       }
+      if (req.method === 'GET' && url.pathname === '/v1/notify/config') {
+        json(200, this.notificationService.getSnapshot())
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/notify/settings') {
+        try {
+          const parsed = Methods['notification.updateSettings'].params.parse(JSON.parse((await readRequestBody(req)) || '{}'))
+          json(200, this.notificationService.updateSettings(parsed))
+        } catch (err) {
+          json(400, { error: err instanceof Error ? err.message : 'Bad request' })
+        }
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/notify/channels') {
+        try {
+          const { channel: parsed } = Methods['notification.upsertChannel'].params.parse({
+            channel: JSON.parse((await readRequestBody(req)) || '{}'),
+          })
+          json(200, this.notificationService.upsertChannel(parsed))
+        } catch (err) {
+          json(400, { error: err instanceof Error ? err.message : 'Bad request' })
+        }
+        return
+      }
+      if (req.method === 'DELETE' && url.pathname.startsWith('/v1/notify/channels/')) {
+        try {
+          const { channelId } = Methods['notification.removeChannel'].params.parse({
+            channelId: decodeURIComponent(url.pathname.slice('/v1/notify/channels/'.length)).trim(),
+          })
+          json(200, this.notificationService.removeChannel(channelId))
+        } catch (err) {
+          json(400, { error: err instanceof Error ? err.message : 'Bad request' })
+        }
+        return
+      }
       if (req.method === 'POST' && url.pathname === '/v1/notify/test') {
-        json(200, await this.notifier.sendTestNotification())
+        try {
+          const parsed = Methods['notification.test'].params.parse(JSON.parse((await readRequestBody(req)) || '{}'))
+          json(200, await this.notificationService.sendTest(parsed))
+        } catch (err) {
+          json(400, { error: err instanceof Error ? err.message : 'Bad request' })
+        }
         return
       }
     }
@@ -1302,13 +1359,18 @@ export class HubServer {
       conn.subscribedSessions.clear()
       conn.subscribedTerminals.clear()
       this.clients.delete(conn)
+      this.attention.disconnected(conn.id)
       const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf ?? '')
       const durMs = Math.max(0, Date.now() - conn.connectedAtMs)
       this.logWs(
         `#${conn.id} close code=${code} reason=${reason || 'none'} auth=${conn.authenticated} client=${conn.clientLabel ?? 'unauth'} durMs=${durMs} active=${this.clients.size}`,
       )
-      if (this.clients.size === 0) {
-        this.sessionManager.stopGlobalHostMonitor()
+      if (!this.stopping && conn.authenticated && conn.viewerRole === 'owner') this.hostWatchdog.sync()
+      if (this.countNotificationClients() === 0) {
+        const keepWatches =
+          this.hostWatchdog.activeCount > 0 ||
+          this.notificationService.shouldWatchHostSessions(this.attention.hasBackgroundTarget() ? 1 : 0)
+        this.sessionManager.stopGlobalHostMonitor({ preserveWatches: keepWatches })
       }
     })
   }
@@ -1380,12 +1442,16 @@ export class HubServer {
 
   private async dispatchMethod(conn: ClientConn, method: MethodName, params: unknown): Promise<unknown> {
     await this.ensurePluginsLoaded()
+    if (method.startsWith('notification.') && conn.viewerRole !== 'owner') {
+      throw new HubRpcError(ErrorCode.Unauthorized, '仅主机所有者可管理通知')
+    }
     if (method !== 'hub.hello') {
       await this.pluginRegistry.enforceAccessPolicy({
         viewerRole: conn.viewerRole,
         tokenKid: conn.tokenKid ?? undefined,
         method,
-        params,
+        // Access policies can gate the operation without receiving the APNs device token.
+        params: method === 'client.registerAttention' || method === 'client.unregisterAttention' ? {} : params,
       })
     }
     switch (method) {
@@ -1401,6 +1467,7 @@ export class HubServer {
         if (!identity.valid) {
           throw new HubRpcError(ErrorCode.Unauthorized, 'Invalid or expired access token')
         }
+        if (conn.tokenKid) this.attention.unregister(conn.id, conn.tokenKid)
         conn.authenticated = true
         conn.viewerRole = identity.role
         conn.tokenKid = identity.kid
@@ -1425,6 +1492,7 @@ export class HubServer {
         )
         if (conn.viewerRole === 'owner') {
           this.sessionManager.startGlobalHostMonitor()
+          this.hostWatchdog.sync()
         }
         const brand = this.pluginRegistry.getBrand()
         return {
@@ -1459,9 +1527,32 @@ export class HubServer {
             HUB_SELF_UPDATE_CAPABILITY,
             TERMINAL_CAPABILITY,
             HUB_PLUGINS_CAPABILITY,
-            ...(conn.viewerRole === 'owner' ? [BROWSER_CAPABILITY] : []),
+            ...(conn.viewerRole === 'owner' ? [
+              BROWSER_CAPABILITY, 'notifications.v2', 'client.attention.v1',
+              ...(this.apns ? [`client.apns.${this.apns.environment}`] : []),
+            ] : []),
           ],
         }
+      }
+      case 'client.registerAttention':
+      case 'client.unregisterAttention': {
+        if (conn.viewerRole !== 'owner' || !conn.tokenKid) throw new HubRpcError(ErrorCode.Unauthorized, '只有主机所有者可以接收消息提醒')
+        if (method === 'client.unregisterAttention') {
+          this.attention.unregister(conn.id, conn.tokenKid, (params as MethodParams<typeof method>).token)
+          return { ok: true }
+        }
+        // An asynchronous access check may have outlived this socket's close handler.
+        if (conn.ws.readyState !== WebSocket.OPEN || !this.clients.has(conn)) return { ok: false }
+        const ok = this.attention.register({
+          id: conn.id,
+          reachable: () => conn.ws.readyState === WebSocket.OPEN &&
+            Date.now() - conn.lastActiveAtMs < 40_000 &&
+            conn.ws.bufferedAmount < MOBILE_HEARTBEAT_MAX_BACKLOG,
+          send: alert => new Promise(resolve => {
+            conn.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'notification.push', params: { alert } }), err => resolve(!err))
+          }),
+        }, conn.tokenKid, params as MethodParams<typeof method>)
+        return { ok }
       }
       case 'hub.status':
         return await this.buildStatus(conn.viewerRole, conn.supportsEmbeddedPortals)
@@ -2214,7 +2305,43 @@ export class HubServer {
         const p = params as { providerId: string }
         return await this.browserManager.removeCustomProvider(p.providerId)
       }
+      case 'notification.getConfig': {
+        return this.notificationService.getSnapshot()
+      }
+      case 'notification.updateSettings': {
+        const p = (params ?? {}) as NotificationSettingsPatch
+        return this.notificationService.updateSettings(p)
+      }
+      case 'notification.upsertChannel': {
+        const p = params as { channel: NotificationChannelInput }
+        try {
+          return this.notificationService.upsertChannel(p.channel)
+        } catch (err) {
+          throw new HubRpcError(
+            ErrorCode.InvalidParams,
+            err instanceof Error ? err.message : String(err),
+          )
+        }
+      }
+      case 'notification.removeChannel': {
+        const p = params as { channelId: string }
+        return this.notificationService.removeChannel(p.channelId)
+      }
+      case 'notification.test': {
+        const p = (params ?? {}) as { channelId?: string; includeClientPush?: boolean }
+        return await this.notificationService.sendTest(p)
+      }
     }
+  }
+
+  private countNotificationClients(): number {
+    let count = 0
+    for (const c of this.clients) {
+      if (c.authenticated && c.viewerRole === 'owner' && c.ws.readyState === WebSocket.OPEN) {
+        count++
+      }
+    }
+    return count
   }
 
   private countSubscribers(sessionId: string): number {
@@ -2229,7 +2356,7 @@ export class HubServer {
 
   private broadcastSessionEvent(event: AgentEvent): void {
     this.automationManager?.onAgentEvent(event)
-    this.notifier.onEvent(event)
+    this.notificationService.onEvent(event)
     const msg = {
       jsonrpc: '2.0',
       method: 'stream.event',

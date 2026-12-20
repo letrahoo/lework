@@ -56,6 +56,8 @@ data class SavedSessionPrefs(
     val unreadSessionKeys: List<String> = emptyList(),
     val trackedActiveSessionKeys: List<String> = emptyList(),
     val themeMode: String = "everforest",
+    val localNotificationsEnabled: Boolean = true,
+    val notifyWhenFocusedOtherSession: Boolean = true,
 )
 
 @Serializable
@@ -430,3 +432,31 @@ expect fun openPortalInApp(
     request: InAppPortalRequest,
     onError: (String) -> Unit,
 ): Boolean
+// Cross-platform native OS notifications (macOS / Linux / Windows Desktop, Android, iOS local)
+enum class LocalNotificationPermission {
+    GRANTED,
+    NOT_DETERMINED,
+    DENIED,
+    UNSUPPORTED,
+}
+
+data class LocalNotificationRequest(
+    val id: String,
+    val title: String,
+    val body: String,
+    val subtitle: String? = null,
+    val deepLink: String? = null,
+    val urgent: Boolean = false,
+)
+
+data class LocalNotificationDeliveryResult(
+    val delivered: Boolean,
+    val detail: String? = null,
+    val error: String? = null,
+)
+
+expect fun canDeliverLocalNotifications(): Boolean
+expect fun localNotificationChannelLabel(): String
+expect suspend fun queryLocalNotificationPermission(): LocalNotificationPermission
+expect suspend fun requestLocalNotificationPermission(): LocalNotificationPermission
+expect suspend fun deliverLocalNotification(request: LocalNotificationRequest): LocalNotificationDeliveryResult

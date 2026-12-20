@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { HubRole } from '@lework/protocol'
+import type { LegacyNotificationConfig } from './notifications/store.ts'
 import type { HubBrowserConfig } from './browser/types.ts'
-import type { NotificationConfig } from './notifications/notifier.ts'
 import { defaultDataDir, detectPlatform } from './platform/index.ts'
 
 function normalizeHostnameForComparison(raw: string): string {
@@ -153,8 +153,8 @@ export interface HubConfig {
   /** Optional embedded Tailscale tsnet mesh configuration. */
   tsnetEnabled?: boolean
   tsnetControlUrl?: string
-  /** Optional pluggable offline push / webhook notification configuration. */
-  notifications?: NotificationConfig
+  /** Retained for existing installations and rollback. */
+  notifications?: LegacyNotificationConfig
   /** Optional pluggable browser capability & custom MCP providers configuration. */
   browser?: HubBrowserConfig
   cpaEndpoint: string

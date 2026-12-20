@@ -1520,11 +1520,15 @@ export class HostTaskInspector {
     this.globalScanTimer.unref()
   }
 
-  stopAllWatches(): void {
+  stopGlobalMonitorOnly(): void {
     if (this.globalScanTimer) {
       clearInterval(this.globalScanTimer)
       this.globalScanTimer = null
     }
+  }
+
+  stopAllWatches(): void {
+    this.stopGlobalMonitorOnly()
     if (this.watchPollTimer) {
       clearInterval(this.watchPollTimer)
       this.watchPollTimer = null

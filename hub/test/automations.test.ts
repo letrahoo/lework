@@ -9,6 +9,7 @@ import {
   type AgentEvent,
   type AutomationRun,
   type HubInfo,
+  type NotificationAlert,
 } from '@lework/protocol'
 import {
   computeNextCronRunAt,
@@ -22,7 +23,7 @@ import {
   NO_ACTION_SENTINEL,
 } from '../src/automation/triage.ts'
 import type { EngineAdapter, EngineSession, EngineSessionInit } from '../src/engines/types.ts'
-import { NotificationDispatcher, type NotificationPayload } from '../src/notifications/notifier.ts'
+import { NotificationService, NotificationStore } from '../src/notifications/index.ts'
 import { HubServer } from '../src/server.ts'
 import { SessionManager } from '../src/session-manager.ts'
 import { HostTaskInspector } from '../src/storage/host-history.ts'
@@ -187,7 +188,7 @@ describe('AutomationManager execution, worktree cleanup & guardrails', () => {
     const dataDir = makeTempDir('lework-auto-home-')
     process.env.LEWORK_HOME = dataDir
     const adapter = new ScriptedEngineAdapter()
-    const dispatchedNotifications: NotificationPayload[] = []
+    const dispatchedNotifications: NotificationAlert[] = []
     const hubInfo: HubInfo = {
       id: 'hub_test_auto',
       name: 'Test Host',
@@ -200,8 +201,24 @@ describe('AutomationManager execution, worktree cleanup & guardrails', () => {
     // Prevent real host disk scanning in unit test
     fakeHostInspector.discoverHostSessions = () => []
 
-    const notifier = new NotificationDispatcher({
-      getConfig: () => ({ enabled: true, provider: 'webhook', url: 'https://notify.test/hook' }),
+    const notifier = new NotificationService({
+      store: new NotificationStore({
+        persist: false,
+        initialConfig: {
+          channels: [
+            {
+              id: 'ch_auto_webhook',
+              name: 'Test Webhook',
+              type: 'webhook',
+              enabled: true,
+              events: [],
+              url: 'https://notify.test/hook',
+              createdAt: 0,
+              updatedAt: 0,
+            },
+          ],
+        },
+      }),
       getHubInfo: () => hubInfo,
       getSessionMeta: sid => sessionManager.getSessionMeta(sid),
       getActiveSubscriberCount: () => 0,
@@ -209,7 +226,10 @@ describe('AutomationManager execution, worktree cleanup & guardrails', () => {
       shouldSuppressPermissionNotification: sid => manager.shouldSuppressPermissionNotification(sid),
       fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
         if (typeof init?.body === 'string') {
-          dispatchedNotifications.push(JSON.parse(init.body) as NotificationPayload)
+          const parsed = JSON.parse(init.body) as { alert?: NotificationAlert }
+          if (parsed.alert) {
+            dispatchedNotifications.push(parsed.alert)
+          }
         }
         return new Response('ok', { status: 200 })
       }) as typeof fetch,

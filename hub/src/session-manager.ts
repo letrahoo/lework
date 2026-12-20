@@ -3177,6 +3177,14 @@ export class SessionManager {
     }
   }
 
+  /** Lists non-superseded host-native sessions for background notification watchdog scanning. */
+  discoverActiveHostSessions(): SessionMeta[] {
+    return this.hostInspector
+      .discoverHostSessions()
+      .filter(s => (s.state === 'running' || s.state === 'waiting_permission') && !this.isSupersededByHubSession(s.id))
+      .map(s => this.metaStore.applyToMeta(s))
+  }
+
   startGlobalHostMonitor(): void {
     this.hostInspector.startGlobalMonitor()
     this.sweepArchivedAttachments()
@@ -3193,8 +3201,12 @@ export class SessionManager {
     }
   }
 
-  stopGlobalHostMonitor(): void {
-    this.hostInspector.stopAllWatches()
+  stopGlobalHostMonitor(opts?: { preserveWatches?: boolean }): void {
+    if (opts?.preserveWatches) {
+      this.hostInspector.stopGlobalMonitorOnly()
+    } else {
+      this.hostInspector.stopAllWatches()
+    }
     if (this.archivedAttachmentSweepTimer) {
       clearInterval(this.archivedAttachmentSweepTimer)
       this.archivedAttachmentSweepTimer = null

@@ -18,8 +18,8 @@ import { ErrorCode } from '@lework/protocol'
 import { HubRpcError, resolveAllowedWorkspacePath } from '../security/path-guard.ts'
 import {
   buildSessionDeepLink,
-  type NotificationDispatcher,
-} from '../notifications/notifier.ts'
+  type NotificationService,
+} from '../notifications/index.ts'
 import {
   cleanupSessionWorktree,
   inspectWorkspaceGitStatus,
@@ -72,7 +72,7 @@ export interface AutomationManagerOptions {
   workspaceRoots: () => string[]
   sessionBridge: AutomationSessionBridge
   getHubInfo: () => HubInfo
-  notifier?: NotificationDispatcher
+  notifier?: NotificationService
   onAutomationsUpdated?: (payload: {
     automations: AutomationDefinition[]
     inboxCount: number

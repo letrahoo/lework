@@ -24,9 +24,15 @@ targets:
         OTHER_LDFLAGS: "$(inherited) -framework Shared -lsqlite3 -lresolv -ltsnetbridge"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_ENTITLEMENTS: iosApp/Lework.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LEWORK_APNS_$(LEWORK_APNS_ENVIRONMENT)"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: Apple Development
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+        # Release is also used for development-signed device installs. Use the Archive action,
+        # not DEBUG, for TestFlight. Override LEWORK_APNS_ENVIRONMENT if re-signing differently.
+        LEWORK_APNS_ARCHIVE_archive: production
+        LEWORK_APNS_ARCHIVE_install: production
+        LEWORK_APNS_ENVIRONMENT: "$(LEWORK_APNS_ARCHIVE_$(ACTION):default=development)"
     preBuildScripts:
       - name: Build Embedded Tsnet & Kotlin Shared Framework
         script: |
