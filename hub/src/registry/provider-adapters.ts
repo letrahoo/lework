@@ -185,6 +185,44 @@ function detectRunningCpaConfigPaths(): string[] {
   }
 }
 
+export function parseCpaApiKeyFromConfig(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+
+  // 1. Valid JSON object (e.g. CLIProxyAPI JSON-formatted config.yaml)
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { 'api-keys'?: unknown }
+      if (Array.isArray(parsed?.['api-keys'])) {
+        for (const item of parsed['api-keys']) {
+          if (typeof item === 'string' && item.trim()) {
+            return item.trim()
+          }
+        }
+      }
+    } catch {
+      // Fall through to YAML / flow-array parsers (handles JSON-like YAML with comments or trailing commas)
+    }
+  }
+
+  // 2. Block-style YAML list:
+  //    api-keys:
+  //      - "sk-..."
+  const blockMatch = raw.match(/(?:^|\n)[ \t]*["']?api-keys["']?\s*:\s*\r?\n[ \t]*-[ \t]*["']?([^"'\s\r\n#]+)["']?/m)
+  if (blockMatch?.[1]) {
+    return blockMatch[1]
+  }
+
+  // 3. Inline flow array (YAML or JSON-like):
+  //    "api-keys": ["sk-..."]  or  api-keys: ['sk-...']
+  const flowMatch = raw.match(/["']?api-keys["']?\s*:\s*\[\s*["']?([^"'\s,\]]+)["']?/)
+  if (flowMatch?.[1]) {
+    return flowMatch[1]
+  }
+
+  return undefined
+}
+
 function readCpaKeyFromConfigFiles(baseUrl?: string): string | undefined {
   const explicit = process.env.LEWORK_CPA_CONFIG?.trim()
   const candidates = explicit
@@ -200,9 +238,9 @@ function readCpaKeyFromConfigFiles(baseUrl?: string): string | undefined {
     try {
       if (!fs.existsSync(cfgPath)) continue
       const raw = fs.readFileSync(cfgPath, 'utf8')
-      const match = raw.match(/api-keys:\s*\n\s*-\s*["']?([^"'\s\n]+)["']?/m)
-      if (match?.[1]) {
-        return match[1]
+      const key = parseCpaApiKeyFromConfig(raw)
+      if (key) {
+        return key
       }
     } catch {
       // ignore unreadable candidate config
