@@ -383,7 +383,7 @@ private fun parseModeArg(raw: String): SessionMode? = when (raw.lowercase()) {
     "auto", "自动", "自动模式" -> SessionMode.AUTO
     "plan", "规划", "仅规划" -> SessionMode.PLAN
     "acceptedits", "accept-edits", "accept_edits", "edit", "自动编辑", "自动改码" -> SessionMode.ACCEPT_EDITS
-    "default", "ask", "request-review", "request_review", "request review", "review-request", "review request", "review", "请求确认", "默认", "手动", "逐步确认" -> SessionMode.DEFAULT
+    "default", "manual", "ask", "request-review", "request_review", "request review", "review-request", "review request", "review", "请求确认", "默认", "手动", "逐步确认" -> SessionMode.DEFAULT
     "bypass", "bypasspermissions", "turbo", "turbo 免审批", "yolo", "跳过审批", "免审批" -> SessionMode.BYPASS_PERMISSIONS
     else -> null
 }
@@ -456,9 +456,9 @@ internal fun executeLocalSlashAction(
         is LocalSlashAction.ForkSession -> onForkSession(action.title)
         is LocalSlashAction.SwitchMode -> {
             val targetMode = action.mode ?: run {
-                // Cycling must never escalate to unrestricted host access or AGY Turbo.
+                // Cycling must never escalate to unrestricted host access or bypass permissions.
                 val modes = state.availableModes.filterNot {
-                    it == SessionMode.FULL_ACCESS || (state.selectedEngineId == "agy" && it == SessionMode.BYPASS_PERMISSIONS)
+                    it == SessionMode.FULL_ACCESS || it == SessionMode.BYPASS_PERMISSIONS
                 }
                 if (modes.isEmpty()) return
                 val idx = modes.indexOf(state.selectedMode)

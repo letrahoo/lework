@@ -370,9 +370,13 @@ class ClaudeAcpSession implements EngineSession {
     this.lastNativeSessionId = upstreamId
     this.init.onNativeSessionLinked?.(upstreamId)
 
+    const requestedMode = this.activeMode
+    let reportedCurrentMode: SessionMode | undefined
     this.syncingInitialConfig = true
     try {
-      const reportedCurrentModel = this.extractSessionMetadata(created ?? {})
+      const meta = this.extractSessionMetadata(created ?? {})
+      const reportedCurrentModel = meta.currentModelId
+      reportedCurrentMode = meta.currentMode
       if (this.selectedModel && this.selectedModel !== reportedCurrentModel) {
         await this.applyModelOnRpc(rpc, this.acpSessionId, this.selectedModel).catch(() => undefined)
       }
@@ -391,8 +395,8 @@ class ClaudeAcpSession implements EngineSession {
           .catch(() => undefined)
       }
       if (this.activeMode) {
-        await rpc
-          .request(
+        try {
+          await rpc.request(
             'session/set_mode',
             {
               sessionId: this.acpSessionId,
@@ -400,10 +404,22 @@ class ClaudeAcpSession implements EngineSession {
             },
             3_000,
           )
-          .catch(() => undefined)
+        } catch {
+          // If the requested mode is unavailable in this session (e.g. auto/bypass disabled by
+          // settings or root policy), align local state with the ACP server's actual mode.
+          this.activeMode = reportedCurrentMode ?? 'default'
+        }
+      } else if (reportedCurrentMode) {
+        this.activeMode = reportedCurrentMode
       }
     } finally {
       this.syncingInitialConfig = false
+    }
+
+    // Surface any initial mode fallback/clamping (e.g. auto -> acceptEdits on unsupported models
+    // or disabled mode -> default) so Hub metadata and UI reflect the real effective mode.
+    if (this.activeMode && ((requestedMode && this.activeMode !== requestedMode) || (!requestedMode && reportedCurrentMode))) {
+      this.init.onModeChanged?.(this.activeMode)
     }
   }
 
@@ -714,12 +730,21 @@ class ClaudeAcpSession implements EngineSession {
   }
 
   async setMode(mode: SessionMode): Promise<void> {
+    if (!this.isAlive() || !this.rpc || !this.acpSessionId) {
+      this.activeMode = mode
+      return
+    }
+    const prevMode = this.activeMode
     this.activeMode = mode
-    if (!this.isAlive() || !this.rpc || !this.acpSessionId) return
-    await this.rpc.request('session/set_mode', {
-      sessionId: this.acpSessionId,
-      modeId: mode,
-    })
+    try {
+      await this.rpc.request('session/set_mode', {
+        sessionId: this.acpSessionId,
+        modeId: mode,
+      })
+    } catch (err) {
+      this.activeMode = prevMode
+      throw err
+    }
   }
 
   async close(): Promise<void> {
@@ -832,6 +857,7 @@ class ClaudeAcpSession implements EngineSession {
       this.applyParsedConfigOptions(
         parseAcpConfigOptions(update.configOptions),
         !this.syncingInitialConfig,
+        true,
       )
       return
     }
@@ -1064,18 +1090,31 @@ class ClaudeAcpSession implements EngineSession {
     this.init.emit(event)
   }
 
-  private extractSessionMetadata(payload: Record<string, unknown>): string | undefined {
+  private extractSessionMetadata(payload: Record<string, unknown>): {
+    currentModelId?: string
+    currentMode?: SessionMode
+  } {
     const { currentModelId, models, configOptions } = extractAcpModelsFromPayload(payload)
-    this.applyParsedConfigOptions(configOptions, false)
+    this.applyParsedConfigOptions(configOptions, false, false)
     if (models.length > 0) {
       this.init.onModelsChanged?.(currentModelId, models)
     }
-    return currentModelId
+    const modeOpt = configOptions.find(o => o.id === 'mode' || o.category === 'mode')
+    const modesObj =
+      payload.modes && typeof payload.modes === 'object' && !Array.isArray(payload.modes)
+        ? (payload.modes as Record<string, unknown>)
+        : null
+    const rawCurrentMode =
+      modeOpt?.currentValue ??
+      (typeof modesObj?.currentModeId === 'string' ? modesObj.currentModeId : undefined)
+    const currentMode = rawCurrentMode ? normalizeHostMode(rawCurrentMode, 'default') : undefined
+    return { currentModelId, currentMode }
   }
 
   private applyParsedConfigOptions(
     options: ParsedAcpConfigOption[],
     notifyChanges: boolean,
+    syncModeState = notifyChanges,
   ): void {
     if (options.length === 0) return
 
@@ -1096,11 +1135,13 @@ class ClaudeAcpSession implements EngineSession {
     }
 
     const modeOpt = options.find(o => o.id === 'mode' || o.category === 'mode')
-    if (modeOpt && notifyChanges && modeOpt.currentValue) {
+    if (modeOpt && syncModeState && modeOpt.currentValue) {
       const mapped = normalizeHostMode(modeOpt.currentValue, this.activeMode ?? 'default')
       if (mapped !== this.activeMode) {
         this.activeMode = mapped
-        this.init.onModeChanged?.(mapped)
+        if (notifyChanges) {
+          this.init.onModeChanged?.(mapped)
+        }
       }
     }
 
