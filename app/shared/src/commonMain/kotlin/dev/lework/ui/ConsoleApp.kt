@@ -254,6 +254,8 @@ private fun MobileConsoleApp(
                     if (drawerState.isOpen || drawerState.currentValue == DrawerValue.Open || drawerState.targetValue == DrawerValue.Open) {
                         TasksSidebarContent(
                             state = state,
+                            mobileAccounts = store.mobileAccounts,
+                            onLogoutTsnet = store::logoutMobileTsnetAccount,
                             onNewSession = {
                                 store.startNewDraftSession(hostId = store.state.value.sidebarHostFilterId)
                                 scope.launch { drawerState.close() }

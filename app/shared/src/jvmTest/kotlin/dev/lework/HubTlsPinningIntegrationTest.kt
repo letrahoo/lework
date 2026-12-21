@@ -12,6 +12,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -87,6 +88,11 @@ class HubTlsPinningIntegrationTest {
         assertEquals(setOf(fingerprint), JvmPlatformTestHooks.pinnedFingerprints)
         val hello = client.connectAndHello(found.wsUrl, token, "JVM")
         assertEquals("hub_it", hello.hub.id)
+        assertTrue(client.checkOAuthSession(genuine, hello.hub.id, fingerprint, token))
+        assertFalse(client.checkOAuthSession(genuine, hello.hub.id, fingerprint, "revoked"))
+        assertFailsWith<IllegalStateException> {
+            client.checkOAuthSession(impostor, hello.hub.id, fingerprint, token)
+        }
         assertEquals(listOf("https://relay.example:64450"), hello.relayUrls)
         client.disconnect()
 

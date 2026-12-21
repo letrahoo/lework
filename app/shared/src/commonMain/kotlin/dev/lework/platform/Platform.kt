@@ -367,6 +367,10 @@ expect fun saveActiveHostId(hubId: String?)
 expect fun loadHostAccessToken(hubId: String): String?
 expect fun saveHostAccessToken(hubId: String, token: String?)
 
+/** Independent of the credential used by this host's live workspace connection. */
+internal expect fun loadMobileOAuthSession(hubId: String): String?
+internal expect fun saveMobileOAuthSession(hubId: String, session: String?)
+
 // Native image/file picker, camera capture, bitmap decoding & iOS provisioning profile expiration inspector
 expect fun canPickImages(): Boolean
 expect fun canPickFiles(): Boolean

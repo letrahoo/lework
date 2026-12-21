@@ -1307,6 +1307,13 @@ actual fun saveHostAccessToken(hubId: String, token: String?) {
     IosKeychain.set("hub.token.$hubId", token?.takeIf { it.isNotBlank() })
 }
 
+internal actual fun loadMobileOAuthSession(hubId: String): String? =
+    IosKeychain.get("hub.oauth.$hubId")
+
+internal actual fun saveMobileOAuthSession(hubId: String, session: String?) {
+    IosKeychain.set("hub.oauth.$hubId", session)
+}
+
 actual fun canPickImages(): Boolean = IosNativeBridge.delegate != null
 
 actual fun canPickFiles(): Boolean = IosNativeBridge.delegate != null

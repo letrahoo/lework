@@ -18,6 +18,7 @@ import dev.lework.security.toHex
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -145,6 +146,9 @@ interface HubTransport {
 
     suspend fun startOAuthDeviceFlow(baseUrl: String): OAuthStartResult
     suspend fun pollOAuthDeviceFlow(baseUrl: String, sid: String): OAuthPollResponse
+    suspend fun checkOAuthSession(baseUrl: String, hubId: String, fingerprint: String, token: String): Boolean {
+        throw UnsupportedOperationException("OAuth session verification unavailable")
+    }
 
     suspend fun connectAndHello(
         wsUrl: String,
@@ -760,6 +764,21 @@ class HubRpcClient(
 
     /** Once a Hub is pinned, OAuth also runs only against pinned Hubs (no impostor login pages). */
     private fun oauthClient(): HttpClient = if (HubTrust.pinned().isNotEmpty()) secureClient else probeClient
+
+    // Check the independent login against the Hub without changing the workspace WebSocket.
+    // Only a definitive rejection invalidates the saved session. Offline is not signed out.
+    override suspend fun checkOAuthSession(baseUrl: String, hubId: String, fingerprint: String, token: String): Boolean {
+        val base = normalizeHubBaseUrl(baseUrl)
+        check(HubTrust.isPinned(fingerprint) && HubTrust.observedFor(base) == fingerprint)
+        return withTimeout(8_000L) {
+            val response = secureClient.get("$base/v1/status") { bearerAuth(token) }
+            if (response.status.value == 401 || response.status.value == 403) return@withTimeout false
+            check(response.status.isSuccess())
+            val status = ProtocolJson.decodeFromString(HubStatusResult.serializer(), response.bodyAsText())
+            check(status.hub.id == hubId)
+            true
+        }
+    }
 
     override suspend fun startOAuthDeviceFlow(baseUrl: String): OAuthStartResult {
         val base = normalizeHubBaseUrl(baseUrl)

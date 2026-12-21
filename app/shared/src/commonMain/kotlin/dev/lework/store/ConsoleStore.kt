@@ -133,6 +133,7 @@ class ConsoleStore(
         ),
     )
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
+    internal val mobileAccounts = MobileAccounts(_state, ::transportForHost)
     internal val hostServices = HostServices(scope, _state, hostPool)
 
     /**
@@ -2732,6 +2733,7 @@ class ConsoleStore(
             lastKnownVersion = hub.version.takeIf { it.isNotBlank() } ?: prev?.lastKnownVersion,
         )
         val nextList = (listOf(updated) + existing.filterNot { it.hubId == hub.id }).take(12)
+        clearRemovedOAuthSessions(existing, nextList)
         savePairedHosts(nextList)
         if (makeActive) {
             saveActiveHostId(hub.id)
@@ -4112,6 +4114,7 @@ class ConsoleStore(
             )
             (listOf(created) + existing).take(12)
         }
+        clearRemovedOAuthSessions(existing, next)
         savePairedHosts(next)
         val persistedHosts = loadPairedHosts()
         val updatedDisplayName = persistedHosts.firstOrNull { it.hubId == cleanId }?.displayName
@@ -4135,6 +4138,7 @@ class ConsoleStore(
 
     fun removePairedHost(hubId: String) {
         saveHostAccessToken(hubId, null)
+        saveMobileOAuthSession(hubId, null)
         val next = loadPairedHosts().filterNot { it.hubId == hubId }
         savePairedHosts(next)
         HubTrust.replacePins(next.mapNotNull { it.fingerprint.takeIf { fp -> fp.length == 64 } }.toSet())
@@ -4723,6 +4727,7 @@ class ConsoleStore(
         clearAllTranscriptCaches()
         for (h in loadPairedHosts()) {
             saveHostAccessToken(h.hubId, null)
+            saveMobileOAuthSession(h.hubId, null)
         }
         savePairedHosts(emptyList())
         saveActiveHostId(null)

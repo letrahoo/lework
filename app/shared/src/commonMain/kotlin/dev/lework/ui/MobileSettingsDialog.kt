@@ -104,6 +104,8 @@ private fun DrawerAction(
 @Composable
 internal fun MobileSettingsDialog(
     state: ConsoleUiState,
+    mobileAccounts: MobileAccounts?,
+    onLogoutTsnet: () -> Unit,
     isDrawerVisible: Boolean,
     onDismiss: () -> Unit,
     onPairAnotherHost: () -> Unit,
@@ -200,8 +202,9 @@ internal fun MobileSettingsDialog(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SettingsHeading("外观主题")
-                    ThemeModeSelector(state.themeMode, onSelectThemeMode, compact = true)
+                    if (mobileAccounts != null) {
+                        MobileAccountSettings(state, mobileAccounts, onLogoutTsnet)
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         SettingsHeading("Lework Hub 主机", Modifier.weight(1f))
                         TextButton(
@@ -248,6 +251,8 @@ internal fun MobileSettingsDialog(
                             }
                         }
                     }
+                    SettingsHeading("外观主题")
+                    ThemeModeSelector(state.themeMode, onSelectThemeMode, compact = true)
                     SettingsHeading("客户端")
                     SettingsGroup {
                         val update = state.appUpdate
@@ -480,12 +485,12 @@ internal fun MobileSettingsDialog(
 }
 
 @Composable
-private fun SettingsHeading(text: String, modifier: Modifier = Modifier) {
+internal fun SettingsHeading(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier.padding(start = 3.dp, top = 4.dp), color = Everforest.Grey2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(color = Everforest.Bg0, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
         Column(content = content)
     }
