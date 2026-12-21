@@ -333,7 +333,10 @@ private fun MobileConsoleApp(
                                 store.preparePairAnotherHost()
                             },
                             onDismissSigningReminder = store::dismissSigningExpiryReminder,
-                            onSearchQueryChange = { q -> store.setDrawerSearchQuery(q, searchContent = true) },
+                            onSearchQueryChange = { q ->
+                                if (isShareLink(q)) dismissKeyboard()
+                                store.setDrawerSearchQuery(q, searchContent = true)
+                            },
                             onEnsureActiveSessionVisible = store::ensureActiveSessionVisibleInDrawer,
                             onJumpToSearchHit = { sid, seq, hostId, query ->
                                 store.jumpToSearchHit(
@@ -455,6 +458,7 @@ private fun MobileConsoleApp(
                         session = topActiveSess,
                         activeHostDisplayName = if (state.isMultiHostActive) state.activeHostDisplayName else null,
                         artifactCount = state.activeSessionArtifacts.size,
+                        onShare = rememberShareAction(store, state)?.let { share -> { dismissKeyboard(); share() } },
                         onOpenArtifacts = {
                             dismissKeyboard()
                             store.refreshSessionArtifacts()
@@ -1294,6 +1298,7 @@ private fun MobileConsoleApp(
     }
 
     dev.lework.ui.PluginDialogs(state, store)
+    ConversationShareDialog(store, state)
 
     val renamingTarget = renamingSessionId?.let { targetId ->
         val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }
@@ -1438,6 +1443,7 @@ private fun ActiveSessionTitleStrip(
     activeHostDisplayName: String? = null,
     artifactCount: Int = 0,
     onOpenArtifacts: () -> Unit = {},
+    onShare: (() -> Unit)?,
     onRename: () -> Unit,
     onToggleArchive: () -> Unit,
 ) {
@@ -1541,6 +1547,15 @@ private fun ActiveSessionTitleStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (onShare != null) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = "分享对话",
+                    tint = Everforest.Aqua,
+                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onShare).testTag("active_session_share").padding(7.dp),
+                )
+            }
             if (artifactCount > 0) {
                 Row(
                     modifier = Modifier

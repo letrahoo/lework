@@ -1210,6 +1210,27 @@ export const SessionSearchResult = z.object({
 })
 export type SessionSearchResult = z.infer<typeof SessionSearchResult>
 
+// A share is a frozen text projection, never a session subscription or a credential.
+export const SharedMessage = z.object({ role: SessionSearchMatch.shape.role, text: z.string().min(1).max(65_536) }).strict()
+export type SharedMessage = z.infer<typeof SharedMessage>
+const shareHubId = z.string().min(1).max(256)
+const shareId = z.string().regex(/^[a-f0-9]{32}$/)
+const revision = z.string().regex(/^[a-f0-9]{64}$/)
+const throughSeq = z.number().int().min(-1).max(2_147_483_647)
+export const SharePreviewParams = z.object({ hubId: shareHubId, sessionId: z.string().min(1).max(256) }).strict()
+export const SharePreview = z.object({
+  throughSeq, revision, messages: z.array(SharedMessage).max(256), truncated: z.boolean(),
+})
+export type SharePreview = z.infer<typeof SharePreview>
+export const ShareCreateParams = SharePreviewParams.extend({
+  throughSeq, revision, indexes: z.array(z.number().int().min(0).max(255)).min(1).max(256),
+})
+export const ShareCreated = z.object({ shareId, expiresAt: z.number().int() })
+export const ShareRef = z.object({ hubId: shareHubId, shareId }).strict()
+export const SharedConversation = z.object({
+  messages: z.array(SharedMessage).min(1).max(256), expiresAt: z.number().int(), canRevoke: z.boolean(),
+}).strict()
+
 // ---------------------------------------------------------------------------
 // Scheduled Automations & Smart Triage Inbox models
 // ---------------------------------------------------------------------------
@@ -1924,6 +1945,10 @@ export const Methods = {
     params: SessionSearchParamsSchema,
     result: SessionSearchResult,
   },
+  'share.preview': { params: SharePreviewParams, result: SharePreview },
+  'share.create': { params: ShareCreateParams, result: ShareCreated },
+  'share.read': { params: ShareRef, result: SharedConversation },
+  'share.revoke': { params: ShareRef, result: z.object({ ok: z.literal(true) }) },
   'session.create': {
     params: z.object({
       engineId: z.string(),

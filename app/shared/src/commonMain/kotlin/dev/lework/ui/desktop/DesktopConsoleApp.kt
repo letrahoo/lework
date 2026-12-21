@@ -784,6 +784,7 @@ internal fun DesktopConsoleApp(
                                 renamingSessionHostId = state.effectiveActiveHostId
                             }
                         },
+                        onShareSession = rememberShareAction(store, state),
                         onMoveSessionWorkspace = if (topActiveSess != null && !state.isFamilyMemberRole && topActiveSess.worktree == null) {
                             {
                                 movingSessionId = topActiveSess.id
@@ -1375,6 +1376,7 @@ internal fun DesktopConsoleApp(
                 state = state,
                 openNonce = globalSearchOpenNonce,
                 onSearch = { q, eng, role, curWs, archived, immediate ->
+                    if (isShareLink(q)) showGlobalSearchDialog = false
                     store.searchConversations(
                         query = q,
                         engineFilter = eng,
@@ -1644,6 +1646,7 @@ internal fun DesktopConsoleApp(
     }
 
     dev.lework.ui.PluginDialogs(state, store)
+    ConversationShareDialog(store, state)
 
     val renamingTarget = renamingSessionId?.let { targetId ->
         val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }

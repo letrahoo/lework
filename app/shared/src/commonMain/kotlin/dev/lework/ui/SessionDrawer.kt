@@ -901,7 +901,7 @@ internal fun TasksSidebarContent(
                     ) {
                         if (state.drawerSearchQuery.isEmpty()) {
                             Text(
-                                text = "搜索会话、聊天内容或工作区…",
+                                text = "搜索会话、内容、工作区或粘贴分享链接…",
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
                                 color = Everforest.Grey0,

@@ -68,7 +68,7 @@ function cleanUserTextForIndex(raw: string): string {
  * intentionally skipping tool call inputs/outputs, reasoning traces, and base64 blobs
  * so MCP tool schemas and huge diffs never pollute search results.
  */
-export function extractIndexableMessages(events: AgentEvent[]): IndexableMessage[] {
+export function extractIndexableMessages(events: AgentEvent[], maxChars = MAX_MESSAGE_CHARS): IndexableMessage[] {
   const out: IndexableMessage[] = []
   const assistantById = new Map<string, number>()
 
@@ -80,7 +80,7 @@ export function extractIndexableMessages(events: AgentEvent[]): IndexableMessage
         seq: ev.seq,
         role: 'user',
         ts: ev.ts,
-        text: cleaned.length > MAX_MESSAGE_CHARS ? cleaned.slice(0, MAX_MESSAGE_CHARS) : cleaned,
+        text: cleaned.slice(0, maxChars),
       })
     } else if (ev.type === 'message.assistant.delta') {
       const chunk = ev.text
@@ -88,17 +88,14 @@ export function extractIndexableMessages(events: AgentEvent[]): IndexableMessage
       const existingIdx = assistantById.get(ev.messageId)
       if (existingIdx !== undefined) {
         const entry = out[existingIdx]!
-        if (entry.text.length < MAX_MESSAGE_CHARS) {
-          const remain = MAX_MESSAGE_CHARS - entry.text.length
-          entry.text += chunk.length > remain ? chunk.slice(0, remain) : chunk
-        }
+        if (entry.text.length < maxChars) entry.text += chunk.slice(0, maxChars - entry.text.length)
       } else {
         assistantById.set(ev.messageId, out.length)
         out.push({
           seq: ev.seq,
           role: 'assistant',
           ts: ev.ts,
-          text: chunk.length > MAX_MESSAGE_CHARS ? chunk.slice(0, MAX_MESSAGE_CHARS) : chunk,
+          text: chunk.slice(0, maxChars),
         })
       }
     }

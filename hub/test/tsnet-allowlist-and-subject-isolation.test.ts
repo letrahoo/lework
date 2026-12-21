@@ -50,7 +50,7 @@ function httpsJson<T = any>(
   })
 }
 
-async function openRpc(port: number, token: string) {
+async function openRpc(port: number, token: string, beforeHello?: (call: (method: string, params: unknown) => Promise<unknown>) => Promise<void>) {
   const ws = new WebSocket(`wss://127.0.0.1:${port}/v1/ws`, { rejectUnauthorized: false })
   await new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve())
@@ -73,6 +73,7 @@ async function openRpc(port: number, token: string) {
       pending.set(id, { resolve, reject })
       ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) }))
     })
+  await beforeHello?.(call)
   const hello = await call('hub.hello', {
     protocolVersion: PROTOCOL_VERSION,
     token,
@@ -416,11 +417,33 @@ describe('Tailscale allowlist auth and strict mutual subject session isolation',
       // - Bob only sees bobSess
       expect((await bob.call('session.list')).sessions.map((s: any) => s.id)).toEqual([bobSess.session.id])
 
-      // - Multi-device / token-renewal continuity: Alice's iPad token sees the EXACT same session history!
-      const alice2 = await openRpc(port, aliceAuth2.data.accessToken)
+      // A link crosses subjects only for the explicit selection, never for the source session.
+      expect(alice1.hello.capabilities).toContain('feature.conversation-share.v1')
+      const source = { hubId: cfg.hubId, sessionId: ownerSess.session.id }
+      await expect(alice1.call('share.preview', source)).rejects.toMatchObject({ code: ErrorCode.Unauthorized })
+      const preview = await owner.call('share.preview', source)
+      const selection = { ...source, indexes: [0], throughSeq: preview.throughSeq, revision: preview.revision }
+      await expect(alice1.call('share.create', selection)).rejects.toMatchObject({ code: ErrorCode.Unauthorized })
+      await expect(owner.call('share.create', { ...selection, messages: [] })).rejects.toMatchObject({ code: ErrorCode.InvalidParams })
+      const created = await owner.call('share.create', selection)
+      const ref = { hubId: cfg.hubId, shareId: created.shareId }
+      const alice2 = await openRpc(port, aliceAuth2.data.accessToken, async call => {
+        await expect(call('share.read', ref)).rejects.toMatchObject({ code: ErrorCode.Unauthorized })
+      })
+      // Multi-device / token-renewal continuity: the link never adds the source session to a reader's list.
       expect((await alice2.call('session.list')).sessions.map((s: any) => s.id)).toEqual([aliceSess.session.id])
       const aliceSnap = await alice2.call('stream.subscribe', { sessionId: aliceSess.session.id, afterSeq: -1 })
       expect(aliceSnap.events.some((e: any) => e.type === 'message.assistant.delta' && e.text.includes('tailscale:alice@example.com'))).toBe(true)
+      await expect(bob.call('share.read', { ...ref, hubId: 'other' })).rejects.toMatchObject({ code: ErrorCode.NotFound })
+      expect(await alice1.call('share.read', ref)).toEqual({
+        messages: [{ role: 'user', text: 'hello from owner' }], expiresAt: created.expiresAt, canRevoke: false,
+      })
+      await expect(alice1.call('stream.subscribe', { sessionId: source.sessionId, afterSeq: -1 }))
+        .rejects.toMatchObject({ code: ErrorCode.Unauthorized })
+      await expect(bob.call('share.revoke', ref)).rejects.toMatchObject({ code: ErrorCode.NotFound })
+      expect((await owner.call('share.read', ref)).canRevoke).toBe(true)
+      await owner.call('share.revoke', ref)
+      await expect(alice1.call('share.read', ref)).rejects.toMatchObject({ code: ErrorCode.NotFound })
 
       // Plugin received viewerSubject on both portal listing and prompt turns
       expect(observedPluginCalls).toContain('portals:family_member:tailscale:alice@example.com')

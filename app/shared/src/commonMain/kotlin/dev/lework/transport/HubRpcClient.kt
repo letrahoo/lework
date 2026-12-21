@@ -310,6 +310,11 @@ interface HubTransport {
     suspend fun searchSessions(params: SessionSearchParams): SessionSearchResult =
         SessionSearchResult(query = params.query)
 
+    suspend fun previewShare(params: SharePreviewParams): SharePreview = throw UnsupportedOperationException()
+    suspend fun createShare(params: ShareCreateParams): ShareCreated = throw UnsupportedOperationException()
+    suspend fun readShare(ref: ShareRef): SharedConversation = throw UnsupportedOperationException()
+    suspend fun revokeShare(ref: ShareRef): Unit = throw UnsupportedOperationException()
+
     suspend fun subscribeSession(
         sessionId: String,
         afterSeq: Int,
@@ -1304,6 +1309,19 @@ class HubRpcClient(
             "artifact.read",
             encodeParams(ArtifactReadParams(sessionId = sessionId, artifactId = artifactId)),
         )
+
+    override suspend fun previewShare(params: SharePreviewParams): SharePreview =
+        call("share.preview", encodeParams(params), optional = true)
+
+    override suspend fun createShare(params: ShareCreateParams): ShareCreated =
+        call("share.create", encodeParams(params), optional = true)
+
+    override suspend fun readShare(ref: ShareRef): SharedConversation =
+        call("share.read", encodeParams(ref), optional = true)
+
+    override suspend fun revokeShare(ref: ShareRef) {
+        call<OkResult>("share.revoke", encodeParams(ref), optional = true)
+    }
 
     override suspend fun searchSessions(params: SessionSearchParams): SessionSearchResult =
         call(

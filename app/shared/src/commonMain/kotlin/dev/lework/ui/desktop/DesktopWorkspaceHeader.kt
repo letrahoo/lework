@@ -174,6 +174,7 @@ internal fun DesktopWorkspaceHeader(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit = {},
     onRenameSession: () -> Unit,
+    onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
@@ -308,6 +309,7 @@ internal fun DesktopWorkspaceHeader(
                     onNewSession = onNewSession,
                     onOpenWorkspaceDialog = onOpenWorkspaceDialog,
                     onRenameSession = onRenameSession,
+                    onShareSession = onShareSession,
                     onMoveSessionWorkspace = onMoveSessionWorkspace,
                     onToggleArchiveSession = onToggleArchiveSession,
                 )
@@ -386,6 +388,7 @@ private fun SessionSwitcherTrigger(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
+    onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
@@ -543,6 +546,7 @@ private fun SessionSwitcherTrigger(
             onNewSession = onNewSession,
             onOpenWorkspaceDialog = onOpenWorkspaceDialog,
             onRenameSession = onRenameSession,
+            onShareSession = onShareSession,
             onMoveSessionWorkspace = onMoveSessionWorkspace,
             onToggleArchiveSession = onToggleArchiveSession,
         )
@@ -561,6 +565,7 @@ private fun SessionSwitcherDropdown(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
+    onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
@@ -713,6 +718,14 @@ private fun SessionSwitcherDropdown(
                 },
                 modifier = Modifier.testTag("active_session_rename_trigger"),
             )
+            if (onShareSession != null) {
+                DropdownMenuItem(
+                    text = { Text("分享对话", fontSize = 12.5.sp, color = Everforest.Fg) },
+                    leadingIcon = { Icon(Icons.Rounded.Share, null, tint = Everforest.Aqua, modifier = Modifier.size(15.dp)) },
+                    onClick = { onDismiss(); onShareSession() },
+                    modifier = Modifier.testTag("active_session_share"),
+                )
+            }
             if (!state.isFamilyMemberRole && activeSession.worktree == null && onMoveSessionWorkspace != null) {
                 DropdownMenuItem(
                     text = { Text("归类到项目目录…", fontSize = 12.5.sp, color = Everforest.Fg) },
