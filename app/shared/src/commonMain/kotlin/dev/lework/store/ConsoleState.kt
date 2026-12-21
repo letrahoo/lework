@@ -159,6 +159,14 @@ data class NotificationCenterUiState(
     internal val pendingOperation: Any? = null,
 )
 
+data class OAuthLoginHost(
+    val hub: HubInfo,
+    val baseUrl: String,
+    val provider: String?,
+    val displayName: String,
+    val requiresPairing: Boolean,
+)
+
 data class DiscoveredTsnetHub(
     val hub: HubInfo,
     val baseUrl: String,
@@ -518,6 +526,8 @@ data class ConsoleUiState(
     val oauthDisplayName: String? = null,
     val authUserName: String? = loadSavedAuthUserName(),
     val oauthChallenge: OAuthStartResult? = null,
+    val oauthStarting: Boolean = false,
+    val oauthLoginHosts: List<OAuthLoginHost> = emptyList(),
     val authStatusText: String = "正在发现可用的 Lework Hub 主机…",
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCOVERING,
     /** Short SHA-256 of the pinned Hub certificate, for out-of-band comparison with `lework pair`. */

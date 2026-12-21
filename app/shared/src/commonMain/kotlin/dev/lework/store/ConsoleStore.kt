@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -2929,6 +2930,7 @@ class ConsoleStore(
                         connectionStatus = ConnectionStatus.NEEDS_AUTH,
                         discoveredTsnetHubs = listOf(discoveredCard),
                         connectingTsnetHubId = null,
+                        oauthEnabled = false,
                         oauthChallenge = null,
                         authStatusText = "发现共享主机 ${found.discover.hub.name}，请确认归属后点击连接",
                     )
@@ -3044,6 +3046,7 @@ class ConsoleStore(
     fun searchAndConnectViaTsnet() {
         if (!isMobileTsnetAvailable()) return
         if (discoverJob?.isActive == true &&
+            _state.value.connectionStatus == ConnectionStatus.CONNECTING &&
             _state.value.connectingTsnetHubId == null &&
             _state.value.authStatusText.contains("Tailscale")
         ) {
@@ -3712,6 +3715,11 @@ class ConsoleStore(
         val existingEntry = _state.value.connectedHosts[hubId]
         if (existingEntry != null && existingEntry.phase == HostConnectionPhase.CONNECTED && hostPool.transportFor(hubId) != null) {
             logRuntimeEvent("HOST", "switchPairedHost hot-switch target=$hubId prev=${_state.value.hub?.id ?: "none"}")
+            if (_state.value.canReturnToWorkspace) {
+                discoverJob?.cancel()
+                oauthPollJob?.cancel()
+                tsnetPollJob?.cancel()
+            }
             manualPairingMode = false
             previousWorkspaceSnapshot = null
             activateHostContext(targetHubId = hubId, targetSessionId = null)
@@ -3869,7 +3877,11 @@ class ConsoleStore(
                 clipboardPairingPreview = clipPreview,
                 connectionStatus = ConnectionStatus.NEEDS_AUTH,
                 oauthEnabled = false,
+                oauthProvider = null,
+                oauthDisplayName = null,
                 oauthChallenge = null,
+                oauthStarting = false,
+                oauthLoginHosts = emptyList(),
                 connectionError = null,
                 turnRecoveryBanner = null,
                 retryingTurn = false,
@@ -3892,6 +3904,8 @@ class ConsoleStore(
         discoverJob = scope.launch {
             if (!wasInWorkspace) {
                 rpc.disconnect()
+            } else if (!isDesktopPlatform()) {
+                launch { discoverOAuthLoginHosts(prev.discoveredBaseUrl) }
             }
             if (isMobileTsnetAvailable() && loadSavedTsnetEnabled()) {
                 runCatching {
@@ -3905,6 +3919,71 @@ class ConsoleStore(
                 }
             }
         }
+    }
+
+    // Only inspect public login options here. Normal bootstrap would reuse credentials
+    // and navigate away from the picker before the user has chosen a host.
+    private suspend fun discoverOAuthLoginHosts(currentBaseUrl: String) {
+        startBonjourDiscovery()
+        val candidates = listOf(currentBaseUrl) + candidateHubHttpUrls()
+        val seen = mutableSetOf<String>()
+        withTimeoutOrNull(7_000L) {
+            observeBonjourHubUrls().collect { urls ->
+                for (raw in candidates + urls) {
+                    val base = normalizeHubBaseUrl(raw)
+                    if (base.isBlank() || !seen.add(base)) continue
+                    launch { probeOAuthLoginHost(base) }
+                }
+            }
+        }
+    }
+
+    private suspend fun probeOAuthLoginHost(base: String) {
+        val info = rpc.probeDirectEndpoint(base, timeoutMs = 4_500L)?.discover ?: return
+        if (!info.ok || !info.oauthEnabled || info.hub.id.isBlank() || info.isTailscaleAllowlisted) return
+        // Mirror the transport's pinned-only OAuth policy without trusting discovery to add pins.
+        val fp = HubTrust.observedFor(base)
+        val pairedFp = pinnedFingerprintForHub(info.hub.id)
+        val host = OAuthLoginHost(
+            hub = info.hub,
+            baseUrl = base,
+            provider = info.oauthProvider,
+            displayName = info.oauthDisplayName?.takeIf { it.isNotBlank() } ?: "SSO",
+            requiresPairing = (pairedFp != null && fp != pairedFp) ||
+                (HubTrust.pinned().isNotEmpty() && (fp == null || !HubTrust.isPinned(fp))),
+        )
+        currentCoroutineContext().ensureActive()
+        _state.update { state ->
+            val hosts = state.oauthLoginHosts
+            val existing = hosts.firstOrNull { it.hub.id == host.hub.id }
+            when {
+                !state.canReturnToWorkspace || state.oauthEnabled -> state
+                existing == null -> state.copy(oauthLoginHosts = hosts + host)
+                existing.requiresPairing && !host.requiresPairing -> state.copy(oauthLoginHosts = hosts - existing + host)
+                else -> state
+            }
+        }
+    }
+
+    fun selectOAuthLoginHost(hubId: String) {
+        val state = _state.value
+        if (!state.canReturnToWorkspace || state.oauthEnabled || state.connectionStatus != ConnectionStatus.NEEDS_AUTH) return
+        val host = state.oauthLoginHosts.firstOrNull { it.hub.id == hubId && !it.requiresPairing } ?: return
+        discoverJob?.cancel()
+        tsnetPollJob?.cancel()
+        _state.update {
+            it.copy(
+                discoveredBaseUrl = host.baseUrl,
+                discoveredWsUrl = hubWsUrlOf(host.baseUrl),
+                hub = host.hub,
+                oauthEnabled = true,
+                oauthProvider = host.provider,
+                oauthDisplayName = host.displayName,
+                oauthLoginHosts = emptyList(),
+                tsnetLoggingIn = false,
+            )
+        }
+        startOAuthLoginFlow(openOnReady = true)
     }
 
     private suspend fun probeTsnetHubsSilentlyForPicker(status: MobileTsnetStatus) {
@@ -3983,6 +4062,9 @@ class ConsoleStore(
                 oauthEnabled = snap.oauthEnabled,
                 oauthProvider = snap.oauthProvider,
                 oauthDisplayName = snap.oauthDisplayName,
+                oauthChallenge = null,
+                oauthStarting = false,
+                oauthLoginHosts = emptyList(),
                 hub = snap.hub,
                 authUserName = snap.savedUserName ?: it.authUserName,
                 activeHostId = loadActiveHostId(),
@@ -4440,6 +4522,7 @@ class ConsoleStore(
         baseUrl: String = _state.value.discoveredBaseUrl,
         wsUrl: String = _state.value.discoveredWsUrl,
         autoRefreshAttempt: Int = 0,
+        openOnReady: Boolean = false,
     ) {
         if (baseUrl.isEmpty()) {
             logRuntimeEvent("AUTH", "startOAuthLoginFlow baseUrl empty -> bootstrapOrConnect")
@@ -4456,22 +4539,28 @@ class ConsoleStore(
             it.copy(
                 connectionStatus = ConnectionStatus.NEEDS_AUTH,
                 connectionError = null,
+                oauthStarting = true,
+                oauthChallenge = null,
                 authStatusText = "正在获取 $label 授权码…",
             )
         }
         oauthPollJob = scope.launch {
             try {
                 val challenge = rpc.startOAuthDeviceFlow(baseUrl)
+                currentCoroutineContext().ensureActive()
                 _state.update {
                     it.copy(
+                        oauthStarting = false,
                         oauthChallenge = challenge,
-                        authStatusText = "点击按钮在 $label 中确认后将自动进入",
+                        authStatusText = "在 $label 中确认后将自动进入工作台",
                     )
                 }
+                if (openOnReady && observeAppForeground().value) launchOAuthApp()
                 while (isActive) {
                     delay(2_000L)
                     val poll = runCatching { rpc.pollOAuthDeviceFlow(baseUrl, challenge.sid) }.getOrNull()
                         ?: continue
+                    currentCoroutineContext().ensureActive()
                     when (poll.status) {
                         "ok" -> {
                             val token = poll.accessToken ?: continue
@@ -4492,6 +4581,7 @@ class ConsoleStore(
                             logRuntimeEvent("AUTH", "oauth poll forbidden")
                             _state.update {
                                 it.copy(
+                                    oauthChallenge = null,
                                     authStatusText = "当前账号 (${poll.name ?: ""}) 无权访问此主机",
                                 )
                             }
@@ -4503,7 +4593,7 @@ class ConsoleStore(
                                 _state.update {
                                     it.copy(
                                         oauthChallenge = null,
-                                        authStatusText = "授权码多次过期，请点击下方重试重新获取",
+                                        authStatusText = "授权码多次过期，请重新登录",
                                     )
                                 }
                             } else {
@@ -4514,19 +4604,34 @@ class ConsoleStore(
                         }
                     }
                 }
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                _state.update {
+                    it.copy(oauthStarting = false, oauthChallenge = null, authStatusText = "$label 授权超时，请重试")
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                currentCoroutineContext().ensureActive()
                 logRuntimeEvent("AUTH", "startOAuthLoginFlow failed err=${t::class.simpleName}:${t.message}")
                 _state.update {
-                    it.copy(authStatusText = "授权请求失败: ${t.message}")
+                    it.copy(oauthStarting = false, oauthChallenge = null, authStatusText = "暂时无法获取 $label 授权码，请重试")
                 }
             }
         }
     }
 
     fun launchOAuthApp() {
-        val challenge = _state.value.oauthChallenge ?: return
+        val state = _state.value
+        val challenge = state.oauthChallenge
+        if (challenge == null) {
+            if (state.oauthEnabled && !state.oauthStarting && state.connectionStatus == ConnectionStatus.NEEDS_AUTH &&
+                state.discoveredBaseUrl.isNotBlank()
+            ) {
+                startOAuthLoginFlow(openOnReady = true)
+            }
+            return
+        }
         val target = challenge.appLaunchUrl.ifBlank { challenge.verifyUrl }
         logRuntimeEvent("AUTH", "launchOAuthApp target=${redactUrlForLog(target)}")
         if (isTrustedOAuthUrl(target, _state.value.oauthProvider)) openExternalUrl(target)

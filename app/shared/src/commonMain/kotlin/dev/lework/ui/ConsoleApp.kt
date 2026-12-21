@@ -204,6 +204,7 @@ private fun MobileConsoleApp(
         AuthEntryView(
             state = state,
             onLaunchOAuth = store::launchOAuthApp,
+            onSelectOAuthHost = store::selectOAuthLoginHost,
             onOpenBrowser = store::openOAuthBrowserFallback,
             onManualConnect = store::connectManualEndpoint,
             onRetry = store::bootstrapOrConnect,
