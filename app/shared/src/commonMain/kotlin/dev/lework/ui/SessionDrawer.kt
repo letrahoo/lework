@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,7 +62,219 @@ import dev.lework.protocol.*
 import dev.lework.store.*
 import dev.lework.ui.desktop.LeworkPinIcon
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+internal data class MobileDrawerScrollTarget(
+    val key: String,
+    val lazyIndex: Int,
+)
+
+internal data class MobileDrawerScrollSyncKey(
+    val activeSessionId: String?,
+    val activeHostId: String?,
+    val drawerShowArchived: Boolean,
+    val drawerOnlyRunning: Boolean,
+    val drawerOnlyUnread: Boolean,
+    val sidebarGroupingMode: SidebarGroupingMode,
+    val sidebarHostFilterId: String?,
+)
+
+internal class MobileDrawerScrollSyncState(
+    var lastSyncedKey: MobileDrawerScrollSyncKey? = null,
+    var wasDrawerVisible: Boolean = false,
+)
+
+internal fun resolveMobileDrawerActiveItemTarget(
+    state: ConsoleUiState,
+    isGroupedByProject: Boolean,
+    collapsedGroupKeys: Set<String>,
+    pinnedList: List<SidebarSessionItem>,
+    waitingList: List<SidebarSessionItem>,
+    projectGroups: List<SessionProjectGroup>,
+    flatTimeList: List<SidebarSessionItem>,
+    archivedList: List<SidebarSessionItem>,
+    archivedGroups: List<SessionProjectGroup>,
+    useHostSections: Boolean = false,
+    hostSections: List<SessionHostSection> = emptyList(),
+    archivedHostSections: List<SessionHostSection> = emptyList(),
+): MobileDrawerScrollTarget? {
+    if (state.activeSessionId == null) return null
+    var index = 0
+    if (state.drawerShowArchived) {
+        // item(key = "hdr_archived_hint")
+        index++
+        if (archivedList.isEmpty()) {
+            return null
+        } else if (isGroupedByProject && useHostSections) {
+            for (section in archivedHostSections) {
+                val hostCollapsed = section.collapseKey in collapsedGroupKeys
+                // item(key = "arch_host_${section.hostId}")
+                index++
+                if (hostCollapsed) continue
+                for (group in section.projectGroups) {
+                    val collapsed = group.key in collapsedGroupKeys
+                    val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                    // item(key = "arch_grp_${group.key}")
+                    index++
+                    if (!collapsed) {
+                        for (sess in group.sessions) {
+                            if (state.isActiveSession(sess.id, groupHostId)) {
+                                return MobileDrawerScrollTarget(
+                                    key = "arch_${hostScopedKey(group.hostId, sess.id)}",
+                                    lazyIndex = index,
+                                )
+                            }
+                            index++
+                        }
+                    }
+                }
+            }
+        } else if (isGroupedByProject) {
+            for (group in archivedGroups) {
+                val collapsed = group.key in collapsedGroupKeys
+                val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                // item(key = "arch_grp_${group.key}")
+                index++
+                if (!collapsed) {
+                    for (sess in group.sessions) {
+                        if (state.isActiveSession(sess.id, groupHostId)) {
+                            return MobileDrawerScrollTarget(
+                                key = "arch_${hostScopedKey(group.hostId, sess.id)}",
+                                lazyIndex = index,
+                            )
+                        }
+                        index++
+                    }
+                }
+            }
+        } else {
+            for (item in archivedList) {
+                val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+                if (state.isActiveSession(item.session.id, itemHostId)) {
+                    return MobileDrawerScrollTarget(
+                        key = "arch_${item.compositeId}",
+                        lazyIndex = index,
+                    )
+                }
+                index++
+            }
+        }
+        return null
+    }
+
+    val newDraftPreview = state.draftPreviewFor(null)
+    val query = state.drawerSearchQuery.trim()
+    if (
+        newDraftPreview != null &&
+        (query.isEmpty() || newDraftPreview.contains(query, ignoreCase = true) || "新会话草稿".contains(query))
+    ) {
+        // item(key = "drawer_new_session_draft_row")
+        index++
+    }
+
+    if (pinnedList.isNotEmpty()) {
+        // item(key = "hdr_pinned")
+        index++
+        for (item in pinnedList) {
+            val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+            if (state.isActiveSession(item.session.id, itemHostId)) {
+                return MobileDrawerScrollTarget(
+                    key = "pin_${item.compositeId}",
+                    lazyIndex = index,
+                )
+            }
+            index++
+        }
+        // item(key = "sp_pinned")
+        index++
+    }
+
+    if (waitingList.isNotEmpty()) {
+        // item(key = "hdr_waiting")
+        index++
+        for (item in waitingList) {
+            val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+            if (state.isActiveSession(item.session.id, itemHostId)) {
+                return MobileDrawerScrollTarget(
+                    key = "wait_${item.compositeId}",
+                    lazyIndex = index,
+                )
+            }
+            index++
+        }
+        // item(key = "sp_waiting")
+        index++
+    }
+
+    val noMainItems = if (isGroupedByProject) projectGroups.isEmpty() else flatTimeList.isEmpty()
+    if (!noMainItems || pinnedList.isEmpty() || state.drawerOnlyRunning) {
+        // item(key = "hdr_history")
+        index++
+    }
+    if (!state.workspaceActionError.isNullOrBlank() || !state.workspaceActionNotice.isNullOrBlank()) {
+        // item(key = "workspace_action_feedback")
+        index++
+    }
+
+    if (noMainItems && pinnedList.isEmpty() && waitingList.isEmpty()) {
+        return null
+    } else if (isGroupedByProject && useHostSections) {
+        for (section in hostSections) {
+            val hostCollapsed = section.collapseKey in collapsedGroupKeys
+            // item(key = "host_${section.hostId}")
+            index++
+            if (hostCollapsed) continue
+            for (group in section.projectGroups) {
+                val collapsed = group.key in collapsedGroupKeys
+                val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+                // item(key = "grp_${group.key}")
+                index++
+                if (!collapsed) {
+                    for (sess in group.sessions) {
+                        if (state.isActiveSession(sess.id, groupHostId)) {
+                            return MobileDrawerScrollTarget(
+                                key = hostScopedKey(group.hostId, sess.id),
+                                lazyIndex = index,
+                            )
+                        }
+                        index++
+                    }
+                }
+            }
+        }
+    } else if (isGroupedByProject) {
+        for (group in projectGroups) {
+            val collapsed = group.key in collapsedGroupKeys
+            val groupHostId = group.hostId.takeIf { it.isNotBlank() }
+            // item(key = "grp_${group.key}")
+            index++
+            if (!collapsed) {
+                for (sess in group.sessions) {
+                    if (state.isActiveSession(sess.id, groupHostId)) {
+                        return MobileDrawerScrollTarget(
+                            key = hostScopedKey(group.hostId, sess.id),
+                            lazyIndex = index,
+                        )
+                    }
+                    index++
+                }
+            }
+        }
+    } else {
+        for (item in flatTimeList) {
+            val itemHostId = item.hostId.takeIf { it.isNotBlank() }
+            if (state.isActiveSession(item.session.id, itemHostId)) {
+                return MobileDrawerScrollTarget(
+                    key = item.compositeId,
+                    lazyIndex = index,
+                )
+            }
+            index++
+        }
+    }
+    return null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,6 +342,13 @@ internal fun TasksSidebarContent(
     onRemoveCustomBrowser: (providerId: String) -> Unit = {},
     onClearBrowserFeedback: () -> Unit = {},
     isDrawerVisible: Boolean = true,
+    drawerListState: LazyListState = rememberLazyListState(),
+    scrollSyncState: MobileDrawerScrollSyncState = remember { MobileDrawerScrollSyncState() },
+    onEnsureActiveSessionVisible: () -> Unit = {},
+    onJumpToSearchHit: (sessionId: String, seq: Int, hostId: String?, query: String) -> Unit = { sid, _, hostId, _ ->
+        onSelectSessionOnHost(sid, hostId)
+    },
+    onRetryContentSearch: () -> Unit = {},
 ) {
     var showHostSwitcher by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
@@ -142,7 +362,6 @@ internal fun TasksSidebarContent(
         evaluateHubCapabilityHint(state.hubCapabilities)
     }
     val dismissKeyboard = rememberKeyboardDismisser()
-    val drawerListState = rememberLazyListState()
     val isDraggingDrawerList by drawerListState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(isDraggingDrawerList) {
         if (isDraggingDrawerList) {
@@ -680,7 +899,7 @@ internal fun TasksSidebarContent(
                     ) {
                         if (state.drawerSearchQuery.isEmpty()) {
                             Text(
-                                text = "搜索会话或工作区…",
+                                text = "搜索会话、聊天内容或工作区…",
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
                                 color = Everforest.Grey0,
@@ -696,7 +915,14 @@ internal fun TasksSidebarContent(
                             },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { dismissKeyboard() }),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    dismissKeyboard()
+                                    if (state.drawerSearchQuery.isNotBlank()) {
+                                        onRetryContentSearch()
+                                    }
+                                },
+                            ),
                             textStyle = TextStyle(
                                 fontSize = 12.5.sp,
                                 lineHeight = 16.sp,
@@ -1102,6 +1328,82 @@ internal fun TasksSidebarContent(
         }
         val useHostSections = isUnifiedAllHosts && isGroupedByProject
 
+        val mobileScrollSyncKey = MobileDrawerScrollSyncKey(
+            activeSessionId = state.activeSessionId,
+            activeHostId = state.effectiveActiveHostId,
+            drawerShowArchived = state.drawerShowArchived,
+            drawerOnlyRunning = state.drawerOnlyRunning,
+            drawerOnlyUnread = state.drawerOnlyUnread,
+            sidebarGroupingMode = state.sidebarGroupingMode,
+            sidebarHostFilterId = state.sidebarHostFilterId,
+        )
+
+        LaunchedEffect(isDrawerVisible) {
+            if (isDrawerVisible && !scrollSyncState.wasDrawerVisible) {
+                scrollSyncState.wasDrawerVisible = true
+                scrollSyncState.lastSyncedKey = null
+                if (state.drawerSearchQuery.isBlank() && state.activeSessionId != null) {
+                    onEnsureActiveSessionVisible()
+                }
+            } else if (!isDrawerVisible) {
+                scrollSyncState.wasDrawerVisible = false
+            }
+        }
+
+        LaunchedEffect(
+            isDrawerVisible,
+            mobileScrollSyncKey,
+            state.drawerSearchQuery.isBlank(),
+            collapsedGroupKeys,
+            pinnedList.size,
+            waitingList.size,
+            projectGroups.size,
+            flatTimeList.size,
+            archivedList.size,
+        ) {
+            if (!isDrawerVisible || state.drawerSearchQuery.isNotBlank()) {
+                return@LaunchedEffect
+            }
+            if (scrollSyncState.lastSyncedKey == mobileScrollSyncKey) {
+                return@LaunchedEffect
+            }
+            val target = resolveMobileDrawerActiveItemTarget(
+                state = state,
+                isGroupedByProject = isGroupedByProject,
+                collapsedGroupKeys = collapsedGroupKeys,
+                pinnedList = pinnedList,
+                waitingList = waitingList,
+                projectGroups = projectGroups,
+                flatTimeList = flatTimeList,
+                archivedList = archivedList,
+                archivedGroups = archivedGroups,
+                useHostSections = useHostSections,
+                hostSections = hostSections,
+                archivedHostSections = archivedHostSections,
+            )
+            if (target == null) {
+                if (state.activeSessionId == null || collapsedGroupKeys.isEmpty()) {
+                    scrollSyncState.lastSyncedKey = mobileScrollSyncKey
+                }
+                return@LaunchedEffect
+            }
+            withFrameNanos {}
+            val visibleInfo = drawerListState.layoutInfo.visibleItemsInfo.ifEmpty {
+                snapshotFlow { drawerListState.layoutInfo.visibleItemsInfo }
+                    .first { it.isNotEmpty() }
+            }
+            scrollSyncState.lastSyncedKey = mobileScrollSyncKey
+            if (visibleInfo.any { it.key == target.key }) {
+                return@LaunchedEffect
+            }
+            drawerListState.scrollToItem(target.lazyIndex.coerceAtLeast(0))
+        }
+
+        val hasActiveContentSearch = state.drawerSearchQuery.isNotBlank()
+        val hasContentSearchFeedback = state.drawerContentSearchLoading ||
+            state.drawerContentSearchHits.isNotEmpty() ||
+            !state.drawerContentSearchError.isNullOrBlank()
+
         if (!state.drawerShowArchived && (state.totalUnreadCount > 0 || state.drawerOnlyUnread)) {
             SidebarUnreadSummaryBar(
                 unreadCount = state.totalUnreadCount,
@@ -1145,18 +1447,20 @@ internal fun TasksSidebarContent(
                     )
                 }
                 if (archivedList.isEmpty()) {
-                    item(key = "empty_archived") {
-                        Text(
-                            text = if (state.drawerSearchQuery.isNotBlank()) {
-                                "未找到匹配的已归档会话"
-                            } else {
-                                "暂无归档会话\n在任意会话右侧点「⋯」即可归档收纳，记录不会删除"
-                            },
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = Everforest.Grey0,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 14.dp),
-                        )
+                    if (!(hasActiveContentSearch && hasContentSearchFeedback)) {
+                        item(key = "empty_archived") {
+                            Text(
+                                text = if (state.drawerSearchQuery.isNotBlank()) {
+                                    "未找到匹配的已归档会话或消息内容"
+                                } else {
+                                    "暂无归档会话\n在任意会话右侧点「⋯」即可归档收纳，记录不会删除"
+                                },
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = Everforest.Grey0,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 14.dp),
+                            )
+                        }
                     }
                 } else if (isGroupedByProject && useHostSections) {
                     for ((sectionIndex, section) in archivedHostSections.withIndex()) {
@@ -1511,20 +1815,22 @@ internal fun TasksSidebarContent(
                 }
 
                 if (noMainItems && pinnedList.isEmpty() && waitingList.isEmpty()) {
-                    item(key = "empty_history") {
-                        val emptyHistoryText = when {
-                            state.drawerOnlyUnread -> "所有回复都已读完"
-                            state.drawerOnlyRunning -> "当前没有进行中或待审批的会话"
-                            state.drawerSearchQuery.isNotBlank() -> "未找到匹配的会话记录"
-                            state.drawerEngineFilter != null -> "暂无 ${shortEngineLabel(state.drawerEngineFilter)} 的历史会话"
-                            else -> "还没有历史会话，发一条消息即可开始"
+                    if (!(hasActiveContentSearch && hasContentSearchFeedback)) {
+                        item(key = "empty_history") {
+                            val emptyHistoryText = when {
+                                state.drawerOnlyUnread -> "所有回复都已读完"
+                                state.drawerOnlyRunning -> "当前没有进行中或待审批的会话"
+                                state.drawerSearchQuery.isNotBlank() -> "未找到匹配的会话或消息内容"
+                                state.drawerEngineFilter != null -> "暂无 ${shortEngineLabel(state.drawerEngineFilter)} 的历史会话"
+                                else -> "还没有历史会话，发一条消息即可开始"
+                            }
+                            Text(
+                                text = emptyHistoryText,
+                                fontSize = 12.sp,
+                                color = Everforest.Grey0,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                            )
                         }
-                        Text(
-                            text = emptyHistoryText,
-                            fontSize = 12.sp,
-                            color = Everforest.Grey0,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
-                        )
                     }
                 } else if (isGroupedByProject && useHostSections) {
                     val anyGroupShowsNewButton = projectGroups.any { !it.isFallback && it.fullPath.isNotEmpty() }
@@ -1752,6 +2058,51 @@ internal fun TasksSidebarContent(
                             },
                         )
                     }
+                }
+            }
+            if (hasActiveContentSearch && hasContentSearchFeedback) {
+                item(key = "hdr_content_search") {
+                    MobileContentSearchHeader(
+                        hitCount = state.drawerContentSearchHits.size,
+                        loading = state.drawerContentSearchLoading,
+                        indexing = state.drawerContentSearchIndexing,
+                    )
+                }
+                val contentErr = state.drawerContentSearchError
+                if (!contentErr.isNullOrBlank() && state.drawerContentSearchHits.isEmpty()) {
+                    item(key = "err_content_search") {
+                        MobileContentSearchErrorCard(
+                            message = contentErr,
+                            onRetry = {
+                                dismissKeyboard()
+                                onRetryContentSearch()
+                            },
+                        )
+                    }
+                }
+                items(
+                    items = state.drawerContentSearchHits,
+                    key = { hit ->
+                        val hid = state.drawerContentSearchHitHostIds[hit.sessionId].orEmpty()
+                        "content_hit_${hid}_${hit.sessionId}"
+                    },
+                ) { hit ->
+                    val hitHostId = state.drawerContentSearchHitHostIds[hit.sessionId]
+                    val hostName = if (isUnifiedAllHosts && !hitHostId.isNullOrBlank()) {
+                        state.hostDisplayNameFor(hitHostId)
+                    } else {
+                        null
+                    }
+                    MobileContentSearchHitCard(
+                        hit = hit,
+                        query = state.drawerSearchQuery,
+                        hostDisplayName = hostName,
+                        onSelectMatch = { seq ->
+                            showHostSwitcher = false
+                            dismissKeyboard()
+                            onJumpToSearchHit(hit.sessionId, seq, hitHostId, state.drawerSearchQuery)
+                        },
+                    )
                 }
             }
             if (pluginScope.portals.isNotEmpty() || pluginScope.quickActions.isNotEmpty()) {
@@ -2988,4 +3339,262 @@ internal fun RenameHostDialog(
         },
     )
 }
+
+@Composable
+private fun MobileContentSearchHeader(
+    hitCount: Int,
+    loading: Boolean,
+    indexing: Boolean,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 3.dp, start = 4.dp, end = 4.dp)
+            .testTag("drawer_hdr_content_search"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = Everforest.Green,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = "消息内容匹配",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Everforest.Green,
+        )
+        if (hitCount > 0) {
+            Text(
+                text = "$hitCount",
+                fontSize = 10.sp,
+                color = Everforest.Green.copy(alpha = 0.78f),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        if (loading || indexing) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = Everforest.Green,
+                    strokeWidth = 1.6.dp,
+                    modifier = Modifier.size(10.dp),
+                )
+                Text(
+                    text = if (loading) "搜索中…" else "索引更新中…",
+                    fontSize = 10.sp,
+                    color = Everforest.CommentGrey,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileContentSearchErrorCard(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Everforest.BgRed.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, Everforest.Red.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("drawer_content_search_error"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = message,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = Everforest.SoftRed,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "重新检索",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Everforest.Green,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .testTag("drawer_content_search_retry"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MobileContentSearchHitCard(
+    hit: SessionSearchHit,
+    query: String,
+    hostDisplayName: String?,
+    onSelectMatch: (seq: Int) -> Unit,
+) {
+    val displayedMatches = remember(hit.matches) { hit.matches.take(2) }
+    val primarySeq = displayedMatches.firstOrNull()?.seq ?: 0
+    val folderLabel = remember(hit.cwd) {
+        val norm = normalizeProjectPath(hit.cwd)
+        if (norm.isEmpty() || isGenericOrHomeProjectPath(norm)) {
+            null
+        } else {
+            norm.substringAfterLast('/').takeIf { it.isNotBlank() }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Everforest.Bg1,
+        border = BorderStroke(1.dp, Everforest.Bg3.copy(alpha = 0.8f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onSelectMatch(primarySeq) }
+            .testTag("drawer_content_hit_${hit.sessionId}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                EngineGlyphIcon(
+                    engineId = hit.engineId,
+                    size = 12.dp,
+                )
+                Text(
+                    text = hit.title.ifBlank { "未命名会话" },
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Everforest.Fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hit.archived == true) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = Everforest.Bg2,
+                    ) {
+                        Text(
+                            text = "已归档",
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.sp,
+                            color = Everforest.Grey1,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+
+            if (!hostDisplayName.isNullOrBlank() || !folderLabel.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!hostDisplayName.isNullOrBlank()) {
+                        Text(
+                            text = hostDisplayName,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            color = Everforest.CommentGrey,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!folderLabel.isNullOrBlank()) {
+                        Text(
+                            text = folderLabel,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            color = Everforest.Grey0,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            for (match in displayedMatches) {
+                val isUser = match.role == SearchMatchRole.USER
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = Everforest.Bg0.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, Everforest.Bg2),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable { onSelectMatch(match.seq) }
+                        .testTag("drawer_content_match_${hit.sessionId}_${match.seq}"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (isUser) {
+                                Everforest.Aqua.copy(alpha = 0.16f)
+                            } else {
+                                Everforest.Green.copy(alpha = 0.14f)
+                            },
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .widthIn(min = 20.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = if (isUser) "我" else "AI",
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isUser) Everforest.Aqua else Everforest.Green,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        Text(
+                            text = highlightPlainTextForSearch(
+                                text = match.snippet,
+                                query = query,
+                            ),
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = Everforest.Grey2,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 
