@@ -146,6 +146,7 @@ interface ManagedSession {
   turnGeneration: number
   activeTurnId?: string
   activeTurnDoneEmitted?: boolean
+  activeTurnFailed?: boolean
   cancelInFlight?: Promise<void>
   cancelled?: boolean
   closed?: boolean
@@ -1406,6 +1407,19 @@ export class SessionManager {
       stagedPath: f.stagedPath,
     }))
 
+    managed.turnGeneration++
+    const myGen = managed.turnGeneration
+    managed.activeTurnId = turnId
+    managed.activeTurnDoneEmitted = false
+    managed.activeTurnFailed = false
+    managed.cancelled = false
+    managed.meta.state = 'running'
+    managed.meta.liveStatusText = undefined
+    managed.meta.turnStartedAt = Date.now()
+    managed.meta.updatedAt = managed.meta.turnStartedAt
+    managed.meta = this.decorateManagedMeta(managed)
+    this.callbacks.onSessionUpdated(managed.meta)
+
     this.appendEvent(managed, {
       type: 'message.user',
       messageId: `u_${turnId}`,
@@ -1473,17 +1487,6 @@ export class SessionManager {
       // Non-git directories gracefully skip checkpointing
     }
 
-    managed.turnGeneration++
-    const myGen = managed.turnGeneration
-    managed.activeTurnId = turnId
-    managed.activeTurnDoneEmitted = false
-    managed.cancelled = false
-    managed.meta.state = 'running'
-    managed.meta.liveStatusText = undefined
-    managed.meta.turnStartedAt = Date.now()
-    managed.meta = this.decorateManagedMeta(managed)
-    this.callbacks.onSessionUpdated(managed.meta)
-
     this.sleepInhibitor.acquire()
     let turnHadError = false
     void managed.handle
@@ -1499,10 +1502,11 @@ export class SessionManager {
           return
         }
         turnHadError = true
+        managed.activeTurnFailed = true
         const msg = formatEngineTurnError(err)
         this.appendEvent(managed, { type: 'error', message: msg })
         this.appendEvent(managed, { type: 'turn.done', turnId, stopReason: 'error', error: msg })
-        this.appendEvent(managed, { type: 'session.state', state: 'idle', detail: msg })
+        this.appendEvent(managed, { type: 'session.state', state: 'idle', detail: msg }, { allowIdleWithQueued: true })
       })
       .finally(() => {
         this.sleepInhibitor.release()
@@ -1530,11 +1534,12 @@ export class SessionManager {
             if (!active || active.closed || active.cancelled || (active === managed && active.turnGeneration !== myGen)) return
             active.queuedTurns.unshift(nextQueued)
             this.syncManagedQueuedMeta(active)
+            active.activeTurnFailed = true
             this.appendEvent(active, { type: 'error', message: formatEngineTurnError(err) })
-            this.appendEvent(active, { type: 'session.state', state: 'idle' })
+            this.appendEvent(active, { type: 'session.state', state: 'idle' }, { allowIdleWithQueued: true })
           }).finally(() => this.dispatching.delete(sessionId))
         } else if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
-          this.appendEvent(managed, { type: 'session.state', state: 'idle' })
+          this.appendEvent(managed, { type: 'session.state', state: 'idle' }, { allowIdleWithQueued: true })
         } else {
           managed.meta.turnStartedAt = undefined
           managed.meta = this.decorateManagedMeta(managed)
@@ -3297,7 +3302,11 @@ export class SessionManager {
     }
   }
 
-  private appendEvent(managed: ManagedSession, body: AgentEventBody): void {
+  private appendEvent(
+    managed: ManagedSession,
+    body: AgentEventBody,
+    opts?: { allowIdleWithQueued?: boolean },
+  ): void {
     if (managed.closed || this.closedAll) return
     if (
       managed.cancelled &&
@@ -3307,6 +3316,25 @@ export class SessionManager {
       return
     }
     if (managed.cancelled && body.type === 'error') {
+      return
+    }
+    if (body.type === 'error') {
+      managed.activeTurnFailed = true
+    }
+    const nextQueuedEngine = managed.queuedTurns[0]?.engineId
+    const hasAutoQueuedFollowUp =
+      !opts?.allowIdleWithQueued &&
+      !managed.cancelled &&
+      managed.queuedTurns.length > 0 &&
+      (!managed.activeTurnFailed || Boolean(nextQueuedEngine && nextQueuedEngine !== managed.meta.engineId))
+    if (
+      body.type === 'session.state' &&
+      body.state === 'idle' &&
+      !body.detail &&
+      hasAutoQueuedFollowUp
+    ) {
+      // A queued follow-up turn is about to start immediately in `.finally()`; suppress the
+      // adapter's transient `idle` event so background subscribers don't tear down mid-handoff.
       return
     }
     this.updateGate.noteActivity()
@@ -3322,6 +3350,8 @@ export class SessionManager {
           turnId: normalizedBody.turnId,
           stopReason: 'cancelled',
         }
+      } else if (normalizedBody.stopReason === 'error') {
+        managed.activeTurnFailed = true
       }
       managed.activeTurnDoneEmitted = true
     }

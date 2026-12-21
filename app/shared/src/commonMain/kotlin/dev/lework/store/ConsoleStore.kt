@@ -166,6 +166,17 @@ class ConsoleStore(
     private var subscribedHostId: String? = null
     private val warmSubscribedSessionIds = mutableSetOf<String>()
     private var subscribeSeqToken: Long = 0L
+
+    private data class PendingCatchUpEntry(
+        val token: Long,
+        val buffered: List<AgentEvent> = emptyList(),
+    )
+
+    private val catchUpTokenCounter = MutableStateFlow(0L)
+    private val pendingCatchUps = MutableStateFlow<Map<HostSessionKey, PendingCatchUpEntry>>(emptyMap())
+    private val pendingUnsubscribeJobs = MutableStateFlow<Map<HostSessionKey, Job>>(emptyMap())
+    private val gapRepairInFlight = MutableStateFlow<Set<HostSessionKey>>(emptySet())
+    private val attemptedGapBaseSeqByKey = MutableStateFlow<Map<HostSessionKey, Int>>(emptyMap())
     private var userManuallyPickedModel: Boolean = false
     private var userManuallyPickedEffort: Boolean = false
     private var userManuallyPickedMode: Boolean = false
@@ -326,24 +337,176 @@ class ConsoleStore(
             ?: if (normalizedHub == currentEffectiveHubId(state)) state.transcripts[sessionId] else null
     }
 
+    private fun SessionMeta.shouldStayWarmOnDesktop(): Boolean =
+        !archived && (
+            state == SessionState.RUNNING ||
+                state == SessionState.WAITING_PERMISSION ||
+                !queuedPrompts.isNullOrEmpty()
+            )
+
+    private fun nextCatchUpToken(): Long {
+        while (true) {
+            val cur = catchUpTokenCounter.value
+            val next = cur + 1L
+            if (catchUpTokenCounter.compareAndSet(cur, next)) return next
+        }
+    }
+
+    private fun beginCatchUp(key: HostSessionKey): Long {
+        val token = nextCatchUpToken()
+        while (true) {
+            val cur = pendingCatchUps.value
+            val existing = cur[key]
+            val nextEntry = PendingCatchUpEntry(
+                token = token,
+                buffered = existing?.buffered.orEmpty(),
+            )
+            if (pendingCatchUps.compareAndSet(cur, cur + (key to nextEntry))) {
+                return token
+            }
+        }
+    }
+
+    private fun isCatchUpTokenCurrent(key: HostSessionKey, token: Long): Boolean =
+        pendingCatchUps.value[key]?.token == token
+
+    private fun tryBufferDuringCatchUp(key: HostSessionKey, events: List<AgentEvent>): Boolean {
+        if (events.isEmpty()) return false
+        while (true) {
+            val cur = pendingCatchUps.value
+            val entry = cur[key] ?: return false
+            val combined = (entry.buffered + events).let { list ->
+                if (list.size > 2048) list.takeLast(2048) else list
+            }
+            if (pendingCatchUps.compareAndSet(cur, cur + (key to entry.copy(buffered = combined)))) {
+                return true
+            }
+        }
+    }
+
+    private fun finishCatchUp(key: HostSessionKey, token: Long): List<AgentEvent> {
+        while (true) {
+            val cur = pendingCatchUps.value
+            val entry = cur[key] ?: return emptyList()
+            if (entry.token != token) return emptyList()
+            if (pendingCatchUps.compareAndSet(cur, cur - key)) {
+                return entry.buffered
+            }
+        }
+    }
+
+    private fun cancelCatchUpBuffer(key: HostSessionKey) {
+        pendingCatchUps.update { it - key }
+        gapRepairInFlight.update { it - key }
+        attemptedGapBaseSeqByKey.update { it - key }
+    }
+
+    private fun clearCatchUpTracking() {
+        pendingCatchUps.value = emptyMap()
+        gapRepairInFlight.value = emptySet()
+        attemptedGapBaseSeqByKey.value = emptyMap()
+    }
+
+    private fun tryStartGapRepair(key: HostSessionKey, gapBaseSeq: Int): Boolean {
+        while (true) {
+            val inFlight = gapRepairInFlight.value
+            if (key in inFlight) return false
+            if (attemptedGapBaseSeqByKey.value[key] == gapBaseSeq) return false
+            if (gapRepairInFlight.compareAndSet(inFlight, inFlight + key)) {
+                attemptedGapBaseSeqByKey.update { it + (key to gapBaseSeq) }
+                return true
+            }
+        }
+    }
+
+    private fun finishGapRepair(key: HostSessionKey) {
+        gapRepairInFlight.update { it - key }
+    }
+
+    private fun scheduleUnsubscribeSession(
+        hubId: String?,
+        sessionId: String,
+        transport: HubTransport,
+        stillSubscribedCheck: () -> Boolean,
+    ) {
+        val resolvedHub = hubId?.takeIf { it.isNotBlank() } ?: currentEffectiveHubId()
+        val key = HostSessionKey(resolvedHub, sessionId)
+        val job = scope.launch {
+            if (stillSubscribedCheck()) return@launch
+            runCatching { transport.unsubscribeSession(sessionId) }
+        }
+        pendingUnsubscribeJobs.update { it + (key to job) }
+        job.invokeOnCompletion {
+            pendingUnsubscribeJobs.update { cur ->
+                if (cur[key] === job) cur - key else cur
+            }
+        }
+    }
+
+    private suspend fun awaitPendingUnsubscribe(key: HostSessionKey) {
+        val pending = pendingUnsubscribeJobs.value[key] ?: return
+        if (pending.isActive) {
+            withTimeoutOrNull(1_500L) { pending.join() }
+        }
+    }
+
+    private fun replayBufferedAfterCatchUp(
+        hubId: String,
+        sessionId: String,
+        key: HostSessionKey,
+        catchUpToken: Long,
+        appliedLastSeq: Int,
+        shouldReplay: Boolean,
+    ) {
+        val pendingDeltas = deltaThrottler.drainFor(hostScopedKey(hubId, sessionId), epochMillis())
+        val buffered = finishCatchUp(key, catchUpToken)
+        if (!shouldReplay) return
+        val combined = if (pendingDeltas.isEmpty()) buffered else buffered + pendingDeltas
+        if (combined.isEmpty()) return
+        replayBufferedEvents(hubId, sessionId, combined, afterSeqFloor = appliedLastSeq)
+    }
+
+    private fun replayBufferedEvents(
+        hubId: String,
+        sessionId: String,
+        buffered: List<AgentEvent>,
+        afterSeqFloor: Int?,
+    ) {
+        val filtered = if (afterSeqFloor != null && afterSeqFloor >= 0) {
+            buffered.filter { ev ->
+                ev.seq > afterSeqFloor ||
+                    (ev is AgentEvent.PermissionRequested && ev.requestId.startsWith("tty_perm_")) ||
+                    (ev is AgentEvent.PermissionResolved && ev.requestId.startsWith("tty_perm_"))
+            }
+        } else {
+            buffered
+        }
+        if (filtered.isEmpty()) return
+        applyIncomingEventBatch(hubId, sessionId, filtered.sortedBy { it.seq })
+    }
+
     private fun clearAllTranscriptCaches() {
         transcriptsByHostSession.clear()
         transcriptLru.clear()
         deltaThrottler.clearAll()
         deltaFlushJob?.cancel()
         deltaFlushJob = null
+        clearCatchUpTracking()
     }
 
     private fun releaseWarmSubscriptionsOnHost(hostId: String?, excludeSessionId: String? = null) {
         val targetTransport = transportForHost(hostId)
+        val resolvedHost = hostId?.takeIf { it.isNotBlank() } ?: currentEffectiveHubId()
         val toRelease = warmSubscribedSessionIds.filter { it != excludeSessionId }
         for (sid in toRelease) {
             warmSubscribedSessionIds.remove(sid)
+            cancelCatchUpBuffer(HostSessionKey(resolvedHost, sid))
             if (hostId != null) {
                 hostPool.markUnsubscribed(hostId, sid)
             }
-            scope.launch {
-                runCatching { targetTransport.unsubscribeSession(sid) }
+            scheduleUnsubscribeSession(resolvedHost, sid, targetTransport) {
+                currentEffectiveHubId() == resolvedHost &&
+                    (sid == subscribedSessionId || sid in warmSubscribedSessionIds || sid == subscribedSubagentId)
             }
         }
     }
@@ -376,9 +539,11 @@ class ConsoleStore(
             // stays Control-only (zero 350ms disk/terminal polling on remote Hubs).
             if (prev != null) {
                 val prevTransport = transportForHost(prevHost)
+                cancelCatchUpBuffer(HostSessionKey(prevHost, prev))
                 hostPool.markUnsubscribed(prevHost, prev)
-                scope.launch {
-                    runCatching { prevTransport.unsubscribeSession(prev) }
+                scheduleUnsubscribeSession(prevHost, prev, prevTransport) {
+                    currentEffectiveHubId() == prevHost &&
+                        (prev == subscribedSessionId || prev in warmSubscribedSessionIds || prev == subscribedSubagentId)
                 }
             }
             releaseWarmSubscriptionsOnHost(prevHost, excludeSessionId = null)
@@ -387,19 +552,21 @@ class ConsoleStore(
             val keepWarmOnDesktop =
                 isDesktopPlatform() &&
                     prevMeta != null &&
-                    !prevMeta.archived &&
                     warmSubscribedSessionIds.size < DESKTOP_MAX_WARM_RUNNING_SESSIONS &&
-                    (prevMeta.state == SessionState.RUNNING || prevMeta.state == SessionState.WAITING_PERMISSION)
+                    prevMeta.shouldStayWarmOnDesktop()
             if (keepWarmOnDesktop) {
                 warmSubscribedSessionIds.add(prev)
             } else {
                 warmSubscribedSessionIds.remove(prev)
+                val resolvedPrevHost = prevHost ?: currentEffectiveHubId()
+                cancelCatchUpBuffer(HostSessionKey(resolvedPrevHost, prev))
                 val prevTransport = transportForHost(prevHost)
                 if (prevHost != null) {
                     hostPool.markUnsubscribed(prevHost, prev)
                 }
-                scope.launch {
-                    runCatching { prevTransport.unsubscribeSession(prev) }
+                scheduleUnsubscribeSession(resolvedPrevHost, prev, prevTransport) {
+                    currentEffectiveHubId() == resolvedPrevHost &&
+                        (prev == subscribedSessionId || prev in warmSubscribedSessionIds || prev == subscribedSubagentId)
                 }
             }
         }
@@ -416,9 +583,7 @@ class ConsoleStore(
         val activeTransport = transportForHost(activeHubId)
         val desiredRunningIds = sessions
             .filter {
-                !it.archived &&
-                    it.id != subscribedSessionId &&
-                    (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION)
+                it.id != subscribedSessionId && it.shouldStayWarmOnDesktop()
             }
             .sortedBy { if (it.state == SessionState.WAITING_PERMISSION) 0 else 1 }
             .take(DESKTOP_MAX_WARM_RUNNING_SESSIONS)
@@ -428,9 +593,11 @@ class ConsoleStore(
         val staleWarm = warmSubscribedSessionIds.filterNot { it in desiredRunningIds || it == subscribedSessionId }
         for (sid in staleWarm) {
             warmSubscribedSessionIds.remove(sid)
+            cancelCatchUpBuffer(HostSessionKey(activeHubId, sid))
             hostPool.markUnsubscribed(activeHubId, sid)
-            scope.launch {
-                runCatching { activeTransport.unsubscribeSession(sid) }
+            scheduleUnsubscribeSession(activeHubId, sid, activeTransport) {
+                currentEffectiveHubId() == activeHubId &&
+                    (sid == subscribedSessionId || sid in warmSubscribedSessionIds || sid == subscribedSubagentId)
             }
         }
 
@@ -438,49 +605,69 @@ class ConsoleStore(
             if (sid == subscribedSessionId || sid in warmSubscribedSessionIds) continue
             warmSubscribedSessionIds.add(sid)
             hostPool.markSubscribed(activeHubId, sid)
+            val key = HostSessionKey(activeHubId, sid)
+            flushPendingDeltasFor(activeHubId, sid)
+            val catchUpToken = beginCatchUp(key)
             scope.launch {
-                runCatching {
+                var finishedCatchUp = false
+                try {
+                    awaitPendingUnsubscribe(key)
                     val existing = cachedTranscriptFor(activeHubId, sid)
                     val existingLastSeq = existing?.lastSeq
-                    val isInitial = existingLastSeq == null || existingLastSeq < 0
-                    val snap = activeTransport.subscribeSession(
+                    val initialAfterSeq = if (existingLastSeq == null || existingLastSeq < 0 || existing.hasMoreAfter) {
+                        -1
+                    } else {
+                        existingLastSeq
+                    }
+                    var isInitial = initialAfterSeq < 0
+                    var snap = activeTransport.subscribeSession(
                         sessionId = sid,
-                        afterSeq = if (isInitial) -1 else existingLastSeq,
+                        afterSeq = initialAfterSeq,
                         limit = if (isInitial) 120 else null,
                     )
-                    if (snap.session.id != sid) return@runCatching
+                    if (!isInitial && existingLastSeq != null && snap.session.lastSeq >= 0 && snap.session.lastSeq < existingLastSeq) {
+                        isInitial = true
+                        snap = activeTransport.subscribeSession(
+                            sessionId = sid,
+                            afterSeq = -1,
+                            limit = 120,
+                        )
+                    }
+                    if (snap.session.id != sid) return@launch
                     val scopedEvents = snap.events.filter { it.sessionId == sid }
+                    var appliedLastSeq = -1
+                    var stillSubscribed = false
                     _state.update { s ->
                         if (currentEffectiveHubId(s) != activeHubId) {
+                            return@update s
+                        }
+                        if (!isCatchUpTokenCurrent(key, catchUpToken)) {
                             return@update s
                         }
                         if (sid !in warmSubscribedSessionIds && s.activeSessionId != sid) {
                             return@update s
                         }
+                        stillSubscribed = true
                         val existingLatest = cachedTranscriptFor(activeHubId, sid, s)
-                        val snapMaxSeq = scopedEvents.maxOfOrNull { it.seq } ?: snap.session.lastSeq
                         val nextTranscript = if (isInitial) {
-                            if (existingLatest != null && existingLatest.lastSeq >= snapMaxSeq && existingLatest.items.isNotEmpty()) {
-                                existingLatest.syncPlanLifecycleWithSessionState(snap.session.state)
+                            val built = reduceTranscriptBatch(SessionTranscript(), scopedEvents)
+                                .withFallbackLatestPlan(snap.latestPlan, snap.session.updatedAt, snap.session.state)
+                            val concurrentPerms = existingLatest?.pendingPermissions
+                                .orEmpty()
+                                .filter { it.sessionId == sid }
+                            val mergedPerms = if (built.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }) {
+                                built.pendingPermissions
+                            } else if (snap.session.state == SessionState.WAITING_PERMISSION) {
+                                (built.pendingPermissions + concurrentPerms).distinctBy { it.requestId }
                             } else {
-                                val built = reduceTranscriptBatch(SessionTranscript(), scopedEvents)
-                                    .withFallbackLatestPlan(snap.latestPlan, snap.session.updatedAt, snap.session.state)
-                                val concurrentPerms = existingLatest?.pendingPermissions
-                                    .orEmpty()
-                                    .filter { it.sessionId == sid }
-                                val mergedPerms = if (built.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }) {
-                                    built.pendingPermissions
-                                } else if (snap.session.state == SessionState.WAITING_PERMISSION) {
-                                    (built.pendingPermissions + concurrentPerms).distinctBy { it.requestId }
-                                } else {
-                                    built.pendingPermissions
-                                }
-                                built.copy(
-                                    earliestSeq = snap.earliestSeq ?: scopedEvents.firstOrNull()?.seq,
-                                    hasMoreBefore = snap.hasMoreBefore == true,
-                                    pendingPermissions = mergedPerms,
-                                )
+                                built.pendingPermissions
                             }
+                            built.copy(
+                                earliestSeq = snap.earliestSeq ?: scopedEvents.firstOrNull()?.seq,
+                                hasMoreBefore = snap.hasMoreBefore == true,
+                                hasMoreAfter = snap.hasMoreAfter == true,
+                                pendingPermissions = mergedPerms,
+                            )
                         } else {
                             var cur = reduceTranscriptBatch(existingLatest ?: SessionTranscript(), scopedEvents)
                                 .syncPlanLifecycleWithSessionState(snap.session.state)
@@ -494,11 +681,156 @@ class ConsoleStore(
                             cur
                         }
                         val cleaned = nextTranscript.clearFinishedPermissions(snap.session)
+                        appliedLastSeq = cleaned.lastSeq
                         s.copy(transcripts = storeTranscriptWithLru(activeHubId, sid, cleaned, s))
                     }
-                }.onFailure {
+                    for (ev in scopedEvents) {
+                        if (ev is AgentEvent.UserMessage && ev.text.isNotBlank()) {
+                            lastSubmittedPromptBySession[sid] = ev.text
+                        }
+                    }
+                    finishedCatchUp = true
+                    replayBufferedAfterCatchUp(activeHubId, sid, key, catchUpToken, appliedLastSeq, stillSubscribed)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
                     warmSubscribedSessionIds.remove(sid)
                     hostPool.markUnsubscribed(activeHubId, sid)
+                } finally {
+                    if (!finishedCatchUp) {
+                        val buffered = finishCatchUp(key, catchUpToken)
+                        if (buffered.isNotEmpty() && currentEffectiveHubId() == activeHubId &&
+                            (sid in warmSubscribedSessionIds || sid == _state.value.activeSessionId)
+                        ) {
+                            replayBufferedEvents(activeHubId, sid, buffered, afterSeqFloor = null)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleTranscriptGapRepair(
+        hubId: String,
+        sessionId: String,
+        preGapTranscript: SessionTranscript,
+        gapCeilingSeq: Int,
+    ) {
+        val key = HostSessionKey(hubId, sessionId)
+        val gapBaseSeq = preGapTranscript.lastSeq
+        if (gapBaseSeq < 0) return
+        if (pendingCatchUps.value.containsKey(key)) return
+        if (!tryStartGapRepair(key, gapBaseSeq)) return
+
+        val catchUpToken = beginCatchUp(key)
+        val targetTransport = transportForHost(hubId)
+        scope.launch {
+            var finishedCatchUp = false
+            try {
+                awaitPendingUnsubscribe(key)
+                val snap = targetTransport.subscribeSession(
+                    sessionId = sessionId,
+                    afterSeq = gapBaseSeq,
+                    limit = null,
+                )
+                if (snap.session.id != sessionId) return@launch
+                val scopedEvents = snap.events.filter { it.sessionId == sessionId }
+                val hasMissingInGap = scopedEvents.any { it.seq > gapBaseSeq && it.seq < gapCeilingSeq }
+                val seqRegressed = snap.session.lastSeq >= 0 && snap.session.lastSeq < gapBaseSeq
+                var appliedLastSeq = -1
+                var shouldReplay = false
+
+                if (seqRegressed || snap.truncated) {
+                    val freshSnap = if (seqRegressed) {
+                        targetTransport.subscribeSession(sessionId = sessionId, afterSeq = -1, limit = 220)
+                    } else {
+                        snap
+                    }
+                    if (freshSnap.session.id != sessionId) return@launch
+                    val freshEvents = freshSnap.events.filter { it.sessionId == sessionId }
+                    _state.update { s ->
+                        if (currentEffectiveHubId(s) != hubId) return@update s
+                        if (!isCatchUpTokenCurrent(key, catchUpToken)) return@update s
+                        if (sessionId != s.activeSessionId && !(isDesktopPlatform() && sessionId in warmSubscribedSessionIds)) {
+                            return@update s
+                        }
+                        shouldReplay = true
+                        val built = reduceTranscriptBatch(SessionTranscript(), freshEvents)
+                            .withFallbackLatestPlan(freshSnap.latestPlan, freshSnap.session.updatedAt, freshSnap.session.state)
+                            .copy(
+                                earliestSeq = freshSnap.earliestSeq ?: freshEvents.firstOrNull()?.seq,
+                                hasMoreBefore = freshSnap.hasMoreBefore == true,
+                                hasMoreAfter = freshSnap.hasMoreAfter == true,
+                                loadingOlder = false,
+                            )
+                            .clearFinishedPermissions(freshSnap.session)
+                        appliedLastSeq = built.lastSeq
+                        s.copy(transcripts = storeTranscriptWithLru(hubId, sessionId, built, s))
+                    }
+                } else if (hasMissingInGap) {
+                    _state.update { s ->
+                        if (currentEffectiveHubId(s) != hubId) return@update s
+                        if (!isCatchUpTokenCurrent(key, catchUpToken)) return@update s
+                        if (sessionId != s.activeSessionId && !(isDesktopPlatform() && sessionId in warmSubscribedSessionIds)) {
+                            return@update s
+                        }
+                        val currentCached = cachedTranscriptFor(hubId, sessionId, s)
+                        if (currentCached?.hasMoreAfter == true) return@update s
+                        shouldReplay = true
+                        val baseForRepair = if (
+                            currentCached != null &&
+                            currentCached.earliestSeq != null &&
+                            preGapTranscript.earliestSeq != null &&
+                            currentCached.earliestSeq < preGapTranscript.earliestSeq
+                        ) {
+                            val olderPrefix = currentCached.items.filter { it.seq < preGapTranscript.earliestSeq }
+                            preGapTranscript.copy(
+                                items = mergePrependedOlderItems(olderPrefix, preGapTranscript.items),
+                                earliestSeq = currentCached.earliestSeq,
+                                hasMoreBefore = currentCached.hasMoreBefore,
+                            )
+                        } else {
+                            preGapTranscript
+                        }
+                        var repaired = reduceTranscriptBatch(baseForRepair, scopedEvents)
+                            .syncPlanLifecycleWithSessionState(snap.session.state)
+                        if (snap.session.state != SessionState.WAITING_PERMISSION &&
+                            scopedEvents.none { it is AgentEvent.PermissionRequested }
+                        ) {
+                            repaired = repaired.copy(
+                                pendingPermissions = repaired.pendingPermissions.filterNot { it.requestId.startsWith("tty_perm_") },
+                            )
+                        }
+                        repaired = repaired.clearFinishedPermissions(snap.session)
+                        appliedLastSeq = repaired.lastSeq
+                        s.copy(transcripts = storeTranscriptWithLru(hubId, sessionId, repaired, s))
+                    }
+                    for (ev in scopedEvents) {
+                        if (ev is AgentEvent.UserMessage && ev.text.isNotBlank()) {
+                            lastSubmittedPromptBySession[sessionId] = ev.text
+                        }
+                    }
+                } else {
+                    shouldReplay = currentEffectiveHubId() == hubId &&
+                        (sessionId == _state.value.activeSessionId || (isDesktopPlatform() && sessionId in warmSubscribedSessionIds))
+                    appliedLastSeq = cachedTranscriptFor(hubId, sessionId)?.lastSeq ?: -1
+                }
+
+                finishedCatchUp = true
+                replayBufferedAfterCatchUp(hubId, sessionId, key, catchUpToken, appliedLastSeq, shouldReplay)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Non-fatal: best-effort repair
+            } finally {
+                finishGapRepair(key)
+                if (!finishedCatchUp) {
+                    val buffered = finishCatchUp(key, catchUpToken)
+                    if (buffered.isNotEmpty() && currentEffectiveHubId() == hubId &&
+                        (sessionId == _state.value.activeSessionId || (isDesktopPlatform() && sessionId in warmSubscribedSessionIds))
+                    ) {
+                        replayBufferedEvents(hubId, sessionId, buffered, afterSeqFloor = null)
+                    }
                 }
             }
         }
@@ -813,9 +1145,16 @@ class ConsoleStore(
     private fun handleHostIncomingEvent(hubId: String, event: AgentEvent) {
         if (event.sessionId.isBlank()) return
         val nowMs = epochMillis()
-        val realHubId = resolveRealHubId(hubId, _state.value)
-        if (isActiveHostEvent(hubId, _state.value) && event.sessionId == _state.value.activeSessionId) {
+        val curState = _state.value
+        val realHubId = resolveRealHubId(hubId, curState)
+        if (isActiveHostEvent(hubId, curState) && event.sessionId == curState.activeSessionId) {
             lastActiveTurnActivityMs = nowMs
+        }
+        val inspectedSubId = curState.inspectedSubagent?.id
+        if (event.sessionId != inspectedSubId &&
+            tryBufferDuringCatchUp(HostSessionKey(realHubId, event.sessionId), listOf(event))
+        ) {
+            return
         }
         val batchKey = hostScopedKey(realHubId, event.sessionId)
         val immediate = deltaThrottler.accept(batchKey, event, nowMs)
@@ -3430,6 +3769,7 @@ class ConsoleStore(
         tsnetPollJob?.cancel()
         resumeJob?.cancel()
         warmSubscribedSessionIds.clear()
+        clearCatchUpTracking()
         switchSubscriptionTo(null)
         sessionNavHistory.clear()
         sessionNavIndex = -1
@@ -3515,6 +3855,7 @@ class ConsoleStore(
         } else {
             previousWorkspaceSnapshot = null
             warmSubscribedSessionIds.clear()
+            clearCatchUpTracking()
             switchSubscriptionTo(null)
         }
         val clipPreview = detectClipboardPairingPreview()
@@ -4422,6 +4763,7 @@ class ConsoleStore(
                 previousWorkspaceSnapshot?.hub?.id != status.hub.id
             if (switchedDifferentHost) {
                 warmSubscribedSessionIds.clear()
+                clearCatchUpTracking()
                 sessionNavHistory.clear()
                 sessionNavIndex = -1
             }
@@ -4649,6 +4991,7 @@ class ConsoleStore(
             }
             persistCurrentPrefs()
             warmSubscribedSessionIds.clear()
+            clearCatchUpTracking()
             subscribedSessionId = resolvedActiveId
             subscribedHostId = status.hub.id
             reconcileDesktopRunningWarmSubscriptions(sessions)
@@ -6246,6 +6589,9 @@ class ConsoleStore(
         }
 
         val effectiveHub = resolvedHostId ?: currentEffectiveHubId()
+        val catchUpKey = HostSessionKey(effectiveHub, sessionId)
+        flushPendingDeltasFor(effectiveHub, sessionId)
+        val preAcquiredCatchUpToken = beginCatchUp(catchUpKey)
         val meta = _state.value.sessions.firstOrNull { it.id == sessionId }
         var uncollapsedGroup = false
         var clearedUnread = false
@@ -6359,7 +6705,11 @@ class ConsoleStore(
         val targetTransport = transportForHost(resolvedHostId)
         scope.launch {
             try {
-                subscribeAndCatchUp(sessionId, targetHostId = resolvedHostId)
+                subscribeAndCatchUp(
+                    sessionId = sessionId,
+                    targetHostId = resolvedHostId,
+                    preAcquiredCatchUpToken = preAcquiredCatchUpToken,
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -9396,199 +9746,230 @@ class ConsoleStore(
     private suspend fun subscribeAndCatchUp(
         sessionId: String,
         targetHostId: String? = _state.value.effectiveActiveHostId,
+        preAcquiredCatchUpToken: Long? = null,
     ) {
         val reqToken = subscribeSeqToken
         val effectiveHubId = targetHostId?.takeIf { it.isNotBlank() } ?: currentEffectiveHubId()
         val targetTransport = transportForHost(targetHostId)
-        val existing = cachedTranscriptFor(effectiveHubId, sessionId)
-        val beforeSubscribe = _state.value.activeSession
-        val existingLastSeq = existing?.lastSeq
-        val initialAfterSeq = if (existingLastSeq == null || existingLastSeq < 0 || existing.hasMoreAfter) {
-            -1
-        } else {
-            existingLastSeq
+        val key = HostSessionKey(effectiveHubId, sessionId)
+        val catchUpToken = preAcquiredCatchUpToken ?: run {
+            flushPendingDeltasFor(effectiveHubId, sessionId)
+            beginCatchUp(key)
         }
-        var isInitialLoad = initialAfterSeq < 0
-        hostPool.markSubscribed(effectiveHubId, sessionId)
-        var snap = targetTransport.subscribeSession(
-            sessionId = sessionId,
-            afterSeq = initialAfterSeq,
-            limit = if (isInitialLoad) 220 else null,
-        )
-
-        // If Hub restarted or handed a `host:*` session back to disk transcript inspection with a lower
-        // `lastSeq` than the client's cached `lastSeq`, reload the authoritative tail window immediately
-        // so new events are never masked by a stale high-water mark.
-        if (!isInitialLoad && existingLastSeq != null && snap.session.lastSeq >= 0 && snap.session.lastSeq < existingLastSeq) {
-            isInitialLoad = true
-            snap = targetTransport.subscribeSession(
+        var finishedCatchUp = false
+        try {
+            awaitPendingUnsubscribe(key)
+            val existing = cachedTranscriptFor(effectiveHubId, sessionId)
+            val beforeSubscribe = _state.value.activeSession
+            val existingLastSeq = existing?.lastSeq
+            val initialAfterSeq = if (existingLastSeq == null || existingLastSeq < 0 || existing.hasMoreAfter) {
+                -1
+            } else {
+                existingLastSeq
+            }
+            var isInitialLoad = initialAfterSeq < 0
+            hostPool.markSubscribed(effectiveHubId, sessionId)
+            var snap = targetTransport.subscribeSession(
                 sessionId = sessionId,
-                afterSeq = -1,
-                limit = 220,
+                afterSeq = initialAfterSeq,
+                limit = if (isInitialLoad) 220 else null,
             )
-        }
 
-        // Strict session check: if the user already switched away while `subscribeSession` was in flight,
-        // unsubscribe ONLY if not retained as a Desktop warm background subscription or inspected subagent.
-        val stillSameTarget = _state.value.activeSessionId == sessionId &&
-            currentEffectiveHubId() == effectiveHubId &&
-            reqToken == subscribeSeqToken
-        if (!stillSameTarget) {
-            val keepWarm = currentEffectiveHubId() == effectiveHubId &&
-                (sessionId == subscribedSessionId || sessionId in warmSubscribedSessionIds || sessionId == subscribedSubagentId)
-            if (!keepWarm) {
-                hostPool.markUnsubscribed(effectiveHubId, sessionId)
-                runCatching { targetTransport.unsubscribeSession(sessionId) }
+            // If Hub restarted or handed a `host:*` session back to disk transcript inspection with a lower
+            // `lastSeq` than the client's cached `lastSeq`, reload the authoritative tail window immediately
+            // so new events are never masked by a stale high-water mark.
+            if (!isInitialLoad && existingLastSeq != null && snap.session.lastSeq >= 0 && snap.session.lastSeq < existingLastSeq) {
+                isInitialLoad = true
+                snap = targetTransport.subscribeSession(
+                    sessionId = sessionId,
+                    afterSeq = -1,
+                    limit = 220,
+                )
             }
-            return
-        }
-        if (snap.session.id != sessionId) {
-            return
-        }
-        val scopedEvents = snap.events.filter { it.sessionId == sessionId }
 
-        _state.update { s ->
-            if (s.activeSessionId != sessionId || currentEffectiveHubId(s) != effectiveHubId) return@update s
-            val pendingOverride = pendingModelSwitchBySession[snap.session.id]?.second
-            val incoming = snap.session.reconcileSnapshot(beforeSubscribe, s.activeSession)
-            val effectiveSession = if (pendingOverride != null) {
-                incoming.copy(
-                    providerId = pendingOverride.providerId ?: incoming.providerId,
-                    model = pendingOverride.modelId,
-                    reasoningEffort = pendingOverride.effort,
-                    mode = pendingOverride.mode,
-                )
-            } else {
-                incoming
-            }
-            val updatedSessions = if (s.sessions.any { it.id == effectiveSession.id }) {
-                s.sessions.map { item ->
-                    if (item.id == effectiveSession.id) effectiveSession else item
+            // Strict session check: if the user already switched away while `subscribeSession` was in flight,
+            // unsubscribe ONLY if not retained as a Desktop warm background subscription or inspected subagent.
+            val stillSameTarget = _state.value.activeSessionId == sessionId &&
+                currentEffectiveHubId() == effectiveHubId &&
+                reqToken == subscribeSeqToken
+            if (!stillSameTarget) {
+                val keepWarm = currentEffectiveHubId() == effectiveHubId &&
+                    (sessionId == subscribedSessionId || sessionId in warmSubscribedSessionIds || sessionId == subscribedSubagentId)
+                finishedCatchUp = true
+                val buffered = finishCatchUp(key, catchUpToken)
+                if (!keepWarm) {
+                    hostPool.markUnsubscribed(effectiveHubId, sessionId)
+                    runCatching { targetTransport.unsubscribeSession(sessionId) }
+                } else if (buffered.isNotEmpty()) {
+                    replayBufferedEvents(effectiveHubId, sessionId, buffered, afterSeqFloor = null)
                 }
-            } else {
-                listOf(effectiveSession) + s.sessions
+                return
             }
-            val currentCached = cachedTranscriptFor(effectiveHubId, sessionId, s)
-            val nextTranscript = if (isInitialLoad) {
-                val built = reduceTranscriptBatch(SessionTranscript(), scopedEvents)
-                    .withFallbackLatestPlan(snap.latestPlan, effectiveSession.updatedAt, effectiveSession.state)
-                val concurrentPerms = currentCached?.pendingPermissions
-                    .orEmpty()
-                    .filter { it.sessionId == sessionId }
-                val mergedPerms = if (built.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }) {
-                    built.pendingPermissions
-                } else if (effectiveSession.state == SessionState.WAITING_PERMISSION) {
-                    (built.pendingPermissions + concurrentPerms).distinctBy { it.requestId }
-                } else {
-                    built.pendingPermissions
-                }
-                built.copy(
-                    earliestSeq = snap.earliestSeq ?: scopedEvents.firstOrNull()?.seq,
-                    hasMoreBefore = snap.hasMoreBefore == true,
-                    hasMoreAfter = snap.hasMoreAfter == true,
-                    loadingOlder = false,
-                    pendingPermissions = mergedPerms,
-                )
-            } else {
-                var cur = reduceTranscriptBatch(currentCached ?: SessionTranscript(), scopedEvents)
-                    .syncPlanLifecycleWithSessionState(effectiveSession.state)
-                if (effectiveSession.state != SessionState.WAITING_PERMISSION &&
-                    scopedEvents.none { it is AgentEvent.PermissionRequested }
-                ) {
-                    cur = cur.copy(
-                        pendingPermissions = cur.pendingPermissions.filterNot { it.requestId.startsWith("tty_perm_") },
+            if (snap.session.id != sessionId) {
+                return
+            }
+            val scopedEvents = snap.events.filter { it.sessionId == sessionId }
+            var appliedLastSeq = -1
+            var appliedSnapshot = false
+
+            _state.update { s ->
+                if (s.activeSessionId != sessionId || currentEffectiveHubId(s) != effectiveHubId) return@update s
+                if (!isCatchUpTokenCurrent(key, catchUpToken)) return@update s
+                val pendingOverride = pendingModelSwitchBySession[snap.session.id]?.second
+                val incoming = snap.session.reconcileSnapshot(beforeSubscribe, s.activeSession)
+                val effectiveSession = if (pendingOverride != null) {
+                    incoming.copy(
+                        providerId = pendingOverride.providerId ?: incoming.providerId,
+                        model = pendingOverride.modelId,
+                        reasoningEffort = pendingOverride.effort,
+                        mode = pendingOverride.mode,
                     )
+                } else {
+                    incoming
                 }
-                cur
-            }
-            val eng = s.engines.firstOrNull { it.id == effectiveSession.engineId }
-            var nextBanner = s.turnRecoveryBanner
-            if (!isInitialLoad && scopedEvents.isNotEmpty()) {
-                val nowMs = epochMillis()
-                for (ev in scopedEvents) {
-                    when (ev) {
-                        is AgentEvent.UserMessage -> {
-                            if (ev.text.isNotBlank()) lastSubmittedPromptBySession[sessionId] = ev.text
-                        }
-                        is AgentEvent.ErrorEvent -> {
-                            if (!isDuplicateRecentError(sessionId, ev.message, nowMs)) {
-                                markRecentError(sessionId, ev.message, nowMs)
-                                nextBanner = buildTurnRecoveryBanner(
-                                    previous = nextBanner,
-                                    sessionId = sessionId,
-                                    rawMessage = ev.message,
-                                    nowMs = nowMs,
-                                    preserveUnsentOnSameContext = false,
-                                )
+                val updatedSessions = if (s.sessions.any { it.id == effectiveSession.id }) {
+                    s.sessions.map { item ->
+                        if (item.id == effectiveSession.id) effectiveSession else item
+                    }
+                } else {
+                    listOf(effectiveSession) + s.sessions
+                }
+                val currentCached = cachedTranscriptFor(effectiveHubId, sessionId, s)
+                val nextTranscript = if (isInitialLoad) {
+                    val built = reduceTranscriptBatch(SessionTranscript(), scopedEvents)
+                        .withFallbackLatestPlan(snap.latestPlan, effectiveSession.updatedAt, effectiveSession.state)
+                    val concurrentPerms = currentCached?.pendingPermissions
+                        .orEmpty()
+                        .filter { it.sessionId == sessionId }
+                    val mergedPerms = if (built.pendingPermissions.any { it.requestId.startsWith("tty_perm_") }) {
+                        built.pendingPermissions
+                    } else if (effectiveSession.state == SessionState.WAITING_PERMISSION) {
+                        (built.pendingPermissions + concurrentPerms).distinctBy { it.requestId }
+                    } else {
+                        built.pendingPermissions
+                    }
+                    built.copy(
+                        earliestSeq = snap.earliestSeq ?: scopedEvents.firstOrNull()?.seq,
+                        hasMoreBefore = snap.hasMoreBefore == true,
+                        hasMoreAfter = snap.hasMoreAfter == true,
+                        loadingOlder = false,
+                        pendingPermissions = mergedPerms,
+                    )
+                } else {
+                    var cur = reduceTranscriptBatch(currentCached ?: SessionTranscript(), scopedEvents)
+                        .syncPlanLifecycleWithSessionState(effectiveSession.state)
+                    if (effectiveSession.state != SessionState.WAITING_PERMISSION &&
+                        scopedEvents.none { it is AgentEvent.PermissionRequested }
+                    ) {
+                        cur = cur.copy(
+                            pendingPermissions = cur.pendingPermissions.filterNot { it.requestId.startsWith("tty_perm_") },
+                        )
+                    }
+                    cur
+                }
+                val eng = s.engines.firstOrNull { it.id == effectiveSession.engineId }
+                var nextBanner = s.turnRecoveryBanner
+                if (!isInitialLoad && scopedEvents.isNotEmpty()) {
+                    val nowMs = epochMillis()
+                    for (ev in scopedEvents) {
+                        when (ev) {
+                            is AgentEvent.UserMessage -> {
+                                if (ev.text.isNotBlank()) lastSubmittedPromptBySession[sessionId] = ev.text
                             }
-                        }
-                        is AgentEvent.TurnDone -> {
-                            if (ev.stopReason == "error") {
-                                val detail = ev.error?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
-                                if (!isDuplicateRecentError(sessionId, detail, nowMs)) {
-                                    markRecentError(sessionId, detail, nowMs)
+                            is AgentEvent.ErrorEvent -> {
+                                if (!isDuplicateRecentError(sessionId, ev.message, nowMs)) {
+                                    markRecentError(sessionId, ev.message, nowMs)
                                     nextBanner = buildTurnRecoveryBanner(
                                         previous = nextBanner,
                                         sessionId = sessionId,
-                                        rawMessage = detail,
+                                        rawMessage = ev.message,
                                         nowMs = nowMs,
                                         preserveUnsentOnSameContext = false,
                                     )
                                 }
-                            } else if (ev.stopReason != "cancelled") {
+                            }
+                            is AgentEvent.TurnDone -> {
+                                if (ev.stopReason == "error") {
+                                    val detail = ev.error?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
+                                    if (!isDuplicateRecentError(sessionId, detail, nowMs)) {
+                                        markRecentError(sessionId, detail, nowMs)
+                                        nextBanner = buildTurnRecoveryBanner(
+                                            previous = nextBanner,
+                                            sessionId = sessionId,
+                                            rawMessage = detail,
+                                            nowMs = nowMs,
+                                            preserveUnsentOnSameContext = false,
+                                        )
+                                    }
+                                } else if (ev.stopReason != "cancelled") {
+                                    if (nextBanner?.sessionId == sessionId || nextBanner?.sessionId == null) {
+                                        nextBanner = null
+                                    }
+                                }
+                            }
+                            is AgentEvent.AssistantDelta,
+                            is AgentEvent.ReasoningDelta,
+                            is AgentEvent.ToolCall,
+                            is AgentEvent.ToolUpdate -> {
                                 if (nextBanner?.sessionId == sessionId || nextBanner?.sessionId == null) {
                                     nextBanner = null
                                 }
                             }
+                            else -> Unit
                         }
-                        is AgentEvent.AssistantDelta,
-                        is AgentEvent.ReasoningDelta,
-                        is AgentEvent.ToolCall,
-                        is AgentEvent.ToolUpdate -> {
-                            if (nextBanner?.sessionId == sessionId || nextBanner?.sessionId == null) {
-                                nextBanner = null
-                            }
-                        }
-                        else -> Unit
                     }
+                } else if (effectiveSession.state == SessionState.ERROR && nextBanner == null) {
+                    val detail = effectiveSession.liveStatusText?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
+                    nextBanner = buildTurnRecoveryBanner(
+                        previous = null,
+                        sessionId = sessionId,
+                        rawMessage = detail,
+                        nowMs = epochMillis(),
+                        preserveUnsentOnSameContext = false,
+                    )
                 }
-            } else if (effectiveSession.state == SessionState.ERROR && nextBanner == null) {
-                val detail = effectiveSession.liveStatusText?.takeIf { it.isNotBlank() } ?: "上一轮任务执行中断"
-                nextBanner = buildTurnRecoveryBanner(
-                    previous = null,
-                    sessionId = sessionId,
-                    rawMessage = detail,
-                    nowMs = epochMillis(),
-                    preserveUnsentOnSameContext = false,
+                val syncedSubagent = if (s.inspectedSubagent != null) {
+                    effectiveSession.subagents?.firstOrNull { it.id == s.inspectedSubagent.id } ?: s.inspectedSubagent
+                } else {
+                    null
+                }
+                val nextConnected = s.connectedHosts[effectiveHubId]?.let { entry ->
+                    s.connectedHosts + (effectiveHubId to entry.copy(sessions = updatedSessions))
+                } ?: s.connectedHosts
+                val pendingHandoff = pendingEngineTarget == (hostScopedKey(effectiveHubId, sessionId) to s.selectedEngineId) &&
+                    s.selectedEngineId != effectiveSession.engineId
+                val cleanedTranscript = nextTranscript.clearFinishedPermissions(effectiveSession)
+                appliedLastSeq = cleanedTranscript.lastSeq
+                appliedSnapshot = true
+                s.copy(
+                    sessions = updatedSessions,
+                    connectedHosts = nextConnected,
+                    loadingSessionId = if (s.loadingSessionId == sessionId) null else s.loadingSessionId,
+                    selectedEngineId = if (pendingHandoff) s.selectedEngineId else effectiveSession.engineId,
+                    selectedProviderId = if (pendingHandoff) s.selectedProviderId else effectiveSession.providerId ?: s.selectedProviderId,
+                    selectedModelId = if (pendingHandoff) s.selectedModelId else effectiveSession.model ?: eng?.defaultModel ?: s.selectedModelId,
+                    selectedMode = if (pendingHandoff) s.selectedMode else (effectiveSession.mode ?: eng?.defaultMode ?: s.selectedMode).forEngine(eng),
+                    selectedEffort = if (pendingHandoff) s.selectedEffort else effectiveSession.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort,
+                    selectedWorkspacePath = effectiveSession.cwd,
+                    currentBrowsePath = effectiveSession.cwd,
+                    transcripts = storeTranscriptWithLru(
+                        effectiveHubId, sessionId, cleanedTranscript, s,
+                    ),
+                    turnRecoveryBanner = nextBanner,
+                    inspectedSubagent = syncedSubagent,
                 )
             }
-            val syncedSubagent = if (s.inspectedSubagent != null) {
-                effectiveSession.subagents?.firstOrNull { it.id == s.inspectedSubagent.id } ?: s.inspectedSubagent
-            } else {
-                null
+            finishedCatchUp = true
+            replayBufferedAfterCatchUp(effectiveHubId, sessionId, key, catchUpToken, appliedLastSeq, appliedSnapshot)
+        } finally {
+            if (!finishedCatchUp) {
+                val buffered = finishCatchUp(key, catchUpToken)
+                if (buffered.isNotEmpty() && currentEffectiveHubId() == effectiveHubId &&
+                    (sessionId == _state.value.activeSessionId || (isDesktopPlatform() && sessionId in warmSubscribedSessionIds))
+                ) {
+                    replayBufferedEvents(effectiveHubId, sessionId, buffered, afterSeqFloor = null)
+                }
             }
-            val nextConnected = s.connectedHosts[effectiveHubId]?.let { entry ->
-                s.connectedHosts + (effectiveHubId to entry.copy(sessions = updatedSessions))
-            } ?: s.connectedHosts
-            val pendingHandoff = pendingEngineTarget == (hostScopedKey(effectiveHubId, sessionId) to s.selectedEngineId) &&
-                s.selectedEngineId != effectiveSession.engineId
-            s.copy(
-                sessions = updatedSessions,
-                connectedHosts = nextConnected,
-                loadingSessionId = if (s.loadingSessionId == sessionId) null else s.loadingSessionId,
-                selectedEngineId = if (pendingHandoff) s.selectedEngineId else effectiveSession.engineId,
-                selectedProviderId = if (pendingHandoff) s.selectedProviderId else effectiveSession.providerId ?: s.selectedProviderId,
-                selectedModelId = if (pendingHandoff) s.selectedModelId else effectiveSession.model ?: eng?.defaultModel ?: s.selectedModelId,
-                selectedMode = if (pendingHandoff) s.selectedMode else (effectiveSession.mode ?: eng?.defaultMode ?: s.selectedMode).forEngine(eng),
-                selectedEffort = if (pendingHandoff) s.selectedEffort else effectiveSession.reasoningEffort ?: eng?.defaultEffort ?: s.selectedEffort,
-                selectedWorkspacePath = effectiveSession.cwd,
-                currentBrowsePath = effectiveSession.cwd,
-                transcripts = storeTranscriptWithLru(
-                    effectiveHubId, sessionId, nextTranscript.clearFinishedPermissions(effectiveSession), s,
-                ),
-                turnRecoveryBanner = nextBanner,
-                inspectedSubagent = syncedSubagent,
-            )
         }
     }
 
@@ -9610,6 +9991,12 @@ class ConsoleStore(
                 s.copy(inspectedSubagentTranscript = nextSubTranscript)
             }
             if (sessionId != _state.value.activeSessionId) return
+        }
+        val catchUpHubId = if (hubId == PRIMARY_PLACEHOLDER_HUB_ID) activeHubId else hubId
+        if (sessionId != inspectedSub?.id &&
+            tryBufferDuringCatchUp(HostSessionKey(catchUpHubId, sessionId), events)
+        ) {
+            return
         }
         for (ev in events) {
             if (ev is AgentEvent.UserMessage && ev.text.isNotBlank()) {
@@ -9666,6 +10053,8 @@ class ConsoleStore(
         if (sessionId != activeId && !keepWarm) return
 
         val effectiveHub = activeHubId
+        var detectedGapPreTranscript: SessionTranscript? = null
+        var detectedGapCeilingSeq: Int? = null
         _state.update { s ->
             if (currentEffectiveHubId(s) != effectiveHub) return@update s
             if (sessionId != s.activeSessionId && !(isDesktopPlatform() && sessionId in warmSubscribedSessionIds)) {
@@ -9673,6 +10062,18 @@ class ConsoleStore(
             }
             val prev = cachedTranscriptFor(effectiveHub, sessionId, s) ?: SessionTranscript()
             if (prev.hasMoreAfter) return@update s
+            val firstNonTtyNewSeq = events.asSequence()
+                .filterNot { ev ->
+                    (ev is AgentEvent.PermissionRequested && ev.requestId.startsWith("tty_perm_")) ||
+                        (ev is AgentEvent.PermissionResolved && ev.requestId.startsWith("tty_perm_"))
+                }
+                .map { it.seq }
+                .filter { it > prev.lastSeq }
+                .minOrNull()
+            if (prev.lastSeq >= 0 && firstNonTtyNewSeq != null && firstNonTtyNewSeq > prev.lastSeq + 1) {
+                detectedGapPreTranscript = prev
+                detectedGapCeilingSeq = firstNonTtyNewSeq
+            }
             val next = reduceTranscriptBatch(prev, events)
             val isActiveTarget = sessionId == s.activeSessionId
             var clearErr = s.approvalErrorText
@@ -9758,6 +10159,11 @@ class ConsoleStore(
                 turnRecoveryBanner = nextBanner,
                 transcripts = storeTranscriptWithLru(effectiveHub, sessionId, next, s),
             )
+        }
+        val gapPre = detectedGapPreTranscript
+        val gapCeiling = detectedGapCeilingSeq
+        if (gapPre != null && gapCeiling != null) {
+            scheduleTranscriptGapRepair(effectiveHub, sessionId, gapPre, gapCeiling)
         }
         if (sessionId == _state.value.activeSessionId && currentEffectiveHubId() == effectiveHub) {
             if (events.any { it is AgentEvent.Usage || it is AgentEvent.TurnDone }) {
