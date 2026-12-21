@@ -333,7 +333,18 @@ private fun MobileConsoleApp(
                                 store.preparePairAnotherHost()
                             },
                             onDismissSigningReminder = store::dismissSigningExpiryReminder,
-                            onSearchQueryChange = store::setDrawerSearchQuery,
+                            onSearchQueryChange = { q -> store.setDrawerSearchQuery(q, searchContent = true) },
+                            onEnsureActiveSessionVisible = store::ensureActiveSessionVisibleInDrawer,
+                            onJumpToSearchHit = { sid, seq, hostId, query ->
+                                store.jumpToSearchHit(
+                                    sessionId = sid,
+                                    targetSeq = seq,
+                                    highlightQuery = query,
+                                    hostId = hostId,
+                                )
+                                scope.launch { drawerState.close() }
+                            },
+                            onRetryContentSearch = store::retryDrawerContentSearch,
                             onToggleArchivedView = store::setDrawerShowArchived,
                             onToggleOnlyRunning = store::toggleDrawerOnlyRunning,
                             onToggleOnlyUnread = store::toggleDrawerOnlyUnread,
@@ -551,7 +562,7 @@ private fun MobileConsoleApp(
                         showAutomationsSheet = true
                     },
                     onOpenSearchInDrawer = { q ->
-                        store.setDrawerSearchQuery(q)
+                        store.setDrawerSearchQuery(q, searchContent = true)
                         scope.launch { drawerState.open() }
                     },
                     onPrefillStarter = { starter ->
@@ -2126,6 +2137,13 @@ private fun MobileActiveConversationSection(
                             dismissKeyboard()
                             store.openSubagentInspector(sub)
                         },
+                        pendingJumpSeq = state.pendingJumpSeq,
+                        pendingJumpNonce = state.pendingJumpNonce,
+                        highlightedSeq = state.highlightedSeq,
+                        highlightedQuery = state.highlightedQuery,
+                        onJumpHandled = store::consumePendingJump,
+                        onClearHighlight = store::clearHighlightedSeq,
+                        onJumpToLatest = { store.jumpBackToLatest(activeKey) },
                     )
                 }
             }

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentEvent, EngineModelSpec, ReasoningEffort, SessionMeta, SubagentSummary } from '@lework/protocol'
@@ -8,6 +9,7 @@ import {
   describeToolActivity,
   extractProjectRootFromToolInput,
   mergeUniqueWorkspaces,
+  mergeWorkspacesPreservingPrimary,
   parseAskQuestionArgs,
   readFirstAndLastLines,
   readFullSessionLines,
@@ -314,14 +316,21 @@ export function scanAgySessions(
         firstPromptTitle ||
         `AGY Session ${c.convId.slice(0, 8)}`
       const nativeTitleKind = hist?.customTitle ? 'custom' : summary?.title ? 'ai' : 'prompt'
-      const workspaces = mergeUniqueWorkspaces(
+      const explicitWorkspaces = mergeUniqueWorkspaces(
         [
           ...(summary?.workspaces ?? []),
           ...(hist?.workspaces ?? []),
-          ...inferredPaths,
         ],
         homeDir,
       )
+      const workspaces =
+        explicitWorkspaces.length > 0
+          ? mergeWorkspacesPreservingPrimary(
+              explicitWorkspaces[0],
+              [...explicitWorkspaces.slice(1), ...inferredPaths],
+              homeDir,
+            )
+          : mergeUniqueWorkspaces(inferredPaths, homeDir)
       const primaryCwd = workspaces[0] ?? homeDir
 
       const isRunning = Date.now() - c.mtimeMs < 75_000 && isAgyTailActivelyRunning(last)
@@ -638,6 +647,7 @@ export function parseAgyTranscript(
   sessionId: string,
   filePath: string,
   agyCatalog?: EngineModelSpec[],
+  homeDir = os.homedir(),
 ): ParsedHostTranscript {
   const events: AgentEvent[] = []
   const workspaces: string[] = []
@@ -860,7 +870,7 @@ export function parseAgyTranscript(
           for (const tc of o.tool_calls) {
             if (tc.name) {
               const cleanArgsObj = normalizeAgyArgs(tc.args ?? tc.arguments)
-              extractProjectRootFromToolInput(cleanArgsObj, workspaces)
+              extractProjectRootFromToolInput(cleanArgsObj, workspaces, homeDir)
               if (isPlanStepToolName(tc.name) === 'update_steps') {
                 const entries = parsePlanEntriesFromRaw(cleanArgsObj?.steps ?? cleanArgsObj)
                 events.push({

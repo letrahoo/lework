@@ -1997,6 +1997,9 @@ class ConsoleStore(
         if (clean != null && clean != _state.value.effectiveActiveHostId && _state.value.activeSessionId == null) {
             activateHostContext(clean, targetSessionId = null)
         }
+        if (drawerContentSearchEnabled && _state.value.drawerSearchQuery.trim().isNotEmpty()) {
+            launchDrawerContentSearch(_state.value.drawerSearchQuery, immediate = true)
+        }
     }
 
     fun switchDraftTargetHost(hubId: String) {
@@ -4656,6 +4659,9 @@ class ConsoleStore(
         tsnetPollJob?.cancel()
         resumeJob?.cancel()
         backgroundMultiHostJob?.cancel()
+        drawerContentSearchJob?.cancel()
+        globalSearchJob?.cancel()
+        drawerContentSearchEnabled = false
         warmSubscribedSessionIds.clear()
         switchSubscriptionTo(null)
         clearAllTranscriptCaches()
@@ -4678,6 +4684,13 @@ class ConsoleStore(
                 serviceFeedback = emptyMap(),
                 hubUpdateStates = emptyMap(),
                 sidebarHostFilterId = null,
+                drawerSearchQuery = "",
+                drawerContentSearchQuery = "",
+                drawerContentSearchLoading = false,
+                drawerContentSearchIndexing = false,
+                drawerContentSearchError = null,
+                drawerContentSearchHits = emptyList(),
+                drawerContentSearchHitHostIds = emptyMap(),
                 usageHostScopeId = null,
                 usageByHost = emptyMap(),
                 usageSummary = null,
@@ -4724,6 +4737,9 @@ class ConsoleStore(
         oauthPollJob?.cancel()
         resumeJob?.cancel()
         backgroundMultiHostJob?.cancel()
+        drawerContentSearchJob?.cancel()
+        globalSearchJob?.cancel()
+        drawerContentSearchEnabled = false
         clearAllTranscriptCaches()
         for (h in loadPairedHosts()) {
             saveHostAccessToken(h.hubId, null)
@@ -5345,14 +5361,64 @@ class ConsoleStore(
     fun setDrawerEngineFilter(engineId: String?) {
         _state.update { it.copy(drawerEngineFilter = engineId) }
         refreshHostSessions()
+        if (drawerContentSearchEnabled && _state.value.drawerSearchQuery.trim().isNotEmpty()) {
+            launchDrawerContentSearch(_state.value.drawerSearchQuery, immediate = true)
+        }
     }
 
     fun setDrawerShowArchived(showArchived: Boolean) {
         _state.update { it.copy(drawerShowArchived = showArchived) }
+        if (drawerContentSearchEnabled && _state.value.drawerSearchQuery.trim().isNotEmpty()) {
+            launchDrawerContentSearch(_state.value.drawerSearchQuery, immediate = true)
+        }
     }
 
-    fun setDrawerSearchQuery(query: String) {
+    fun setDrawerSearchQuery(query: String, searchContent: Boolean = false) {
+        if (searchContent) drawerContentSearchEnabled = true
         _state.update { it.copy(drawerSearchQuery = query) }
+        if (searchContent || drawerContentSearchEnabled) {
+            launchDrawerContentSearch(query = query, immediate = false)
+        }
+    }
+
+    fun retryDrawerContentSearch() {
+        drawerContentSearchEnabled = true
+        launchDrawerContentSearch(query = _state.value.drawerSearchQuery, immediate = true)
+    }
+
+    /**
+     * Ensures the currently active session's project group and host section are expanded in the
+     * mobile drawer when the drawer opens, so the active row can be scrolled directly into view.
+     */
+    fun ensureActiveSessionVisibleInDrawer() {
+        val cur = _state.value
+        val sid = cur.activeSessionId ?: return
+        if (cur.collapsedProjectGroupKeys.isEmpty()) return
+        val effectiveHub = cur.effectiveActiveHostId
+        val hostSessions = effectiveHub?.let { cur.connectedHosts[it]?.sessions } ?: cur.sessions
+        val hostWorkspaces = effectiveHub?.let { cur.connectedHosts[it]?.workspaces } ?: cur.workspaces
+        val meta = hostSessions.firstOrNull { it.id == sid }
+            ?: cur.sessions.firstOrNull { it.id == sid }
+        val keysToRemove = buildSet {
+            if (meta != null) {
+                val roots = collectKnownProjectRoots(hostSessions, hostWorkspaces)
+                val rawGroupKey = resolveSessionProjectGroupKey(meta, roots)
+                if (rawGroupKey in cur.collapsedProjectGroupKeys) add(rawGroupKey)
+                if (!effectiveHub.isNullOrBlank()) {
+                    val multiHostKey = multiHostProjectGroupKey(effectiveHub, rawGroupKey)
+                    if (multiHostKey in cur.collapsedProjectGroupKeys) add(multiHostKey)
+                }
+            }
+            if (!effectiveHub.isNullOrBlank()) {
+                val hostKey = hostSectionCollapseKey(effectiveHub)
+                if (hostKey in cur.collapsedProjectGroupKeys) add(hostKey)
+            }
+        }
+        if (keysToRemove.isEmpty()) return
+        _state.update { s ->
+            s.copy(collapsedProjectGroupKeys = s.collapsedProjectGroupKeys - keysToRemove)
+        }
+        persistCurrentPrefs()
     }
 
     fun setDrawerOnlyRunning(onlyRunning: Boolean) {
@@ -11237,8 +11303,193 @@ class ConsoleStore(
     // -----------------------------------------------------------------------
 
     private var globalSearchJob: Job? = null
+    private var drawerContentSearchJob: Job? = null
+    private var drawerContentSearchEnabled: Boolean = false
     private var inSessionFindJob: Job? = null
     private var jumpLoadJob: Job? = null
+
+    private fun launchDrawerContentSearch(query: String, immediate: Boolean) {
+        val trimmed = query.trim()
+        drawerContentSearchJob?.cancel()
+        if (trimmed.isEmpty()) {
+            _state.update {
+                it.copy(
+                    drawerContentSearchQuery = "",
+                    drawerContentSearchLoading = false,
+                    drawerContentSearchIndexing = false,
+                    drawerContentSearchError = null,
+                    drawerContentSearchHits = emptyList(),
+                    drawerContentSearchHitHostIds = emptyMap(),
+                )
+            }
+            return
+        }
+        _state.update { s ->
+            val keepPrevious = s.drawerContentSearchQuery.isNotEmpty() &&
+                trimmed.startsWith(s.drawerContentSearchQuery, ignoreCase = true)
+            s.copy(
+                drawerContentSearchQuery = trimmed,
+                drawerContentSearchLoading = true,
+                drawerContentSearchError = null,
+                drawerContentSearchHits = if (keepPrevious) s.drawerContentSearchHits else emptyList(),
+                drawerContentSearchHitHostIds = if (keepPrevious) s.drawerContentSearchHitHostIds else emptyMap(),
+            )
+        }
+        drawerContentSearchJob = scope.launch {
+            if (!immediate) delay(220L)
+            executeDrawerContentSearch(trimmed = trimmed, allowIndexingFollowUp = true)
+        }
+    }
+
+    private suspend fun executeDrawerContentSearch(
+        trimmed: String,
+        allowIndexingFollowUp: Boolean,
+    ) {
+        val cur = _state.value
+        if (cur.drawerSearchQuery.trim() != trimmed) return
+        val onlyArchived = cur.drawerShowArchived
+        val engineFilter = cur.drawerEngineFilter
+        val hostFilterId = cur.sidebarHostFilterId
+        val params = SessionSearchParams(
+            query = trimmed,
+            engineId = engineFilter,
+            role = SearchRoleFilter.ALL,
+            cwd = null,
+            includeArchived = true,
+            limit = 20,
+            matchesPerSession = 2,
+        )
+
+        fun finalizeHits(raw: List<SessionSearchHit>): List<SessionSearchHit> {
+            val scoped = if (onlyArchived) raw.filter { it.archived == true } else raw
+            return scoped
+                .sortedWith(
+                    compareBy<SessionSearchHit> { if (it.archived == true) 1 else 0 }
+                        .thenByDescending { it.matchCount }
+                        .thenByDescending { it.updatedAt },
+                )
+                .take(24)
+        }
+
+        val onlineHostIds = if (hostFilterId == null && cur.isUnifiedAllHostsView) {
+            cur.orderedConnectedHosts
+                .filter { it.phase == HostConnectionPhase.CONNECTED && hostPool.transportFor(it.hubId) != null }
+                .map { it.hubId }
+        } else {
+            emptyList()
+        }
+
+        if (onlineHostIds.size > 1) {
+            try {
+                val results = coroutineScope {
+                    onlineHostIds.map { hid ->
+                        async {
+                            val t = hostPool.transportFor(hid) ?: return@async null
+                            val res = runCatching { t.searchSessions(params) }.getOrNull() ?: return@async null
+                            hid to res
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                if (_state.value.drawerSearchQuery.trim() != trimmed) return
+                val hostIdBySession = LinkedHashMap<String, String>()
+                val mergedHits = mutableListOf<SessionSearchHit>()
+                var anyIndexing = false
+                for ((hid, res) in results) {
+                    if (res.indexing) anyIndexing = true
+                    for (hit in res.hits) {
+                        mergedHits.add(hit)
+                        hostIdBySession[hit.sessionId] = hid
+                    }
+                }
+                val finalHits = finalizeHits(mergedHits)
+                val finalHostMap = finalHits.mapNotNull { h ->
+                    hostIdBySession[h.sessionId]?.let { h.sessionId to it }
+                }.toMap()
+                _state.update {
+                    it.copy(
+                        drawerContentSearchLoading = false,
+                        drawerContentSearchIndexing = anyIndexing,
+                        drawerContentSearchError = null,
+                        drawerContentSearchHits = finalHits,
+                        drawerContentSearchHitHostIds = finalHostMap,
+                    )
+                }
+                if (anyIndexing && allowIndexingFollowUp) {
+                    delay(850L)
+                    if (_state.value.drawerSearchQuery.trim() == trimmed) {
+                        executeDrawerContentSearch(trimmed = trimmed, allowIndexingFollowUp = false)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (_state.value.drawerSearchQuery.trim() != trimmed) return
+                _state.update {
+                    it.copy(
+                        drawerContentSearchLoading = false,
+                        drawerContentSearchIndexing = false,
+                        drawerContentSearchError = "消息内容搜索暂不可用，请稍后重试",
+                    )
+                }
+            }
+            return
+        }
+
+        val targetHostId = hostFilterId ?: cur.effectiveActiveHostId
+        val targetTransport = if (!hostFilterId.isNullOrBlank()) {
+            hostPool.transportFor(hostFilterId) ?: rpc
+        } else {
+            rpc
+        }
+        runCatching {
+            targetTransport.searchSessions(params)
+        }.onSuccess { res ->
+            if (_state.value.drawerSearchQuery.trim() != trimmed) return@onSuccess
+            val finalHits = finalizeHits(res.hits)
+            val hitMap = if (!targetHostId.isNullOrBlank()) {
+                finalHits.associate { it.sessionId to targetHostId }
+            } else {
+                emptyMap()
+            }
+            _state.update {
+                it.copy(
+                    drawerContentSearchLoading = false,
+                    drawerContentSearchIndexing = res.indexing,
+                    drawerContentSearchError = null,
+                    drawerContentSearchHits = finalHits,
+                    drawerContentSearchHitHostIds = hitMap,
+                )
+            }
+            if (res.indexing && allowIndexingFollowUp) {
+                delay(850L)
+                if (_state.value.drawerSearchQuery.trim() == trimmed) {
+                    executeDrawerContentSearch(trimmed = trimmed, allowIndexingFollowUp = false)
+                }
+            }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            if (_state.value.drawerSearchQuery.trim() != trimmed) return@onFailure
+            if (err is RpcCallException && err.code == ErrorCode.METHOD_NOT_FOUND) {
+                _state.update {
+                    it.copy(
+                        drawerContentSearchLoading = false,
+                        drawerContentSearchIndexing = false,
+                        drawerContentSearchError = null,
+                        drawerContentSearchHits = emptyList(),
+                        drawerContentSearchHitHostIds = emptyMap(),
+                    )
+                }
+                return@onFailure
+            }
+            _state.update {
+                it.copy(
+                    drawerContentSearchLoading = false,
+                    drawerContentSearchIndexing = false,
+                    drawerContentSearchError = err.message ?: "消息内容搜索暂不可用，请稍后重试",
+                )
+            }
+        }
+    }
 
     fun searchConversations(
         query: String = _state.value.searchQuery,
@@ -11430,6 +11681,7 @@ class ConsoleStore(
     ) {
         if (sessionId.isBlank()) return
         val resolvedHostId = hostId
+            ?: _state.value.drawerContentSearchHitHostIds[sessionId]
             ?: _state.value.searchHitHostIds[sessionId]
             ?: resolveHostIdForSession(sessionId, null)
         val prevHostId = _state.value.effectiveActiveHostId
@@ -11458,17 +11710,54 @@ class ConsoleStore(
             targetSeq <= existing.lastSeq
 
         val meta = _state.value.sessions.firstOrNull { it.id == sessionId }
+            ?: effectiveHubId?.let { hid -> _state.value.connectedHosts[hid]?.sessions?.firstOrNull { it.id == sessionId } }
         val resolvedHighlightQuery = (
             highlightQuery
                 ?: if (keepFindOpen && !switchingSession) _state.value.inSessionFindQuery else _state.value.searchQuery
             ).trim().takeIf { it.isNotEmpty() }
+        var uncollapsedGroup = false
+        var clearedUnread = false
         _state.update { s ->
             val targetEngineId = meta?.engineId ?: s.selectedEngineId
             val eng = s.engines.firstOrNull { it.id == targetEngineId }
             val nextNonce = s.pendingJumpNonce + 1L
+            val nextCollapsed = if (s.collapsedProjectGroupKeys.isNotEmpty()) {
+                val hostSessions = effectiveHubId?.let { s.connectedHosts[it]?.sessions } ?: s.sessions
+                val hostWorkspaces = effectiveHubId?.let { s.connectedHosts[it]?.workspaces } ?: s.workspaces
+                val keysToRemove = buildSet {
+                    if (meta != null) {
+                        val roots = collectKnownProjectRoots(hostSessions, hostWorkspaces)
+                        val rawGroupKey = resolveSessionProjectGroupKey(meta, roots)
+                        if (rawGroupKey in s.collapsedProjectGroupKeys) add(rawGroupKey)
+                        if (!effectiveHubId.isNullOrBlank()) {
+                            val multiHostKey = multiHostProjectGroupKey(effectiveHubId, rawGroupKey)
+                            if (multiHostKey in s.collapsedProjectGroupKeys) add(multiHostKey)
+                        }
+                    }
+                    if (!effectiveHubId.isNullOrBlank()) {
+                        val hostKey = hostSectionCollapseKey(effectiveHubId)
+                        if (hostKey in s.collapsedProjectGroupKeys) add(hostKey)
+                    }
+                }
+                if (keysToRemove.isNotEmpty()) {
+                    uncollapsedGroup = true
+                    s.collapsedProjectGroupKeys - keysToRemove
+                } else {
+                    s.collapsedProjectGroupKeys
+                }
+            } else {
+                s.collapsedProjectGroupKeys
+            }
+            val unreadKeysToClear = matchingTrackingKeys(resolvedHostId ?: s.effectiveActiveHostId, sessionId, s)
+            val nextUnread = s.unreadSessionKeys - unreadKeysToClear
+            if (nextUnread.size != s.unreadSessionKeys.size) {
+                clearedUnread = true
+            }
             s.copy(
                 activeSessionId = sessionId,
                 activeSessionHostId = resolvedHostId ?: s.effectiveActiveHostId,
+                collapsedProjectGroupKeys = nextCollapsed,
+                unreadSessionKeys = nextUnread,
                 loadingSessionId = if (hasLoadedRange) null else sessionId,
                 checkpoints = if (switchingSession) emptyList() else s.checkpoints,
                 activeSessionUsage = if (switchingSession) null else s.activeSessionUsage,
@@ -11491,6 +11780,9 @@ class ConsoleStore(
                 inSessionFindMatches = if (keepFindOpen && !switchingSession) s.inSessionFindMatches else emptyList(),
                 inSessionFindActiveIndex = if (keepFindOpen && !switchingSession) s.inSessionFindActiveIndex else 0,
             )
+        }
+        if (uncollapsedGroup || clearedUnread) {
+            persistCurrentPrefs()
         }
 
         if (hasLoadedRange) {
