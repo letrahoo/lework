@@ -1180,7 +1180,7 @@ data class ConsoleUiState(
             val list = activeWorkspaces
             val primary = list.firstOrNull().orEmpty()
             if (primary.isBlank()) return "选择工作区"
-            val shortName = primary.trimEnd('/').substringAfterLast('/').ifBlank { primary }
+            val shortName = projectDirectoryShortLabel(primary, emptyFallback = primary)
             val multiLabel = if (list.size > 1) "$shortName +${list.size - 1}" else shortName
             return if (activeSession == null && draftUseWorktree) {
                 val customBranch = draftWorktreeBranch.trim().removePrefix("lework/")

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,6 +39,7 @@ import dev.lework.platform.isDevPreviewBuild
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.projectDirectoryShortLabel
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.ExternalAppOpenerButton
@@ -172,6 +174,7 @@ internal fun DesktopWorkspaceHeader(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit = {},
     onRenameSession: () -> Unit,
+    onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     val primaryPath = activeSession?.worktree?.baseRepoPath
@@ -181,7 +184,7 @@ internal fun DesktopWorkspaceHeader(
     val externalOpenPath = activeSession?.worktree?.worktreePath?.takeIf { it.isNotBlank() }
         ?: activeSession?.cwd?.takeIf { it.isNotBlank() }
         ?: primaryPath
-    val wsShort = primaryPath.trimEnd('/').substringAfterLast('/').ifBlank { "默认工作区" }
+    val wsShort = projectDirectoryShortLabel(primaryPath, emptyFallback = "默认工作区")
     val leadingInset = LocalWindowChromeLeadingInset.current
     val dragArea = LocalWindowDragArea.current
     val hasArtifacts = activeSession != null &&
@@ -305,6 +308,7 @@ internal fun DesktopWorkspaceHeader(
                     onNewSession = onNewSession,
                     onOpenWorkspaceDialog = onOpenWorkspaceDialog,
                     onRenameSession = onRenameSession,
+                    onMoveSessionWorkspace = onMoveSessionWorkspace,
                     onToggleArchiveSession = onToggleArchiveSession,
                 )
             }
@@ -382,6 +386,7 @@ private fun SessionSwitcherTrigger(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
+    onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     var switcherOpen by remember { mutableStateOf(false) }
@@ -538,6 +543,7 @@ private fun SessionSwitcherTrigger(
             onNewSession = onNewSession,
             onOpenWorkspaceDialog = onOpenWorkspaceDialog,
             onRenameSession = onRenameSession,
+            onMoveSessionWorkspace = onMoveSessionWorkspace,
             onToggleArchiveSession = onToggleArchiveSession,
         )
     }
@@ -555,6 +561,7 @@ private fun SessionSwitcherDropdown(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
+    onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     DropdownMenu(
@@ -706,6 +713,24 @@ private fun SessionSwitcherDropdown(
                 },
                 modifier = Modifier.testTag("active_session_rename_trigger"),
             )
+            if (!state.isFamilyMemberRole && activeSession.worktree == null && onMoveSessionWorkspace != null) {
+                DropdownMenuItem(
+                    text = { Text("归类到项目目录…", fontSize = 12.5.sp, color = Everforest.Fg) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.DriveFileMove,
+                            null,
+                            tint = Everforest.Aqua,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    },
+                    onClick = {
+                        onDismiss()
+                        onMoveSessionWorkspace()
+                    },
+                    modifier = Modifier.testTag("active_session_move_workspace_btn"),
+                )
+            }
             DropdownMenuItem(
                 text = {
                     Text(

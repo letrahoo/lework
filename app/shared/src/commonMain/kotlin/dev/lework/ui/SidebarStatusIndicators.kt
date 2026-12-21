@@ -52,6 +52,7 @@ import dev.lework.platform.epochMillis
 import dev.lework.platform.localDateTimeParts
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
+import dev.lework.store.projectDirectoryShortLabel
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.delay
@@ -619,7 +620,7 @@ internal fun buildSidebarSessionSubtitle(
 ): AnnotatedString {
     val wsList = session.workspaces?.filter { it.isNotBlank() }?.distinct().orEmpty()
     val primaryPath = session.worktree?.baseRepoPath ?: wsList.firstOrNull() ?: session.cwd
-    val wsShort = primaryPath.trimEnd('/').substringAfterLast('/').ifBlank { "~" }
+    val wsShort = projectDirectoryShortLabel(primaryPath, emptyFallback = "~")
     val multiSuffix = if (wsList.size > 1 && session.worktree == null) " +${wsList.size - 1}" else ""
     val shortBranch = session.worktree?.branch?.removePrefix("lework/")
     val branchLabel = session.worktree?.let { wt ->

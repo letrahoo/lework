@@ -33,6 +33,7 @@ import dev.lework.platform.openExternalUrl
 import dev.lework.protocol.*
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.DiffReviewSide
+import dev.lework.store.projectDirectoryShortLabel
 import dev.lework.store.shortBadgeLabel
 import kotlinx.coroutines.delay
 
@@ -142,7 +143,7 @@ internal fun DiffAndCheckpointsSheet(
                     )
                 }
                 val subText = buildString {
-                    val shortWs = currentDiffPath.trimEnd('/').substringAfterLast('/').ifBlank { "当前工作区" }
+                    val shortWs = projectDirectoryShortLabel(currentDiffPath, emptyFallback = "当前工作区")
                     append(shortWs)
                     gitStatus?.branch?.let { append(" · $it") }
                     if (gitStatus != null && gitStatus.isGitRepo) {
@@ -191,7 +192,7 @@ internal fun DiffAndCheckpointsSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (wsPath in activeWsList) {
-                    val wsName = wsPath.trimEnd('/').substringAfterLast('/').ifBlank { wsPath }
+                    val wsName = projectDirectoryShortLabel(wsPath, emptyFallback = wsPath)
                     SidebarFilterPill(
                         label = wsName,
                         selected = currentDiffPath == wsPath,

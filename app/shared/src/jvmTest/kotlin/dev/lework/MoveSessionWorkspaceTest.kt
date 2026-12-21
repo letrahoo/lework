@@ -119,13 +119,14 @@ class MoveSessionWorkspaceTest {
             store.bootstrapOrConnect()
             runCurrent()
 
-            // Initially in `通用 / 主目录` fallback group
+            // Initially in `~` home directory group
             val initialGroups = buildSessionProjectGroups(
                 sessions = store.state.value.sessions,
                 workspaces = store.state.value.workspaces,
                 includePinnedWorkspaces = true,
             )
             assertEquals(listOf(FALLBACK_PROJECT_GROUP_KEY), initialGroups.map { it.key })
+            assertEquals(listOf("~"), initialGroups.map { it.displayName })
 
             // Collapse target group first to verify move automatically expands it
             store.toggleProjectGroupCollapsed("/Users/dev/my-projects/lework")
@@ -178,7 +179,7 @@ class MoveSessionWorkspaceTest {
     }
 
     @Test
-    fun collectMoveWorkspaceCandidatesFiltersHomeAndContainersAndPrioritizesPinned() {
+    fun collectMoveWorkspaceCandidatesFiltersHomeRootPreservesConcreteSubdirsAndPrioritizesPinned() {
         val state = ConsoleUiState(
             workspaces = listOf(
                 Workspace(id = "ws_home", name = "dev", path = "/Users/dev"),
@@ -201,11 +202,16 @@ class MoveSessionWorkspaceTest {
         )
         val candidates = collectMoveWorkspaceCandidates(state = state, targetHostId = null)
         assertEquals(
-            listOf("/Users/dev/letra", "/Users/dev/ai/about-letra", "/Users/dev/my-projects/lework"),
+            listOf(
+                "/Users/dev/letra",
+                "/Users/dev/ai/about-letra",
+                "/Users/dev/my-projects/lework",
+                "/Users/dev/my-projects",
+            ),
             candidates.map { it.path },
         )
         assertTrue(candidates.first().isPinned)
-        assertTrue(candidates.last().isGitRepo)
+        assertTrue(candidates.any { it.path == "/Users/dev/my-projects/lework" && it.isGitRepo })
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -255,7 +261,7 @@ class MoveSessionWorkspaceTest {
         // Restore button hidden when session has no customCwd
         onNodeWithTag("move_session_workspace_dialog").assertIsDisplayed()
         onAllNodesWithTag("move_session_workspace_restore_btn").assertCountEquals(0)
-        onNodeWithText("通用 / 主目录 (~)").assertIsDisplayed()
+        onNodeWithText("~ (用户主目录)").assertIsDisplayed()
 
         // Single click candidate moves immediately
         onNodeWithTag("move_session_workspace_item_/Users/dev/letra").performClick()

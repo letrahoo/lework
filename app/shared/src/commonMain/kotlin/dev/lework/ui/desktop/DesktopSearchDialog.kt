@@ -57,6 +57,7 @@ import dev.lework.protocol.SearchRoleFilter
 import dev.lework.protocol.SessionSearchHit
 import dev.lework.protocol.SessionSearchMatch
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.projectDirectoryShortLabel
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.ExternalTextSelectionMode
@@ -1348,7 +1349,7 @@ private fun SearchSessionGroupHeader(
     nowMs: Long,
     hostDisplayName: String? = null,
 ) {
-    val wsShort = hit.cwd.trimEnd('/').substringAfterLast('/').ifBlank { hit.cwd }
+    val wsShort = projectDirectoryShortLabel(hit.cwd, emptyFallback = hit.cwd)
     Row(
         modifier = Modifier
             .fillMaxWidth()

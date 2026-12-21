@@ -784,6 +784,14 @@ internal fun DesktopConsoleApp(
                                 renamingSessionHostId = state.effectiveActiveHostId
                             }
                         },
+                        onMoveSessionWorkspace = if (topActiveSess != null && !state.isFamilyMemberRole && topActiveSess.worktree == null) {
+                            {
+                                movingSessionId = topActiveSess.id
+                                movingSessionHostId = state.effectiveActiveHostId
+                            }
+                        } else {
+                            null
+                        },
                         onToggleArchiveSession = {
                             if (topActiveSess != null) {
                                 store.archiveSession(topActiveSess.id, !topActiveSess.archived)
@@ -1429,6 +1437,15 @@ internal fun DesktopConsoleApp(
                     onRemoveWorkspace = { ws ->
                         store.removeWorkspaceDirectory(ws.path)
                     },
+                    onMoveActiveSessionWorkspace = state.activeSession
+                        ?.takeIf { !state.isFamilyMemberRole && it.worktree == null }
+                        ?.let { sess ->
+                            {
+                                showWorkspaceDialog = false
+                                movingSessionId = sess.id
+                                movingSessionHostId = state.effectiveActiveHostId
+                            }
+                        },
                     onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                     onDone = { showWorkspaceDialog = false },
                 )
