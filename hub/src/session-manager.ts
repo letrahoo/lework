@@ -561,12 +561,21 @@ export class SessionManager {
     viewerRole?: ViewerRole
     viewerSubject?: string
     tokenKid?: string
+    /** Optional per-viewer jailed workspace roots (strictly replaces host workspace roots for non-owner roles). */
+    allowedWorkspaceRoots?: string[]
   }): Promise<SessionMeta> {
     checkModeForEngine(params.engineId, params.mode)
     const { adapter, extraEnv } = await this.resolveEngine(params)
     const caps = adapter.capabilities()
     const requiresWorkspace = caps.requiresWorkspace !== false
-    const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
+    const isNonOwner = Boolean(params.viewerRole && params.viewerRole !== 'owner')
+    if (isNonOwner && params.useWorktree) {
+      throw new HubRpcError(ErrorCode.Unauthorized, '当前身份不支持开启独立分支工作区')
+    }
+    const allowedRoots =
+      params.allowedWorkspaceRoots !== undefined
+        ? [...new Set(params.allowedWorkspaceRoots)]
+        : [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
     const sessionId = params.fixedSessionId ?? `sess_${crypto.randomBytes(8).toString('hex')}`
     const shortId = sessionId.replace(/^sess_/, '').slice(0, 6) || crypto.randomBytes(3).toString('hex')
 

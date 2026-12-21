@@ -13,7 +13,7 @@ import {
   type ViewerRole,
 } from '@lework/protocol'
 import type { EngineAdapter } from '../engines/types.ts'
-import { HubRpcError } from '../security/path-guard.ts'
+import { assertNotSensitive, HubRpcError } from '../security/path-guard.ts'
 import type {
   AccessPolicyHook,
   HubPluginContext,
@@ -21,12 +21,13 @@ import type {
   ModelPluginBridge,
   PortalProvider,
   QuickActionHandler,
+  WorkspaceScopeProvider,
 } from './types.ts'
 
 /**
  * Methods that remain strictly `owner`-only at the Hub kernel boundary regardless of plugins.
- * Non-owner roles (such as `family_member` / `viewer`) can never inspect host filesystems,
- * open host PTY terminals, mutate Git repositories, or reconfigure Hub providers/updates.
+ * Non-owner roles (such as `family_member` / `viewer`) can never open host PTY terminals,
+ * mutate Git repositories, add/remove host projects, or reconfigure Hub providers/updates.
  */
 const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'hub.update.status',
@@ -43,11 +44,6 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'provider.probe',
   'workspace.add',
   'workspace.remove',
-  'workspace.files',
-  'session.setWorkspace',
-  'host.browseDirs',
-  'fs.list',
-  'fs.read',
   'checkpoint.list',
   'checkpoint.create',
   'checkpoint.restore',
@@ -88,6 +84,45 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'terminal.close',
 ])
 
+/**
+ * Workspace/filesystem inspection methods that are blocked by default for non-owner roles
+ * and permitted ONLY when a registered `WorkspaceScopeProvider` returns at least one valid
+ * jailed root directory for that viewer (enforced strictly via realpath root jail in Hub).
+ */
+const SCOPED_WORKSPACE_KERNEL_METHODS = new Set<string>([
+  'workspace.files',
+  'session.setWorkspace',
+  'host.browseDirs',
+  'fs.list',
+  'fs.read',
+])
+
+function sanitizeScopedWorkspaceRoot(rawRoot: string): string | null {
+  const trimmed = typeof rawRoot === 'string' ? rawRoot.trim() : ''
+  if (!trimmed || trimmed.includes('\0')) return null
+  const expanded = trimmed.startsWith('~/') ? path.join(os.homedir(), trimmed.slice(2)) : trimmed
+  if (!path.isAbsolute(expanded)) return null
+  if (expanded.split(/[/\\]+/).includes('..')) return null
+  try {
+    const st = fs.statSync(expanded)
+    if (!st.isDirectory()) return null
+    const real = fs.realpathSync(expanded)
+    const parsedRoot = path.parse(real).root
+    if (real === parsedRoot) return null
+    let realHome = os.homedir()
+    try {
+      realHome = fs.realpathSync(realHome)
+    } catch {
+      // ignore
+    }
+    if (real === realHome) return null
+    assertNotSensitive(real)
+    return real
+  } catch {
+    return null
+  }
+}
+
 const ALLOWED_PLUGIN_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts'])
 
 function expandLocalPluginPath(raw: string): string {
@@ -127,6 +162,7 @@ export class PluginRegistry {
   private readonly grantSpecsByEngine = new Map<string, GrantSpec[]>()
   private readonly portalProviders: PortalProvider[] = []
   private readonly quickActions = new Map<string, QuickActionHandler>()
+  private readonly workspaceScopeProviders: WorkspaceScopeProvider[] = []
   private readonly accessPolicies: AccessPolicyHook[] = []
   private readonly stopHooks: Array<() => Promise<void> | void> = []
   private readonly loadedPluginIds: string[] = []
@@ -138,6 +174,7 @@ export class PluginRegistry {
       this.engines.size > 0 ||
       this.portalProviders.length > 0 ||
       this.quickActions.size > 0 ||
+      this.workspaceScopeProviders.length > 0 ||
       this.accessPolicies.length > 0
     )
   }
@@ -201,6 +238,12 @@ export class PluginRegistry {
           throw new Error(`QuickAction "${spec.id}" is missing invoke()`)
         }
         this.quickActions.set(spec.id, { spec, invoke: handler.invoke.bind(handler) })
+      },
+      registerWorkspaceScopeProvider: provider => {
+        if (!provider?.id || typeof provider.resolveScope !== 'function') {
+          throw new Error('Invalid plugin WorkspaceScopeProvider')
+        }
+        this.workspaceScopeProviders.push(provider)
       },
       registerAccessPolicy: policy => {
         if (typeof policy !== 'function') {
@@ -326,6 +369,34 @@ export class PluginRegistry {
     return QuickActionInvokeResult.parse(rawRes)
   }
 
+  async resolveWorkspaceScope(opts: {
+    viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
+  }): Promise<string[]> {
+    if (opts.viewerRole === 'owner' || this.workspaceScopeProviders.length === 0) {
+      return []
+    }
+    const resolved = new Set<string>()
+    for (const provider of this.workspaceScopeProviders) {
+      try {
+        const res = await provider.resolveScope({
+          viewerRole: opts.viewerRole,
+          viewerSubject: opts.viewerSubject,
+          viewerLabel: opts.viewerLabel,
+        })
+        if (!res || !Array.isArray(res.roots)) continue
+        for (const candidate of res.roots) {
+          const clean = sanitizeScopedWorkspaceRoot(candidate)
+          if (clean) resolved.add(clean)
+        }
+      } catch {
+        // Fail closed if a provider throws while resolving scope.
+      }
+    }
+    return [...resolved]
+  }
+
   async enforceAccessPolicy(opts: {
     viewerRole: ViewerRole
     viewerSubject?: string
@@ -334,8 +405,20 @@ export class PluginRegistry {
     method: MethodName
     params: unknown
   }): Promise<void> {
-    if (opts.viewerRole !== 'owner' && OWNER_ONLY_KERNEL_METHODS.has(opts.method)) {
-      throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权访问主机开发目录或管理接口')
+    if (opts.viewerRole !== 'owner') {
+      if (OWNER_ONLY_KERNEL_METHODS.has(opts.method)) {
+        throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权访问主机开发目录或管理接口')
+      }
+      if (SCOPED_WORKSPACE_KERNEL_METHODS.has(opts.method)) {
+        const scopedRoots = await this.resolveWorkspaceScope({
+          viewerRole: opts.viewerRole,
+          viewerSubject: opts.viewerSubject,
+          viewerLabel: opts.viewerLabel,
+        })
+        if (scopedRoots.length === 0) {
+          throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权访问主机开发目录或管理接口')
+        }
+      }
     }
     for (const policy of this.accessPolicies) {
       try {

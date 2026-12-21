@@ -49,11 +49,26 @@ const SKIP_WALK_DIRS = new Set([
 export function searchWorkspaceFiles(
   dirPath: string,
   workspaceRoots: string[],
-  opts: { query?: string; limit?: number } = {},
+  opts: { query?: string; limit?: number; jailRoots?: string[] } = {},
 ): { path: string; files: string[] } {
   const realDir = resolveAllowedWorkspacePath(dirPath, workspaceRoots)
   const maxOut = Math.min(Math.max(opts.limit ?? 50, 1), 200)
   const rawQuery = (opts.query ?? '').trim().replace(/^@+/, '').toLowerCase()
+
+  let gitEnv: NodeJS.ProcessEnv | undefined
+  if (opts.jailRoots && opts.jailRoots.length > 0) {
+    const ceilings = new Set<string>()
+    for (const root of opts.jailRoots) {
+      try {
+        ceilings.add(path.dirname(fs.realpathSync(root)))
+      } catch {
+        // ignore missing root
+      }
+    }
+    if (ceilings.size > 0) {
+      gitEnv = { ...process.env, GIT_CEILING_DIRECTORIES: [...ceilings].join(path.delimiter) }
+    }
+  }
 
   let candidates: string[] = []
   const gitRes = spawnSync(
@@ -61,6 +76,7 @@ export function searchWorkspaceFiles(
     ['ls-files', '--cached', '--others', '--exclude-standard'],
     {
       cwd: realDir,
+      ...(gitEnv ? { env: gitEnv } : {}),
       encoding: 'utf8',
       timeout: 3_000,
       maxBuffer: 4 * 1024 * 1024,
@@ -329,9 +345,27 @@ const SKIP_BROWSE_DIR_NAMES = new Set(['node_modules', '__pycache__', '.git', '.
  */
 export function browseHostDirectories(
   requestedPath: string | undefined,
-  opts: { workspaceRoots?: string[]; homeDir?: string } = {},
+  opts: { workspaceRoots?: string[]; homeDir?: string; jailRoots?: string[] } = {},
 ): HostDirBrowseResult {
-  const rawHome = opts.homeDir ?? os.homedir()
+  const realJailRoots: string[] = []
+  if (opts.jailRoots && opts.jailRoots.length > 0) {
+    for (const root of opts.jailRoots) {
+      try {
+        const real = fs.realpathSync(root)
+        if (fs.statSync(real).isDirectory() && !isSensitivePath(real) && !realJailRoots.includes(real)) {
+          realJailRoots.push(real)
+        }
+      } catch {
+        // ignore unavailable jail root
+      }
+    }
+    if (realJailRoots.length === 0) {
+      throw new HubRpcError(ErrorCode.PathNotAllowed, '当前身份没有可用的工作区根目录。')
+    }
+  }
+  const jailed = realJailRoots.length > 0
+
+  const rawHome = jailed ? realJailRoots[0]! : (opts.homeDir ?? os.homedir())
   let homePath = rawHome
   try {
     homePath = fs.realpathSync(rawHome)
@@ -350,17 +384,21 @@ export function browseHostDirectories(
   }
 
   let realDir: string
-  try {
-    const st = fs.statSync(expanded)
-    if (!st.isDirectory()) {
-      throw new HubRpcError(ErrorCode.InvalidParams, `目标路径不是目录：${expanded}`)
+  if (jailed) {
+    realDir = resolveAllowedWorkspacePath(expanded, realJailRoots)
+  } else {
+    try {
+      const st = fs.statSync(expanded)
+      if (!st.isDirectory()) {
+        throw new HubRpcError(ErrorCode.InvalidParams, `目标路径不是目录：${expanded}`)
+      }
+      realDir = fs.realpathSync(expanded)
+    } catch (err) {
+      if (err instanceof HubRpcError) throw err
+      throw new HubRpcError(ErrorCode.NotFound, `主机上不存在该目录：${expanded}`)
     }
-    realDir = fs.realpathSync(expanded)
-  } catch (err) {
-    if (err instanceof HubRpcError) throw err
-    throw new HubRpcError(ErrorCode.NotFound, `主机上不存在该目录：${expanded}`)
+    assertNotSensitive(realDir)
   }
-  assertNotSensitive(realDir)
 
   let rawEntries: fs.Dirent[]
   try {
@@ -377,6 +415,7 @@ export function browseHostDirectories(
     try {
       const realEntry = fs.realpathSync(fullPath)
       if (isSensitivePath(realEntry)) continue
+      if (jailed && !isPathWithinRoots(realEntry, realJailRoots)) continue
       const st = fs.statSync(realEntry)
       if (!st.isDirectory()) continue
       entries.push({
@@ -395,7 +434,9 @@ export function browseHostDirectories(
   let parentPath: string | undefined
   const candidateParent = path.dirname(realDir)
   if (candidateParent && candidateParent !== realDir && !isSensitivePath(candidateParent)) {
-    parentPath = candidateParent
+    if (!jailed || isPathWithinRoots(candidateParent, realJailRoots)) {
+      parentPath = candidateParent
+    }
   }
 
   const quickPaths: HostDirEntry[] = []
@@ -415,9 +456,15 @@ export function browseHostDirectories(
       // ignore missing quick path
     }
   }
-  pushQuick('~', homePath)
-  for (const root of opts.workspaceRoots ?? []) {
-    pushQuick(path.basename(root) || root, root)
+  if (jailed) {
+    for (const root of realJailRoots) {
+      pushQuick(path.basename(root) || root, root)
+    }
+  } else {
+    pushQuick('~', homePath)
+    for (const root of opts.workspaceRoots ?? []) {
+      pushQuick(path.basename(root) || root, root)
+    }
   }
 
   return {
@@ -442,6 +489,8 @@ export interface ReadWorkspaceFileOptions {
   imagePreview?: boolean
   imageThumbnail?: boolean
   allowedThumbnailRoots?: string[]
+  /** When true (required for non-owner scoped viewers), strictly confine all reads inside `workspaceRoots` after symlink resolution. */
+  enforceRootJail?: boolean
 }
 
 export function readWorkspaceFile(
@@ -456,9 +505,16 @@ export function readWorkspaceFile(
 } {
   const opts: ReadWorkspaceFileOptions =
     typeof options === 'boolean' ? { imagePreview: options } : options
-  const expandedPath = typeof filePath === 'string' ? expandHomeShortcut(filePath.trim()) : ''
+  const rawInput = typeof filePath === 'string' ? filePath.trim() : ''
+  if (opts.enforceRootJail && (rawInput === '~' || rawInput.startsWith('~/') || rawInput.startsWith('~\\'))) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '文件路径超出允许访问的工作区目录范围。')
+  }
+  const expandedPath = rawInput ? expandHomeShortcut(rawInput) : ''
   if (!expandedPath || !path.isAbsolute(expandedPath) || expandedPath.includes('\0')) {
     throw new HubRpcError(ErrorCode.PathNotAllowed, 'Invalid file path.')
+  }
+  if (opts.enforceRootJail && expandedPath.split(/[/\\]+/).includes('..')) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '文件路径不允许包含 ".." 上级跳转。')
   }
   const normalizedPath = path.resolve(expandedPath)
   assertNotSensitiveReadTarget(normalizedPath)
@@ -467,6 +523,12 @@ export function readWorkspaceFile(
   try {
     realFile = fs.realpathSync(normalizedPath)
     assertNotSensitiveReadTarget(realFile)
+    if (opts.enforceRootJail) {
+      assertNotSensitive(realFile)
+      if (workspaceRoots.length === 0 || !isPathWithinRoots(realFile, workspaceRoots)) {
+        throw new HubRpcError(ErrorCode.PathNotAllowed, '文件路径超出允许访问的工作区目录范围。')
+      }
+    }
     const st = fs.statSync(realFile)
     if (!st.isFile()) {
       throw new HubRpcError(ErrorCode.InvalidParams, 'Target path is not a regular file.')
@@ -477,7 +539,9 @@ export function readWorkspaceFile(
       if (!isImageExt) {
         throw new HubRpcError(ErrorCode.InvalidParams, '仅支持预览图片文件。')
       }
-      const allowedRoots = opts.allowedThumbnailRoots ?? getAutoThumbnailRoots(workspaceRoots)
+      const allowedRoots = opts.enforceRootJail
+        ? workspaceRoots
+        : (opts.allowedThumbnailRoots ?? getAutoThumbnailRoots(workspaceRoots))
       if (!isPathWithinRoots(realFile, allowedRoots)) {
         throw new HubRpcError(ErrorCode.PathNotAllowed, '图片不在自动缩略图预览目录范围内，请点击手动预览。')
       }
