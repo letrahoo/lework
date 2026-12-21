@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.epochMillis
 import dev.lework.protocol.*
+import dev.lework.store.AGY_PRESET_MODES
 import dev.lework.store.AutomationHostOption
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
@@ -40,6 +41,7 @@ import dev.lework.store.HostScopedAutomationRun
 import dev.lework.store.ResolvedAutomationsView
 import dev.lework.store.canStartTask
 import dev.lework.store.canReviewWithCodex
+import dev.lework.store.codexOnly
 import dev.lework.store.isSameTimezoneId
 import dev.lework.store.resolveAutomationsView
 
@@ -2105,14 +2107,22 @@ private fun ColumnScope.AutomationEditorView(
                     }
 
                     // Execution mode
-                    OptionGroupRow(label = "执行权限档位") {
-                        for (m in listOfNotNull(
+                    val automationModes = if (modeEngine?.id == "agy") {
+                        buildList {
+                            addAll(AGY_PRESET_MODES)
+                            if (mode !in AGY_PRESET_MODES && !mode.codexOnly) add(0, mode)
+                        }
+                    } else {
+                        listOfNotNull(
                             SessionMode.PLAN,
                             SessionMode.AUTO,
                             SessionMode.AUTO_REVIEW.takeIf { canAutoReview },
                             SessionMode.ACCEPT_EDITS,
                             SessionMode.BYPASS_PERMISSIONS,
-                        )) {
+                        )
+                    }
+                    OptionGroupRow(label = "执行权限档位") {
+                        for (m in automationModes) {
                             SelectablePill(
                                 label = modeDisplayLabel(m, modeEngine?.id),
                                 selected = mode == m,
@@ -2149,6 +2159,7 @@ private fun ColumnScope.AutomationEditorView(
                                     selected = engineId == eng.id,
                                     onClick = {
                                         if (mode == SessionMode.AUTO_REVIEW && eng.id != "codex") mode = SessionMode.AUTO
+                                        if (eng.id == "agy" && mode == SessionMode.ACCEPT_EDITS) mode = SessionMode.AUTO
                                         engineId = eng.id
                                         modelId = ""
                                     },

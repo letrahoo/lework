@@ -1155,12 +1155,20 @@ class AgyAcpSession implements EngineSession {
       this.activeMode = mode
       return
     }
-    await this.rpc.request(
-      'session/set_mode',
-      { sessionId: this.acpSessionId, modeId: toAgyAcpModeId(mode) },
-      10_000,
-    )
+    // Set activeMode before awaiting so an in-flight `current_mode_update: "auto"` emitted while
+    // switching into `bypassPermissions` (Turbo) does not clobber the mode back to `auto`.
+    const prevMode = this.activeMode
     this.activeMode = mode
+    try {
+      await this.rpc.request(
+        'session/set_mode',
+        { sessionId: this.acpSessionId, modeId: toAgyAcpModeId(mode) },
+        10_000,
+      )
+    } catch (err) {
+      this.activeMode = prevMode
+      throw err
+    }
   }
 
   async close(): Promise<void> {

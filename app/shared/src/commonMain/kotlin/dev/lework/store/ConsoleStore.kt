@@ -5613,7 +5613,7 @@ class ConsoleStore(
                 }
                 else -> chosenModel?.defaultEffort ?: eng?.defaultEffort ?: s.selectedEffort
             }
-            val nextMode = if (prevActive == null && s.selectedEngineId != engineId && engineId == "codex") {
+            val nextMode = if (prevActive == null && s.selectedEngineId != engineId && (engineId == "codex" || engineId == "agy")) {
                 (eng?.defaultMode ?: SessionMode.AUTO).asDefaultMode.forEngine(eng)
             } else if (switchedDifferentEngine) {
                 eng?.defaultMode ?: s.selectedMode.forEngine(eng)

@@ -203,7 +203,7 @@ export class HostTaskInspector {
         defaultModel: agyCfg.model,
         defaultMode: agyCfg.defaultMode,
         defaultEffort: agyCfg.effort,
-        supportedModes: ['auto', 'acceptEdits', 'plan', 'default', 'bypassPermissions'],
+        supportedModes: ['auto', 'default', 'bypassPermissions'],
       }
     }
     return {

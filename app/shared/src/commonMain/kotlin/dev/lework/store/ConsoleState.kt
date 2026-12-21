@@ -78,15 +78,26 @@ internal val EngineInfo?.canReviewWithCodex: Boolean
 internal val SessionMode.codexOnly: Boolean
     get() = this == SessionMode.AUTO_REVIEW || this == SessionMode.FULL_ACCESS
 
+internal val AGY_PRESET_MODES: List<SessionMode> = listOf(
+    SessionMode.AUTO,
+    SessionMode.DEFAULT,
+    SessionMode.BYPASS_PERMISSIONS,
+)
+
 // A full-access choice belongs to one session and must never seed another.
 internal val SessionMode.asDefaultMode: SessionMode
     get() = if (this == SessionMode.FULL_ACCESS) SessionMode.AUTO else this
 
 // A draft or restored session can outlive a host upgrade or switch engines.
-internal fun SessionMode.forEngine(engine: EngineInfo?): SessionMode =
+internal fun SessionMode.forEngine(engine: EngineInfo?): SessionMode {
     if (codexOnly && (engine?.id != "codex" || this !in engine.supportedModes)) {
-        engine?.defaultMode?.takeUnless { it.codexOnly } ?: SessionMode.DEFAULT
-    } else this
+        return engine?.defaultMode?.takeUnless { it.codexOnly } ?: SessionMode.DEFAULT
+    }
+    if (engine?.id == "agy" && this == SessionMode.ACCEPT_EDITS) {
+        return engine.defaultMode?.takeIf { it in AGY_PRESET_MODES } ?: SessionMode.AUTO
+    }
+    return this
+}
 
 internal val EngineInfo.readinessLabel: String
     get() = when {
@@ -1138,6 +1149,11 @@ data class ConsoleUiState(
             val modes = engine?.supportedModes.orEmpty()
             if (selectedEngineId == "codex" && SessionMode.FULL_ACCESS in modes) {
                 return listOf(SessionMode.AUTO, SessionMode.AUTO_REVIEW, SessionMode.FULL_ACCESS).filter { it in modes }
+            }
+            if (selectedEngineId == "agy") {
+                if (modes.isEmpty()) return AGY_PRESET_MODES
+                val narrowed = AGY_PRESET_MODES.filter { it in modes }
+                if (narrowed.isNotEmpty()) return narrowed
             }
             val available = if (selectedEngineId == "codex") modes else modes.filterNot { it.codexOnly }
             return available.ifEmpty { listOf(SessionMode.AUTO, SessionMode.ACCEPT_EDITS, SessionMode.PLAN, SessionMode.DEFAULT) }
