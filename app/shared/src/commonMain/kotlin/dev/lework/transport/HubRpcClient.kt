@@ -37,6 +37,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -973,6 +974,11 @@ class HubRpcClient(
         val targetWs = hubWsUrlOf(wsUrl)
         logRuntimeEvent("WS", "connecting url=${redactUrlForLog(targetWs)} platform=$platformName")
         val opened = Connection(secureClient.webSocketSession(urlString = targetWs))
+        // A late native upgrade from a cancelled attempt must not replace the new reader.
+        if (!currentCoroutineContext().isActive) {
+            opened.session.cancel()
+            currentCoroutineContext().ensureActive()
+        }
         connection = opened
         readerJob = scope.launch {
             readLoop(opened)
