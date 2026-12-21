@@ -84,6 +84,13 @@ internal val AGY_PRESET_MODES: List<SessionMode> = listOf(
     SessionMode.BYPASS_PERMISSIONS,
 )
 
+internal val CLAUDE_PRESET_MODES: List<SessionMode> = listOf(
+    SessionMode.AUTO,
+    SessionMode.DEFAULT,
+    SessionMode.PLAN,
+    SessionMode.BYPASS_PERMISSIONS,
+)
+
 // A full-access choice belongs to one session and must never seed another.
 internal val SessionMode.asDefaultMode: SessionMode
     get() = if (this == SessionMode.FULL_ACCESS) SessionMode.AUTO else this
@@ -1153,6 +1160,11 @@ data class ConsoleUiState(
             if (selectedEngineId == "agy") {
                 if (modes.isEmpty()) return AGY_PRESET_MODES
                 val narrowed = AGY_PRESET_MODES.filter { it in modes }
+                if (narrowed.isNotEmpty()) return narrowed
+            }
+            if (selectedEngineId == "claude") {
+                if (modes.isEmpty()) return CLAUDE_PRESET_MODES
+                val narrowed = CLAUDE_PRESET_MODES.filter { it in modes }
                 if (narrowed.isNotEmpty()) return narrowed
             }
             val available = if (selectedEngineId == "codex") modes else modes.filterNot { it.codexOnly }

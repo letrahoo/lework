@@ -178,11 +178,17 @@ export class HostTaskInspector {
   } {
     if (engineId === 'claude') {
       const cfg = readClaudeLocalSettings(this.homeDir)
+      const supportedModes: SessionMode[] = [
+        ...(!cfg.autoModeDisabled ? (['auto'] as const) : []),
+        'default',
+        'plan',
+        ...(!cfg.bypassPermissionsDisabled ? (['bypassPermissions'] as const) : []),
+      ]
       return {
         defaultModel: cfg.model,
         defaultMode: cfg.defaultMode,
         defaultEffort: cfg.effort,
-        supportedModes: ['auto', 'acceptEdits', 'plan', 'default', 'bypassPermissions'],
+        supportedModes,
       }
     }
     if (engineId === 'codex') {

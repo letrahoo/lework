@@ -21,7 +21,6 @@ export function normalizeHostMode(raw: unknown, fallback: SessionMode = 'default
     case 'plan':
       return 'plan'
     case 'bypasspermissions':
-    case 'dontask':
     case 'never':
     case 'yolo':
     case 'turbo':
@@ -31,6 +30,7 @@ export function normalizeHostMode(raw: unknown, fallback: SessionMode = 'default
     case 'default':
     case 'manual':
     case 'ask':
+    case 'dontask':
     case 'on-request':
     case 'request-review':
     case 'request_review':
@@ -93,6 +93,11 @@ export function resolveClaudeEffectiveModel(
   return m || undefined
 }
 
+function isRootWithoutSandbox(): boolean {
+  const uid = process.geteuid?.() ?? process.getuid?.()
+  return uid === 0 && !process.env.IS_SANDBOX
+}
+
 export function readClaudeLocalSettings(homeDir = os.homedir()): {
   model?: string
   rawModel?: string
@@ -100,33 +105,61 @@ export function readClaudeLocalSettings(homeDir = os.homedir()): {
   defaultMode: SessionMode
   effort: ReasoningEffort
   usesExternalAuth?: boolean
+  autoModeDisabled?: boolean
+  bypassPermissionsDisabled?: boolean
 } {
   const settingsPath = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(homeDir, '.claude'), 'settings.json')
+  const rootBypassDisabled = isRootWithoutSandbox()
   try {
     if (fs.existsSync(settingsPath)) {
       const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
         model?: string
         defaultMode?: string
+        disableAutoMode?: string
         effortLevel?: string
         env?: Record<string, string>
         apiKeyHelper?: unknown
-        permissions?: { defaultMode?: string }
+        permissions?: {
+          defaultMode?: string
+          disableAutoMode?: string
+          disableBypassPermissionsMode?: string
+        }
       }
+      const autoModeDisabled =
+        parsed.disableAutoMode === 'disable' || parsed.permissions?.disableAutoMode === 'disable'
+      const bypassPermissionsDisabled =
+        rootBypassDisabled || parsed.permissions?.disableBypassPermissionsMode === 'disable'
       const rawMode = parsed.permissions?.defaultMode ?? parsed.defaultMode
       const rawModel = typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : undefined
+      // Mirror Claude Code 2.1+ / claude-agent-acp: unset defaultMode starts in Auto when allowed.
+      let defaultMode: SessionMode =
+        typeof rawMode === 'string' && rawMode.trim()
+          ? normalizeHostMode(rawMode, 'default')
+          : autoModeDisabled
+            ? 'default'
+            : 'auto'
+      if (defaultMode === 'auto' && autoModeDisabled) defaultMode = 'default'
+      if (defaultMode === 'bypassPermissions' && bypassPermissionsDisabled) defaultMode = 'default'
       return {
         model: resolveClaudeEffectiveModel(rawModel, parsed.env),
         rawModel,
         env: parsed.env,
-        defaultMode: normalizeHostMode(rawMode, 'default'),
+        defaultMode,
         effort: normalizeHostEffort(parsed.effortLevel, 'medium'),
         usesExternalAuth: Boolean(parsed.apiKeyHelper || parsed.env?.ANTHROPIC_BASE_URL || parsed.env?.ANTHROPIC_AUTH_TOKEN || parsed.env?.ANTHROPIC_API_KEY),
+        autoModeDisabled,
+        bypassPermissionsDisabled,
       }
     }
   } catch {
     // ignore
   }
-  return { defaultMode: 'default', effort: 'medium' }
+  return {
+    defaultMode: 'auto',
+    effort: 'medium',
+    autoModeDisabled: false,
+    bypassPermissionsDisabled: rootBypassDisabled,
+  }
 }
 
 export function readCodexLocalSettings(

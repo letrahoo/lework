@@ -34,6 +34,7 @@ import dev.lework.platform.epochMillis
 import dev.lework.protocol.*
 import dev.lework.store.AGY_PRESET_MODES
 import dev.lework.store.AutomationHostOption
+import dev.lework.store.CLAUDE_PRESET_MODES
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostScopedAutomation
@@ -2107,13 +2108,22 @@ private fun ColumnScope.AutomationEditorView(
                     }
 
                     // Execution mode
-                    val automationModes = if (modeEngine?.id == "agy") {
-                        buildList {
+                    val automationModes = when (modeEngine?.id) {
+                        "agy" -> buildList {
                             addAll(AGY_PRESET_MODES)
                             if (mode !in AGY_PRESET_MODES && !mode.codexOnly) add(0, mode)
                         }
-                    } else {
-                        listOfNotNull(
+                        "claude" -> buildList {
+                            val supported = modeEngine.supportedModes
+                            val presets = if (supported.isEmpty()) {
+                                CLAUDE_PRESET_MODES
+                            } else {
+                                CLAUDE_PRESET_MODES.filter { it in supported }.ifEmpty { CLAUDE_PRESET_MODES }
+                            }
+                            addAll(presets)
+                            if (mode !in presets && !mode.codexOnly) add(0, mode)
+                        }
+                        else -> listOfNotNull(
                             SessionMode.PLAN,
                             SessionMode.AUTO,
                             SessionMode.AUTO_REVIEW.takeIf { canAutoReview },
@@ -2160,6 +2170,17 @@ private fun ColumnScope.AutomationEditorView(
                                     onClick = {
                                         if (mode == SessionMode.AUTO_REVIEW && eng.id != "codex") mode = SessionMode.AUTO
                                         if (eng.id == "agy" && mode == SessionMode.ACCEPT_EDITS) mode = SessionMode.AUTO
+                                        if (eng.id == "claude") {
+                                            if (mode == SessionMode.ACCEPT_EDITS) {
+                                                mode = if (eng.supportedModes.isEmpty() || SessionMode.AUTO in eng.supportedModes) {
+                                                    SessionMode.AUTO
+                                                } else {
+                                                    SessionMode.DEFAULT
+                                                }
+                                            } else if (eng.supportedModes.isNotEmpty() && mode !in eng.supportedModes) {
+                                                mode = eng.defaultMode ?: SessionMode.DEFAULT
+                                            }
+                                        }
                                         engineId = eng.id
                                         modelId = ""
                                     },
