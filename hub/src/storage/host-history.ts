@@ -33,6 +33,7 @@ import {
   classifyRawToolCall,
   isFilesystemRoot,
   mergeUniqueWorkspaces,
+  mergeWorkspacesPreservingPrimary,
   readFirstAndLastLines,
   type CachedTranscript,
   type HostTranscriptEntry,
@@ -454,8 +455,9 @@ export class HostTaskInspector {
       if (!prev) continue
       const isRich = this.watched.has(id) || this.transcriptCache.has(id)
       if (!isRich) continue
-      const mergedWorkspaces = mergeUniqueWorkspaces(
-        [...(prev.meta.workspaces ?? []), ...(entry.meta.workspaces ?? [])],
+      const mergedWorkspaces = mergeWorkspacesPreservingPrimary(
+        entry.meta.cwd || prev.meta.cwd,
+        [...(entry.meta.workspaces ?? []), ...(prev.meta.workspaces ?? [])],
         this.homeDir,
       )
       const activeWatch = this.watched.get(id)
@@ -551,9 +553,9 @@ export class HostTaskInspector {
     return entry.meta.engineId === 'codex'
       ? parseCodexTranscript(sessionId, entry.filePath)
       : entry.meta.engineId === 'claude'
-        ? parseClaudeTranscript(sessionId, entry.filePath, claudeCfg?.env)
+        ? parseClaudeTranscript(sessionId, entry.filePath, claudeCfg?.env, this.homeDir)
         : entry.meta.engineId === 'agy'
-          ? parseAgyTranscript(sessionId, entry.filePath, this.agyModelsCache ?? undefined)
+          ? parseAgyTranscript(sessionId, entry.filePath, this.agyModelsCache ?? undefined, this.homeDir)
           : entry.meta.engineId === 'dsh'
             ? parseDshTranscript(sessionId, entry.filePath)
             : entry.meta.engineId === 'pi'
@@ -886,8 +888,9 @@ export class HostTaskInspector {
       queuedPrompts = this.filterSuppressedQueuedPrompts(sessionId, queuedPrompts)
     }
 
-    const mergedWorkspaces = mergeUniqueWorkspaces(
-      [...(entry.meta.workspaces ?? [entry.meta.cwd]), ...extraWorkspaces],
+    const mergedWorkspaces = mergeWorkspacesPreservingPrimary(
+      entry.meta.cwd,
+      [...(entry.meta.workspaces ?? []), ...extraWorkspaces],
       this.homeDir,
     )
     const fallbackCwd = isFilesystemRoot(entry.meta.cwd) ? this.homeDir : entry.meta.cwd

@@ -118,6 +118,7 @@ export function scanClaudeSessions(
       if (rt?.cwd) cwds.unshift(rt.cwd)
       const workspaces = mergeUniqueWorkspaces(
         cwds.length > 0 ? cwds : [decodeClaudeProjectSlug(slug)],
+        homeDir,
       )
       const primaryCwd = workspaces[0] ?? decodeClaudeProjectSlug(slug)
 
@@ -415,6 +416,7 @@ export function parseClaudeTranscript(
   sessionId: string,
   filePath: string,
   claudeEnv?: Record<string, string>,
+  homeDir = os.homedir(),
 ): ParsedHostTranscript {
   const events: AgentEvent[] = []
   const workspaces: string[] = []
@@ -664,7 +666,7 @@ export function parseClaudeTranscript(
               continue
             }
             if (part.input && typeof part.input === 'object') {
-              extractProjectRootFromToolInput(part.input as Record<string, unknown>, workspaces)
+              extractProjectRootFromToolInput(part.input as Record<string, unknown>, workspaces, homeDir)
             }
             const rawInput = part.input ? JSON.stringify(part.input) : undefined
             const normalized = classifyRawToolCall(part.name, rawInput)

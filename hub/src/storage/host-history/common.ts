@@ -265,6 +265,46 @@ export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir
   return out
 }
 
+/**
+ * Merges supplementary workspace paths onto an already-resolved primary `cwd` without allowing
+ * incidental tool-call paths discovered during transcript parsing to displace the primary `cwd`
+ * (which would cause sidebar project grouping to jump on session open or Hub restart).
+ *
+ * When `primaryCwd` is missing, unreadable, or filesystem root (`/`), falls back to
+ * `mergeUniqueWorkspaces`.
+ */
+export function mergeWorkspacesPreservingPrimary(
+  primaryCwd: string | undefined,
+  extraCandidates: string[],
+  homeDir = os.homedir(),
+): string[] {
+  const extras = mergeUniqueWorkspaces(extraCandidates, homeDir)
+  const rawPrimary = primaryCwd?.trim()
+  if (!rawPrimary || isFilesystemRoot(rawPrimary)) {
+    return extras
+  }
+  let realPrimary: string | undefined
+  try {
+    const resolved = fs.realpathSync(rawPrimary)
+    if (fs.statSync(resolved).isDirectory() && !isFilesystemRoot(resolved)) {
+      realPrimary = resolved
+    }
+  } catch {
+    // ignore missing or non-directory primaryCwd; fall back to extras
+  }
+  if (!realPrimary) {
+    return extras
+  }
+  const out = [realPrimary]
+  const seen = new Set<string>([realPrimary])
+  for (const candidate of extras) {
+    if (seen.has(candidate)) continue
+    seen.add(candidate)
+    out.push(candidate)
+  }
+  return out
+}
+
 export function classifyRawToolCall(
   rawName: string,
   rawInput?: string,
