@@ -11,7 +11,7 @@ enum class SidebarGroupingMode {
 
 const val FALLBACK_PROJECT_GROUP_KEY = "__other_workspace__"
 const val HOST_SECTION_KEY_PREFIX = "__host_section__::"
-private const val FALLBACK_PROJECT_GROUP_NAME = "通用 / 主目录"
+private const val HOME_PROJECT_GROUP_NAME = "~"
 
 internal fun hostSectionCollapseKey(hostId: String): String =
     "$HOST_SECTION_KEY_PREFIX${hostId.trim()}"
@@ -35,27 +35,6 @@ data class SessionHostSection(
     val isOnline: Boolean
         get() = phase == HostConnectionPhase.CONNECTED
 }
-
-private val GENERIC_CONTAINER_NAMES = setOf(
-    "users",
-    "home",
-    "root",
-    "work",
-    "personal",
-    "projects",
-    "project",
-    "repos",
-    "repo",
-    "code",
-    "codes",
-    "my-projects",
-    "developer",
-    "workspace",
-    "workspaces",
-    "desktop",
-    "documents",
-    "downloads",
-)
 
 data class SessionProjectGroup(
     val key: String,
@@ -82,31 +61,48 @@ internal fun normalizeProjectPath(raw: String): String {
     return unified.trimEnd('/')
 }
 
-internal fun isGenericOrHomeProjectPath(normalizedPath: String): Boolean {
+/**
+ * Returns true only for empty paths, filesystem root (`/`), or a user's home root itself
+ * (`~`, `/Users/<name>`, `/home/<name>`, `/data00/home/<name>`, `/root`, `C:/Users/<name>`).
+ *
+ * Concrete subdirectories directly under home (e.g. `~/Desktop`, `~/my-projects`, `~/work`,
+ * `~/personal`) return false so sessions split strictly by their actual launch directory.
+ */
+internal fun isHomeOrRootProjectPath(normalizedPath: String): Boolean {
     if (normalizedPath.isEmpty() || normalizedPath == "/" || normalizedPath == "~") return true
     val parts = normalizedPath.trimStart('/').split('/').filter { it.isNotEmpty() }
     if (parts.isEmpty()) return true
-    // Locate the home-root marker (`/Users/<name>`, `/home/<name>`, or mounted variants such as
-    // `/data00/home/<name>`); only look at the first few segments so deep project paths are unaffected.
-    val homeIdx = parts.take(3).indexOfFirst { it.lowercase() == "users" || it.lowercase() == "home" }
-    val last = parts.last().lowercase()
+    if (parts.size == 1 && parts[0].equals("root", ignoreCase = true)) return true
+    // Locate the home-root marker (`/Users/<name>`, `/home/<name>`, `C:/Users/<name>`, or mounted
+    // variants such as `/data00/home/<name>`); only inspect the first few segments so deep project
+    // paths containing a `users` or `home` directory remain unaffected.
+    val homeIdx = parts.take(3).indexOfFirst {
+        it.equals("users", ignoreCase = true) || it.equals("home", ignoreCase = true)
+    }
     if (homeIdx >= 0) {
         val afterHome = parts.size - (homeIdx + 2) // segments below `<home>/<name>`
         if (afterHome <= 0) return true
-        if (afterHome == 1 && last in GENERIC_CONTAINER_NAMES) return true
     }
-    if (parts.size == 1 && last in GENERIC_CONTAINER_NAMES) return true
     return false
 }
 
 internal fun compactProjectDisplayPath(normalizedPath: String): String {
     if (normalizedPath.isEmpty()) return ""
-    val match = Regex("^(?:/[^/]+)?/(?:Users|home)/[^/]+(/.*)?$").matchEntire(normalizedPath)
+    if (normalizedPath == "~" || normalizedPath == "/root") return "~"
+    if (normalizedPath.startsWith("/root/")) return "~${normalizedPath.removePrefix("/root")}"
+    val match = Regex("^(?:/[^/]+|[A-Za-z]:)?/(?:Users|home)/[^/]+(/.*)?$").matchEntire(normalizedPath)
     if (match != null) {
         val rest = match.groupValues.getOrNull(1).orEmpty()
         return if (rest.isEmpty()) "~" else "~$rest"
     }
     return normalizedPath
+}
+
+internal fun projectDirectoryShortLabel(rawPath: String, emptyFallback: String = "~"): String {
+    val norm = normalizeProjectPath(rawPath)
+    if (norm.isEmpty()) return emptyFallback
+    if (isHomeOrRootProjectPath(norm)) return if (norm == "/") "/" else HOME_PROJECT_GROUP_NAME
+    return norm.substringAfterLast('/').ifBlank { norm }
 }
 
 internal fun resolveSessionPrimaryProjectPath(session: SessionMeta): String {
@@ -121,11 +117,11 @@ internal fun resolveSessionProjectGroupKey(
     knownProjectRoots: Set<String> = emptySet(),
 ): String {
     val normalized = resolveSessionPrimaryProjectPath(session)
-    if (isGenericOrHomeProjectPath(normalized)) {
+    if (isHomeOrRootProjectPath(normalized)) {
         return FALLBACK_PROJECT_GROUP_KEY
     }
-    // Keep exact launch directory per project so subdirectory sessions (e.g. `.../lework/hub`)
-    // form their own project group instead of being silently swallowed by an ancestor directory.
+    // Keep exact launch directory per project so subdirectory sessions (e.g. `.../lework/hub`
+    // or `~/my-projects`) form their own project group instead of being merged or swallowed.
     // (`knownProjectRoots` is preserved in the signature for API compatibility.)
     @Suppress("UNUSED_EXPRESSION")
     knownProjectRoots
@@ -139,13 +135,13 @@ internal fun collectKnownProjectRoots(
     val out = LinkedHashSet<String>()
     for (ws in workspaces) {
         val norm = normalizeProjectPath(ws.path)
-        if (!isGenericOrHomeProjectPath(norm)) {
+        if (!isHomeOrRootProjectPath(norm)) {
             out.add(norm)
         }
     }
     for (sess in sessions) {
         val norm = resolveSessionPrimaryProjectPath(sess)
-        if (!isGenericOrHomeProjectPath(norm)) {
+        if (!isHomeOrRootProjectPath(norm)) {
             out.add(norm)
         }
     }
@@ -165,7 +161,7 @@ internal fun buildSessionProjectGroups(
     for (ws in workspaces) {
         if (!ws.pinned) continue
         val norm = normalizeProjectPath(ws.path)
-        if (norm.isNotEmpty() && !isGenericOrHomeProjectPath(norm)) {
+        if (norm.isNotEmpty() && !isHomeOrRootProjectPath(norm)) {
             pinnedPaths.add(norm)
         }
     }
@@ -207,7 +203,7 @@ internal fun buildSessionProjectGroups(
         val isPinnedProject = !isFallback && key in pinnedPaths
         val sortedSessions = list.sortedWith(sidebarSessionComparator)
         val displayName = if (isFallback) {
-            FALLBACK_PROJECT_GROUP_NAME
+            HOME_PROJECT_GROUP_NAME
         } else {
             val base = key.substringAfterLast('/').ifBlank { key }
             val count = baseNameCounts[base.lowercase()] ?: 0
@@ -231,7 +227,7 @@ internal fun buildSessionProjectGroups(
             key = key,
             displayName = displayName,
             fullPath = if (isFallback) "" else key,
-            compactPath = if (isFallback) "" else compactProjectDisplayPath(key),
+            compactPath = if (isFallback) HOME_PROJECT_GROUP_NAME else compactProjectDisplayPath(key),
             isFallback = isFallback,
             isPinnedProject = isPinnedProject,
             sessions = sortedSessions,

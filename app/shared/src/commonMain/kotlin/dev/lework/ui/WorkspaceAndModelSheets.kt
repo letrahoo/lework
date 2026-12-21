@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -186,6 +187,7 @@ internal fun WorkspacePickerSheet(
     onStartNewInWorkspace: (String) -> Unit,
     onAddDirectory: (() -> Unit)? = null,
     onRemoveWorkspace: ((Workspace) -> Unit)? = null,
+    onMoveActiveSessionWorkspace: (() -> Unit)? = null,
     onDismissWorkspaceFeedback: () -> Unit = {},
     onDone: () -> Unit,
 ) {
@@ -303,14 +305,51 @@ internal fun WorkspacePickerSheet(
                     }
                 }
             }
-            Text(
-                text = "当前会话绑定的工作上下文（点击可浏览文件）",
-                fontSize = 12.sp,
-                color = Everforest.CommentGrey,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "当前会话绑定的工作上下文（点击可浏览文件）",
+                    fontSize = 12.sp,
+                    color = Everforest.CommentGrey,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!state.isFamilyMemberRole && activeWt == null && onMoveActiveSessionWorkspace != null) {
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = Everforest.Bg2,
+                        border = BorderStroke(1.dp, Everforest.Aqua.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .clickable(enabled = !state.workspaceActionBusy, onClick = onMoveActiveSessionWorkspace)
+                            .testTag("workspace_btn_move_session_dir"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                contentDescription = null,
+                                tint = Everforest.Aqua,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "修改归属目录",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.Aqua,
+                            )
+                        }
+                    }
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 sessionWsList.forEachIndexed { idx, wsPath ->
-                    val folderName = wsPath.trimEnd('/').substringAfterLast('/').ifBlank { wsPath }
+                    val folderName = projectDirectoryShortLabel(wsPath, emptyFallback = wsPath)
                     val isInitial = idx == 0
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -356,6 +395,19 @@ internal fun WorkspacePickerSheet(
                                             color = if (isInitial) Everforest.CodeGreen else Everforest.CommentGrey,
                                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                         )
+                                    }
+                                    if (isInitial && !activeSess.customCwd.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Everforest.BgYellow,
+                                        ) {
+                                            Text(
+                                                text = "已自定义",
+                                                fontSize = 10.sp,
+                                                color = Everforest.BoldGold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -780,7 +832,7 @@ internal fun WorkspaceFileTreeSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 activeWsList.forEachIndexed { idx, wsPath ->
-                    val short = wsPath.trimEnd('/').substringAfterLast('/').ifBlank { wsPath }
+                    val short = projectDirectoryShortLabel(wsPath, emptyFallback = wsPath)
                     val isCurrentRoot = state.currentBrowsePath.startsWith(wsPath)
                     SidebarFilterPill(
                         label = if (idx == 0) "$short · 主目录" else short,

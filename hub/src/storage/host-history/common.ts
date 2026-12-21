@@ -226,20 +226,18 @@ export function extractProjectRootFromToolInput(
 export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir()): string[] {
   const out: string[] = []
   const seenReal = new Set<string>()
-  const genericDirs = new Set<string>()
+  const homeDirs = new Set<string>()
   for (const alias of resolveHomeAliases(homeDir)) {
-    for (const dir of [alias, path.join(alias, 'work'), path.join(alias, 'personal')]) {
-      genericDirs.add(dir)
-      try {
-        genericDirs.add(fs.realpathSync(dir))
-      } catch {
-        // ignore missing dir
-      }
+    homeDirs.add(alias)
+    try {
+      homeDirs.add(fs.realpathSync(alias))
+    } catch {
+      // ignore missing home dir
     }
   }
 
   const specific: string[] = []
-  const generic: string[] = []
+  const homeFallbacks: string[] = []
 
   for (const raw of candidates) {
     if (!raw) continue
@@ -249,8 +247,8 @@ export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir
       if (isFilesystemRoot(real)) continue
       if (seenReal.has(real)) continue
       seenReal.add(real)
-      if (genericDirs.has(real)) {
-        generic.push(real)
+      if (homeDirs.has(real)) {
+        homeFallbacks.push(real)
       } else {
         specific.push(real)
       }
@@ -259,8 +257,8 @@ export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir
     }
   }
   out.push(...specific)
-  if (out.length === 0 && generic.length > 0) {
-    out.push(generic[0]!)
+  if (out.length === 0 && homeFallbacks.length > 0) {
+    out.push(homeFallbacks[0]!)
   }
   return out
 }

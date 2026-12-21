@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.sp
 import dev.lework.protocol.SessionMeta
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.compactProjectDisplayPath
-import dev.lework.store.isGenericOrHomeProjectPath
+import dev.lework.store.isHomeOrRootProjectPath
 import dev.lework.store.normalizeProjectPath
 import dev.lework.store.resolveSessionPrimaryProjectPath
 
@@ -54,7 +54,7 @@ internal fun collectMoveWorkspaceCandidates(
     val byPath = LinkedHashMap<String, RawEntry>()
     for (ws in workspaces) {
         val norm = normalizeProjectPath(ws.path)
-        if (norm.isEmpty() || isGenericOrHomeProjectPath(norm)) continue
+        if (norm.isEmpty() || isHomeOrRootProjectPath(norm)) continue
         val prev = byPath[norm]
         byPath[norm] = RawEntry(
             path = norm,
@@ -64,7 +64,7 @@ internal fun collectMoveWorkspaceCandidates(
     }
     for (sess in sessions) {
         val norm = resolveSessionPrimaryProjectPath(sess)
-        if (norm.isEmpty() || isGenericOrHomeProjectPath(norm)) continue
+        if (norm.isEmpty() || isHomeOrRootProjectPath(norm)) continue
         if (!byPath.containsKey(norm)) {
             byPath[norm] = RawEntry(
                 path = norm,
@@ -159,8 +159,8 @@ internal fun MoveSessionWorkspaceContent(
     }
     val currentLocationLabel = remember(currentNorm) {
         val compact = compactProjectDisplayPath(currentNorm).ifEmpty { "~" }
-        if (isGenericOrHomeProjectPath(currentNorm)) {
-            "通用 / 主目录 ($compact)"
+        if (isHomeOrRootProjectPath(currentNorm)) {
+            "~ (用户主目录)"
         } else {
             compact
         }

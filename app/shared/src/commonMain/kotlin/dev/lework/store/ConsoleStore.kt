@@ -5657,9 +5657,7 @@ class ConsoleStore(
                 val updated = result.session
                 val updatedWorkspaces = result.workspaces
                 val destKey = resolveSessionProjectGroupKey(updated)
-                val destLabel = normalizeProjectPath(updated.cwd)
-                    .substringAfterLast('/')
-                    .ifBlank { updated.cwd }
+                val destLabel = projectDirectoryShortLabel(updated.cwd, emptyFallback = updated.cwd)
                 val noticeText = if (cleanCwd.isEmpty()) {
                     "已恢复会话原始目录"
                 } else {

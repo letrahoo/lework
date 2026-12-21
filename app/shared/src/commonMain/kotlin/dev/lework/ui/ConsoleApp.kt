@@ -934,6 +934,15 @@ private fun MobileConsoleApp(
                     onRemoveWorkspace = { ws ->
                         store.removeWorkspaceDirectory(ws.path)
                     },
+                    onMoveActiveSessionWorkspace = state.activeSession
+                        ?.takeIf { !state.isFamilyMemberRole && it.worktree == null }
+                        ?.let { sess ->
+                            {
+                                showWorkspaceSheet = false
+                                movingSessionId = sess.id
+                                movingSessionHostId = state.effectiveActiveHostId
+                            }
+                        },
                     onDismissWorkspaceFeedback = store::clearWorkspaceActionFeedback,
                     onDone = { showWorkspaceSheet = false },
                 )

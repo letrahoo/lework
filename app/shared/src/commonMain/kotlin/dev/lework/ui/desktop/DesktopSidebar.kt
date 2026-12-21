@@ -2488,13 +2488,19 @@ private fun DesktopProjectGroupHeader(
             contentAlignment = Alignment.CenterStart,
         ) {
             LeworkTooltip(
-                label = group.displayName,
+                label = if (group.isFallback) "用户主目录 (~)" else group.displayName,
                 subtitle = buildString {
                     if ((showHostBadge || nestedInHostSection) && !group.hostDisplayName.isNullOrBlank()) {
                         append(group.hostDisplayName)
                         append(" · ")
                     }
-                    append(group.compactPath.ifEmpty { "未关联特定项目目录" })
+                    append(
+                        if (group.isFallback) {
+                            "在主目录启动或未指定工作区的会话"
+                        } else {
+                            group.compactPath.ifEmpty { "~" }
+                        },
+                    )
                 },
             ) {
                 Row(
@@ -2791,7 +2797,7 @@ private fun DesktopSessionRow(
             }
 
             if (showInlineActions) {
-                // Direct Desktop Hover Inline Action Buttons: [标为已读 (if unread)] [重命名] [归档] [置顶 Pin]
+                // Direct Desktop Hover Inline Action Buttons: [标为已读 (if unread)] [重命名] [归类目录] [归档] [置顶 Pin]
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -2818,6 +2824,18 @@ private fun DesktopSessionRow(
                         testTag = "session_rename_${session.id}",
                         onClick = onRename,
                     )
+                    if (allowMoveWorkspace && session.worktree == null) {
+                        LeworkIconActionButton(
+                            icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                            tooltip = "归类到项目目录…",
+                            idleTint = Everforest.Grey1,
+                            hoverTint = Everforest.Aqua,
+                            size = 24.dp,
+                            iconSize = 13.5.dp,
+                            testTag = "session_move_workspace_${session.id}",
+                            onClick = onMoveWorkspace,
+                        )
+                    }
                     LeworkIconActionButton(
                         icon = if (session.archived) Icons.Rounded.Unarchive else Icons.Rounded.Inventory2,
                         tooltip = if (session.archived) "移出归档" else "归档会话",
