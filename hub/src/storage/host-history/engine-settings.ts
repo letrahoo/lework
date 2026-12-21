@@ -10,24 +10,33 @@ const execFileAsync = promisify(execFile)
 
 export function normalizeHostMode(raw: unknown, fallback: SessionMode = 'default'): SessionMode {
   if (typeof raw !== 'string') return fallback
-  switch (raw.trim()) {
+  switch (raw.trim().toLowerCase()) {
     case 'auto':
       return 'auto'
-    case 'acceptEdits':
+    case 'acceptedits':
+    case 'accept-edits':
     case 'auto-edit':
     case 'auto_edit':
       return 'acceptEdits'
     case 'plan':
       return 'plan'
-    case 'bypassPermissions':
-    case 'dontAsk':
+    case 'bypasspermissions':
+    case 'dontask':
     case 'never':
     case 'yolo':
+    case 'turbo':
+    case 'always-proceed':
+    case 'always_proceed':
       return 'bypassPermissions'
     case 'default':
     case 'manual':
     case 'ask':
     case 'on-request':
+    case 'request-review':
+    case 'request_review':
+    case 'proceed-in-sandbox':
+    case 'proceed_in_sandbox':
+    case 'strict':
       return 'default'
     default:
       return fallback
@@ -429,6 +438,26 @@ export function parseAgyModelString(
   return { modelId: slug || undefined, effort }
 }
 
+function normalizeAgyPresetMode(raw: unknown, fallback: SessionMode = 'auto'): SessionMode {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim()
+  // AGY CLI 1.6+ saves `"agentMode": ""` when the user explicitly selects Default (Request review).
+  if (trimmed === '') return 'default'
+  const normalized = normalizeHostMode(trimmed, fallback)
+  switch (normalized) {
+    case 'auto':
+      return 'auto'
+    case 'bypassPermissions':
+      return 'bypassPermissions'
+    case 'default':
+    case 'acceptEdits':
+    case 'plan':
+      return 'default'
+    default:
+      return fallback
+  }
+}
+
 export function readAgyLocalSettings(
   homeDir = os.homedir(),
   catalog?: EngineModelSpec[],
@@ -442,13 +471,27 @@ export function readAgyLocalSettings(
     if (fs.existsSync(settingsPath)) {
       const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
         model?: string
+        agentMode?: string
+        toolPermission?: string
+        permissionPreset?: string
         permissions?: { defaultMode?: string }
       }
       const resolved = parseAgyModelString(parsed.model, catalog)
+      const toolPerm = typeof parsed.toolPermission === 'string' ? parsed.toolPermission.trim().toLowerCase() : ''
+      let defaultMode: SessionMode = 'auto'
+      if (toolPerm === 'strict') {
+        defaultMode = 'default'
+      } else if (typeof parsed.agentMode === 'string') {
+        defaultMode = normalizeAgyPresetMode(parsed.agentMode, 'auto')
+      } else if (typeof parsed.permissionPreset === 'string') {
+        defaultMode = normalizeAgyPresetMode(parsed.permissionPreset, 'auto')
+      } else if (typeof parsed.permissions?.defaultMode === 'string') {
+        defaultMode = normalizeAgyPresetMode(parsed.permissions.defaultMode, 'auto')
+      }
       return {
         model: resolved.modelId,
         effort: resolved.effort ?? 'high',
-        defaultMode: normalizeHostMode(parsed.permissions?.defaultMode, 'auto'),
+        defaultMode,
       }
     }
   } catch {

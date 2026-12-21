@@ -110,8 +110,8 @@ internal fun modeDisplayLabel(mode: SessionMode, engineId: String? = null): Stri
     SessionMode.FULL_ACCESS -> "完全访问"
     SessionMode.ACCEPT_EDITS -> "自动改码"
     SessionMode.PLAN -> "仅规划"
-    SessionMode.DEFAULT -> "逐步确认"
-    SessionMode.BYPASS_PERMISSIONS -> "免审批"
+    SessionMode.DEFAULT -> if (engineId == "agy") "请求确认" else "逐步确认"
+    SessionMode.BYPASS_PERMISSIONS -> if (engineId == "agy") "Turbo 免审批" else "免审批"
 }
 
 internal fun ConsoleUiState.composerModeLabel(): String {
@@ -119,8 +119,8 @@ internal fun ConsoleUiState.composerModeLabel(): String {
     return if (codexModeForNextMessage) "下条 · $label" else label
 }
 
-internal fun modeDescription(mode: SessionMode, engineId: String? = null): String = if (engineId == "codex") {
-    when (mode) {
+internal fun modeDescription(mode: SessionMode, engineId: String? = null): String = when (engineId) {
+    "codex" -> when (mode) {
         SessionMode.AUTO -> "修改工作区外文件或联网前询问你"
         SessionMode.AUTO_REVIEW -> "仅在操作可能有风险时询问你"
         SessionMode.FULL_ACCESS -> "可自由联网、读写主机所有文件"
@@ -129,14 +129,24 @@ internal fun modeDescription(mode: SessionMode, engineId: String? = null): Strin
         SessionMode.DEFAULT -> "默认只读，申请更多权限时询问"
         SessionMode.BYPASS_PERMISSIONS -> "可读写工作区，直接拒绝额外权限请求"
     }
-} else when (mode) {
-    SessionMode.AUTO -> "自动执行常规命令与文件改动，高风险操作前确认"
-    SessionMode.AUTO_REVIEW -> "由 Codex 评估额外权限请求"
-    SessionMode.FULL_ACCESS -> "无需审批，可联网并读写主机上的所有文件"
-    SessionMode.ACCEPT_EDITS -> "自动写入代码编辑，执行终端命令前需你确认"
-    SessionMode.PLAN -> "仅输出分析与规划方案，不修改文件或执行命令"
-    SessionMode.DEFAULT -> "每次文件修改与终端命令执行前均需手动确认"
-    SessionMode.BYPASS_PERMISSIONS -> "跳过全部权限确认，全程自动连续执行"
+    "agy" -> when (mode) {
+        SessionMode.AUTO -> "常规改动与沙箱命令自动执行，越界或高风险操作前询问你"
+        SessionMode.DEFAULT -> "沙箱内命令自动运行，敏感修改或沙箱外操作前询问你"
+        SessionMode.BYPASS_PERMISSIONS -> "跳过权限确认，全程自动连续执行（仍遵守显式禁止规则）"
+        SessionMode.PLAN -> "先输出分析与规划方案，确认后再修改文件或执行命令"
+        SessionMode.ACCEPT_EDITS -> "自动写入工作区代码编辑，执行终端命令前询问你"
+        SessionMode.AUTO_REVIEW -> "由 Codex 评估额外权限请求"
+        SessionMode.FULL_ACCESS -> "无需审批，可联网并读写主机上的所有文件"
+    }
+    else -> when (mode) {
+        SessionMode.AUTO -> "自动执行常规命令与文件改动，高风险操作前确认"
+        SessionMode.AUTO_REVIEW -> "由 Codex 评估额外权限请求"
+        SessionMode.FULL_ACCESS -> "无需审批，可联网并读写主机上的所有文件"
+        SessionMode.ACCEPT_EDITS -> "自动写入代码编辑，执行终端命令前需你确认"
+        SessionMode.PLAN -> "仅输出分析与规划方案，不修改文件或执行命令"
+        SessionMode.DEFAULT -> "每次文件修改与终端命令执行前均需手动确认"
+        SessionMode.BYPASS_PERMISSIONS -> "跳过全部权限确认，全程自动连续执行"
+    }
 }
 
 internal fun modeIcon(mode: SessionMode): ImageVector = when (mode) {

@@ -156,16 +156,18 @@ class ComposerModePickerTest {
         waitForIdle()
         onNodeWithTag("composer_mode_menu").assertIsDisplayed()
         onNodeWithTag("composer_mode_option_auto").assertIsDisplayed()
-        onNodeWithTag("composer_mode_option_plan").assertIsDisplayed()
+        onNodeWithTag("composer_mode_option_default").assertIsDisplayed()
         onNodeWithTag("composer_mode_option_bypass_permissions").assertIsDisplayed()
+        onNodeWithTag("composer_mode_option_accept_edits").assertDoesNotExist()
+        onNodeWithTag("composer_mode_option_plan").assertDoesNotExist()
 
-        // Directly jump to PLAN without cycling through intermediate modes
-        onNodeWithTag("composer_mode_option_plan").performClick()
+        // Directly jump to DEFAULT (Request review) without cycling through intermediate modes
+        onNodeWithTag("composer_mode_option_default").performClick()
         waitForIdle()
 
-        assertEquals(SessionMode.PLAN, pickedMode)
+        assertEquals(SessionMode.DEFAULT, pickedMode)
         onNodeWithTag("composer_mode_menu").assertDoesNotExist()
-        onNodeWithText("仅规划", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("请求确认", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -245,11 +247,11 @@ class ComposerModePickerTest {
         onNodeWithTag("composer_mode_btn").assertIsDisplayed().performClick()
         waitForIdle()
         onNodeWithTag("composer_mode_menu").assertIsDisplayed()
-        onNodeWithTag("composer_mode_option_plan").performClick()
+        onNodeWithTag("composer_mode_option_bypass_permissions").performClick()
         waitForIdle()
 
-        assertEquals(SessionMode.PLAN, pickedMode)
+        assertEquals(SessionMode.BYPASS_PERMISSIONS, pickedMode)
         onNodeWithTag("composer_mode_menu").assertDoesNotExist()
-        onNodeWithText("仅规划", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Turbo 免审批", useUnmergedTree = true).assertIsDisplayed()
     }
 }
