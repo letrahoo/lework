@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asSkiaBitmap
@@ -13,7 +15,9 @@ import androidx.compose.ui.unit.dp
 import dev.lework.platform.JvmPlatformTestHooks
 import dev.lework.protocol.*
 import dev.lework.store.ConnectionStatus
+import dev.lework.store.ConsoleStore
 import dev.lework.store.ConsoleUiState
+import dev.lework.ui.ConsoleApp
 import dev.lework.ui.LocalModalEscapeDispatcher
 import dev.lework.ui.ModalEscapeDispatcher
 import dev.lework.ui.TasksSidebarContent
@@ -26,6 +30,39 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class MobileSettingsTest {
+    @Test
+    fun connectAnotherHostFromSettingsKeepsCurrentConnectionAndDraft() = runDesktopComposeUiTest(width = 360, height = 740) {
+        JvmPlatformTestHooks.reset()
+        val transport = FakeHubTransport()
+        lateinit var store: ConsoleStore
+        setContent {
+            val scope = rememberCoroutineScope()
+            store = remember { ConsoleStore(scope, transport) }
+            ConsoleApp(externalStore = store)
+        }
+        waitUntil(timeoutMillis = 5_000L) { store.state.value.hasEnteredWorkspace }
+        val disconnects = runOnIdle {
+            store.updateSessionDraft("稍后继续")
+            transport.disconnectCallCount
+        }
+        onNodeWithTag("topbar_btn_menu").performClick()
+        onNodeWithTag("drawer_btn_settings").performClick()
+        onNodeWithTag("settings_btn_pair_another")
+            .assertIsDisplayed()
+            .assertTextContains("连接其他", substring = true)
+            .performClick()
+        onNodeWithTag("mobile_settings_dialog").assertDoesNotExist()
+        onNodeWithText("连接其他 Lework Hub 主机").assertIsDisplayed()
+        onNodeWithTag("auth_btn_return_workspace").performClick()
+        onNodeWithTag("topbar_btn_menu").assertIsDisplayed()
+        runOnIdle {
+            assertEquals(disconnects, transport.disconnectCallCount)
+            assertEquals(transport.hubInfo.id, store.state.value.hub?.id)
+            assertEquals(ConnectionStatus.CONNECTED, store.state.value.connectionStatus)
+            assertEquals("稍后继续", store.state.value.activeDraftText)
+        }
+    }
+
     @Test
     fun settingsFollowHostCapabilitiesAndDismissOneLevelAtATime() = runDesktopComposeUiTest(width = 360, height = 740) {
         JvmPlatformTestHooks.reset()

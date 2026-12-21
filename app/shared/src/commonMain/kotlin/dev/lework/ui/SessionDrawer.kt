@@ -1810,6 +1810,10 @@ internal fun TasksSidebarContent(
             state = state,
             isDrawerVisible = isDrawerVisible,
             onDismiss = { showSettings = false },
+            onPairAnotherHost = {
+                showSettings = false
+                onPairAnotherHost()
+            },
             onLogout = onLogout,
             onOpenAppUpdate = onOpenAppUpdate,
             onCheckAppUpdate = onCheckAppUpdate,
