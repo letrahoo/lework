@@ -136,11 +136,11 @@ internal class MultiHostConnectionPool(
         }
     }
 
-    fun nextReconnectDelayMs(hubId: String): Long? {
+    fun nextReconnectDelayMs(hubId: String, keepLooking: Boolean = false): Long? {
         val slot = slots[hubId] ?: return null
         val delays = longArrayOf(3_000L, 6_000L, 15_000L, 30_000L, 60_000L)
         val idx = slot.reconnectAttempts
-        if (idx >= delays.size) return null
+        if (idx >= delays.size) return if (keepLooking) delays.last() else null
         slot.reconnectAttempts = idx + 1
         return delays[idx]
     }

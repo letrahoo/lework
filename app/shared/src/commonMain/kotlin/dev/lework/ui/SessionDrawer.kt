@@ -3455,7 +3455,7 @@ private fun MobileContentSearchHitCard(
     val primarySeq = displayedMatches.firstOrNull()?.seq ?: 0
     val folderLabel = remember(hit.cwd) {
         val norm = normalizeProjectPath(hit.cwd)
-        if (norm.isEmpty() || isGenericOrHomeProjectPath(norm)) {
+        if (norm.isEmpty() || isHomeOrRootProjectPath(norm)) {
             null
         } else {
             norm.substringAfterLast('/').takeIf { it.isNotBlank() }

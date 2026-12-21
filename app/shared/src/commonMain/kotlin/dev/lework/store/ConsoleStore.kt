@@ -25,6 +25,7 @@ import io.ktor.http.encodeURLParameter
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -62,6 +63,8 @@ class ConsoleStore(
         internal const val FOREGROUND_RESUME_COOLDOWN_MS = 2_000L
         private const val MOBILE_RESUME_PROBE_MS = 2_000L
         private const val RESUME_HANDSHAKE_MS = 8_000L
+        private const val RESUME_SNAPSHOT_MS = 8_000L
+        private const val RESUME_ATTEMPT_MS = 24_000L
         internal const val OAUTH_EXPIRED_RETRY_DELAY_MS = 1_500L
         internal const val MAX_CONSECUTIVE_OAUTH_EXPIRED_RESTARTS = 4
         const val APP_UPDATE_CHECK_INTERVAL_MS = 2L * 60L * 60L * 1_000L
@@ -889,6 +892,12 @@ class ConsoleStore(
             observeAppForeground().collect { isForeground ->
                 if (!isForeground) {
                     wasBackground = true
+                    // Keep live sockets, but do not let pre-suspension work own the next wake.
+                    if (!isDesktopPlatform()) {
+                        resumeJob?.cancel()
+                        networkHandoffJob?.cancel()
+                        hostPool.allSlots().forEach { hostPool.resetReconnectBackoff(it.hubId) }
+                    }
                     lastBackgroundAtMs = epochMillis()
                     logRuntimeEvent(
                         "LIFECYCLE",
@@ -928,6 +937,7 @@ class ConsoleStore(
                             "LIFECYCLE",
                             "foreground=true -> verifyAndResumeForegroundSession bgMs=$bgMs status=${cur.connectionStatus}",
                         )
+                        resumeBackgroundHostsStaggered()
                         verifyAndResumeForegroundSession()
                         checkForAppUpdates(manual = false)
                     } else if (cur.tsnetLoggingIn) {
@@ -960,7 +970,10 @@ class ConsoleStore(
                     }
                     if (cur.hasEnteredWorkspace && observeAppForeground().value) {
                         logRuntimeEvent("NET", "handoff -> verifyAndResumeForegroundSession(fromNetworkHandoff=true)")
-                        resumeJob?.cancel()
+                        // A sequence of path updates must not keep cancelling the same handshake.
+                        // Discovery already listens for newly announced Bonjour and tsnet endpoints.
+                        resumeBackgroundHostsStaggered()
+                        if (cur.connectionStatus != ConnectionStatus.RECONNECTING) resumeJob?.cancel()
                         verifyAndResumeForegroundSession(fromNetworkHandoff = true)
                     } else if (!cur.hasEnteredWorkspace && cur.discoveredTsnetHubs.isEmpty() && cur.connectionStatus == ConnectionStatus.ERROR) {
                         logRuntimeEvent("NET", "handoff -> bootstrapOrConnect (recovering from ERROR)")
@@ -1112,10 +1125,18 @@ class ConsoleStore(
                                 if (manualPairingMode || !cur.hasEnteredWorkspace || cur.connectionStatus != ConnectionStatus.RECONNECTING) {
                                     break
                                 }
-                                if (observeAppForeground().value && resumeJob?.isActive != true) {
-                                    logRuntimeEvent("RECONNECT", "retry tick failures=$consecutiveReconnectFailures")
-                                    verifyAndResumeForegroundSession(fromNetworkHandoff = true)
+                                if (!observeAppForeground().value) continue
+                                val pending = resumeJob
+                                if (pending?.isActive == true) {
+                                    // A native request can outlive cancellation of its inner timeout.
+                                    // Bound the wait from a sibling job so it cannot block every retry.
+                                    if (withTimeoutOrNull(RESUME_ATTEMPT_MS) { pending.join() } != null) continue
+                                    if (resumeJob !== pending || !observeAppForeground().value) continue
+                                    logRuntimeEvent("RECONNECT", "stalled attempt, retrying")
+                                    pending.cancel()
                                 }
+                                logRuntimeEvent("RECONNECT", "retry tick failures=$consecutiveReconnectFailures")
+                                verifyAndResumeForegroundSession(fromNetworkHandoff = true)
                             }
                         }
                     }
@@ -1874,8 +1895,10 @@ class ConsoleStore(
             saveAuthSession(savedToken, targetHost.userName)
         }
 
+        val recoveringTarget = hostPool.slotFor(targetHubId)?.reconnectJob?.isActive == true
         if (switchingHost) {
             resumeJob?.cancel()
+            hostPool.resetReconnectBackoff(targetHubId)
             switchSubscriptionTo(targetSessionId, nextHostId = targetHubId)
         }
         val targetMeta = targetSessionId?.let { sid -> targetHost.sessions.firstOrNull { it.id == sid } }
@@ -1897,7 +1920,7 @@ class ConsoleStore(
         val targetConnStatus = when (targetHost.phase) {
             HostConnectionPhase.CONNECTED -> ConnectionStatus.CONNECTED
             HostConnectionPhase.RECONNECTING -> ConnectionStatus.RECONNECTING
-            HostConnectionPhase.CONNECTING -> ConnectionStatus.CONNECTING
+            HostConnectionPhase.CONNECTING -> if (recoveringTarget) ConnectionStatus.RECONNECTING else ConnectionStatus.CONNECTING
             HostConnectionPhase.OFFLINE -> ConnectionStatus.RECONNECTING
         }
 
@@ -1982,6 +2005,12 @@ class ConsoleStore(
             )
         }
         reconcileDesktopRunningWarmSubscriptions(_state.value.sessions)
+        if (switchingHost && observeAppForeground().value) {
+            if (_state.value.connectedHosts[prevHubId]?.phase == HostConnectionPhase.RECONNECTING) {
+                scheduleBackgroundHostReconnect(prevHubId)
+            }
+            if (targetConnStatus == ConnectionStatus.RECONNECTING) verifyAndResumeForegroundSession()
+        }
         return true
     }
 
@@ -2037,39 +2066,63 @@ class ConsoleStore(
         }
     }
 
-    private fun scheduleBackgroundHostReconnect(hubId: String) {
-        val delayMs = hostPool.nextReconnectDelayMs(hubId)
-        if (delayMs == null) {
-            _state.update { s ->
-                val entry = s.connectedHosts[hubId] ?: return@update s
-                s.copy(
-                    connectedHosts = s.connectedHosts + (
-                        hubId to entry.copy(phase = HostConnectionPhase.OFFLINE)
-                    ),
-                )
-            }
-            return
-        }
+    private fun scheduleBackgroundHostReconnect(hubId: String, wakeDelayMs: Long? = null) {
+        val slot = hostPool.slotFor(hubId) ?: return
+        if (slot.reconnectJob?.isActive == true) return
         val job = scope.launch {
-            delay(delayMs)
-            if (!observeAppForeground().value) return@launch
-            if (hubId == _state.value.effectiveActiveHostId) return@launch
-            val entry = _state.value.connectedHosts[hubId] ?: return@launch
-            if (entry.phase == HostConnectionPhase.CONNECTED) return@launch
-            val paired = loadPairedHosts().firstOrNull { it.hubId == hubId }
-            val token = loadHostAccessToken(hubId) ?: return@launch
-            val ok = connectAdditionalHost(
-                hubId = hubId,
-                baseUrl = entry.baseUrl.ifBlank { paired?.endpoints?.firstOrNull().orEmpty() },
-                token = token,
-                expectedFingerprint = paired?.fingerprint?.takeIf { it.length == 64 },
-                activateAfterConnect = false,
-            )
-            if (!ok) {
-                scheduleBackgroundHostReconnect(hubId)
+            var delayMs = wakeDelayMs ?: hostPool.nextReconnectDelayMs(hubId)
+            while (delayMs != null) {
+                delay(delayMs)
+                val state = _state.value
+                if (!observeAppForeground().value || !state.hasEnteredWorkspace || state.effectiveActiveHostId == hubId) return@launch
+                val host = state.connectedHosts[hubId] ?: return@launch
+                if (host.phase == HostConnectionPhase.CONNECTED &&
+                    (wakeDelayMs == null || refreshBackgroundHost(host, slot.transport))
+                ) return@launch
+                val token = loadHostAccessToken(hubId) ?: break
+                var foundTarget = false
+                val connected = try {
+                    withTimeoutOrNull(RESUME_ATTEMPT_MS) {
+                        // A LAN address or local Tailscale forwarder may have changed during sleep.
+                        val found = slot.transport.discoverIntranetHub(
+                            candidates = (listOf(host.baseUrl) + candidateHubHttpUrls()).distinct(),
+                            dynamicCandidates = observeBonjourHubUrls(),
+                            waitWindowMs = 6_500L,
+                            preferredHubId = hubId,
+                        )
+                        currentCoroutineContext().ensureActive()
+                        if (found?.discover?.hub?.id != hubId || _state.value.effectiveActiveHostId == hubId) {
+                            return@withTimeoutOrNull false
+                        }
+                        foundTarget = true
+                        connectAdditionalHost(hubId, found.baseUrl, token)
+                    } == true
+                } catch (ce: CancellationException) {
+                    // Darwin can cancel a socket channel without cancelling the reconnect job.
+                    if (!isActive) throw ce
+                    false
+                } catch (t: Throwable) {
+                    currentCoroutineContext().ensureActive()
+                    logRuntimeEvent("MULTIHOST", "resume failed hub=$hubId err=${t::class.simpleName}")
+                    false
+                }
+                if (connected) return@launch
+                // Keep looking for a temporarily unreachable mobile peer at the maximum
+                // backoff. Do not retry an authentication failure indefinitely.
+                delayMs = hostPool.nextReconnectDelayMs(hubId, keepLooking = !isDesktopPlatform() && !foundTarget)
+                if (delayMs != null) setBackgroundHostPhase(hubId, HostConnectionPhase.RECONNECTING)
             }
+            setBackgroundHostPhase(hubId, HostConnectionPhase.OFFLINE)
         }
         hostPool.setReconnectJob(hubId, job)
+    }
+
+    private fun setBackgroundHostPhase(hubId: String, phase: HostConnectionPhase) {
+        _state.update { s ->
+            if (s.effectiveActiveHostId == hubId) return@update s
+            val host = s.connectedHosts[hubId] ?: return@update s
+            s.copy(connectedHosts = s.connectedHosts + (hubId to host.copy(phase = phase)))
+        }
     }
 
     /**
@@ -2127,6 +2180,7 @@ class ConsoleStore(
             val pinnedFp = expectedFingerprint?.takeIf { it.length == 64 }
                 ?: loadPairedHosts().firstOrNull { it.hubId == hubId }?.fingerprint?.takeIf { it.length == 64 }
             transport.ensureHubTrusted(normalizedBase, token, pinnedFp)
+            currentCoroutineContext().ensureActive()
             val hello = transport.connectAndHello(
                 wsUrl = wsUrl,
                 token = token,
@@ -2171,11 +2225,13 @@ class ConsoleStore(
                     // Best-effort initial automation hydration for background hosts.
                 }
             }
+            currentCoroutineContext().ensureActive()
             val realHubId = status.hub.id
             if (realHubId != hubId) {
                 hostPool.registerExisting(realHubId, transport, isPrimaryInjected = false, nowMs = epochMillis())
             }
-            hostPool.resetReconnectBackoff(realHubId)
+            // This can be called by the slot's reconnect job itself.
+            slot.reconnectAttempts = 0
 
             val observedFp = HubTrust.observedFor(normalizedBase)
             val pairedMeta = loadPairedHosts().firstOrNull { it.hubId == realHubId }
@@ -2342,6 +2398,7 @@ class ConsoleStore(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
             logRuntimeEvent("MULTIHOST", "additional host connect failed hub=$hubId err=${t::class.simpleName}:${t.message}")
             _state.update { s ->
                 val existing = s.connectedHosts[hubId] ?: return@update s
@@ -2626,63 +2683,45 @@ class ConsoleStore(
      * hosts recover smoothly without triggering a reconnect storm.
      */
     private fun resumeBackgroundHostsStaggered() {
-        val activeId = _state.value.effectiveActiveHostId
-        val bgHosts = _state.value.connectedHosts.values.filter { it.hubId != activeId }
-        if (bgHosts.isEmpty()) return
-        scope.launch {
-            for ((idx, host) in bgHosts.withIndex()) {
-                if (!isActive) break
-                delay((idx + 1) * STAGGERED_BG_RESUME_DELAY_MS)
-                val transport = hostPool.transportFor(host.hubId)
-                if (transport != null && host.phase == HostConnectionPhase.CONNECTED) {
-                    val refreshed = withTimeoutOrNull(2_500L) {
-                        runCatching { transport.listSessions() }.getOrNull()
-                    }
-                    if (refreshed != null) {
-                        var unreadChanged = false
-                        val nowMs = epochMillis()
-                        _state.update { s ->
-                            val curEntry = s.connectedHosts[host.hubId] ?: return@update s
-                            val (nextUnread, changed) = reconcileSessionListUnread(
-                                state = s,
-                                hostId = host.hubId,
-                                previousSessions = curEntry.sessions,
-                                incomingSessions = refreshed,
-                                nowMs = nowMs,
-                            )
-                            if (changed) unreadChanged = true
-                            s.copy(
-                                connectedHosts = s.connectedHosts + (
-                                    host.hubId to curEntry.copy(
-                                        sessions = refreshed,
-                                        phase = HostConnectionPhase.CONNECTED,
-                                        lastActivityAtMs = nowMs,
-                                    )
-                                ),
-                                unreadSessionKeys = nextUnread,
-                                drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
-                            )
-                        }
-                        if (unreadChanged) {
-                            persistCurrentPrefs()
-                        }
-                        continue
-                    }
-                }
-                val token = loadHostAccessToken(host.hubId) ?: continue
-                val baseUrl = host.baseUrl.ifBlank {
-                    loadPairedHosts().firstOrNull { it.hubId == host.hubId }?.endpoints?.firstOrNull().orEmpty()
-                }
-                if (baseUrl.isNotBlank()) {
-                    connectAdditionalHost(
-                        hubId = host.hubId,
-                        baseUrl = baseUrl,
-                        token = token,
-                        activateAfterConnect = false,
-                    )
-                }
-            }
+        val state = _state.value
+        state.connectedHosts.keys.filter { it != state.effectiveActiveHostId }.forEachIndexed { index, id ->
+            scheduleBackgroundHostReconnect(id, (index + 1) * STAGGERED_BG_RESUME_DELAY_MS)
         }
+    }
+
+    private suspend fun refreshBackgroundHost(host: HostConnectionState, transport: HubTransport): Boolean {
+        val refreshed = withTimeoutOrNull(2_500L) {
+            runCatching { transport.listSessions() }.getOrNull()
+        } ?: return false
+        currentCoroutineContext().ensureActive()
+        var unreadChanged = false
+        val nowMs = epochMillis()
+        _state.update { s ->
+            val curEntry = s.connectedHosts[host.hubId] ?: return@update s
+            val (nextUnread, changed) = reconcileSessionListUnread(
+                state = s,
+                hostId = host.hubId,
+                previousSessions = curEntry.sessions,
+                incomingSessions = refreshed,
+                nowMs = nowMs,
+            )
+            if (changed) unreadChanged = true
+            s.copy(
+                connectedHosts = s.connectedHosts + (
+                    host.hubId to curEntry.copy(
+                        sessions = refreshed,
+                        phase = HostConnectionPhase.CONNECTED,
+                        lastActivityAtMs = nowMs,
+                    )
+                ),
+                unreadSessionKeys = nextUnread,
+                drawerOnlyUnread = s.drawerOnlyUnread && nextUnread.isNotEmpty(),
+            )
+        }
+        if (unreadChanged) {
+            persistCurrentPrefs()
+        }
+        return true
     }
 
     private fun persistCurrentPrefs(st: ConsoleUiState = _state.value) {
@@ -4260,6 +4299,7 @@ class ConsoleStore(
 
     /** Reuse a live socket and replay missed events. Transient failures stay in the workspace. */
     fun verifyAndResumeForegroundSession(fromNetworkHandoff: Boolean = false) {
+        if (manualPairingMode || !_state.value.hasEnteredWorkspace) return
         if (resumeJob?.isActive == true) {
             logRuntimeEvent("RESUME", "skip duplicate verifyAndResumeForegroundSession (already active)")
             return
@@ -4268,9 +4308,9 @@ class ConsoleStore(
             "RESUME",
             "start fromNetworkHandoff=$fromNetworkHandoff status=${_state.value.connectionStatus} base=${redactUrlForLog(_state.value.discoveredBaseUrl)}",
         )
-        resumeJob = scope.launch {
+        val attempt = scope.launch(start = CoroutineStart.LAZY) {
             val preferredId = _state.value.effectiveActiveHostId ?: loadActiveHostId()
-            val cachedToken = loadSavedAccessToken()
+            val cachedToken = preferredId?.let { loadHostAccessToken(it) } ?: loadSavedAccessToken()
             if (cachedToken.isNullOrBlank()) {
                 logRuntimeEvent("RESUME", "no cached token -> NEEDS_AUTH")
                 _state.update {
@@ -4328,6 +4368,7 @@ class ConsoleStore(
                     // by logout or a host switch must still stop this job completely.
                     val liveSessions = withTimeoutOrNull(fastProbeTimeoutMs) { rpc.listSessions() }
                         ?: error("Hub probe timed out after ${fastProbeTimeoutMs}ms")
+                    currentCoroutineContext().ensureActive()
                     consecutiveReconnectFailures = 0
                     logRuntimeEvent("RESUME", "fast-path ok sessions=${liveSessions.size}")
                     var unreadChanged = false
@@ -4368,9 +4409,9 @@ class ConsoleStore(
                     if (activeId != null) {
                         runCatching { subscribeAndCatchUp(activeId) }
                     }
-                    resumeBackgroundHostsStaggered()
                     return@launch
                 } catch (e: RpcCallException) {
+                    currentCoroutineContext().ensureActive()
                     logRuntimeEvent("RESUME", "fast-path rpc error code=${e.code} msg=${e.message}")
                     if (e.code == ErrorCode.UNAUTHORIZED) {
                         saveAuthSession(null, null)
@@ -4418,6 +4459,7 @@ class ConsoleStore(
                     feederJob?.cancel()
                 }
             }
+            currentCoroutineContext().ensureActive()
             if (found == null) {
                 logRuntimeEvent("RESUME", "discover returned null failures=${consecutiveReconnectFailures + 1}")
                 if (fromNetworkHandoff || _state.value.hasEnteredWorkspace) {
@@ -4425,8 +4467,10 @@ class ConsoleStore(
                     // keep `hasEnteredWorkspace = true` with RECONNECTING status so `reconnectRetryJob`
                     // (every 3.5s) and NetworkCallback / Bonjour recover automatically without bouncing to login!
                     consecutiveReconnectFailures++
+                    // Mobile has its own reconnect indicator. A dropped socket alone says
+                    // nothing about whether the remote turn stopped or a prompt needs resending.
                     val shouldSurfaceBanner =
-                        activeUserSendOrRetryDepth == 0 &&
+                        isDesktopPlatform() && activeUserSendOrRetryDepth == 0 &&
                             _state.value.hasEnteredWorkspace &&
                             (consecutiveReconnectFailures >= 2 || _state.value.turnRecoveryBanner != null)
                     _state.update { s ->
@@ -4494,6 +4538,7 @@ class ConsoleStore(
                 val hs = runCatching {
                     rpc.authenticateViaTailscale(found.baseUrl, platformName())
                 }.getOrNull()
+                currentCoroutineContext().ensureActive()
                 if (hs != null && matchesPinnedRenewal(hs, found.discover.hub.id, expectedPinnedFp)) {
                     val userName = hs.user?.name ?: found.discover.tailscaleUser ?: "Owner"
                     saveAuthSession(hs.accessToken, userName)
@@ -4523,6 +4568,8 @@ class ConsoleStore(
                 }
             }
         }
+        resumeJob = attempt
+        attempt.start()
     }
 
     fun startOAuthLoginFlow(
@@ -4833,6 +4880,7 @@ class ConsoleStore(
                     loadPairedHosts().firstOrNull { it.hubId == id }?.fingerprint?.takeIf { fp -> fp.length == 64 }
                 }
             activeTransport.ensureHubTrusted(baseUrl, token, pinnedFp)
+            currentCoroutineContext().ensureActive()
             if (previousWorkspaceSnapshot != null) {
                 previousWorkspaceSnapshot = previousWorkspaceSnapshot?.copy(
                     connectionStatus = ConnectionStatus.RECONNECTING,
@@ -4846,6 +4894,7 @@ class ConsoleStore(
             } else {
                 activeTransport.connectAndHello(wsUrl, token, platformName())
             }
+            currentCoroutineContext().ensureActive()
             // Authenticated: now it is safe to remember this address and the Hub's relays.
             if (!baseUrl.contains("127.0.0.1")) saveLastGoodHubUrl(baseUrl)
             val learned = (hello.relayUrls + if (baseUrl.contains("127.0.0.1")) emptyList() else listOf(baseUrl))
@@ -4853,12 +4902,18 @@ class ConsoleStore(
             if (learned.isNotEmpty()) {
                 saveRelayUrls((loadSavedRelayUrls().map { normalizeHubBaseUrl(it) } + learned).distinct().take(8))
             }
-            val (status, workspaces, sessions) = coroutineScope {
+            suspend fun loadSnapshot() = coroutineScope {
                 val status = async { activeTransport.fetchStatus() }
                 val workspaces = async { activeTransport.listWorkspaces() }
                 val sessions = activeTransport.listSessions()
                 Triple(status.await(), workspaces.await(), sessions)
             }
+            val (status, workspaces, sessions) = if (isForegroundResume) {
+                withTimeoutOrNull(RESUME_SNAPSHOT_MS) { loadSnapshot() } ?: error("同步主机状态超时，正在重试")
+            } else {
+                loadSnapshot()
+            }
+            currentCoroutineContext().ensureActive()
             val connectedNow = epochMillis()
             hostPool.registerExisting(
                 hubId = status.hub.id,
@@ -5138,15 +5193,12 @@ class ConsoleStore(
                 pendingDeepLinkSessionId = null
                 selectSession(deepLinkSid)
             }
-            if (isForegroundResume) {
-                resumeBackgroundHostsStaggered()
-            } else {
-                connectAdditionalPairedHostsInBackground()
-            }
+            if (!isForegroundResume) connectAdditionalPairedHostsInBackground()
             true
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: RpcCallException) {
+            currentCoroutineContext().ensureActive()
             logRuntimeEvent(
                 "CONNECT",
                 "connectWithToken failed ws=${redactUrlForLog(wsUrl)} resume=$isForegroundResume err=${e::class.simpleName}:${e.message}",
@@ -5176,6 +5228,7 @@ class ConsoleStore(
             }
             false
         } catch (e: HubTrustException) {
+            currentCoroutineContext().ensureActive()
             logRuntimeEvent(
                 "CONNECT",
                 "connectWithToken failed ws=${redactUrlForLog(wsUrl)} resume=$isForegroundResume err=${e::class.simpleName}:${e.message}",
@@ -5183,6 +5236,7 @@ class ConsoleStore(
             handleConnectFailure(isForegroundResume = isForegroundResume, err = e, allowTransientReconnect = false)
             false
         } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
             logRuntimeEvent(
                 "CONNECT",
                 "connectWithToken failed ws=${redactUrlForLog(wsUrl)} resume=$isForegroundResume err=${t::class.simpleName}:${t.message}",
@@ -5202,7 +5256,7 @@ class ConsoleStore(
             // keep `hasEnteredWorkspace = true` + `RECONNECTING` so `reconnectRetryJob` auto-recovers!
             consecutiveReconnectFailures++
             val shouldSurfaceBanner =
-                activeUserSendOrRetryDepth == 0 &&
+                isDesktopPlatform() && activeUserSendOrRetryDepth == 0 &&
                     (consecutiveReconnectFailures >= 2 || _state.value.turnRecoveryBanner != null)
             val rawErr = err.message?.takeIf { it.isNotBlank() } ?: "网络连接中断，重连主机未成功"
             _state.update { s ->
