@@ -30,12 +30,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Notification session deep links (safe to invoke from Bark/Feishu/Telegram webviews) -->
+            <!-- Notification links and read-only conversations; neither grants Hub access. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="lework" android:host="session" />
+                <data android:scheme="lework" android:host="share" />
             </intent-filter>
             <!-- Pairing deep links are NOT BROWSABLE from arbitrary web pages; also gated by in-app confirmation -->
             <intent-filter>

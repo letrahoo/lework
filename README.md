@@ -23,6 +23,14 @@ Lework pairs a lightweight **Host Hub** daemon (`hubd`, TypeScript / Node 22+) o
 - **Workspace tools**: Isolated Git worktree sessions, inline & workspace diffs, lossless `git stash create` checkpoints/rollback, `@file` mentions, and image inputs.
 - **Telemetry & alerts**: Context window meter, incremental multi-engine usage/quota stats, desktop-first notifications, [iPhone background alerts](app/iosApp/APNS.md), and external alerts via Bark, Telegram, Feishu, WeCom, or a webhook.
 
+## Share a conversation
+
+Tap the share icon next to the conversation title on mobile, or click the current title on desktop and choose **分享对话**. Review the text, select messages, and choose **创建并复制链接**. Check for sensitive text before sharing. The snapshot includes only the selected preview text, not attachments, tool logs, reasoning events, or later replies. Long conversations may be shortened in the preview.
+
+Recipients need the Lework app and an authorized connection to the same Hub. Tap the link or, if a messenger blocks `lework://`, paste it into the Lework sidebar search field. Forwarded links work for other authorized readers on that Hub. There is no public web page, and the link grants no access to the original session.
+
+Snapshots stay on the originating Hub. Links expire after seven days. To revoke a link, the creator can reopen it, choose **撤销分享**, and confirm. This cannot recall text already viewed or copied. Both apps and the Hub must support sharing.
+
 ## Architecture
 
 <p align="center">

@@ -138,6 +138,7 @@ class ConsoleStore(
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
     internal val mobileAccounts = MobileAccounts(_state, ::transportForHost)
     internal val hostServices = HostServices(scope, _state, hostPool)
+    internal val sharing = ConversationSharing(scope, state, hostPool::transportFor)
 
     /**
      * Root UI chrome state with high-frequency transcript mutations stripped out so streaming token
@@ -848,6 +849,10 @@ class ConsoleStore(
                 if (!uri.isNullOrBlank()) {
                     logRuntimeEvent("DEEPLINK", "collect uri=${redactUrlForLog(uri)}")
                     consumeIncomingPairingUri()
+                    if (isShareLink(uri)) {
+                        sharing.openLink(uri)
+                        return@collect
+                    }
                     val sessionLink = parseSessionDeepLink(uri)
                     if (sessionLink != null) {
                         handleSessionDeepLink(sessionLink.first, sessionLink.second)
@@ -2800,7 +2805,8 @@ class ConsoleStore(
     }
 
     private fun bootstrapOrConnectInternal(preferredHubId: String?, trigger: String) {
-        if (pairingInFlight || _state.value.pendingDeepLinkPairing != null || !observeIncomingPairingUri().value.isNullOrBlank()) {
+        val incoming = observeIncomingPairingUri().value
+        if (pairingInFlight || _state.value.pendingDeepLinkPairing != null || (!incoming.isNullOrBlank() && !isShareLink(incoming))) {
             logRuntimeEvent("CONNECT", "bootstrap skipped trigger=$trigger pairingInFlight=$pairingInFlight")
             return
         }
@@ -5428,6 +5434,8 @@ class ConsoleStore(
     }
 
     fun setDrawerSearchQuery(query: String, searchContent: Boolean = false) {
+        // Pasted share links must never be fanned out as search queries to unrelated hosts.
+        if (isShareLink(query)) return sharing.openLink(query)
         if (searchContent) drawerContentSearchEnabled = true
         _state.update { it.copy(drawerSearchQuery = query) }
         if (searchContent || drawerContentSearchEnabled) {
@@ -11553,6 +11561,7 @@ class ConsoleStore(
         includeArchived: Boolean = _state.value.searchIncludeArchived,
         immediate: Boolean = false,
     ) {
+        if (isShareLink(query)) return sharing.openLink(query)
         val trimmed = query.trim()
         globalSearchJob?.cancel()
         _state.update {

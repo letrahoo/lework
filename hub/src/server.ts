@@ -91,6 +91,7 @@ import {
 } from './security/tls.ts'
 import { SessionManager, type ViewerIdentity } from './session-manager.ts'
 import { AutomationManager } from './automation/scheduler.ts'
+import { ConversationShares } from './storage/conversation-shares.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
   browseHostDirectories,
@@ -287,6 +288,7 @@ export class HubServer {
   private nextClientConnId = 1
   private readonly remoteSlaves = new Map<string, SlaveInfo>()
   private readonly sessionManager: SessionManager
+  private readonly shares: ConversationShares
   private readonly registry: ModelRegistry
   private readonly usageService: UsageService
   private readonly githubService: GitHubService
@@ -353,6 +355,7 @@ export class HubServer {
       opts.hostInspector,
     )
 
+    this.shares = new ConversationShares(this.config.hubId, this.sessionManager)
     const sessionSnapshotProvider = (sessionId: string) => {
       try {
         const snap = this.sessionManager.subscribeSnapshot(sessionId, -1)
@@ -611,6 +614,7 @@ export class HubServer {
     this.bonjour.start()
     await this.tsnetManager.startIfConfigured(port)
     this.automationManager.start()
+    this.shares.startCleanup()
     this.updateManager.start()
     await this.browserManager.start()
     this.hostWatchdog.sync()
@@ -672,6 +676,7 @@ export class HubServer {
     await this.sessionManager.closeAll()
     await this.pluginRegistry.stopAll()
     await this.browserManager.stop()
+    this.shares.close()
     await new Promise<void>(resolve => {
       this.wss.close(() => {
         this.httpServer.close(() => resolve())
@@ -1658,6 +1663,7 @@ export class HubServer {
             'session.auto-title.v1',
             'feature.artifacts.v1',
             'feature.search.v1',
+            'feature.conversation-share.v1',
             'feature.automations.v1',
             'hub.observability.v1',
             HUB_SELF_UPDATE_CAPABILITY,
@@ -1888,6 +1894,14 @@ export class HubServer {
         const p = (params ?? {}) as { engineId?: string }
         return { sessions: this.sessionManager.listSessions(p.engineId, this.viewerOf(conn)) }
       }
+      case 'share.preview':
+        return this.shares.preview(params as MethodParams<typeof method>, this.viewerOf(conn))
+      case 'share.create':
+        return this.shares.create(params as MethodParams<typeof method>, this.viewerOf(conn))
+      case 'share.read':
+        return this.shares.read(params as MethodParams<typeof method>, this.viewerOf(conn))
+      case 'share.revoke':
+        return this.shares.revoke(params as MethodParams<typeof method>, this.viewerOf(conn))
       case 'session.search': {
         const p = params as {
           query: string

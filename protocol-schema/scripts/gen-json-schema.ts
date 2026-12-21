@@ -1387,6 +1387,42 @@ enum class SearchMatchRole {
 }
 
 @Serializable
+data class SharedMessage(val role: SearchMatchRole, val text: String)
+
+@Serializable
+data class SharePreviewParams(val hubId: String, val sessionId: String)
+
+@Serializable
+data class SharePreview(
+    val throughSeq: Int,
+    val revision: String,
+    val messages: List<SharedMessage>,
+    val truncated: Boolean,
+)
+
+@Serializable
+data class ShareCreateParams(
+    val hubId: String,
+    val sessionId: String,
+    val throughSeq: Int,
+    val revision: String,
+    val indexes: List<Int>,
+)
+
+@Serializable
+data class ShareCreated(val shareId: String, val expiresAt: Long)
+
+@Serializable
+data class ShareRef(val hubId: String, val shareId: String)
+
+@Serializable
+data class SharedConversation(
+    val messages: List<SharedMessage>,
+    val expiresAt: Long,
+    val canRevoke: Boolean,
+)
+
+@Serializable
 data class SessionSearchMatch(
     val seq: Int,
     val role: SearchMatchRole,

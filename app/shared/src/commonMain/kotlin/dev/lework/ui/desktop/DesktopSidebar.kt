@@ -831,7 +831,7 @@ internal fun DesktopSidebar(
                     ) {
                         if (searchFieldValue.text.isEmpty()) {
                             Text(
-                                text = "搜索会话或工作区…",
+                                text = "搜索会话、工作区或粘贴分享链接…",
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
                                 color = Everforest.Grey0,
@@ -843,6 +843,9 @@ internal fun DesktopSidebar(
                             value = searchFieldValue,
                             onValueChange = { next ->
                                 if (searchSync.onLocalValueChange(next)) {
+                                    if (dev.lework.store.isShareLink(next.text)) {
+                                        searchSync.applyProgrammaticEdit(TextFieldValue(state.drawerSearchQuery))
+                                    }
                                     onSearchQueryChange(next.text)
                                 }
                             },
