@@ -1162,6 +1162,13 @@ actual fun saveHostAccessToken(hubId: String, token: String?) {
     AndroidKeyStoreVault.set("host_token_$hubId", clean)
 }
 
+internal actual fun loadMobileOAuthSession(hubId: String): String? =
+    AndroidKeyStoreVault.get("oauth_session_$hubId")
+
+internal actual fun saveMobileOAuthSession(hubId: String, session: String?) {
+    AndroidKeyStoreVault.set("oauth_session_$hubId", session)
+}
+
 actual fun canPickImages(): Boolean = AndroidPlatformRuntime.nativeDelegate != null
 
 actual fun canPickFiles(): Boolean = AndroidPlatformRuntime.nativeDelegate != null

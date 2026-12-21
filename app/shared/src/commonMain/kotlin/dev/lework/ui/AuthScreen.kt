@@ -41,6 +41,7 @@ internal fun AuthEntryView(
     onOpenBrowser: () -> Unit,
     onManualConnect: (String, String) -> Unit,
     onRetry: () -> Unit,
+    onSelectOAuthHost: (String) -> Unit = {},
     onResetCredentials: () -> Unit = {},
     onScanQr: () -> Unit = {},
     onStartTsnetLogin: (String?) -> Unit = {},
@@ -154,13 +155,17 @@ internal fun AuthEntryView(
                     color = Everforest.Fg,
                 )
 
-                Text(
-                    text = "同一 Wi‑Fi 自动直连 · Tailscale 同账号组网 · 扫码配对",
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    color = Everforest.Grey2,
-                    textAlign = TextAlign.Center,
-                )
+                val showLoginHosts = state.canReturnToWorkspace && !state.oauthEnabled &&
+                    !state.tsnetLoggingIn && state.oauthLoginHosts.isNotEmpty()
+                if (!showLoginHosts && !state.oauthEnabled) {
+                    Text(
+                        text = "同一 Wi‑Fi 自动直连 · Tailscale 组网 · 扫码配对",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = Everforest.Grey2,
+                        textAlign = TextAlign.Center,
+                    )
+                }
 
                 when (state.connectionStatus) {
                     ConnectionStatus.DISCOVERING,
@@ -179,32 +184,22 @@ internal fun AuthEntryView(
                         )
                     }
                     ConnectionStatus.NEEDS_AUTH -> {
-                        val challenge = state.oauthChallenge
-                        val providerLabel = state.oauthDisplayName ?: "SSO"
                         if (state.oauthEnabled) {
-                            if (challenge != null) {
-                                Button(
-                                    onClick = onLaunchOAuth,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Everforest.Green,
-                                        contentColor = Everforest.BgDim,
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(46.dp),
-                                ) {
-                                    Text("唤起${providerLabel}授权一键确认", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            OAuthLoginActions(state, onLaunchOAuth, onOpenBrowser)
+                        } else if (showLoginHosts) {
+                            for (host in state.oauthLoginHosts.sortedBy { it.requiresPairing }) {
+                                val name = state.hostDisplayNameFor(host.hub.id) ?: host.hub.name
+                                if (host.requiresPairing) {
+                                    Text(
+                                        "「$name」支持${host.displayName}登录，请先扫码或使用配对链接验证主机",
+                                        color = Everforest.Grey2,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                } else {
+                                    OAuthLoginButton(host.displayName, name, onClick = { onSelectOAuthHost(host.hub.id) })
                                 }
-                                TextButton(onClick = onOpenBrowser) {
-                                    Text("在浏览器中打开授权页 (${challenge.userCode})", fontSize = 12.sp, color = Everforest.Grey2)
-                                }
-                            } else {
-                                CircularProgressIndicator(
-                                    color = Everforest.Green,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(28.dp),
-                                )
                             }
                         }
                         if (!state.connectionError.isNullOrBlank()) {
@@ -215,12 +210,14 @@ internal fun AuthEntryView(
                                 textAlign = TextAlign.Center,
                             )
                         }
-                        Text(
-                            text = state.authStatusText,
-                            fontSize = 12.sp,
-                            color = Everforest.Grey1,
-                            textAlign = TextAlign.Center,
-                        )
+                        if (!showLoginHosts || state.discoveredTsnetHubs.isNotEmpty()) {
+                            Text(
+                                text = state.authStatusText,
+                                fontSize = 12.sp,
+                                color = Everforest.Grey1,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                     ConnectionStatus.ERROR -> {
                         Text(
@@ -630,6 +627,43 @@ internal fun AuthEntryView(
                 }
             },
         )
+    }
+}
+
+@Composable
+internal fun OAuthLoginActions(state: ConsoleUiState, onLogin: () -> Unit, onOpenBrowser: () -> Unit) {
+    val hostName = state.pairedHosts.firstOrNull { it.hubId == state.hub?.id }?.displayName ?: state.hub?.name
+    OAuthLoginButton(state.oauthDisplayName ?: "SSO", hostName, state.oauthStarting, onLogin)
+    state.oauthChallenge?.let { challenge ->
+        TextButton(onClick = onOpenBrowser) {
+            Text("在浏览器中打开授权页 (${challenge.userCode})", fontSize = 12.sp, color = Everforest.Grey2)
+        }
+    }
+}
+
+@Composable
+private fun OAuthLoginButton(provider: String, hostName: String?, loading: Boolean = false, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = !loading,
+        colors = ButtonDefaults.buttonColors(containerColor = Everforest.Green, contentColor = Everforest.BgDim),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("auth_btn_oauth"),
+    ) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = Everforest.Green, strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text("${provider}登录", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        if (!hostName.isNullOrBlank()) {
+            Text(
+                " · $hostName",
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
     }
 }
 

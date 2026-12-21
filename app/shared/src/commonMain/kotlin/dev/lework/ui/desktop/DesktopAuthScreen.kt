@@ -29,6 +29,7 @@ import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
 import dev.lework.ui.Everforest
 import dev.lework.ui.ModalEscapeEffect
+import dev.lework.ui.OAuthLoginActions
 import dev.lework.ui.TsnetDiscoveredHubList
 import dev.lework.ui.dialogEscapeDismiss
 
@@ -196,33 +197,8 @@ internal fun DesktopAuthScreen(
                         )
                     }
                     ConnectionStatus.NEEDS_AUTH -> {
-                        val challenge = state.oauthChallenge
-                        val providerLabel = state.oauthDisplayName ?: "SSO"
                         if (state.oauthEnabled) {
-                            if (challenge != null) {
-                                Button(
-                                    onClick = onLaunchOAuth,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Everforest.Green,
-                                        contentColor = Everforest.BgDim,
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(42.dp),
-                                ) {
-                                    Text("唤起${providerLabel}授权一键确认", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                TextButton(onClick = onOpenBrowser) {
-                                    Text("在浏览器中打开授权页 (${challenge.userCode})", fontSize = 12.sp, color = Everforest.Grey2)
-                                }
-                            } else {
-                                CircularProgressIndicator(
-                                    color = Everforest.Green,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
+                            OAuthLoginActions(state, onLaunchOAuth, onOpenBrowser)
                         }
                         if (!state.connectionError.isNullOrBlank()) {
                             Text(

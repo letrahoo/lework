@@ -204,6 +204,7 @@ private fun MobileConsoleApp(
         AuthEntryView(
             state = state,
             onLaunchOAuth = store::launchOAuthApp,
+            onSelectOAuthHost = store::selectOAuthLoginHost,
             onOpenBrowser = store::openOAuthBrowserFallback,
             onManualConnect = store::connectManualEndpoint,
             onRetry = store::bootstrapOrConnect,
@@ -253,6 +254,8 @@ private fun MobileConsoleApp(
                     if (drawerState.isOpen || drawerState.currentValue == DrawerValue.Open || drawerState.targetValue == DrawerValue.Open) {
                         TasksSidebarContent(
                             state = state,
+                            mobileAccounts = store.mobileAccounts,
+                            onLogoutTsnet = store::logoutMobileTsnetAccount,
                             onNewSession = {
                                 store.startNewDraftSession(hostId = store.state.value.sidebarHostFilterId)
                                 scope.launch { drawerState.close() }

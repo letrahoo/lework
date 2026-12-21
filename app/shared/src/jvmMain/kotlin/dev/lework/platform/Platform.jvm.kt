@@ -58,6 +58,7 @@ object JvmPlatformTestHooks {
     var pairedHosts: List<PairedHost> = emptyList()
     var activeHostId: String? = null
     val hostTokens = mutableMapOf<String, String>()
+    internal val mobileOAuthSessions = mutableMapOf<String, String>()
     var imagePickSupported: Boolean = true
     var filePickSupported: Boolean = true
     var cameraCaptureSupported: Boolean = true
@@ -186,6 +187,7 @@ object JvmPlatformTestHooks {
         pairedHosts = emptyList()
         activeHostId = null
         hostTokens.clear()
+        mobileOAuthSessions.clear()
         imagePickSupported = true
         filePickSupported = true
         cameraCaptureSupported = true
@@ -644,6 +646,14 @@ actual fun saveActiveHostId(hubId: String?) {
 
 actual fun loadHostAccessToken(hubId: String): String? =
     if (JvmDesktopRuntime.isEnabled) JvmDesktopRuntime.loadHostToken(hubId) else JvmPlatformTestHooks.hostTokens[hubId]
+
+internal actual fun loadMobileOAuthSession(hubId: String): String? =
+    JvmPlatformTestHooks.mobileOAuthSessions[hubId]
+
+internal actual fun saveMobileOAuthSession(hubId: String, session: String?) {
+    if (session == null) JvmPlatformTestHooks.mobileOAuthSessions.remove(hubId)
+    else JvmPlatformTestHooks.mobileOAuthSessions[hubId] = session
+}
 
 actual fun saveHostAccessToken(hubId: String, token: String?) {
     if (JvmDesktopRuntime.isEnabled) {

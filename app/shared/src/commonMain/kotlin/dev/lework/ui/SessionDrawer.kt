@@ -128,6 +128,8 @@ internal fun TasksSidebarContent(
     onUpsertCustomBrowser: (BrowserCustomProviderInput, onSuccess: () -> Unit) -> Unit = { _, _ -> },
     onRemoveCustomBrowser: (providerId: String) -> Unit = {},
     onClearBrowserFeedback: () -> Unit = {},
+    mobileAccounts: MobileAccounts? = null,
+    onLogoutTsnet: () -> Unit = {},
     isDrawerVisible: Boolean = true,
 ) {
     var showHostSwitcher by remember { mutableStateOf(false) }
@@ -1808,6 +1810,8 @@ internal fun TasksSidebarContent(
     if (showSettings) {
         MobileSettingsDialog(
             state = state,
+            mobileAccounts = mobileAccounts,
+            onLogoutTsnet = onLogoutTsnet,
             isDrawerVisible = isDrawerVisible,
             onDismiss = { showSettings = false },
             onPairAnotherHost = {
