@@ -106,6 +106,7 @@ internal fun MobileSettingsDialog(
     state: ConsoleUiState,
     isDrawerVisible: Boolean,
     onDismiss: () -> Unit,
+    onPairAnotherHost: () -> Unit,
     onLogout: () -> Unit,
     onOpenAppUpdate: () -> Unit,
     onCheckAppUpdate: () -> Unit,
@@ -201,7 +202,16 @@ internal fun MobileSettingsDialog(
                 ) {
                     SettingsHeading("外观主题")
                     ThemeModeSelector(state.themeMode, onSelectThemeMode, compact = true)
-                    SettingsHeading("Lework Hub 主机")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        SettingsHeading("Lework Hub 主机", Modifier.weight(1f))
+                        TextButton(
+                            onClick = onPairAnotherHost,
+                            modifier = Modifier.testTag("settings_btn_pair_another"),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text("＋ 连接其他", color = Everforest.BoldGold, fontSize = 13.sp)
+                        }
+                    }
                     SettingsGroup {
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                             Text(
@@ -470,8 +480,8 @@ internal fun MobileSettingsDialog(
 }
 
 @Composable
-private fun SettingsHeading(text: String) {
-    Text(text, Modifier.padding(start = 3.dp, top = 4.dp), color = Everforest.Grey2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+private fun SettingsHeading(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier.padding(start = 3.dp, top = 4.dp), color = Everforest.Grey2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
