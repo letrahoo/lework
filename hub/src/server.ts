@@ -781,6 +781,68 @@ export class HubServer {
     return out.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
   }
 
+  private async resolveViewerScopedRoots(viewer: ViewerIdentity): Promise<string[]> {
+    if (viewer.role === 'owner') return []
+    await this.ensurePluginsLoaded()
+    return this.pluginRegistry.resolveWorkspaceScope({
+      viewerRole: viewer.role,
+      viewerSubject: viewer.subject,
+      viewerLabel: viewer.label,
+    })
+  }
+
+  discoverScopedWorkspaces(scopedRoots: string[]): Workspace[] {
+    if (scopedRoots.length === 0) return []
+    const pinnedOut: Workspace[] = []
+    const childOut: Workspace[] = []
+    const seen = new Set<string>()
+
+    const buildItem = (real: string, pinned: boolean): Workspace => {
+      const id = `ws_${crypto.createHash('sha1').update(real).digest('hex').slice(0, 10)}`
+      const isGitRepo = isGitDirectory(real)
+      return {
+        id,
+        name: path.basename(real) || real,
+        path: real,
+        ...(pinned ? { pinned: true } : {}),
+        ...(isGitRepo ? { isGitRepo: true } : {}),
+      }
+    }
+
+    for (const root of scopedRoots) {
+      let realRoot: string
+      try {
+        realRoot = resolveAllowedWorkspacePath(root, scopedRoots)
+      } catch {
+        continue
+      }
+      if (!seen.has(realRoot)) {
+        seen.add(realRoot)
+        pinnedOut.push(buildItem(realRoot, true))
+      }
+      try {
+        const entries = fs.readdirSync(realRoot, { withFileTypes: true })
+        for (const e of entries.slice(0, 40)) {
+          if (e.name.startsWith('.')) continue
+          if (!e.isDirectory() && !e.isSymbolicLink()) continue
+          try {
+            const realChild = resolveAllowedWorkspacePath(path.join(realRoot, e.name), scopedRoots)
+            if (seen.has(realChild)) continue
+            seen.add(realChild)
+            childOut.push(buildItem(realChild, false))
+          } catch {
+            // Skip broken symlinks or symlinks escaping the viewer's root jail.
+          }
+        }
+      } catch {
+        // ignore unreadable directory
+      }
+    }
+
+    childOut.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+    return [...pinnedOut, ...childOut.slice(0, 35)]
+  }
+
   discoverWorkspaces(): Workspace[] {
     const pinnedOut: Workspace[] = []
     const discoveredOut: Workspace[] = []
@@ -1812,7 +1874,11 @@ export class HubServer {
         return { engines: status.engines }
       }
       case 'workspace.list': {
-        return { workspaces: conn.viewerRole === 'owner' ? this.discoverWorkspaces() : [] }
+        if (conn.viewerRole === 'owner') {
+          return { workspaces: this.discoverWorkspaces() }
+        }
+        const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
+        return { workspaces: this.discoverScopedWorkspaces(scopedRoots) }
       }
       case 'workspace.add': {
         const p = params as { path: string }
@@ -1864,6 +1930,13 @@ export class HubServer {
       }
       case 'host.browseDirs': {
         const p = (params ?? {}) as { path?: string }
+        if (conn.viewerRole !== 'owner') {
+          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
+          if (scopedRoots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权浏览目录')
+          }
+          return browseHostDirectories(p.path, { jailRoots: scopedRoots })
+        }
         return browseHostDirectories(p.path, {
           workspaceRoots: this.config.workspaceRoots,
           homeDir: this.browseHomeDir,
@@ -1871,6 +1944,17 @@ export class HubServer {
       }
       case 'workspace.files': {
         const p = params as { path: string; query?: string; limit?: number }
+        if (conn.viewerRole !== 'owner') {
+          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
+          if (scopedRoots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权检索文件')
+          }
+          return searchWorkspaceFiles(p.path, scopedRoots, {
+            query: p.query,
+            limit: p.limit,
+            jailRoots: scopedRoots,
+          })
+        }
         return searchWorkspaceFiles(p.path, this.effectiveWorkspaceRoots(), {
           query: p.query,
           limit: p.limit,
@@ -1878,10 +1962,29 @@ export class HubServer {
       }
       case 'fs.list': {
         const p = params as { path: string }
+        if (conn.viewerRole !== 'owner') {
+          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
+          if (scopedRoots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权浏览目录')
+          }
+          return listWorkspaceDirectory(p.path, scopedRoots)
+        }
         return listWorkspaceDirectory(p.path, this.effectiveWorkspaceRoots())
       }
       case 'fs.read': {
         const p = params as { path: string; imagePreview?: boolean; imageThumbnail?: boolean }
+        if (conn.viewerRole !== 'owner') {
+          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
+          if (scopedRoots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权读取文件')
+          }
+          return readWorkspaceFile(p.path, scopedRoots, {
+            imagePreview: p.imagePreview,
+            imageThumbnail: p.imageThumbnail,
+            allowedThumbnailRoots: scopedRoots,
+            enforceRootJail: true,
+          })
+        }
         const workspaceRoots = p.imageThumbnail
           ? this.effectiveThumbnailWorkspaceRoots(this.viewerOf(conn))
           : this.effectiveWorkspaceRoots()
@@ -1928,6 +2031,7 @@ export class HubServer {
           reasoningEffort?: ReasoningEffort
           mode?: SessionMode
         }
+        let scopedRootsForCreate: string[] | undefined
         if (conn.viewerRole !== 'owner') {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
@@ -1935,12 +2039,14 @@ export class HubServer {
           if (!isPluginEngine) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前角色仅可使用受控隔离助理引擎')
           }
+          scopedRootsForCreate = await this.resolveViewerScopedRoots(this.viewerOf(conn))
         }
         const session = await this.sessionManager.createSession({
           ...p,
           viewerRole: conn.viewerRole,
           viewerSubject: conn.viewerSubject,
           tokenKid: conn.tokenKid ?? undefined,
+          ...(scopedRootsForCreate !== undefined ? { allowedWorkspaceRoots: scopedRootsForCreate } : {}),
         })
         conn.subscribedSessions.add(session.id)
         return { session }
@@ -2076,10 +2182,20 @@ export class HubServer {
       }
       case 'session.setWorkspace': {
         const p = params as { sessionId: string; cwd: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
+        const viewer = this.viewerOf(conn)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, viewer)
         const rawCwd = typeof p.cwd === 'string' ? p.cwd.trim() : ''
         if (!rawCwd) {
           const session = this.sessionManager.setSessionWorkspace(p.sessionId, '')
+          return { session }
+        }
+        if (conn.viewerRole !== 'owner') {
+          const scopedRoots = await this.resolveViewerScopedRoots(viewer)
+          if (scopedRoots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权更改工作区目录')
+          }
+          const realPath = resolveAllowedWorkspacePath(rawCwd, scopedRoots)
+          const session = this.sessionManager.setSessionWorkspace(p.sessionId, realPath)
           return { session }
         }
         const { realPath } = resolveAddableProjectDirectory(rawCwd, this.browseHomeDir)
@@ -2618,7 +2734,7 @@ export class HubServer {
       params: { workspaces },
     }
     for (const c of this.clients) {
-      if (c.authenticated) {
+      if (c.authenticated && c.viewerRole === 'owner') {
         this.sendJson(c.ws, msg)
       }
     }

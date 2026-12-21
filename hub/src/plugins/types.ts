@@ -36,6 +36,20 @@ export interface QuickActionHandler {
   }): Promise<QuickActionInvokeResult> | QuickActionInvokeResult
 }
 
+export interface WorkspaceScopeResult {
+  /** Existing host directories forming this non-owner viewer's strict root jail. */
+  roots: string[]
+}
+
+export interface WorkspaceScopeProvider {
+  id: string
+  resolveScope(ctx: {
+    viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
+  }): Promise<WorkspaceScopeResult | null | undefined> | WorkspaceScopeResult | null | undefined
+}
+
 export type AccessPolicyHook = (ctx: {
   viewerRole: ViewerRole
   viewerSubject?: string
@@ -55,6 +69,7 @@ export interface HubPluginContext {
   registerGrantSpecs(engineId: string, specs: GrantSpec[]): void
   registerPortalProvider(provider: PortalProvider): void
   registerQuickAction(action: QuickActionHandler): void
+  registerWorkspaceScopeProvider?(provider: WorkspaceScopeProvider): void
   registerAccessPolicy(policy: AccessPolicyHook): void
   onStop(cleanup: () => Promise<void> | void): void
 }
