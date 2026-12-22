@@ -7688,10 +7688,14 @@ class ConsoleStore(
                 )
                 remainingImgSlots--
             } else if (picked.fileName.isNotBlank()) {
+                val resolvedMime = picked.mimeType
+                    .trim()
+                    .takeIf { it.isNotBlank() && !it.equals("application/octet-stream", ignoreCase = true) }
+                    ?: inferMimeTypeFromFileName(picked.fileName)
                 routedFiles.add(
                     PromptFileAttachment(
                         fileName = picked.fileName.take(180),
-                        mimeType = picked.mimeType.ifBlank { inferMimeTypeFromFileName(picked.fileName) }.take(120),
+                        mimeType = resolvedMime.take(120),
                         dataBase64 = picked.dataBase64,
                         sizeBytes = picked.sizeBytes.coerceIn(0L, MAX_ATTACHED_FILE_BYTES).toInt(),
                     ),

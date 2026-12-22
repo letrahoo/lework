@@ -859,7 +859,8 @@ export type PromptImageAttachment = z.infer<typeof PromptImageAttachment>
 export const PromptFileAttachment = z.object({
   fileName: z.string().min(1).max(180),
   mimeType: z.string().min(1).max(120),
-  dataBase64: z.string().max(6_800_000),
+  // 5 MiB (5,242,880 B) encodes to 6,990,508 Base64 chars; cap at 7,000,000 to match MAX_ATTACHMENT_FILE_BYTES.
+  dataBase64: z.string().max(7_000_000),
   sizeBytes: z.number().int().nonnegative().max(5 * 1024 * 1024).optional(),
 })
 export type PromptFileAttachment = z.infer<typeof PromptFileAttachment>

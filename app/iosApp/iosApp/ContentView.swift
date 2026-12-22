@@ -21,56 +21,54 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .sheet(
-                isPresented: $bridge.isShowingScanner,
-                onDismiss: {
-                    bridge.finishQrScan(nil)
-                },
-                content: {
+            item: $bridge.activeSheet,
+            onDismiss: {
+                bridge.handleActiveSheetDismissed()
+            },
+            content: { sheet in
+                switch sheet {
+                case let .qrScanner(reqId):
                     QrScannerSheet { scanned in
-                        bridge.finishQrScan(scanned)
+                        bridge.finishQrScan(reqId: reqId, result: scanned)
                     }
+                case let .photoPicker(reqId, selectionLimit):
+                    PhotoPickerSheet(
+                        selectionLimit: selectionLimit,
+                        onPickStarted: {
+                            bridge.markImagePickProcessing(reqId: reqId)
+                        },
+                        onComplete: { payloadsJson in
+                            bridge.finishMultiImagePick(reqId: reqId, payloadsJson: payloadsJson)
+                        }
+                    )
                 }
-            )
-            .sheet(
-                isPresented: $bridge.isShowingPhotoPicker,
-                onDismiss: {
-                    bridge.finishMultiImagePick(nil)
-                },
-                content: {
-                    PhotoPickerSheet(selectionLimit: bridge.photoSelectionLimit) { payloadsJson in
-                        bridge.finishMultiImagePick(payloadsJson)
-                    }
-                }
-            )
-            .sheet(
-                isPresented: $bridge.isShowingDocumentPicker,
-                onDismiss: {
-                    bridge.finishFilePick(nil)
-                },
-                content: {
-                    DocumentPickerSheet(selectionLimit: bridge.fileSelectionLimit) { payloadJson in
-                        bridge.finishFilePick(payloadJson)
-                    }
-                }
-            )
-            .fullScreenCover(
-                isPresented: $bridge.isShowingCameraCapture,
-                onDismiss: {
-                    bridge.finishMultiImagePick(nil)
-                },
-                content: {
-                    CameraPhotoCaptureSheet { payloadsJson in
-                        bridge.finishMultiImagePick(payloadsJson)
-                    }
+            }
+        )
+        .fullScreenCover(
+            item: $bridge.activeFullScreenCover,
+            onDismiss: {
+                bridge.handleActiveFullScreenCoverDismissed()
+            },
+            content: { cover in
+                switch cover {
+                case let .cameraCapture(reqId):
+                    CameraPhotoCaptureSheet(
+                        onPickStarted: {
+                            bridge.markImagePickProcessing(reqId: reqId)
+                        },
+                        onComplete: { payloadsJson in
+                            bridge.finishMultiImagePick(reqId: reqId, payloadsJson: payloadsJson)
+                        }
+                    )
                     .ignoresSafeArea()
+                case let .portal(presentation):
+                    ActivePortalCoverView(bridge: bridge, initialPresentation: presentation)
                 }
-            )
-            .fullScreenCover(item: $bridge.activePortalPresentation) { presentation in
-                ActivePortalCoverView(bridge: bridge, initialPresentation: presentation)
             }
-            .onOpenURL { url in
-                IosNativeBridge.shared.handleIncomingUrl(url: url.absoluteString)
-            }
+        )
+        .onOpenURL { url in
+            IosNativeBridge.shared.handleIncomingUrl(url: url.absoluteString)
+        }
     }
 }
 
