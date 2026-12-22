@@ -689,6 +689,11 @@
           "type": "string",
           "maxLength": 48
         },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
         "channel": {
           "type": "string",
           "enum": [
@@ -1115,6 +1120,11 @@
               "category": {
                 "type": "string",
                 "maxLength": 48
+              },
+              "icon": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
               },
               "channel": {
                 "type": "string",
@@ -10701,6 +10711,11 @@
                     "type": "string",
                     "maxLength": 48
                   },
+                  "icon": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
                   "channel": {
                     "type": "string",
                     "enum": [
@@ -11159,6 +11174,11 @@
                   "category": {
                     "type": "string",
                     "maxLength": 48
+                  },
+                  "icon": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
                   },
                   "channel": {
                     "type": "string",

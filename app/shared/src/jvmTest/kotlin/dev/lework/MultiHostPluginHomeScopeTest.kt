@@ -277,8 +277,7 @@ class MultiHostPluginHomeScopeTest {
         runOnIdle { store.selectSession(leviSession.id, leviHub.id) }
         waitForIdle()
         onNodeWithTag("plugin_home_button").assertIsDisplayed()
-        onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertExists()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertExists()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
         onNodeWithTag("turn_grant_chip_health_sync").assertExists()
 
         // Filter sidebar to the non-Levi laptop: active session stays on Mac mini, Levi & health sync hide.
@@ -290,11 +289,10 @@ class MultiHostPluginHomeScopeTest {
         assertEquals(leviSession.id, store.state.value.activeSessionId)
         assertEquals(laptopHub.id, store.state.value.sidebarHostFilterId)
         onNodeWithTag("plugin_home_button").assertDoesNotExist()
-        onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
         runOnIdle { store.setDrawerSearchQuery("训记") }
         waitForIdle()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
         runOnIdle { store.setDrawerSearchQuery("") }
         waitForIdle()
 
@@ -312,7 +310,7 @@ class MultiHostPluginHomeScopeTest {
         assertNull(store.state.value.activeSessionId)
         onNodeWithTag("turn_grant_chip_health_sync").assertDoesNotExist()
         onNodeWithTag("composer_turn_grant_bar").assertDoesNotExist()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        onNodeWithTag("plugin_home_button").assertDoesNotExist()
         runOnIdle { store.openQuickAction(healthSyncAction) }
         waitForIdle()
         assertNull(store.state.value.activeQuickAction)
@@ -325,8 +323,7 @@ class MultiHostPluginHomeScopeTest {
         waitForIdle()
         assertEquals(laptopHub.id, store.state.value.effectiveActiveHostId)
         onNodeWithTag("plugin_home_button").assertDoesNotExist()
-        onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
         onNodeWithTag("turn_grant_chip_health_sync").assertDoesNotExist()
 
         // Filter sidebar to Mac mini while laptop session stays active: Levi entry shows waiting badge & opens.
@@ -336,24 +333,18 @@ class MultiHostPluginHomeScopeTest {
         onNodeWithTag("plugin_home_button")
             .assertIsDisplayed()
             .assertTextContains("1 待确认", substring = true)
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertExists()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
         onNodeWithTag("plugin_home_button").performClick()
         waitForIdle()
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
         onNodeWithTag("plugin_home").assertIsDisplayed()
+        onNodeWithTag("home_action_levi.health.sync").performClick()
+        waitForIdle()
+        onNodeWithTag("quick_action_modal_levi.health.sync").assertIsDisplayed()
+        onNodeWithTag("quick_action_cancel_btn").performClick()
+        waitForIdle()
         onNodeWithTag("plugin_home_close").performClick()
         waitForIdle()
-
-        // Clicking a quick action (同步训记) while filtered to Mac mini focuses Mac mini and opens the modal.
-        runOnIdle {
-            store.selectSession(laptopSession.id, laptopHub.id)
-            store.setSidebarHostFilter(leviHub.id)
-        }
-        waitForIdle()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").performClick()
-        waitForIdle()
-        assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
-        onNodeWithTag("quick_action_modal_levi.health.sync").assertIsDisplayed()
     }
 
     @Test
@@ -390,8 +381,8 @@ class MultiHostPluginHomeScopeTest {
         onNodeWithTag("topbar_btn_menu").performClick()
         waitForIdle()
         onNodeWithTag("plugin_home_button").assertIsDisplayed()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertIsDisplayed()
-        onNodeWithTag("sidebar_portal_header").assertIsDisplayed()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
+        onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
 
         // Filter mobile drawer to Devbox while Mac mini session remains open.
         onNodeWithTag("drawer_host_switcher_btn").performClick()
@@ -399,8 +390,6 @@ class MultiHostPluginHomeScopeTest {
         onNodeWithTag("host_switcher_item_${devboxHub.id}").performClick()
         waitForIdle()
         onNodeWithTag("plugin_home_button").assertDoesNotExist()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
-        onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
         onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
 
         // Tap New Session from the filtered Devbox drawer -> switches to Devbox and drops health_sync grant.
@@ -418,17 +407,18 @@ class MultiHostPluginHomeScopeTest {
         }
         waitForIdle()
         onNodeWithTag("plugin_home_button").assertDoesNotExist()
-        onNodeWithTag("sidebar_quick_action_levi.health.sync").assertDoesNotExist()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
 
-        // Filter back to Mac mini while Devbox session is open -> Levi home & portal return and open.
+        // Filter back to Mac mini while Devbox session is open -> Levi home returns and opens portals inside.
         runOnIdle { store.setSidebarHostFilter(leviHub.id) }
         waitForIdle()
         onNodeWithTag("plugin_home_button").assertIsDisplayed()
-        onNodeWithTag("sidebar_portal_item_monee").assertIsDisplayed()
+        onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
         onNodeWithTag("plugin_home_button").performClick()
         waitForIdle()
         assertEquals(leviHub.id, store.state.value.effectiveActiveHostId)
         onNodeWithTag("plugin_home").assertIsDisplayed()
+        onNodeWithTag("home_portal_monee").assertIsDisplayed()
     }
 
     @Test

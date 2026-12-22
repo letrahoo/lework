@@ -2252,6 +2252,7 @@ data class PortalItem(
     val subtitle: String? = null,
     val url: String,
     val category: String? = null,
+    val icon: String? = null,
     val channel: PortalChannel? = null,
     val requireBiometric: Boolean = false,
     val health: PortalHealthState? = null,

@@ -282,29 +282,6 @@ private fun MobileConsoleApp(
                                 showAutomationsSheet = true
                                 scope.launch { drawerState.close() }
                             },
-                            onOpenPortalItem = { item ->
-                                scope.launch { drawerState.close() }
-                                val hostId = store.state.value.sidebarPluginScope().hostId
-                                if (store.focusPluginHost(hostId) { h -> h.portals.any { it.id == item.id } }) {
-                                    store.openPortalItem(item)
-                                }
-                            },
-                            onRefreshPortals = {
-                                val hostId = store.state.value.sidebarPluginScope().hostId
-                                if (store.focusPluginHost(hostId) { it.portals.isNotEmpty() }) {
-                                    store.refreshPortals(true)
-                                }
-                            },
-                            onOpenQuickAction = { spec ->
-                                scope.launch { drawerState.close() }
-                                val hostId = store.state.value.sidebarPluginScope().hostId
-                                if (store.focusPluginHost(hostId) { h ->
-                                        spec in h.quickActions && (spec.roles.isEmpty() || h.viewerRole in spec.roles)
-                                    }
-                                ) {
-                                    store.openQuickAction(spec)
-                                }
-                            },
                             onOpenNotifications = {
                                 store.refreshNotificationConfig()
                                 showNotificationsSheet = true

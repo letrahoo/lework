@@ -1,16 +1,13 @@
 package dev.lework.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -20,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
@@ -29,7 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.lework.platform.supportsInAppPortalBrowser
 import dev.lework.protocol.*
 
 @Composable
@@ -288,233 +285,6 @@ internal fun GrantOptionsPickerDialog(
 }
 
 @Composable
-internal fun SidebarPluginSection(
-    quickActions: List<QuickActionSpec>,
-    onOpenQuickAction: (QuickActionSpec) -> Unit,
-    searchQuery: String = "",
-    portals: List<PortalItem> = emptyList(),
-    portalsRefreshing: Boolean = false,
-    onOpenPortal: (PortalItem) -> Unit = {},
-    onRefreshPortals: () -> Unit = {},
-    modifier: Modifier = Modifier,
-) {
-    val q = searchQuery.trim().lowercase()
-    val visibleActions = remember(quickActions, q) {
-        if (q.isEmpty()) {
-            quickActions
-        } else {
-            quickActions.filter {
-                it.title.lowercase().contains(q) || (it.description?.lowercase()?.contains(q) == true)
-            }
-        }
-    }
-    val visiblePortals = remember(portals, q) {
-        if (q.isEmpty()) {
-            portals
-        } else {
-            portals.filter {
-                it.title.lowercase().contains(q) ||
-                    (it.subtitle?.lowercase()?.contains(q) == true) ||
-                    (it.category?.lowercase()?.contains(q) == true)
-            }
-        }
-    }
-    if (visibleActions.isEmpty() && visiblePortals.isEmpty()) return
-
-    var portalsExpanded by remember { mutableStateOf(true) }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 4.dp)
-            .testTag("sidebar_plugin_portal_section"),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        if (visibleActions.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (action in visibleActions) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Everforest.BgGreen,
-                        border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpenQuickAction(action) }
-                            .testTag("sidebar_quick_action_${action.id}"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = quickActionIcon(action.icon),
-                                contentDescription = null,
-                                tint = Everforest.Green,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = action.title,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Everforest.Green,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (visiblePortals.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { portalsExpanded = !portalsExpanded }
-                    .padding(horizontal = 4.dp, vertical = 3.dp)
-                    .testTag("sidebar_portal_header"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = if (portalsExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = Everforest.Grey1,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = "应用与服务",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Everforest.Grey1,
-                )
-                Text(
-                    text = "${visiblePortals.size}",
-                    fontSize = 10.sp,
-                    color = Everforest.CommentGrey,
-                )
-                Spacer(Modifier.weight(1f))
-                if (portalsRefreshing) {
-                    CircularProgressIndicator(
-                        color = Everforest.Green,
-                        strokeWidth = 1.5.dp,
-                        modifier = Modifier.size(12.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "刷新应用在线状态",
-                        tint = Everforest.CommentGrey,
-                        modifier = Modifier
-                            .size(13.5.dp)
-                            .clip(CircleShape)
-                            .clickable { onRefreshPortals() }
-                            .testTag("sidebar_portal_refresh_btn"),
-                    )
-                }
-            }
-
-            if (portalsExpanded || q.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    for (item in visiblePortals) {
-                        val healthColor = when (item.health) {
-                            PortalHealthState.ONLINE -> Everforest.Green
-                            PortalHealthState.OFFLINE -> Everforest.Red
-                            PortalHealthState.UNKNOWN, null -> Everforest.Grey0
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Everforest.Bg1,
-                            border = BorderStroke(1.dp, Everforest.Bg2),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onOpenPortal(item) }
-                                .testTag("sidebar_portal_item_${item.id}"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.5.dp)
-                                        .clip(CircleShape)
-                                        .background(healthColor),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Text(
-                                            text = item.title,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Everforest.Fg,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val badge = item.category?.trim()?.takeIf { it.isNotEmpty() }
-                                        if (badge != null) {
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = Everforest.Bg2,
-                                            ) {
-                                                Text(
-                                                    text = badge,
-                                                    fontSize = 9.5.sp,
-                                                    color = Everforest.Aqua,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    val sub = item.subtitle?.trim()?.takeIf { it.isNotEmpty() }
-                                    if (sub != null) {
-                                        Text(
-                                            text = sub,
-                                            fontSize = 10.5.sp,
-                                            color = Everforest.CommentGrey,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (item.requireBiometric) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = "需要身份验证",
-                                        tint = Everforest.BoldGold,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                                val opensInApp = supportsInAppPortalBrowser() && item.channel != PortalChannel.CUSTOMTAB
-                                Icon(
-                                    imageVector = if (opensInApp) Icons.Rounded.Language else Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = if (opensInApp) "在应用内打开 ${item.title}" else "打开 ${item.title}",
-                                    tint = if (opensInApp && item.channel == PortalChannel.TAILNET) Everforest.Aqua else Everforest.Grey1,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun QuickActionModalDialog(
     spec: QuickActionSpec,
     busy: Boolean,
@@ -722,6 +492,45 @@ internal fun quickActionIcon(icon: String?): ImageVector = when (icon?.trim()?.l
     "check" -> Icons.Rounded.CheckCircle
     "edit", "note", null, "" -> Icons.Rounded.EditNote
     else -> Icons.Rounded.EditNote
+}
+
+internal fun portalIcon(icon: String?): ImageVector = when (icon?.trim()?.lowercase()) {
+    "wallet", "ledger", "finance", "accounting" -> Icons.Rounded.TableChart
+    "heart", "health", "fitness" -> Icons.Rounded.Favorite
+    "idea", "spark", "lightbulb" -> Icons.Rounded.Lightbulb
+    "note", "journal", "edit" -> Icons.Rounded.EditNote
+    "photo", "gallery", "image" -> Icons.Rounded.PhotoLibrary
+    "document", "doc", "resume", "file" -> Icons.Rounded.Description
+    "chart", "stats", "usage", "analytics" -> Icons.Rounded.QueryStats
+    "tune", "gateway", "controls" -> Icons.Rounded.Tune
+    "router", "network", "hub" -> Icons.Rounded.Hub
+    "map", "topology", "architecture" -> Icons.Rounded.AccountTree
+    "terminal", "shell" -> Icons.Rounded.Terminal
+    "code", "dev" -> Icons.Rounded.Code
+    "mail", "inbox" -> Icons.Rounded.Mail
+    "folder", "files" -> Icons.Rounded.Folder
+    "settings", "system" -> Icons.Rounded.Settings
+    "shield", "security" -> Icons.Rounded.Shield
+    "bolt", "fast" -> Icons.Rounded.Bolt
+    "schedule", "clock" -> Icons.Rounded.Schedule
+    "globe", "web", null, "" -> Icons.Rounded.Language
+    else -> Icons.Rounded.Language
+}
+
+internal fun portalIconTint(icon: String?): Color = when (icon?.trim()?.lowercase()) {
+    "wallet", "ledger", "finance", "accounting" -> Everforest.Green
+    "heart", "health", "fitness" -> Everforest.Red
+    "idea", "spark", "lightbulb", "note", "journal", "edit" -> Everforest.BoldGold
+    "photo", "gallery", "image" -> Everforest.Purple
+    "document", "doc", "resume", "file" -> Everforest.Blue
+    "chart", "stats", "usage", "analytics" -> Everforest.Orange
+    "tune", "gateway", "controls" -> Everforest.Aqua
+    "router", "network", "hub" -> Everforest.Blue
+    "map", "topology", "architecture" -> Everforest.Aqua
+    "terminal", "shell", "code", "dev" -> Everforest.CodeGreen
+    "mail", "inbox" -> Everforest.Orange
+    "shield", "security" -> Everforest.Yellow
+    else -> Everforest.Aqua
 }
 
 private fun grantIconFor(grantId: String, enabled: Boolean): ImageVector {

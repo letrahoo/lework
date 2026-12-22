@@ -622,16 +622,6 @@ internal fun DesktopConsoleApp(
                                         store.refreshAutomations()
                                         showAutomationsDialog = true
                                     },
-                                    onOpenQuickAction = { spec ->
-                                        val hostId = store.state.value.sidebarPluginScope().hostId
-                                        if (store.focusPluginHost(hostId) { h ->
-                                                spec in h.quickActions &&
-                                                    (spec.roles.isEmpty() || h.viewerRole in spec.roles)
-                                            }
-                                        ) {
-                                            store.openQuickAction(spec)
-                                        }
-                                    },
                                     onOpenSettings = { showSettingsDialog = true },
                                     onCollapseSidebar = {
                                         sidebarDragState = null

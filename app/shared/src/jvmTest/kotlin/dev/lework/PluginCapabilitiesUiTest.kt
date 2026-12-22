@@ -358,7 +358,7 @@ class PluginCapabilitiesUiTest {
     }
 
     @Test
-    fun `mobile drawer keeps portals, health refresh and biometric gate`() =
+    fun `mobile drawer consolidates portals, health refresh and biometric gate inside plugin home`() =
         runComposeUiTest {
             JvmPlatformTestHooks.simulateDesktopLayout = false
             val transport = LeviPluginFakeTransport(
@@ -377,27 +377,35 @@ class PluginCapabilitiesUiTest {
             onNodeWithTag("topbar_btn_menu").performClick()
             waitForIdle()
             onNodeWithTag("plugin_home_button").assertIsDisplayed()
-            onNodeWithTag("sidebar_portal_header").assertIsDisplayed()
-            onNodeWithTag("sidebar_portal_refresh_btn", useUnmergedTree = true).performClick()
+            onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
+            onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
+            onNodeWithTag("sidebar_portal_item_monee").assertDoesNotExist()
+
+            onNodeWithTag("plugin_home_button").performClick()
+            waitForIdle()
+            onNodeWithTag("plugin_home").assertIsDisplayed()
+            onNodeWithTag("plugin_home_refresh").performClick()
             waitForIdle()
             assertEquals(1, transport.portalRefreshCalls)
-            onNodeWithTag("sidebar_portal_item_monee").performClick()
+            onNodeWithTag("home_portal_monee").performClick()
             waitForIdle()
             assertEquals(listOf("https://monee.test.letra.xin"), JvmPlatformTestHooks.openedUrls.toList())
+            onNodeWithTag("plugin_home").assertDoesNotExist()
 
             JvmPlatformTestHooks.nextBiometricResult = false
             onNodeWithTag("topbar_btn_menu").performClick()
             waitForIdle()
-            onNodeWithTag("sidebar_portal_item_cpa-admin").performClick()
+            onNodeWithTag("plugin_home_button").performClick()
+            waitForIdle()
+            onNodeWithTag("home_portal_cpa-admin").performClick()
             waitForIdle()
             assertEquals(1, JvmPlatformTestHooks.biometricAuthRequests.size)
             assertEquals(listOf("https://monee.test.letra.xin"), JvmPlatformTestHooks.openedUrls.toList())
             assertTrue(store.state.value.promptNoticeText.orEmpty().contains("未通过身份验证"))
+            onNodeWithTag("plugin_home").assertIsDisplayed()
 
             JvmPlatformTestHooks.nextBiometricResult = true
-            onNodeWithTag("topbar_btn_menu").performClick()
-            waitForIdle()
-            onNodeWithTag("sidebar_portal_item_cpa-admin").performClick()
+            onNodeWithTag("home_portal_cpa-admin").performClick()
             waitForIdle()
             assertEquals(
                 listOf(
@@ -406,6 +414,7 @@ class PluginCapabilitiesUiTest {
                 ),
                 JvmPlatformTestHooks.openedUrls.toList(),
             )
+            onNodeWithTag("plugin_home").assertDoesNotExist()
         }
 
     @Test
@@ -497,20 +506,25 @@ class PluginCapabilitiesUiTest {
             waitForIdle()
             assertFalse("gmail_readonly" in transport.recordedGrantPrompts.last().grants.orEmpty())
 
-            // 4. Desktop only offers quick actions, even when a search matches a portal.
+            // 4. Desktop sidebar consolidates portals & quick actions inside PluginHome (no duplicate footer block).
             assertEquals(ownerPortals, store.state.value.portals)
+            onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
             onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
             onNodeWithTag("sidebar_portal_refresh_btn").assertDoesNotExist()
             onNodeWithTag("sidebar_portal_item_monee").assertDoesNotExist()
             onNodeWithTag("sidebar_portal_item_cpa-admin").assertDoesNotExist()
+            onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
             runOnIdle { store.setDrawerSearchQuery("Monee") }
             waitForIdle()
             onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
             runOnIdle { store.setDrawerSearchQuery("") }
             waitForIdle()
 
-            // 5. QuickAction (`随手记`): opens modal, submits form, and displays notice
-            onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").performClick()
+            // 5. QuickAction (`随手记`) via unified PluginHome: opens modal, submits form, and displays notice
+            onNodeWithTag("plugin_home_button").performClick()
+            waitForIdle()
+            onNodeWithTag("plugin_home").assertIsDisplayed()
+            onNodeWithTag("home_action_levi.thoughts.capture").performClick()
             waitForIdle()
             onNodeWithTag("quick_action_modal_levi.thoughts.capture").assertIsDisplayed()
             onNodeWithTag("quick_action_input_content").performTextInput("周六带布布和年年洗澡")
@@ -524,6 +538,8 @@ class PluginCapabilitiesUiTest {
             )
             onNodeWithTag("quick_action_modal_levi.thoughts.capture").assertDoesNotExist()
             assertTrue(store.state.value.promptNoticeText.orEmpty().contains("周六带布布和年年洗澡"))
+            onNodeWithTag("plugin_home_close").performClick()
+            waitForIdle()
 
             // Explicit home entry, scoped portal resolution and a reversible trip back to the draft.
             runOnIdle {
@@ -631,8 +647,14 @@ class PluginCapabilitiesUiTest {
             onNodeWithTag("topbar_btn_terminal").assertDoesNotExist()
             onNodeWithTag("topbar_btn_inspector").assertDoesNotExist()
 
+            onNodeWithTag("sidebar_plugin_portal_section").assertDoesNotExist()
             onNodeWithTag("sidebar_portal_header").assertDoesNotExist()
             onNodeWithTag("sidebar_portal_item_monee").assertDoesNotExist()
-            onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertExists()
+            onNodeWithTag("sidebar_quick_action_levi.thoughts.capture").assertDoesNotExist()
+            onNodeWithTag("plugin_home_button").assertIsDisplayed()
+            onNodeWithTag("plugin_home_button").performClick()
+            waitForIdle()
+            onNodeWithTag("home_action_levi.thoughts.capture").assertIsDisplayed()
+            onNodeWithTag("home_portal_monee").assertIsDisplayed()
         }
 }
