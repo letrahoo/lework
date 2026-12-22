@@ -758,7 +758,11 @@ class FakeHubTransport : HubTransport {
     }
 
     val compactCalls = mutableListOf<SessionCompactParams>()
+    val forkPreviewCalls = mutableListOf<SessionForkPreviewParams>()
     val forkCalls = mutableListOf<SessionForkParams>()
+    var forkPreviewException: Throwable? = null
+    var forkSessionException: Throwable? = null
+    var customForkPreviewHandler: ((SessionForkPreviewParams) -> SessionForkPreviewResult)? = null
 
     override suspend fun setSessionMode(sessionId: String, mode: SessionMode): SessionMeta {
         val idx = sessions.indexOfFirst { it.id == sessionId }
@@ -781,18 +785,91 @@ class FakeHubTransport : HubTransport {
         return true
     }
 
-    override suspend fun forkSession(sessionId: String, title: String?): SessionMeta {
-        forkCalls.add(SessionForkParams(sessionId = sessionId, title = title))
+    override suspend fun previewForkSession(
+        sessionId: String,
+        focus: String?,
+    ): SessionForkPreviewResult {
+        val params = SessionForkPreviewParams(sessionId = sessionId, focus = focus)
+        forkPreviewCalls.add(params)
+        forkPreviewException?.let { throw it }
+        customForkPreviewHandler?.let { return it(params) }
         val parent = sessions.firstOrNull { it.id == sessionId }
             ?: throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        val events = sessionEventsMap[sessionId].orEmpty()
+        val msgCount = events.count { it is AgentEvent.UserMessage || it is AgentEvent.AssistantDelta }
+        val focusNote = focus?.trim()?.takeIf { it.isNotEmpty() }?.let { "\n\n## 下一步重点\n- $it" }.orEmpty()
+        val memory = "## 核心目标与背景\n- 承接原会话「${parent.title}」的上下文记忆$focusNote"
+        val eng = currentEnginesSnapshot().firstOrNull { it.id == parent.engineId }
+        return SessionForkPreviewResult(
+            sessionId = sessionId,
+            sourceTitle = parent.title,
+            sourceEngineId = parent.engineId,
+            suggestedTitle = "${parent.title}（续）",
+            memory = memory,
+            source = SessionForkMemorySource.LLM,
+            modelLabel = "claude-haiku-4-5",
+            sourceMessageCount = msgCount.coerceAtLeast(2),
+            sourceCharCount = 2400,
+            compressedCharCount = memory.length,
+            touchedFiles = listOf("hub/src/session-manager.ts"),
+            nativeForkSupported = eng?.capabilities?.fork == true,
+        )
+    }
+
+    override suspend fun forkSession(sessionId: String, title: String?): SessionMeta =
+        forkSession(SessionForkParams(sessionId = sessionId, title = title)).session
+
+    override suspend fun forkSession(params: SessionForkParams): SessionForkResult {
+        forkCalls.add(params)
+        forkSessionException?.let { throw it }
+        val parent = sessions.firstOrNull { it.id == params.sessionId }
+            ?: throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
+        val effectiveStrategy = params.strategy ?: if (
+            params.memory != null || !params.focus.isNullOrBlank() || !params.engineId.isNullOrBlank()
+        ) {
+            SessionForkStrategy.MEMORY
+        } else {
+            SessionForkStrategy.NATIVE
+        }
         val forkedId = "sess_fork_${forkCalls.size}"
+        val targetEngineId = params.engineId?.takeIf { it.isNotBlank() } ?: parent.engineId
+        val defaultSuffix = if (effectiveStrategy == SessionForkStrategy.MEMORY) "（续）" else "（分支）"
         val forked = parent.copy(
             id = forkedId,
-            title = title?.trim()?.takeIf { it.isNotEmpty() } ?: "${parent.title}（分支）",
+            engineId = targetEngineId,
+            title = params.title?.trim()?.takeIf { it.isNotEmpty() } ?: "${parent.title}$defaultSuffix",
             state = SessionState.IDLE,
+            forkedFrom = SessionForkOrigin(
+                parentSessionId = parent.id,
+                parentTitle = parent.title,
+                parentEngineId = parent.engineId,
+                strategy = effectiveStrategy,
+                focus = params.focus?.trim()?.takeIf { it.isNotEmpty() },
+                compressedAt = 100L,
+            ),
         )
+        val cleanMemory = params.memory?.trim()?.takeIf { it.isNotEmpty() }
+        if (effectiveStrategy == SessionForkStrategy.MEMORY && cleanMemory != null) {
+            sessionEventsMap[forkedId] = mutableListOf(
+                AgentEvent.ToolCall(
+                    seq = 0,
+                    sessionId = forkedId,
+                    ts = 100L,
+                    toolCallId = "fork_memory_$forkedId",
+                    title = "已继承压缩记忆 · 来自「${parent.title}」",
+                    kind = ToolKind.THINK,
+                    status = ToolStatus.COMPLETED,
+                    input = """{"parentSessionId":"${parent.id}","parentTitle":"${parent.title}","parentEngineId":"${parent.engineId}","targetEngineId":"$targetEngineId","strategy":"memory","compressedCharCount":${cleanMemory.length}}""",
+                    output = cleanMemory,
+                ),
+            )
+        }
         sessions.add(0, forked)
-        return forked
+        return SessionForkResult(
+            session = forked,
+            memory = cleanMemory,
+            strategy = effectiveStrategy,
+        )
     }
 
     override suspend fun listProviders(): ProviderListResult =

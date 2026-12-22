@@ -683,6 +683,9 @@ internal fun DesktopConsoleApp(
                                         movingSessionId = sess.id
                                         movingSessionHostId = hostId
                                     },
+                                    onRequestForkSessionOnHost = { sess, hostId ->
+                                        store.openForkSessionDialog(sessionId = sess.id, hostId = hostId)
+                                    },
                                     onToggleArchiveSession = store::archiveSession,
                                     onToggleArchiveSessionOnHost = store::archiveSession,
                                     onOpenAppUpdate = store::openAppUpdateDialog,
@@ -773,6 +776,15 @@ internal fun DesktopConsoleApp(
                                 renamingSessionId = topActiveSess.id
                                 renamingSessionHostId = state.effectiveActiveHostId
                             }
+                        },
+                        onForkSession = if (
+                            topActiveSess != null &&
+                            state.connectionStatus == ConnectionStatus.CONNECTED &&
+                            state.canForkSession(topActiveSess, state.effectiveActiveHostId)
+                        ) {
+                            { store.openForkSessionDialog(sessionId = topActiveSess.id, hostId = state.effectiveActiveHostId) }
+                        } else {
+                            null
                         },
                         onShareSession = rememberShareAction(store, state),
                         onMoveSessionWorkspace = if (topActiveSess != null && !state.isFamilyMemberRole && topActiveSess.worktree == null) {
@@ -1037,7 +1049,7 @@ internal fun DesktopConsoleApp(
                                     }
                                 },
                                 onCompactSession = store::compactActiveSession,
-                                onForkSession = store::forkActiveSession,
+                                onForkSession = { arg -> store.openForkSessionDialog(initialFocus = arg) },
                                 onSelectMode = store::selectMode,
                                 onSelectEffort = store::selectEffort,
                                 onShowNotice = store::showPromptNotice,
@@ -1637,6 +1649,7 @@ internal fun DesktopConsoleApp(
 
     dev.lework.ui.PluginDialogs(state, store)
     ConversationShareDialog(store, state)
+    ForkSessionDialog(store, state)
 
     val renamingTarget = renamingSessionId?.let { targetId ->
         val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }
@@ -2059,6 +2072,9 @@ private fun DesktopActiveConversationSection(
                         },
                         subagents = activeSubagents,
                         onOpenSubagent = store::openSubagentInspector,
+                        onOpenParentSession = { parentId ->
+                            store.selectSession(parentId, state.effectiveActiveHostId)
+                        },
                         pendingJumpSeq = state.pendingJumpSeq,
                         pendingJumpNonce = state.pendingJumpNonce,
                         highlightedSeq = state.highlightedSeq,

@@ -359,6 +359,10 @@ private fun MobileConsoleApp(
                                 movingSessionId = sess.id
                                 movingSessionHostId = hostId
                             },
+                            onRequestForkSessionOnHost = { sess, hostId ->
+                                scope.launch { drawerState.close() }
+                                store.openForkSessionDialog(sessionId = sess.id, hostId = hostId)
+                            },
                             onRegenerateSessionTitle = store::regenerateSessionTitle,
                             onRegenerateSessionTitleOnHost = store::regenerateSessionTitle,
                             onToggleArchiveSession = store::archiveSession,
@@ -435,6 +439,20 @@ private fun MobileConsoleApp(
                         session = topActiveSess,
                         activeHostDisplayName = if (state.isMultiHostActive) state.activeHostDisplayName else null,
                         artifactCount = state.activeSessionArtifacts.size,
+                        onFork = if (
+                            state.connectionStatus == ConnectionStatus.CONNECTED &&
+                            state.canForkSession(topActiveSess, state.effectiveActiveHostId)
+                        ) {
+                            {
+                                dismissKeyboard()
+                                store.openForkSessionDialog(
+                                    sessionId = topActiveSess.id,
+                                    hostId = state.effectiveActiveHostId,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         onShare = rememberShareAction(store, state)?.let { share -> { dismissKeyboard(); share() } },
                         onOpenArtifacts = {
                             dismissKeyboard()
@@ -705,7 +723,7 @@ private fun MobileConsoleApp(
                             }
                         },
                         onCompactSession = store::compactActiveSession,
-                        onForkSession = store::forkActiveSession,
+                        onForkSession = { arg -> store.openForkSessionDialog(initialFocus = arg) },
                         onSelectMode = store::selectMode,
                         onSelectEffort = store::selectEffort,
                         onShowNotice = store::showPromptNotice,
@@ -1276,6 +1294,7 @@ private fun MobileConsoleApp(
 
     dev.lework.ui.PluginDialogs(state, store)
     ConversationShareDialog(store, state)
+    ForkSessionDialog(store, state)
 
     val renamingTarget = renamingSessionId?.let { targetId ->
         val hostSessions = renamingSessionHostId?.let { hid -> state.connectedHosts[hid]?.sessions }
@@ -1420,6 +1439,7 @@ private fun ActiveSessionTitleStrip(
     activeHostDisplayName: String? = null,
     artifactCount: Int = 0,
     onOpenArtifacts: () -> Unit = {},
+    onFork: (() -> Unit)? = null,
     onShare: (() -> Unit)?,
     onRename: () -> Unit,
     onToggleArchive: () -> Unit,
@@ -1524,6 +1544,15 @@ private fun ActiveSessionTitleStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (onFork != null) {
+                Icon(
+                    imageVector = Icons.Rounded.AccountTree,
+                    contentDescription = "分叉新会话",
+                    tint = Everforest.Aqua,
+                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onFork).testTag("active_session_fork").padding(7.dp),
+                )
+            }
             if (onShare != null) {
                 Icon(
                     imageVector = Icons.Rounded.Share,
@@ -2132,6 +2161,10 @@ private fun MobileActiveConversationSection(
                         onOpenSubagent = { sub ->
                             dismissKeyboard()
                             store.openSubagentInspector(sub)
+                        },
+                        onOpenParentSession = { parentId ->
+                            dismissKeyboard()
+                            store.selectSession(parentId, state.effectiveActiveHostId)
                         },
                         pendingJumpSeq = state.pendingJumpSeq,
                         pendingJumpNonce = state.pendingJumpNonce,

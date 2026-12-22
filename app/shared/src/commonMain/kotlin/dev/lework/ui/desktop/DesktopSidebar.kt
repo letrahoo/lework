@@ -346,6 +346,10 @@ internal fun DesktopSidebar(
     onRequestMoveSessionWorkspaceOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ ->
         onRequestMoveSessionWorkspace(sess)
     },
+    onRequestForkSession: (SessionMeta) -> Unit = {},
+    onRequestForkSessionOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ ->
+        onRequestForkSession(sess)
+    },
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit,
     onToggleArchiveSessionOnHost: (sessionId: String, archived: Boolean, hostId: String?) -> Unit = { sid, archived, _ ->
         onToggleArchiveSession(sid, archived)
@@ -1427,6 +1431,11 @@ internal fun DesktopSidebar(
                                             onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
                                             allowMoveWorkspace = !state.isFamilyMemberRole,
                                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                                            onFork = if (state.canForkSession(sess, groupHostId)) {
+                                                { onRequestForkSessionOnHost(sess, groupHostId) }
+                                            } else {
+                                                null
+                                            },
                                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, groupHostId) },
                                         )
                                     }
@@ -1462,6 +1471,11 @@ internal fun DesktopSidebar(
                                     onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
                                     allowMoveWorkspace = !state.isFamilyMemberRole,
                                     onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                                    onFork = if (state.canForkSession(sess, groupHostId)) {
+                                        { onRequestForkSessionOnHost(sess, groupHostId) }
+                                    } else {
+                                        null
+                                    },
                                     onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, groupHostId) },
                                 )
                             }
@@ -1483,6 +1497,11 @@ internal fun DesktopSidebar(
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
                             allowMoveWorkspace = !state.isFamilyMemberRole,
                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
+                            onFork = if (state.canForkSession(sess, itemHostId)) {
+                                { onRequestForkSessionOnHost(sess, itemHostId) }
+                            } else {
+                                null
+                            },
                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, false, itemHostId) },
                         )
                     }
@@ -1545,6 +1564,11 @@ internal fun DesktopSidebar(
                                 onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
                                 allowMoveWorkspace = !state.isFamilyMemberRole,
                                 onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
+                                onFork = if (state.canForkSession(sess, itemHostId)) {
+                                    { onRequestForkSessionOnHost(sess, itemHostId) }
+                                } else {
+                                    null
+                                },
                                 onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                                 onMarkRead = { onMarkSessionRead(sess.id, itemHostId) },
                                 onMarkUnread = { onMarkSessionUnread(sess.id, itemHostId) },
@@ -1595,6 +1619,11 @@ internal fun DesktopSidebar(
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
                             allowMoveWorkspace = !state.isFamilyMemberRole,
                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
+                            onFork = if (state.canForkSession(sess, itemHostId)) {
+                                { onRequestForkSessionOnHost(sess, itemHostId) }
+                            } else {
+                                null
+                            },
                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                         )
                     }
@@ -1702,6 +1731,11 @@ internal fun DesktopSidebar(
                                             onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
                                             allowMoveWorkspace = !state.isFamilyMemberRole,
                                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                                            onFork = if (state.canForkSession(sess, groupHostId)) {
+                                                { onRequestForkSessionOnHost(sess, groupHostId) }
+                                            } else {
+                                                null
+                                            },
                                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
                                             onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
                                             onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
@@ -1757,6 +1791,11 @@ internal fun DesktopSidebar(
                                     onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
                                     allowMoveWorkspace = !state.isFamilyMemberRole,
                                     onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                                    onFork = if (state.canForkSession(sess, groupHostId)) {
+                                        { onRequestForkSessionOnHost(sess, groupHostId) }
+                                    } else {
+                                        null
+                                    },
                                     onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
                                     onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
                                     onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
@@ -1788,6 +1827,11 @@ internal fun DesktopSidebar(
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
                             allowMoveWorkspace = !state.isFamilyMemberRole,
                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
+                            onFork = if (state.canForkSession(sess, itemHostId)) {
+                                { onRequestForkSessionOnHost(sess, itemHostId) }
+                            } else {
+                                null
+                            },
                             onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, itemHostId) },
                             onMarkRead = { onMarkSessionRead(sess.id, itemHostId) },
                             onMarkUnread = { onMarkSessionUnread(sess.id, itemHostId) },
@@ -2612,6 +2656,7 @@ private fun DesktopSessionRow(
     onRename: () -> Unit,
     allowMoveWorkspace: Boolean = true,
     onMoveWorkspace: () -> Unit = {},
+    onFork: (() -> Unit)? = null,
     onToggleArchive: () -> Unit,
     onMarkRead: () -> Unit = {},
     onMarkUnread: () -> Unit = {},
@@ -2710,6 +2755,16 @@ private fun DesktopSessionRow(
                         onClick = onRename,
                     ),
                 )
+                if (onFork != null) {
+                    add(
+                        LeworkContextMenuEntry.Action(
+                            id = "fork_${session.id}",
+                            label = "分叉新会话…",
+                            icon = Icons.Rounded.AccountTree,
+                            onClick = onFork,
+                        ),
+                    )
+                }
                 if (allowMoveWorkspace && session.worktree == null) {
                     add(
                         LeworkContextMenuEntry.Action(

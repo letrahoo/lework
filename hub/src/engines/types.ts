@@ -77,6 +77,8 @@ export interface EngineSession {
   compact?(instructions?: string): Promise<void>
   /** Fork the current native session into a new branch, returning the forked native session ID. */
   fork?(): Promise<{ nativeSessionId: string }>
+  /** Reports whether this live session handle actually supports native engine fork. */
+  supportsNativeFork?(): boolean
   cancel(): Promise<void>
   respondPermission(
     requestId: string,

@@ -15,6 +15,7 @@ import {
   PROTOCOL_VERSION,
   ReasoningEffort,
   RpcRequest,
+  SESSION_MEMORY_FORK_CAPABILITY,
   TERMINAL_CAPABILITY,
   ViewerRole,
   type AgentEvent,
@@ -42,6 +43,7 @@ import {
   type PromptFileAttachment,
   type PromptImageAttachment,
   type ProviderConfigInput,
+  type SessionForkParams,
   type SessionMeta,
   type SessionMode,
   type SlaveInfo,
@@ -143,6 +145,7 @@ const UPDATE_FENCE_BYPASS_METHODS = new Set<MethodName>([
   'fs.read',
   'session.list',
   'session.search',
+  'session.forkPreview',
   'session.cancel',
   'artifact.list',
   'artifact.read',
@@ -1726,6 +1729,7 @@ export class HubServer {
             'feature.artifacts.v1',
             'feature.search.v1',
             'feature.conversation-share.v1',
+            SESSION_MEMORY_FORK_CAPABILITY,
             'feature.automations.v1',
             'hub.observability.v1',
             HUB_SELF_UPDATE_CAPABILITY,
@@ -2170,21 +2174,41 @@ export class HubServer {
         await this.sessionManager.compactSession(p.sessionId, p.instructions)
         return { ok: true }
       }
-      case 'session.fork': {
-        const p = params as { sessionId: string; title?: string }
+      case 'session.forkPreview': {
+        const p = params as { sessionId: string; focus?: string }
         const viewer = this.viewerOf(conn)
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, viewer)
+        return await this.sessionManager.previewForkSession(p.sessionId, {
+          focus: p.focus,
+        })
+      }
+      case 'session.fork': {
+        const p = params as SessionForkParams
+        const viewer = this.viewerOf(conn)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, viewer)
+        if (conn.viewerRole !== 'owner' && p.engineId) {
+          const isPluginEngine = this.pluginRegistry
+            .getRegisteredEngines()
+            .some(e => e.id === p.engineId)
+          if (!isPluginEngine) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前角色无权分叉到该主机引擎')
+          }
+        }
         const scopedRootsForFork =
           conn.viewerRole !== 'owner'
             ? await this.resolveViewerScopedRoots(viewer)
             : undefined
-        const session = await this.sessionManager.forkSession(
-          p.sessionId,
-          p.title,
-          scopedRootsForFork !== undefined ? { allowedWorkspaceRoots: scopedRootsForFork } : undefined,
-        )
-        conn.subscribedSessions.add(session.id)
-        return { session }
+        const result = await this.sessionManager.forkSessionDetailed(p, {
+          ...(scopedRootsForFork !== undefined ? { allowedWorkspaceRoots: scopedRootsForFork } : {}),
+          turnContext: {
+            viewerRole: conn.viewerRole,
+            viewerSubject: conn.viewerSubject,
+            viewerLabel: conn.viewerLabel ?? undefined,
+            tokenKid: conn.tokenKid ?? undefined,
+          },
+        })
+        conn.subscribedSessions.add(result.session.id)
+        return result
       }
       case 'session.rename': {
         const p = params as { sessionId: string; title: string }

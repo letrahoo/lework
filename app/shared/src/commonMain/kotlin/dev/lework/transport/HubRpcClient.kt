@@ -282,8 +282,17 @@ interface HubTransport {
     suspend fun compactSession(sessionId: String, instructions: String? = null): Boolean {
         throw UnsupportedOperationException("session.compact not implemented in this transport")
     }
+    suspend fun previewForkSession(
+        sessionId: String,
+        focus: String? = null,
+    ): SessionForkPreviewResult {
+        throw UnsupportedOperationException("session.forkPreview not implemented in this transport")
+    }
     suspend fun forkSession(sessionId: String, title: String? = null): SessionMeta {
         throw UnsupportedOperationException("session.fork not implemented in this transport")
+    }
+    suspend fun forkSession(params: SessionForkParams): SessionForkResult {
+        return SessionForkResult(session = forkSession(params.sessionId, params.title))
     }
     suspend fun listProviders(): ProviderListResult = ProviderListResult()
     suspend fun upsertProvider(input: ProviderConfigInput): ProviderUpsertResult {
@@ -1244,11 +1253,23 @@ class HubRpcClient(
             encodeParams(SessionCompactParams(sessionId = sessionId, instructions = instructions)),
         ).ok
 
+    override suspend fun previewForkSession(
+        sessionId: String,
+        focus: String?,
+    ): SessionForkPreviewResult =
+        call<SessionForkPreviewResult>(
+            "session.forkPreview",
+            encodeParams(SessionForkPreviewParams(sessionId = sessionId, focus = focus)),
+        )
+
     override suspend fun forkSession(sessionId: String, title: String?): SessionMeta =
-        call<SessionCreateResult>(
+        forkSession(SessionForkParams(sessionId = sessionId, title = title)).session
+
+    override suspend fun forkSession(params: SessionForkParams): SessionForkResult =
+        call<SessionForkResult>(
             "session.fork",
-            encodeParams(SessionForkParams(sessionId = sessionId, title = title)),
-        ).session
+            encodeParams(params),
+        )
 
     override suspend fun listProviders(): ProviderListResult =
         call("provider.list")

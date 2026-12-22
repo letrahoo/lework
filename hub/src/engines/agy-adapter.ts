@@ -851,6 +851,10 @@ class AgyAcpSession implements EngineSession {
     await this.prompt(`compact_${crypto.randomUUID()}`, cmd)
   }
 
+  supportsNativeFork(): boolean {
+    return this.supportsFork
+  }
+
   async fork(): Promise<{ nativeSessionId: string }> {
     if (this.closed) throw new Error('AGY ACP session is closed')
     await this.ensureRunning()

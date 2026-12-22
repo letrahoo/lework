@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
 const val PROTOCOL_VERSION: Int = 1
+const val SESSION_MEMORY_FORK_CAPABILITY: String = "feature.session-memory-fork.v1"
 
 object ErrorCode {
     const val PARSE_ERROR = -32700
@@ -386,6 +387,28 @@ data class AutomationSessionRef(
 )
 
 @Serializable
+enum class SessionForkStrategy {
+    @SerialName("memory") MEMORY,
+    @SerialName("native") NATIVE,
+}
+
+@Serializable
+enum class SessionForkMemorySource {
+    @SerialName("llm") LLM,
+    @SerialName("structured") STRUCTURED,
+}
+
+@Serializable
+data class SessionForkOrigin(
+    val parentSessionId: String,
+    val parentTitle: String? = null,
+    val parentEngineId: String? = null,
+    val strategy: SessionForkStrategy,
+    val focus: String? = null,
+    val compressedAt: Long? = null,
+)
+
+@Serializable
 data class SessionMeta(
     val id: String,
     val engineId: String,
@@ -394,6 +417,7 @@ data class SessionMeta(
     val workspaces: List<String>? = null,
     val worktree: SessionWorktreeInfo? = null,
     val automation: AutomationSessionRef? = null,
+    val forkedFrom: SessionForkOrigin? = null,
     val title: String,
     val autoTitle: String? = null,
     val customTitle: String? = null,
@@ -949,9 +973,47 @@ data class SessionCompactParams(
 )
 
 @Serializable
+data class SessionForkPreviewParams(
+    val sessionId: String,
+    val focus: String? = null,
+)
+
+@Serializable
+data class SessionForkPreviewResult(
+    val sessionId: String,
+    val sourceTitle: String,
+    val sourceEngineId: String,
+    val suggestedTitle: String,
+    val memory: String,
+    val source: SessionForkMemorySource,
+    val modelLabel: String? = null,
+    val sourceMessageCount: Int = 0,
+    val sourceCharCount: Int = 0,
+    val compressedCharCount: Int = 0,
+    val touchedFiles: List<String> = emptyList(),
+    val nativeForkSupported: Boolean = false,
+)
+
+@Serializable
 data class SessionForkParams(
     val sessionId: String,
     val title: String? = null,
+    val strategy: SessionForkStrategy? = null,
+    val memory: String? = null,
+    val focus: String? = null,
+    val engineId: String? = null,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val reasoningEffort: ReasoningEffort? = null,
+    val mode: SessionMode? = null,
+    val initialPrompt: String? = null,
+)
+
+@Serializable
+data class SessionForkResult(
+    val session: SessionMeta,
+    val memory: String? = null,
+    val strategy: SessionForkStrategy? = null,
 )
 
 @Serializable

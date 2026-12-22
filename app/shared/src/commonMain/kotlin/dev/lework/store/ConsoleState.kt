@@ -1210,6 +1210,26 @@ data class ConsoleUiState(
     val selectedEngineSupportsFork: Boolean
         get() = selectedEngine?.capabilities?.fork == true
 
+    val hubSupportsMemoryFork: Boolean
+        get() = SESSION_MEMORY_FORK_CAPABILITY in hubCapabilities
+
+    fun hostSupportsMemoryFork(hostId: String? = null): Boolean {
+        val key = hostId?.takeIf { it.isNotBlank() } ?: effectiveActiveHostId
+        val caps = key?.let { connectedHosts[it]?.capabilities } ?: hubCapabilities
+        return SESSION_MEMORY_FORK_CAPABILITY in caps
+    }
+
+    fun enginesForHost(hostId: String? = null): List<EngineInfo> {
+        val key = hostId?.takeIf { it.isNotBlank() } ?: effectiveActiveHostId
+        return key?.let { connectedHosts[it]?.engines }?.takeIf { it.isNotEmpty() } ?: engines
+    }
+
+    fun canForkSession(session: SessionMeta, hostId: String? = null): Boolean {
+        if (hostSupportsMemoryFork(hostId)) return true
+        val engine = enginesForHost(hostId).firstOrNull { it.id == session.engineId }
+        return engine?.capabilities?.fork == true
+    }
+
     val selectedEngineSupportsModes: Boolean
         get() = selectedEngine?.capabilities?.modes != false && availableModes.isNotEmpty()
 

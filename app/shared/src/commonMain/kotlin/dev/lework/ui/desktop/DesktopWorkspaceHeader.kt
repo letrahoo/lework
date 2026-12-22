@@ -174,6 +174,7 @@ internal fun DesktopWorkspaceHeader(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit = {},
     onRenameSession: () -> Unit,
+    onForkSession: (() -> Unit)? = null,
     onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
@@ -309,6 +310,7 @@ internal fun DesktopWorkspaceHeader(
                     onNewSession = onNewSession,
                     onOpenWorkspaceDialog = onOpenWorkspaceDialog,
                     onRenameSession = onRenameSession,
+                    onForkSession = onForkSession,
                     onShareSession = onShareSession,
                     onMoveSessionWorkspace = onMoveSessionWorkspace,
                     onToggleArchiveSession = onToggleArchiveSession,
@@ -388,6 +390,7 @@ private fun SessionSwitcherTrigger(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
+    onForkSession: (() -> Unit)? = null,
     onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
@@ -546,6 +549,7 @@ private fun SessionSwitcherTrigger(
             onNewSession = onNewSession,
             onOpenWorkspaceDialog = onOpenWorkspaceDialog,
             onRenameSession = onRenameSession,
+            onForkSession = onForkSession,
             onShareSession = onShareSession,
             onMoveSessionWorkspace = onMoveSessionWorkspace,
             onToggleArchiveSession = onToggleArchiveSession,
@@ -565,6 +569,7 @@ private fun SessionSwitcherDropdown(
     onNewSession: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onRenameSession: () -> Unit,
+    onForkSession: (() -> Unit)? = null,
     onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
@@ -718,6 +723,19 @@ private fun SessionSwitcherDropdown(
                 },
                 modifier = Modifier.testTag("active_session_rename_trigger"),
             )
+            if (onForkSession != null) {
+                DropdownMenuItem(
+                    text = { Text("分叉新会话…", fontSize = 12.5.sp, color = Everforest.Fg) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.AccountTree, null, tint = Everforest.Aqua, modifier = Modifier.size(15.dp))
+                    },
+                    onClick = {
+                        onDismiss()
+                        onForkSession()
+                    },
+                    modifier = Modifier.testTag("active_session_fork"),
+                )
+            }
             if (onShareSession != null) {
                 DropdownMenuItem(
                     text = { Text("分享对话", fontSize = 12.5.sp, color = Everforest.Fg) },
