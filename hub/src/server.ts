@@ -89,6 +89,7 @@ import {
   tokenKid,
   type HubTlsMaterial,
 } from './security/tls.ts'
+import { iosStreamEvent, iosStreamPage } from './ios-stream.ts'
 import { SessionManager, type ViewerIdentity } from './session-manager.ts'
 import { AutomationManager } from './automation/scheduler.ts'
 import { ConversationShares } from './storage/conversation-shares.ts'
@@ -2274,7 +2275,7 @@ export class HubServer {
           // live terminal status / permission dialog asynchronously via WebSocket notifications.
           void this.sessionManager.syncHostTerminalNow(p.sessionId).catch(() => {})
         }
-        return snap
+        return /^(ios|ipados)\b/i.test(conn.clientPlatform ?? '') ? iosStreamPage(snap, p.aroundSeq) : snap
       }
       case 'stream.unsubscribe': {
         const p = params as { sessionId: string }
@@ -2632,7 +2633,8 @@ export class HubServer {
         c.subscribedSessions.has(event.sessionId) &&
         this.sessionManager.canViewerAccessSession(event.sessionId, this.viewerOf(c))
       ) {
-        this.sendJson(c.ws, msg)
+        const outgoing = /^(ios|ipados)\b/i.test(c.clientPlatform ?? '') ? iosStreamEvent(event) : event
+        this.sendJson(c.ws, outgoing === event ? msg : { ...msg, params: { event: outgoing } })
       }
     }
   }

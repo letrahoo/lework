@@ -44,7 +44,10 @@ actual fun createHubHttpClient(pinnedOnly: Boolean): HttpClient = HttpClient(Dar
     // incoming WebSocket Pong frames at the C layer without surfacing `Frame.Pong` to Ktor, which
     // would cause Ktor's software pinger to cancel the channel ("Channel was cancelled") after 2x interval!
     // Server-side `ws.ping()` from `hubd` already triggers native Darwin Pong keepalives automatically.
-    install(WebSockets)
+    // Match the Hub's 32 MiB limit on Darwin. OkHttp rejects a custom maxFrameSize.
+    install(WebSockets) {
+        maxFrameSize = 32L * 1024 * 1024
+    }
     followRedirects = false
     engine {
         configureSession {
