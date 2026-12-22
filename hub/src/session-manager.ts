@@ -110,11 +110,12 @@ import { HandoffHistory, handoffContext, type TaskRecord } from './storage/task-
 
 const MAX_EVENTS_PER_SESSION = 20_000
 
-function checkModeForEngine(engineId: string | undefined, mode?: SessionMode): void {
-  if (mode === 'fullAccess' && engineId !== 'codex') {
+function checkModeForEngine(engineId: string | undefined, mode?: SessionMode, engineFamily?: string): void {
+  const family = engineFamily?.trim().toLowerCase() || engineId
+  if (mode === 'fullAccess' && family !== 'codex') {
     throw new HubRpcError(ErrorCode.InvalidParams, '「完全访问」仅适用于 Codex 会话。')
   }
-  if (mode === 'autoReview' && engineId !== 'codex') {
+  if (mode === 'autoReview' && family !== 'codex') {
     throw new HubRpcError(ErrorCode.InvalidParams, '「由 Codex 审批」仅适用于 Codex 会话。')
   }
 }
@@ -256,6 +257,12 @@ export class SessionManager {
     }
   }
 
+  getEngineFamily(engineId: string | undefined): string | undefined {
+    if (!engineId) return undefined
+    const adapter = this.adapters.get(engineId)
+    return adapter?.engineFamily?.trim().toLowerCase() || adapter?.id || engineId
+  }
+
   setBrowserManager(manager: BrowserManager, dataDir?: string): void {
     this.browserManager = manager
     this.browserDataDir = dataDir
@@ -329,20 +336,40 @@ export class SessionManager {
         const seenModelIds = new Set(filteredCatalog.map(m => `${m.providerId ?? ''}:${m.id}`))
         const mergedModels: EngineModelSpec[] = [...filteredCatalog]
         for (const m of adapterModelsRaw) {
-          const key = `:${m.id}`
-          if (!seenModelIds.has(key) && !filteredCatalog.some(existing => existing.id === m.id)) {
+          const spec = m as EngineModelSpec
+          const key = `${spec.providerId ?? ''}:${spec.id}`
+          if (!seenModelIds.has(key) && !filteredCatalog.some(existing => existing.id === spec.id && (existing.providerId ?? '') === (spec.providerId ?? ''))) {
             seenModelIds.add(key)
-            mergedModels.push({ id: m.id, name: m.name })
+            mergedModels.push({
+              id: spec.id,
+              name: spec.name,
+              ...(spec.providerId ? { providerId: spec.providerId } : {}),
+              ...(spec.providerName ? { providerName: spec.providerName } : {}),
+              ...(Array.isArray(spec.efforts) && spec.efforts.length > 0 ? { efforts: spec.efforts } : {}),
+              ...(spec.defaultEffort ? { defaultEffort: spec.defaultEffort } : {}),
+            })
           }
         }
         const hasExternalRoute = mergedModels.some(m => isExternalProviderId(m.providerId))
         const hostDefaults = this.hostInspector.getEngineHostDefaults(adapter.id, supportsAutoReview, mergedModels)
-        const slashCommands = status.installed
+        const adapterDefaults = await adapter.engineDefaults?.({
+          supportsAutoReview: Boolean(supportsAutoReview),
+          models: mergedModels,
+        })
+        const hostSlashCommands = status.installed
           ? discoverEngineSlashCommands(adapter.id, { cwd: this.getWorkspaceRoots()[0] })
           : []
+        const slashCommands =
+          adapterDefaults?.slashCommands && adapterDefaults.slashCommands.length > 0
+            ? adapterDefaults.slashCommands
+            : hostSlashCommands
         const grantSpecs = opts?.grantSpecsResolver?.(adapter.id) ?? []
         const resolvedDefaultModel =
-          adapter.defaultModel?.() ?? hostDefaults.defaultModel ?? mergedModels[0]?.id
+          adapterDefaults?.defaultModel ??
+          adapter.defaultModel?.() ??
+          hostDefaults.defaultModel ??
+          mergedModels[0]?.id
+        const resolvedEngineFamily = adapter.engineFamily?.trim().toLowerCase() || undefined
         return {
           id: adapter.id,
           displayName: adapter.displayName,
@@ -351,12 +378,13 @@ export class SessionManager {
           capabilities: adapter.capabilities(),
           models: mergedModels,
           ...(resolvedDefaultModel ? { defaultModel: resolvedDefaultModel } : {}),
-          defaultMode: hostDefaults.defaultMode,
-          defaultEffort: hostDefaults.defaultEffort,
-          supportedModes: hostDefaults.supportedModes,
+          defaultMode: adapterDefaults?.defaultMode ?? hostDefaults.defaultMode,
+          defaultEffort: adapterDefaults?.defaultEffort ?? hostDefaults.defaultEffort,
+          supportedModes: adapterDefaults?.supportedModes ?? hostDefaults.supportedModes,
           ...(slashCommands.length > 0 ? { slashCommands } : {}),
           ...(grantSpecs.length > 0 ? { grantSpecs } : {}),
           ...(this.pluginAdapterIds.has(adapter.id) ? { isPlugin: true } : {}),
+          ...(resolvedEngineFamily ? { engineFamily: resolvedEngineFamily } : {}),
         }
       }),
     )
@@ -564,7 +592,7 @@ export class SessionManager {
     /** Optional per-viewer jailed workspace roots (strictly replaces host workspace roots for non-owner roles). */
     allowedWorkspaceRoots?: string[]
   }): Promise<SessionMeta> {
-    checkModeForEngine(params.engineId, params.mode)
+    checkModeForEngine(params.engineId, params.mode, this.getEngineFamily(params.engineId))
     const { adapter, extraEnv } = await this.resolveEngine(params)
     const caps = adapter.capabilities()
     const requiresWorkspace = caps.requiresWorkspace !== false
@@ -806,7 +834,7 @@ export class SessionManager {
         const latest = events?.findLast(e => e.type === 'message.user' ||
           (e.type === 'turn.done' && e.stopReason === 'cancelled') ||
           (e.type === 'message.assistant.delta' && e.questions?.length))
-        if (meta?.engineId !== 'codex' || latest?.type !== 'message.assistant.delta' ||
+        if (!meta || this.getEngineFamily(meta.engineId) !== 'codex' || latest?.type !== 'message.assistant.delta' ||
             latest.messageId !== overrides.answerTo || active?.cancelInFlight || active?.cancelled) {
           throw new HubRpcError(ErrorCode.Conflict, '这个问题已过期，请查看最新消息。')
         }
@@ -847,7 +875,8 @@ export class SessionManager {
     const rawImages = overrides?.images ?? []
     const rawFiles = overrides?.files ?? []
     if (overrides?.mode === 'autoReview' || overrides?.mode === 'fullAccess') {
-      checkModeForEngine(overrides.engineId ?? this.getSessionMeta(sessionId)?.engineId, overrides.mode)
+      const targetEngineId = overrides.engineId ?? this.getSessionMeta(sessionId)?.engineId
+      checkModeForEngine(targetEngineId, overrides.mode, this.getEngineFamily(targetEngineId))
     }
     if (!text.trim() && rawImages.length === 0 && rawFiles.length === 0) {
       throw new HubRpcError(ErrorCode.InvalidParams, 'Prompt text or attachment is required.')
@@ -1391,7 +1420,7 @@ export class SessionManager {
     }
     // A queued turn can leave Codex using a different policy from the saved picker preference.
     // Always apply the explicit per-message mode to its handle before turn/start.
-    if (overrides.mode && managed.meta.engineId === 'codex') {
+    if (overrides.mode && this.getEngineFamily(managed.meta.engineId) === 'codex') {
       await managed.handle.setMode?.(overrides.mode)
       managed.meta.mode = overrides.mode
     } else if (overrides.mode && (force || overrides.mode !== managed.meta.mode)) {
@@ -2001,7 +2030,7 @@ export class SessionManager {
     }
 
     const engineId = managed?.meta.engineId ?? saved?.meta.engineId ?? hostEntry!.meta.engineId
-    checkModeForEngine(engineId, opts?.mode)
+    checkModeForEngine(engineId, opts?.mode, this.getEngineFamily(engineId))
     let resolvedEnv: NodeJS.ProcessEnv | undefined
     if (this.registry && cleanProvider !== undefined) {
       try {
@@ -2125,7 +2154,7 @@ export class SessionManager {
       throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
     }
     const engineId = managed?.meta.engineId ?? saved?.meta.engineId ?? hostEntry!.meta.engineId
-    checkModeForEngine(engineId, mode)
+    checkModeForEngine(engineId, mode, this.getEngineFamily(engineId))
 
     this.metaStore.setSessionPrefs(
       sessionId,
@@ -2255,7 +2284,11 @@ export class SessionManager {
     }
   }
 
-  async forkSession(sessionId: string, title?: string): Promise<SessionMeta> {
+  async forkSession(
+    sessionId: string,
+    title?: string,
+    opts?: { allowedWorkspaceRoots?: string[] },
+  ): Promise<SessionMeta> {
     const managed = await this.ensureLiveSessionForControl(sessionId)
     if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
       throw new HubRpcError(ErrorCode.Conflict, '当前会话正在执行任务，请等待完成后再创建分支。')
@@ -2294,6 +2327,9 @@ export class SessionManager {
       viewerRole: managed.ownerRole,
       viewerSubject: managed.ownerSubject,
       tokenKid: managed.ownerTokenKid,
+      ...(opts?.allowedWorkspaceRoots !== undefined
+        ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
+        : {}),
     })
     return forkedMeta
   }

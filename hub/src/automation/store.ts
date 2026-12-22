@@ -132,7 +132,11 @@ export class AutomationStore {
 
   upsertAutomation(
     input: AutomationInput,
-    opts?: { resolvedCwd?: string; nowMs?: number },
+    opts?: {
+      resolvedCwd?: string
+      nowMs?: number
+      supportsAutoReviewEngine?: (engineId: string) => boolean
+    },
   ): AutomationDefinition {
     this.ensureAutomationsLoaded()
     const now = opts?.nowMs ?? Date.now()
@@ -154,7 +158,13 @@ export class AutomationStore {
     if (mode === 'fullAccess') {
       throw new Error('请在交互式 Codex 会话中开启「完全访问」。')
     }
-    if (mode === 'autoReview' && input.engineId?.trim() !== 'codex') {
+    const targetEngineId = input.engineId?.trim() ?? ''
+    const supportsReview = targetEngineId
+      ? opts?.supportsAutoReviewEngine
+        ? opts.supportsAutoReviewEngine(targetEngineId)
+        : targetEngineId === 'codex'
+      : false
+    if (mode === 'autoReview' && !supportsReview) {
       throw new Error('使用「由 Codex 审批」时，请指定 Codex 引擎。')
     }
 

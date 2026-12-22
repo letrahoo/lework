@@ -96,6 +96,7 @@ internal fun EngineModelPickerSheet(
                     ) {
                         EngineGlyphIcon(
                             engineId = eng.id,
+                            engineFamily = eng.engineFamily,
                             size = 15.dp,
                             tintOverride = if (eng.canStartTask) null else Everforest.Grey0.copy(alpha = 0.45f),
                         )

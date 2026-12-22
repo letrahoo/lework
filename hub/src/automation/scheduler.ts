@@ -34,6 +34,7 @@ const CATCH_UP_MAX_WINDOW_MS = 6 * 60 * 60_000
 
 export interface AutomationSessionBridge {
   listEngines(): Promise<EngineInfo[]>
+  getEngineFamily?(engineId: string | undefined): string | undefined
   getSessionMeta(sessionId: string): SessionMeta | undefined
   createSession(opts: {
     engineId: string
@@ -257,7 +258,12 @@ export class AutomationManager {
     try {
       def = this.store.upsertAutomation(
         { ...input, ...(resolvedWorkspaces ? { workspaces: resolvedWorkspaces } : {}) },
-        { resolvedCwd, nowMs: this.nowFn() },
+        {
+          resolvedCwd,
+          nowMs: this.nowFn(),
+          supportsAutoReviewEngine: engineId =>
+            (this.opts.sessionBridge.getEngineFamily?.(engineId) ?? engineId) === 'codex',
+        },
       )
     } catch (err) {
       throw new HubRpcError(

@@ -51,11 +51,17 @@ internal fun ExecutionModeDropdownMenu(
             .widthIn(min = 264.dp, max = 320.dp)
             .testTag("composer_mode_menu"),
     ) {
+        val isIsolated = state.selectedEngine?.isPlugin == true
+        val engineFamily = state.selectedEngineFamily
         val target = pendingMode
         if (target != null) {
             val fullAccess = target == SessionMode.FULL_ACCESS
             Text(
-                text = if (fullAccess) "允许 Codex 完全访问主机？" else "切换到「${modeDisplayLabel(target, state.selectedEngineId)}」",
+                text = when {
+                    fullAccess && isIsolated -> "允许免审批执行？"
+                    fullAccess -> "允许 Codex 完全访问主机？"
+                    else -> "切换到「${modeDisplayLabel(target, state.selectedEngineId, engineFamily)}」"
+                },
                 color = if (fullAccess) Everforest.Orange else Everforest.Fg,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -63,7 +69,11 @@ internal fun ExecutionModeDropdownMenu(
             )
             if (fullAccess) {
                 Text(
-                    text = "在此会话中，Codex 可以直接联网、修改或删除工作区外的文件，无需你批准。",
+                    text = if (isIsolated) {
+                        "在此会话中，引擎可直接执行命令并修改隔离工作区内的文件，无需你批准。"
+                    } else {
+                        "在此会话中，Codex 可以直接联网、修改或删除工作区外的文件，无需你批准。"
+                    },
                     color = Everforest.Fg, fontSize = 12.sp, lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                 )
@@ -138,13 +148,13 @@ internal fun ExecutionModeDropdownMenu(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = modeDisplayLabel(mode, state.selectedEngineId),
+                            text = modeDisplayLabel(mode, state.selectedEngineId, engineFamily),
                             fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = titleColor,
                         )
                         Text(
-                            text = modeDescription(mode, state.selectedEngineId),
+                            text = modeDescription(mode, state.selectedEngineId, engineFamily, isIsolated),
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             color = if (mode == SessionMode.FULL_ACCESS) accent else Everforest.Grey2,

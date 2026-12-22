@@ -1697,7 +1697,11 @@ private fun MinimalTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                EngineGlyphIcon(engineId = state.selectedEngineId, size = 14.dp)
+                EngineGlyphIcon(
+                    engineId = state.selectedEngineId,
+                    engineFamily = state.selectedEngineFamily,
+                    size = 14.dp,
+                )
                 Text(
                     text = buildAnnotatedString {
                         withStyle(SpanStyle(color = Everforest.Fg, fontWeight = FontWeight.SemiBold)) {

@@ -129,9 +129,10 @@ internal fun buildAvailableSlashCommands(
 ): List<ResolvedSlashCommand> {
     val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
     val engineId = activeSess?.engineId ?: state.selectedEngineId
+    val engineFamily = state.engineFamilyFor(engineId)
     val remoteCommands = activeSess?.slashCommands?.takeIf { it.isNotEmpty() }
         ?: state.selectedEngine?.slashCommands?.takeIf { it.isNotEmpty() }
-        ?: when (engineId) {
+        ?: when (engineFamily) {
             "agy" -> FALLBACK_AGY_COMMANDS
             "claude" -> FALLBACK_CLAUDE_COMMANDS
             "codex" -> FALLBACK_CODEX_COMMANDS
@@ -166,7 +167,9 @@ internal fun buildAvailableSlashCommands(
             ),
         )
         if (state.selectedEngineSupportsModes) {
-            val modeNames = state.availableModes.joinToString(" / ") { modeDisplayLabel(it, state.selectedEngineId) }
+            val modeNames = state.availableModes.joinToString(" / ") {
+                modeDisplayLabel(it, state.selectedEngineId, state.selectedEngineFamily)
+            }
             add(
                 ResolvedSlashCommand(
                     name = "mode",
@@ -464,7 +467,7 @@ internal fun executeLocalSlashAction(
                 val idx = modes.indexOf(state.selectedMode)
                 modes.getOrElse((idx + 1) % modes.size) { SessionMode.AUTO }
             }
-            val label = modeDisplayLabel(targetMode, state.selectedEngineId)
+            val label = modeDisplayLabel(targetMode, state.selectedEngineId, state.selectedEngineFamily)
             if (targetMode.codexOnly && targetMode !in state.availableModes) {
                 onShowNotice("当前引擎或主机不支持「$label」")
                 return

@@ -95,7 +95,19 @@ internal fun shortEngineLabel(engineId: String): String = when (engineId) {
     else -> engineId.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 }
 
-internal fun engineAccentColor(engineId: String): Color = when (engineId) {
+internal fun resolveEngineFamilyKey(engineId: String?, engineFamily: String? = null): String {
+    val explicit = engineFamily?.trim()?.lowercase().orEmpty()
+    if (explicit.isNotEmpty()) return explicit
+    val key = engineId?.trim()?.lowercase().orEmpty()
+    return when {
+        key == "codex" || key.endsWith("-codex") || key.endsWith("_codex") -> "codex"
+        key == "agy" || key.endsWith("-agy") || key.endsWith("_agy") || key.contains("antigravity") -> "agy"
+        key == "claude" || key.endsWith("-claude") || key.endsWith("_claude") -> "claude"
+        else -> key
+    }
+}
+
+internal fun engineAccentColor(engineId: String, engineFamily: String? = null): Color = when (resolveEngineFamilyKey(engineId, engineFamily)) {
     "claude" -> Everforest.Orange
     "codex" -> Everforest.Green
     "agy" -> Everforest.Blue
@@ -104,26 +116,38 @@ internal fun engineAccentColor(engineId: String): Color = when (engineId) {
     else -> if (engineId.isBlank()) Everforest.Grey2 else Everforest.CodeGreen
 }
 
-internal fun modeDisplayLabel(mode: SessionMode, engineId: String? = null): String = when (mode) {
-    SessionMode.AUTO -> if (engineId == "codex") "由我审批" else "自动模式"
-    SessionMode.AUTO_REVIEW -> "由 Codex 审批"
-    SessionMode.FULL_ACCESS -> "完全访问"
-    SessionMode.ACCEPT_EDITS -> "自动改码"
-    SessionMode.PLAN -> "仅规划"
-    SessionMode.DEFAULT -> if (engineId == "agy") "请求确认" else "逐步确认"
-    SessionMode.BYPASS_PERMISSIONS -> if (engineId == "agy") "Turbo 免审批" else "免审批"
+internal fun modeDisplayLabel(
+    mode: SessionMode,
+    engineId: String? = null,
+    engineFamily: String? = null,
+): String {
+    val family = resolveEngineFamilyKey(engineId, engineFamily)
+    return when (mode) {
+        SessionMode.AUTO -> if (family == "codex") "由我审批" else "自动模式"
+        SessionMode.AUTO_REVIEW -> "由 Codex 审批"
+        SessionMode.FULL_ACCESS -> "完全访问"
+        SessionMode.ACCEPT_EDITS -> "自动改码"
+        SessionMode.PLAN -> "仅规划"
+        SessionMode.DEFAULT -> if (family == "agy") "请求确认" else "逐步确认"
+        SessionMode.BYPASS_PERMISSIONS -> if (family == "agy") "Turbo 免审批" else "免审批"
+    }
 }
 
 internal fun ConsoleUiState.composerModeLabel(): String {
-    val label = modeDisplayLabel(selectedMode, selectedEngineId)
+    val label = modeDisplayLabel(selectedMode, selectedEngineId, selectedEngineFamily)
     return if (codexModeForNextMessage) "下条 · $label" else label
 }
 
-internal fun modeDescription(mode: SessionMode, engineId: String? = null): String = when (engineId) {
+internal fun modeDescription(
+    mode: SessionMode,
+    engineId: String? = null,
+    engineFamily: String? = null,
+    isIsolated: Boolean = false,
+): String = when (resolveEngineFamilyKey(engineId, engineFamily)) {
     "codex" -> when (mode) {
-        SessionMode.AUTO -> "修改工作区外文件或联网前询问你"
+        SessionMode.AUTO -> if (isIsolated) "执行非可信命令或敏感修改前询问你" else "修改工作区外文件或联网前询问你"
         SessionMode.AUTO_REVIEW -> "仅在操作可能有风险时询问你"
-        SessionMode.FULL_ACCESS -> "可自由联网、读写主机所有文件"
+        SessionMode.FULL_ACCESS -> if (isIsolated) "隔离工作区内无需审批，可直接执行命令与改文件" else "可自由联网、读写主机所有文件"
         SessionMode.ACCEPT_EDITS -> "可编辑工作区，非可信命令需确认"
         SessionMode.PLAN -> "只读分析并制定方案，可能会向你提问"
         SessionMode.DEFAULT -> "默认只读，申请更多权限时询问"
@@ -136,12 +160,12 @@ internal fun modeDescription(mode: SessionMode, engineId: String? = null): Strin
         SessionMode.PLAN -> "先输出分析与规划方案，确认后再修改文件或执行命令"
         SessionMode.ACCEPT_EDITS -> "自动写入工作区代码编辑，执行终端命令前询问你"
         SessionMode.AUTO_REVIEW -> "由 Codex 评估额外权限请求"
-        SessionMode.FULL_ACCESS -> "无需审批，可联网并读写主机上的所有文件"
+        SessionMode.FULL_ACCESS -> if (isIsolated) "隔离工作区内无需审批，可直接执行命令与改文件" else "无需审批，可联网并读写主机上的所有文件"
     }
     else -> when (mode) {
         SessionMode.AUTO -> "自动执行常规命令与文件改动，高风险操作前确认"
         SessionMode.AUTO_REVIEW -> "由 Codex 评估额外权限请求"
-        SessionMode.FULL_ACCESS -> "无需审批，可联网并读写主机上的所有文件"
+        SessionMode.FULL_ACCESS -> if (isIsolated) "隔离工作区内无需审批，可直接执行命令与改文件" else "无需审批，可联网并读写主机上的所有文件"
         SessionMode.ACCEPT_EDITS -> "自动写入代码编辑，执行终端命令前需你确认"
         SessionMode.PLAN -> "仅输出分析与规划方案，不修改文件或执行命令"
         SessionMode.DEFAULT -> "每次文件修改与终端命令执行前均需手动确认"
