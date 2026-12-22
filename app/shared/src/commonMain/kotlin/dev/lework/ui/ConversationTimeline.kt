@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -1917,6 +1918,7 @@ private fun MessageTimelineRow(
                                                 bitmap = bmp,
                                                 contentDescription = "用户发送图片 ${idx + 1}",
                                                 contentScale = ContentScale.Crop,
+                                                filterQuality = FilterQuality.Medium,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
                                         } else {

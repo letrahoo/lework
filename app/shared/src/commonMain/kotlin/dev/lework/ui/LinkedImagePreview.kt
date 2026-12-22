@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -110,6 +111,7 @@ internal fun ZoomablePreviewImage(bitmap: ImageBitmap, onDismiss: () -> Unit) {
     ) {
         Image(
             bitmap = bitmap, contentDescription = "图片预览", contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.Medium,
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 scaleX = zoom
                 scaleY = zoom

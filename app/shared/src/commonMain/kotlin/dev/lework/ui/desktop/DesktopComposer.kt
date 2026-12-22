@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -388,6 +389,7 @@ internal fun DesktopComposer(
                                             bitmap = bmp,
                                             contentDescription = img.fileName ?: "图片 ${idx + 1}",
                                             contentScale = ContentScale.Crop,
+                                            filterQuality = FilterQuality.Medium,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
