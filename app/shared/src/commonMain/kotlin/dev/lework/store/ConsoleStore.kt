@@ -238,6 +238,7 @@ class ConsoleStore(
     private val lastSubmittedPromptBySession = mutableMapOf<String, String>()
     private val lastErrorSignatureBySession = mutableMapOf<String, Pair<String, Long>>()
     private var consecutiveReconnectFailures: Int = 0
+    private var lastForegroundDisconnect: Pair<String, Long>? = null
     private var activeUserSendOrRetryDepth: Int = 0
     private var subagentInspectJob: Job? = null
     private var subagentInspectToken: Long = 0L
@@ -639,6 +640,7 @@ class ConsoleStore(
                             limit = 120,
                         )
                     }
+                    if (snap.truncated) isInitial = true
                     if (snap.session.id != sid) return@launch
                     val scopedEvents = snap.events.filter { it.sessionId == sid }
                     var appliedLastSeq = -1
@@ -1796,7 +1798,14 @@ class ConsoleStore(
                 )
             }
             if (observeAppForeground().value) {
-                verifyAndResumeForegroundSession(fromNetworkHandoff = true)
+                // A successful hello can be followed immediately by another failed subscription.
+                // Leave repeated drops to the existing 3.5s retry loop, even if hello succeeded.
+                val now = epochMillis()
+                val previous = lastForegroundDisconnect
+                lastForegroundDisconnect = realHubId to now
+                if (previous?.first != realHubId || now - previous.second !in 0L..10_000L) {
+                    verifyAndResumeForegroundSession(fromNetworkHandoff = true)
+                }
             }
         } else {
             previousWorkspaceSnapshot = previousWorkspaceSnapshot?.copy(
@@ -10022,6 +10031,10 @@ class ConsoleStore(
                     limit = 220,
                 )
             }
+
+            // A bounded catch-up can omit a prefix. Rebuild from the returned tail so
+            // scrolling back can fetch the gap via earliestSeq instead of hiding it.
+            if (snap.truncated) isInitialLoad = true
 
             // Strict session check: if the user already switched away while `subscribeSession` was in flight,
             // unsubscribe ONLY if not retained as a Desktop warm background subscription or inspected subagent.
