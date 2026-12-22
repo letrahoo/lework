@@ -400,6 +400,12 @@ export const EngineInfo = z.object({
   grantSpecs: z.array(GrantSpec).max(24).optional(),
   /** True when this engine adapter was registered by a Hub plugin rather than built into the host. */
   isPlugin: z.boolean().optional(),
+  /**
+   * Optional underlying engine family (e.g. `'codex'`, `'agy'`, `'claude'`, `'pi'`, `'dsh'`)
+   * so plugin or isolated engine wrappers inherit native mode presets, labels, icons,
+   * next-turn mode semantics, and fallback slash commands without hardcoding plugin IDs.
+   */
+  engineFamily: z.string().min(1).max(32).optional(),
 })
 export type EngineInfo = z.infer<typeof EngineInfo>
 

@@ -43,6 +43,7 @@ import dev.lework.store.ResolvedAutomationsView
 import dev.lework.store.canStartTask
 import dev.lework.store.canReviewWithCodex
 import dev.lework.store.codexOnly
+import dev.lework.store.effectiveFamily
 import dev.lework.store.isSameTimezoneId
 import dev.lework.store.resolveAutomationsView
 
@@ -1524,7 +1525,11 @@ private fun ColumnScope.AutomationEditorView(
                         enabled = editingDef?.enabled ?: true,
                         schedule = schedule,
                         cwd = cleanCwd,
-                        engineId = if (mode == SessionMode.AUTO_REVIEW) "codex" else engineId.takeIf { it.isNotBlank() },
+                        engineId = if (mode == SessionMode.AUTO_REVIEW) {
+                            selectedEngineInfo?.takeIf { it.canReviewWithCodex }?.id ?: "codex"
+                        } else {
+                            engineId.takeIf { it.isNotBlank() }
+                        },
                         providerId = selectedModelSpec?.providerId,
                         modelId = modelId.takeIf { it.isNotBlank() && engineId.isNotBlank() },
                         mode = mode,
@@ -2034,11 +2039,12 @@ private fun ColumnScope.AutomationEditorView(
         }
 
         // 5. Progressive Disclosure: Execution Environment & Guardrails
-        val summaryLine = remember(workspaceStrategy, mode, smartTriage, permissionPolicy, engineId, modeEngine?.id) {
+        val summaryLine = remember(workspaceStrategy, mode, smartTriage, permissionPolicy, engineId, modeEngine?.id, modeEngine?.engineFamily) {
             listOfNotNull(
                 if (workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE) "独立分支" else "当前目录",
-                modeDisplayLabel(mode, modeEngine?.id),
-                if (mode == SessionMode.AUTO_REVIEW) "Codex" else if (engineId.isNotBlank()) shortEngineLabel(engineId) else "自动引擎",
+                modeDisplayLabel(mode, modeEngine?.id, modeEngine?.effectiveFamily),
+                if (mode == SessionMode.AUTO_REVIEW && selectedEngineInfo?.canReviewWithCodex != true) "Codex"
+                else if (engineId.isNotBlank()) shortEngineLabel(engineId) else "自动引擎",
                 if (smartTriage) "智能降噪" else "全量汇报",
                 if (permissionPolicy == AutomationPermissionPolicy.REMOTE_APPROVAL) "远程审批" else "后台拒绝",
             ).joinToString(" · ")
@@ -2108,13 +2114,14 @@ private fun ColumnScope.AutomationEditorView(
                     }
 
                     // Execution mode
-                    val automationModes = when (modeEngine?.id) {
+                    val modeEngineFamily = modeEngine.effectiveFamily
+                    val automationModes = when (modeEngineFamily) {
                         "agy" -> buildList {
                             addAll(AGY_PRESET_MODES)
                             if (mode !in AGY_PRESET_MODES && !mode.codexOnly) add(0, mode)
                         }
                         "claude" -> buildList {
-                            val supported = modeEngine.supportedModes
+                            val supported = modeEngine?.supportedModes.orEmpty()
                             val presets = if (supported.isEmpty()) {
                                 CLAUDE_PRESET_MODES
                             } else {
@@ -2134,15 +2141,19 @@ private fun ColumnScope.AutomationEditorView(
                     OptionGroupRow(label = "执行权限档位") {
                         for (m in automationModes) {
                             SelectablePill(
-                                label = modeDisplayLabel(m, modeEngine?.id),
+                                label = modeDisplayLabel(m, modeEngine?.id, modeEngineFamily),
                                 selected = mode == m,
                                 accentColor = if (m == SessionMode.BYPASS_PERMISSIONS) Everforest.Red else Everforest.Green,
                                 onClick = { mode = m },
                             )
                         }
                     }
-                    if (mode == SessionMode.AUTO_REVIEW || (modeEngine?.id == "codex" && mode == SessionMode.BYPASS_PERMISSIONS)) {
-                        Text(modeDescription(mode, "codex"), fontSize = 11.sp, color = Everforest.Grey2)
+                    if (mode == SessionMode.AUTO_REVIEW || (modeEngineFamily == "codex" && mode == SessionMode.BYPASS_PERMISSIONS)) {
+                        Text(
+                            modeDescription(mode, modeEngine?.id, "codex", isIsolated = modeEngine?.isPlugin == true),
+                            fontSize = 11.sp,
+                            color = Everforest.Grey2,
+                        )
                     } else if (mode == SessionMode.BYPASS_PERMISSIONS) {
                         Text(
                             text = "⚠️ 免审批模式会直接放行命令与文件改动，强烈建议保持「独立分支工作区」开启。",
@@ -2164,13 +2175,14 @@ private fun ColumnScope.AutomationEditorView(
                                 },
                             )
                             for (eng in readyEngines) {
+                                val engFamily = eng.effectiveFamily
                                 SelectablePill(
                                     label = shortEngineLabel(eng.id),
                                     selected = engineId == eng.id,
                                     onClick = {
-                                        if (mode == SessionMode.AUTO_REVIEW && eng.id != "codex") mode = SessionMode.AUTO
-                                        if (eng.id == "agy" && mode == SessionMode.ACCEPT_EDITS) mode = SessionMode.AUTO
-                                        if (eng.id == "claude") {
+                                        if (mode == SessionMode.AUTO_REVIEW && !eng.canReviewWithCodex) mode = SessionMode.AUTO
+                                        if (engFamily == "agy" && mode == SessionMode.ACCEPT_EDITS) mode = SessionMode.AUTO
+                                        if (engFamily == "claude") {
                                             if (mode == SessionMode.ACCEPT_EDITS) {
                                                 mode = if (eng.supportedModes.isEmpty() || SessionMode.AUTO in eng.supportedModes) {
                                                     SessionMode.AUTO

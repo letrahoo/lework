@@ -329,12 +329,12 @@ private val AntigravityArchNativePath: Path by lazy {
     PathParser().parsePathString(ANTIGRAVITY_ARCH_PATH).toPath()
 }
 
-internal fun officialEngineMonoVector(engineId: String): ImageVector {
-    val key = engineId.trim().lowercase()
+internal fun officialEngineMonoVector(engineId: String, engineFamily: String? = null): ImageVector {
+    val key = engineFamily?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: engineId.trim().lowercase()
     return when {
         key == "claude" || key.contains("claude") -> OfficialClaudeIcon
         key == "codex" || key.contains("codex") || key.contains("openai") -> OfficialOpenAiCodexIcon
-        key == "agy" || key.contains("antigravity") -> OfficialAntigravityMonoIcon
+        key == "agy" || key.endsWith("-agy") || key.endsWith("_agy") || key.contains("antigravity") -> OfficialAntigravityMonoIcon
         key == "pi" -> OfficialPiMonoIcon
         key == "dsh" || key.contains("deepseek") -> OfficialDeepSeekIcon
         key.contains("cursor") -> OfficialCursorIcon
@@ -357,8 +357,9 @@ internal fun EngineGlyphIcon(
     size: Dp = 15.dp,
     tintOverride: Color? = null,
     modifier: Modifier = Modifier,
+    engineFamily: String? = null,
 ) {
-    val key = engineId.trim().lowercase()
+    val key = engineFamily?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: engineId.trim().lowercase()
     when {
         key == "claude" || key.contains("claude") -> {
             Icon(
@@ -376,7 +377,7 @@ internal fun EngineGlyphIcon(
                 modifier = modifier.size(size),
             )
         }
-        key == "agy" || key.contains("antigravity") -> {
+        key == "agy" || key.endsWith("-agy") || key.endsWith("_agy") || key.contains("antigravity") -> {
             if (tintOverride != null) {
                 Icon(
                     imageVector = OfficialAntigravityMonoIcon,
@@ -441,7 +442,7 @@ internal fun EngineGlyphIcon(
             Icon(
                 imageVector = Icons.Rounded.Terminal,
                 contentDescription = null,
-                tint = tintOverride ?: engineAccentColor(engineId),
+                tint = tintOverride ?: engineAccentColor(engineId, engineFamily),
                 modifier = modifier.size(size),
             )
         }

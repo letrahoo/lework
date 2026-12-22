@@ -417,6 +417,7 @@ internal fun DesktopModelPickerDialog(
                                         ) {
                                             EngineGlyphIcon(
                                                 engineId = eng.id,
+                                                engineFamily = eng.engineFamily,
                                                 size = 18.dp,
                                                 tintOverride = if (isReady) null else Everforest.Grey0.copy(alpha = 0.45f),
                                             )
@@ -429,7 +430,7 @@ internal fun DesktopModelPickerDialog(
                                                     .width(3.dp)
                                                     .height(18.dp)
                                                     .clip(RoundedCornerShape(999.dp))
-                                                    .background(engineAccentColor(eng.id)),
+                                                    .background(engineAccentColor(eng.id, eng.engineFamily)),
                                             )
                                         }
                                     }
@@ -928,7 +929,11 @@ internal fun DesktopModelPickerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            EngineGlyphIcon(engineId = state.selectedEngineId, size = 13.5.dp)
+                            EngineGlyphIcon(
+                                engineId = state.selectedEngineId,
+                                engineFamily = state.selectedEngineFamily,
+                                size = 13.5.dp,
+                            )
                             Text(
                                 text = shortEngineLabel(state.selectedEngineId),
                                 fontSize = 11.5.sp,

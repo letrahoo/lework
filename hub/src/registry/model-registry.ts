@@ -582,11 +582,17 @@ export class ModelRegistry {
     return [...this.profiles]
   }
 
-  upsertProfile(profile: ProfileInfo): ProfileInfo[] {
+  upsertProfile(
+    profile: ProfileInfo,
+    opts?: { supportsAutoReviewEngine?: (engineId: string) => boolean },
+  ): ProfileInfo[] {
     if (profile.mode === 'fullAccess') {
       throw new Error('请在交互式 Codex 会话中开启「完全访问」。')
     }
-    if (profile.mode === 'autoReview' && profile.engineId !== 'codex') {
+    const supportsReview = opts?.supportsAutoReviewEngine
+      ? opts.supportsAutoReviewEngine(profile.engineId)
+      : profile.engineId === 'codex'
+    if (profile.mode === 'autoReview' && !supportsReview) {
       throw new Error('「由 Codex 审批」仅适用于 Codex 会话。')
     }
     const idx = this.profiles.findIndex(p => p.id === profile.id)
@@ -733,7 +739,7 @@ export class ModelRegistry {
         const parsed = JSON.parse(fs.readFileSync(this.profilesPath, 'utf8')) as ProfileInfo[]
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.map(p => ({
-            ...p, mode: p.engineId === 'codex' && p.mode === 'autoReview' ? p.mode : normalizeMode(p.mode),
+            ...p, mode: p.mode === 'autoReview' ? p.mode : normalizeMode(p.mode),
           }))
         }
       } catch {

@@ -2,6 +2,7 @@ import type {
   AgentEventBody,
   EngineCapabilities,
   EngineInfo,
+  EngineModelSpec,
   EngineStatus,
   ModelOption,
   PromptFileAttachment,
@@ -90,14 +91,28 @@ export interface EngineSession {
   close(): Promise<void>
 }
 
+export interface EngineAdapterDefaults {
+  defaultModel?: string
+  defaultMode?: SessionMode
+  defaultEffort?: ReasoningEffort
+  supportedModes?: SessionMode[]
+  slashCommands?: SlashCommandInfo[]
+}
+
 export interface EngineAdapter {
   readonly id: string
   readonly displayName: string
   readonly kind: EngineInfo['kind']
+  /** Optional underlying engine family (e.g. `'codex'`, `'agy'`, `'claude'`) for plugin wrappers. */
+  readonly engineFamily?: string
   probe(): Promise<EngineStatus>
   supportsAutoReview?(): Promise<boolean>
   capabilities(): EngineCapabilities
-  listModels?(): Promise<ModelOption[]> | ModelOption[]
+  listModels?(): Promise<Array<ModelOption | EngineModelSpec>> | Array<ModelOption | EngineModelSpec>
   defaultModel?(): string | undefined
+  engineDefaults?(ctx: {
+    supportsAutoReview: boolean
+    models: EngineModelSpec[]
+  }): Promise<EngineAdapterDefaults | undefined> | EngineAdapterDefaults | undefined
   openSession(init: EngineSessionInit): Promise<EngineSession>
 }

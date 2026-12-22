@@ -861,7 +861,11 @@ internal fun DesktopComposer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    EngineGlyphIcon(engineId = state.selectedEngineId, size = 13.5.dp)
+                                    EngineGlyphIcon(
+                                        engineId = state.selectedEngineId,
+                                        engineFamily = state.selectedEngineFamily,
+                                        size = 13.5.dp,
+                                    )
                                     Text(
                                         text = displayModelName,
                                         fontSize = 11.5.sp,
@@ -909,13 +913,15 @@ internal fun DesktopComposer(
                             val isModeHovered by modeHover.collectIsHoveredAsState()
 
                             Box {
+                                val modeDesc = modeDescription(
+                                    state.selectedMode,
+                                    state.selectedEngineId,
+                                    state.selectedEngineFamily,
+                                    isIsolated = state.selectedEngine?.isPlugin == true,
+                                )
                                 LeworkTooltip(
                                     label = "执行模式：${state.composerModeLabel()}",
-                                    subtitle = if (hasMultipleModes) {
-                                        "${modeDescription(state.selectedMode, state.selectedEngineId)}（点击选择）"
-                                    } else {
-                                        modeDescription(state.selectedMode, state.selectedEngineId)
-                                    },
+                                    subtitle = if (hasMultipleModes) "$modeDesc（点击选择）" else modeDesc,
                                     enabled = !showModeMenu,
                                 ) {
                                     Surface(

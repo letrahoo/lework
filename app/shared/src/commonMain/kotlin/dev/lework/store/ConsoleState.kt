@@ -72,8 +72,12 @@ internal fun EngineModelSpec.sourceBadgeLabel(
 internal val EngineInfo.canStartTask: Boolean
     get() = id != "mock" && status.installed && (status.ready || status.authStatus == "unknown")
 
+internal val EngineInfo?.effectiveFamily: String
+    get() = this?.engineFamily?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        ?: this?.id?.trim()?.lowercase().orEmpty()
+
 internal val EngineInfo?.canReviewWithCodex: Boolean
-    get() = this?.id == "codex" && SessionMode.AUTO_REVIEW in supportedModes
+    get() = effectiveFamily == "codex" && this != null && SessionMode.AUTO_REVIEW in supportedModes
 
 internal val SessionMode.codexOnly: Boolean
     get() = this == SessionMode.AUTO_REVIEW || this == SessionMode.FULL_ACCESS
@@ -97,11 +101,12 @@ internal val SessionMode.asDefaultMode: SessionMode
 
 // A draft or restored session can outlive a host upgrade or switch engines.
 internal fun SessionMode.forEngine(engine: EngineInfo?): SessionMode {
-    if (codexOnly && (engine?.id != "codex" || this !in engine.supportedModes)) {
+    val family = engine.effectiveFamily
+    if (codexOnly && (family != "codex" || engine == null || this !in engine.supportedModes)) {
         return engine?.defaultMode?.takeUnless { it.codexOnly } ?: SessionMode.DEFAULT
     }
-    if (engine?.id == "agy" && this == SessionMode.ACCEPT_EDITS) {
-        return engine.defaultMode?.takeIf { it in AGY_PRESET_MODES } ?: SessionMode.AUTO
+    if (family == "agy" && this == SessionMode.ACCEPT_EDITS) {
+        return engine?.defaultMode?.takeIf { it in AGY_PRESET_MODES } ?: SessionMode.AUTO
     }
     return this
 }
@@ -1075,10 +1080,18 @@ data class ConsoleUiState(
     val activeSession: SessionMeta?
         get() = sessions.firstOrNull { it.id == activeSessionId }
 
+    val selectedEngineFamily: String
+        get() = selectedEngine?.effectiveFamily?.takeIf { it.isNotEmpty() }
+            ?: selectedEngineId.trim().lowercase()
+
+    internal fun engineFamilyFor(engineId: String?): String =
+        engineId?.let { id -> engines.firstOrNull { it.id == id } }?.effectiveFamily?.takeIf { it.isNotEmpty() }
+            ?: engineId?.trim()?.lowercase().orEmpty()
+
     // Codex fixes the sandbox and approval policy at turn/start.
     val codexModeForNextMessage: Boolean
-        get() = selectedEngineId == "codex" && activeSession?.let {
-            it.engineId == "codex" && (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION)
+        get() = selectedEngineFamily == "codex" && activeSession?.let {
+            it.engineId == selectedEngineId && (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION)
         } == true
 
     val canRestartCodexTurn: Boolean
@@ -1170,20 +1183,21 @@ data class ConsoleUiState(
             val engine = selectedEngine
             if (engine != null && !engine.capabilities.modes) return emptyList()
             val modes = engine?.supportedModes.orEmpty()
-            if (selectedEngineId == "codex" && SessionMode.FULL_ACCESS in modes) {
+            val family = selectedEngineFamily
+            if (family == "codex" && SessionMode.FULL_ACCESS in modes) {
                 return listOf(SessionMode.AUTO, SessionMode.AUTO_REVIEW, SessionMode.FULL_ACCESS).filter { it in modes }
             }
-            if (selectedEngineId == "agy") {
+            if (family == "agy") {
                 if (modes.isEmpty()) return AGY_PRESET_MODES
                 val narrowed = AGY_PRESET_MODES.filter { it in modes }
                 if (narrowed.isNotEmpty()) return narrowed
             }
-            if (selectedEngineId == "claude") {
+            if (family == "claude") {
                 if (modes.isEmpty()) return CLAUDE_PRESET_MODES
                 val narrowed = CLAUDE_PRESET_MODES.filter { it in modes }
                 if (narrowed.isNotEmpty()) return narrowed
             }
-            val available = if (selectedEngineId == "codex") modes else modes.filterNot { it.codexOnly }
+            val available = if (family == "codex") modes else modes.filterNot { it.codexOnly }
             return available.ifEmpty { listOf(SessionMode.AUTO, SessionMode.ACCEPT_EDITS, SessionMode.PLAN, SessionMode.DEFAULT) }
         }
 

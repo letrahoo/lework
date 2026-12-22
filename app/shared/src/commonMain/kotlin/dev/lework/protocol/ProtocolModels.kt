@@ -286,6 +286,7 @@ data class EngineInfo(
     val slashCommands: List<SlashCommandInfo> = emptyList(),
     val grantSpecs: List<GrantSpec> = emptyList(),
     val isPlugin: Boolean = false,
+    val engineFamily: String? = null,
 )
 
 @Serializable

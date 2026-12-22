@@ -6201,7 +6201,8 @@ class ConsoleStore(
                 }
                 else -> chosenModel?.defaultEffort ?: eng?.defaultEffort ?: s.selectedEffort
             }
-            val nextMode = if (prevActive == null && s.selectedEngineId != engineId && (engineId == "codex" || engineId == "agy")) {
+            val engFamily = eng.effectiveFamily
+            val nextMode = if (prevActive == null && s.selectedEngineId != engineId && (engFamily == "codex" || engFamily == "agy")) {
                 (eng?.defaultMode ?: SessionMode.AUTO).asDefaultMode.forEngine(eng)
             } else if (switchedDifferentEngine) {
                 eng?.defaultMode ?: s.selectedMode.forEngine(eng)
@@ -8609,8 +8610,8 @@ class ConsoleStore(
                 if (continueMode != null) {
                     // Keep the original host/session. Never send the user's unsent draft or attachments.
                     val current = _state.value
-                    if (current.isActiveSession(activeId, hostId) && current.selectedEngineId == "codex" &&
-                        current.activeSession?.engineId == "codex"
+                    if (current.isActiveSession(activeId, hostId) && current.selectedEngineFamily == "codex" &&
+                        current.activeSession?.engineId == current.selectedEngineId
                     ) {
                         updateModeSelection(continueMode)
                     }

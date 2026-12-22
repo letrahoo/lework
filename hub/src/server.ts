@@ -201,11 +201,10 @@ function clientEnumFilter(client?: MethodParams<'hub.hello'>['client']) {
   if (supportsReview && supportsFullAccess && allEfforts) return undefined
   return function (this: Record<string, unknown>, key: string, value: unknown) {
     if (!supportsReview || !supportsFullAccess) {
-      if (key === 'supportedModes' && this.id === 'codex' && Array.isArray(value)) {
+      if (key === 'supportedModes' && Array.isArray(value)) {
         return value.filter(supportsMode)
       }
-      if (key === 'defaultMode' && this.id === 'codex' && !supportsMode(value)) return 'auto'
-      if (key === 'mode' && this.engineId === 'codex' && !supportsMode(value)) return 'auto'
+      if ((key === 'defaultMode' || key === 'mode') && !supportsMode(value)) return 'auto'
     }
     if (!allEfforts && this.id) {
       if (key === 'efforts' && this.name && Array.isArray(value)) return value.filter(level => allowed.has(level))
@@ -1809,7 +1808,9 @@ export class HubServer {
       }
       case 'profile.upsert': {
         const p = params as { profile: ProfileInfo }
-        const profiles = this.registry.upsertProfile(p.profile)
+        const profiles = this.registry.upsertProfile(p.profile, {
+          supportsAutoReviewEngine: engineId => this.sessionManager.getEngineFamily(engineId) === 'codex',
+        })
         return { profiles }
       }
       case 'provider.list': {
@@ -2171,8 +2172,18 @@ export class HubServer {
       }
       case 'session.fork': {
         const p = params as { sessionId: string; title?: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
-        const session = await this.sessionManager.forkSession(p.sessionId, p.title)
+        const viewer = this.viewerOf(conn)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, viewer)
+        const scopedRootsForFork =
+          conn.viewerRole !== 'owner'
+            ? await this.resolveViewerScopedRoots(viewer)
+            : undefined
+        const session = await this.sessionManager.forkSession(
+          p.sessionId,
+          p.title,
+          scopedRootsForFork !== undefined ? { allowedWorkspaceRoots: scopedRootsForFork } : undefined,
+        )
+        conn.subscribedSessions.add(session.id)
         return { session }
       }
       case 'session.rename': {
