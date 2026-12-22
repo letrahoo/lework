@@ -26,7 +26,9 @@ const TEXT_LIKE_FILE_EXTS = new Set([
   '.cs', '.php', '.sh', '.bash', '.zsh', '.fish', '.ps1', '.sql', '.graphql', '.proto',
   '.dockerfile', '.gitignore', '.properties', '.gradle', '.log', '.diff', '.patch',
 ])
-const MAX_DIRECT_PREVIEW_FILE_BYTES = 210_000
+export const MAX_STAGED_PREVIEW_B64_CHARS = 1_000_000
+const MAX_STAGED_PREVIEW_RAW_BYTES = 750_000
+const MAX_DIRECT_PREVIEW_FILE_BYTES = MAX_STAGED_PREVIEW_RAW_BYTES
 const MAX_DIRECT_INLINE_THUMB_BYTES = 180_000
 const MAX_DIRECT_INLINE_THUMB_DIM = 960
 const MAX_FALLBACK_INLINE_THUMB_BYTES = 600_000
@@ -244,12 +246,6 @@ export function loadImagePreviewBase64FromFile(
       return downscaled
     }
 
-    if (DIRECT_DECODABLE_IMAGE_EXTS.has(resolved.ext) && resolved.size <= 245_000) {
-      const rawB64 = fs.readFileSync(resolved.realPath).toString('base64')
-      if (rawB64.length <= MAX_FALLBACK_RAW_B64_CHARS) {
-        return rawB64
-      }
-    }
     return undefined
   } catch {
     return undefined
@@ -398,12 +394,14 @@ export function stagePromptImagesForSession(
     fs.writeFileSync(runtimePath, bytes, { mode: 0o600 })
     fs.writeFileSync(persistPath, bytes, { mode: 0o600 })
 
+    const explicitThumb = img.thumbnailBase64?.trim()
+    const inlineData = img.dataBase64.trim()
     const previewBase64 =
-      img.thumbnailBase64?.trim() ||
-      (img.dataBase64.length <= MAX_PREVIEW_B64_CHARS
-        ? img.dataBase64.trim()
-        : downscaleInlineImageBase64(img.dataBase64, img.mimeType))
-    if (previewBase64) {
+      explicitThumb ||
+      (inlineData.length <= MAX_STAGED_PREVIEW_B64_CHARS
+        ? inlineData
+        : downscaleInlineImageBase64(inlineData, img.mimeType))
+    if (previewBase64 && previewBase64 !== inlineData) {
       const thumbPath = path.join(persistDir, `${stem}.thumb.b64`)
       try {
         fs.writeFileSync(thumbPath, previewBase64, { mode: 0o600 })
@@ -778,7 +776,7 @@ export function parseStagedImagePromptHeader(
     try {
       if (fs.existsSync(thumbPath)) {
         const st = fs.statSync(thumbPath)
-        if (st.size > 4 && st.size <= 290_000) {
+        if (st.size > 4 && st.size <= MAX_STAGED_PREVIEW_B64_CHARS) {
           previews.push(fs.readFileSync(thumbPath, 'utf8').trim())
           continue
         }

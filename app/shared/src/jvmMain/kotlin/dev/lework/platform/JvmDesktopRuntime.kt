@@ -1451,40 +1451,8 @@ object JvmDesktopRuntime {
         }
 
         try {
-            val thumbB64 = runCatching {
-                val maxThumb = 220
-                val scale = minOf(maxThumb.toFloat() / skiaImg.width.toFloat(), maxThumb.toFloat() / skiaImg.height.toFloat(), 1f)
-                val tw = (skiaImg.width * scale).toInt().coerceAtLeast(1)
-                val th = (skiaImg.height * scale).toInt().coerceAtLeast(1)
-                val surface = SkiaSurface.makeRaster(ImageInfo.makeN32Premul(tw, th))
-                try {
-                    surface.canvas.drawImageRect(
-                        skiaImg,
-                        Rect.makeWH(skiaImg.width.toFloat(), skiaImg.height.toFloat()),
-                        Rect.makeWH(tw.toFloat(), th.toFloat()),
-                    )
-                    val snapshot = surface.makeImageSnapshot()
-                    try {
-                        val encoded = snapshot.encodeToData(EncodedImageFormat.JPEG, 72)
-                            ?: snapshot.encodeToData(EncodedImageFormat.PNG)
-                        if (encoded != null) {
-                            try {
-                                Base64.encode(encoded.bytes)
-                            } finally {
-                                encoded.close()
-                            }
-                        } else {
-                            null
-                        }
-                    } finally {
-                        snapshot.close()
-                    }
-                } finally {
-                    surface.close()
-                }
-            }.getOrNull()
-
-            // Downscale oversized images (or normalize non-web MIME formats) so base64 stays comfortably within protocol 1MB limit
+            // Downscale oversized images (or normalize non-web MIME formats) so base64 stays comfortably within protocol 1MB limit.
+            // Desktop previews reuse this exact AI-bound payload (leaving thumbnailBase64 null so upload bytes aren't doubled and legacy Hubs remain compatible).
             val isWebMime = effectiveMime in WEB_SAFE_IMAGE_MIMES
             fun renderScaledSnapshot(maxDim: Int): SkiaImage {
                 val scale = minOf(maxDim.toFloat() / skiaImg.width.toFloat(), maxDim.toFloat() / skiaImg.height.toFloat(), 1f)
@@ -1567,7 +1535,7 @@ object JvmDesktopRuntime {
                 fileName = cleanName,
                 mimeType = finalMime,
                 dataBase64 = Base64.encode(finalBytes),
-                thumbnailBase64 = thumbB64,
+                thumbnailBase64 = null,
             )
         } finally {
             skiaImg.close()

@@ -3,7 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentEvent, SessionMeta, SubagentSummary } from '@lework/protocol'
 import type { ClaudeLiveSessionMeta } from '../terminal-bridge.ts'
-import { downscaleInlineImageBase64, parseStagedImagePromptHeader } from '../attachment-store.ts'
+import {
+  downscaleInlineImageBase64,
+  MAX_STAGED_PREVIEW_B64_CHARS,
+  parseStagedImagePromptHeader,
+} from '../attachment-store.ts'
 import {
   classifyRawToolCall,
   collectRecentFiles,
@@ -808,7 +812,7 @@ function extractClaudeInlineImagePreviews(content: unknown): { count: number; pr
               : typeof obj.mimeType === 'string'
                 ? obj.mimeType
                 : undefined
-      if (rawData.length <= 260_000) {
+      if (rawData.length <= MAX_STAGED_PREVIEW_B64_CHARS) {
         previews.push(rawData)
       } else {
         const downscaled = downscaleInlineImageBase64(rawData, mediaType)

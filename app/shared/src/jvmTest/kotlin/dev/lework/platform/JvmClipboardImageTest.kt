@@ -60,7 +60,7 @@ class JvmClipboardImageTest {
         assertEquals("image/png", payload.mimeType)
         assertTrue(payload.fileName.endsWith(".png"))
         assertTrue(payload.dataBase64.isNotBlank())
-        assertTrue(!payload.thumbnailBase64.isNullOrBlank())
+        assertEquals(null, payload.thumbnailBase64)
 
         val decoded = decodeImageBytes(Base64.decode(payload.dataBase64))
         assertNotNull(decoded)
@@ -118,7 +118,7 @@ class JvmClipboardImageTest {
             assertEquals(listOf("screen_one.png", "photo_two.jpg"), limited.map { it.fileName })
             assertEquals("image/png", limited[0].mimeType)
             assertEquals("image/jpeg", limited[1].mimeType)
-            assertTrue(limited.all { it.dataBase64.isNotBlank() && !it.thumbnailBase64.isNullOrBlank() })
+            assertTrue(limited.all { it.dataBase64.isNotBlank() && it.thumbnailBase64 == null })
         } finally {
             tempDir.deleteRecursively()
         }
@@ -166,16 +166,12 @@ class JvmClipboardImageTest {
             payload.dataBase64.length < 1_000_000,
             "Expected base64 payload under 1MB protocol limit, got ${payload.dataBase64.length}",
         )
-        assertTrue(!payload.thumbnailBase64.isNullOrBlank())
+        assertEquals(null, payload.thumbnailBase64)
 
         val decodedMain = decodeImageBytes(Base64.decode(payload.dataBase64))
         assertNotNull(decodedMain)
         assertTrue(decodedMain.width <= 1600 && decodedMain.height <= 1600)
         assertEquals(1600, maxOf(decodedMain.width, decodedMain.height))
-
-        val decodedThumb = decodeImageBytes(Base64.decode(payload.thumbnailBase64!!))
-        assertNotNull(decodedThumb)
-        assertTrue(decodedThumb.width <= 220 && decodedThumb.height <= 220)
 
         // 2. Worst-case incompressible pure white-noise image MUST still compress under 1MB protocol limit via ladder
         val noisy = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)

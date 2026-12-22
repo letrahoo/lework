@@ -1,12 +1,29 @@
 import { ErrorCode, type AgentEvent } from '@lework/protocol'
 import { HubRpcError } from './security/path-guard.ts'
 import type { SessionManager } from './session-manager.ts'
+import { downscaleInlineImageBase64 } from './storage/attachment-store.ts'
 
 type Snapshot = ReturnType<SessionManager['subscribeSnapshot']>
 
 // Legacy Darwin clients close the connection at 1 MiB. Leave room for JSON-RPC framing.
 const budget = 960 * 1024
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
+
+function downscalePreviewsForIos(previews: string[]): string[] | undefined {
+  const shrunk: string[] = []
+  let changed = false
+  for (const raw of previews) {
+    if (raw.length <= 260_000) {
+      shrunk.push(raw)
+      continue
+    }
+    const downscaled = downscaleInlineImageBase64(raw)
+    if (!downscaled) return undefined
+    shrunk.push(downscaled)
+    if (downscaled !== raw) changed = true
+  }
+  return changed ? shrunk : undefined
+}
 
 // Only shrink a single item when it cannot fit even on a page of its own.
 // Never mutate the transcript or change permission prompts and action identifiers.
@@ -17,6 +34,13 @@ export function iosStreamEvent(event: AgentEvent, limit = budget): AgentEvent {
     : value
   switch (event.type) {
     case 'message.user': {
+      if (event.imagePreviews?.length) {
+        const downscaledPreviews = downscalePreviewsForIos(event.imagePreviews)
+        if (downscaledPreviews) {
+          const withThumbs: AgentEvent = { ...event, imagePreviews: downscaledPreviews }
+          if (bytes(withThumbs) <= limit) return withThumbs
+        }
+      }
       const { imagePreviews, ...message } = event
       const result = { ...message, imageCount: message.imageCount ?? imagePreviews?.length }
       return bytes(result) <= limit ? result : { ...result, text: preview(message.text)! }
@@ -43,24 +67,31 @@ export function iosStreamPage(snap: Snapshot, aroundSeq?: number): Snapshot {
   // Grow a contiguous window from the newest event or the requested search hit.
   const found = aroundSeq === undefined ? -1 : events.findIndex(e => e.seq >= aroundSeq)
   const anchor = found < 0 ? events.length - 1 : found
-  const item = iosStreamEvent(events[anchor]!, available)
+  const fitEvent = (ev: AgentEvent) => (bytes(ev) > available ? iosStreamEvent(ev, available) : ev)
+  const item = fitEvent(events[anchor]!)
   let remaining = available - bytes(item)
   if (remaining < 0) throw tooLarge()
   let start = anchor
   let end = anchor + 1
+  const overrides = new Map<number, AgentEvent>()
+  if (item !== events[anchor]) overrides.set(anchor, item)
   while (end < events.length) {
-    const cost = bytes(events[end]) + 1
+    const candidate = fitEvent(events[end]!)
+    const cost = bytes(candidate) + 1
     if (cost > remaining) break
+    if (candidate !== events[end]) overrides.set(end, candidate)
     remaining -= cost
     end++
   }
   while (start > 0) {
-    const cost = bytes(events[start - 1]) + 1
+    const candidate = fitEvent(events[start - 1]!)
+    const cost = bytes(candidate) + 1
     if (cost > remaining) break
+    if (candidate !== events[start - 1]) overrides.set(start - 1, candidate)
     remaining -= cost
     start--
   }
-  if (start === 0 && end === events.length && item === events[anchor]) return snap
+  if (start === 0 && end === events.length && overrides.size === 0) return snap
   // Prefer whole turns when possible. For a single huge turn the client can merge
   // adjacent pages by message ID. Never move past the search hit.
   if (start > 0) {
@@ -72,7 +103,9 @@ export function iosStreamPage(snap: Snapshot, aroundSeq?: number): Snapshot {
     }
   }
   const page = events.slice(start, end)
-  page[anchor - start] = item
+  for (const [idx, shrunk] of overrides) {
+    if (idx >= start && idx < end) page[idx - start] = shrunk
+  }
   return {
     ...snap,
     events: page,

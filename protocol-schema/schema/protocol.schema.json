@@ -9039,7 +9039,7 @@
               "items": {
                 "type": "string",
                 "minLength": 4,
-                "maxLength": 300000
+                "maxLength": 1000000
               }
             },
             "files": {
@@ -20499,7 +20499,7 @@
                         "items": {
                           "type": "string",
                           "minLength": 4,
-                          "maxLength": 300000
+                          "maxLength": 1000000
                         }
                       },
                       "files": {
@@ -29000,7 +29000,7 @@
                     "items": {
                       "type": "string",
                       "minLength": 4,
-                      "maxLength": 300000
+                      "maxLength": 1000000
                     }
                   },
                   "files": {

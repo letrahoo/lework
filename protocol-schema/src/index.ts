@@ -783,7 +783,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     messageId: z.string(),
     text: z.string(),
     imageCount: z.number().int().nonnegative().optional(),
-    imagePreviews: z.array(z.string().min(4).max(300_000)).max(4).optional(),
+    imagePreviews: z.array(z.string().min(4).max(1_000_000)).max(4).optional(),
     files: z.array(MessageFileSummary).max(4).optional(),
   }),
   z.object({

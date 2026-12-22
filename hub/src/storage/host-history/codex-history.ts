@@ -4,6 +4,7 @@ import type { AgentEvent } from '@lework/protocol'
 import { codexMessagePhase, codexQuestions, questionText } from '../../engines/codex-messages.ts'
 import {
   downscaleInlineImageBase64,
+  MAX_STAGED_PREVIEW_B64_CHARS,
   parseStagedImagePromptHeader,
 } from '../attachment-store.ts'
 import {
@@ -198,7 +199,7 @@ function extractCodexInlineImages(content: CodexContentPart[] | undefined): {
     const trimmed = rawB64.trim()
     if (!trimmed) return
     const resolved =
-      trimmed.length <= 260_000
+      trimmed.length <= MAX_STAGED_PREVIEW_B64_CHARS
         ? trimmed
         : downscaleInlineImageBase64(trimmed, mimeType)
     if (resolved && !seen.has(resolved)) {
