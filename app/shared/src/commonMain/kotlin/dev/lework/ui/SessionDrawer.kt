@@ -320,6 +320,10 @@ internal fun TasksSidebarContent(
     onRequestMoveSessionWorkspaceOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ ->
         onRequestMoveSessionWorkspace(sess)
     },
+    onRequestForkSession: (SessionMeta) -> Unit = {},
+    onRequestForkSessionOnHost: (session: SessionMeta, hostId: String?) -> Unit = { sess, _ ->
+        onRequestForkSession(sess)
+    },
     onRegenerateSessionTitle: (String) -> Unit = {},
     onRegenerateSessionTitleOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onRegenerateSessionTitle(sid) },
     onToggleArchiveSession: (sessionId: String, archived: Boolean) -> Unit = { _, _ -> },
@@ -1510,6 +1514,14 @@ internal fun TasksSidebarContent(
                                                 dismissKeyboard()
                                                 onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
                                             },
+                                            onFork = if (state.canForkSession(sess, groupHostId)) {
+                                                {
+                                                    dismissKeyboard()
+                                                    onRequestForkSessionOnHost(sess, groupHostId)
+                                                }
+                                            } else {
+                                                null
+                                            },
                                             onRegenerateTitle = {
                                                 dismissKeyboard()
                                                 onRegenerateSessionTitleOnHost(sess.id, groupHostId)
@@ -1560,6 +1572,14 @@ internal fun TasksSidebarContent(
                                         dismissKeyboard()
                                         onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
                                     },
+                                    onFork = if (state.canForkSession(sess, groupHostId)) {
+                                        {
+                                            dismissKeyboard()
+                                            onRequestForkSessionOnHost(sess, groupHostId)
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onRegenerateTitle = {
                                         dismissKeyboard()
                                         onRegenerateSessionTitleOnHost(sess.id, groupHostId)
@@ -1595,6 +1615,14 @@ internal fun TasksSidebarContent(
                             onMoveWorkspace = {
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
+                            },
+                            onFork = if (state.canForkSession(sess, itemHostId)) {
+                                {
+                                    dismissKeyboard()
+                                    onRequestForkSessionOnHost(sess, itemHostId)
+                                }
+                            } else {
+                                null
                             },
                             onRegenerateTitle = {
                                 dismissKeyboard()
@@ -1698,6 +1726,14 @@ internal fun TasksSidebarContent(
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
                             },
+                            onFork = if (state.canForkSession(sess, itemHostId)) {
+                                {
+                                    dismissKeyboard()
+                                    onRequestForkSessionOnHost(sess, itemHostId)
+                                }
+                            } else {
+                                null
+                            },
                             onRegenerateTitle = {
                                 dismissKeyboard()
                                 onRegenerateSessionTitleOnHost(sess.id, itemHostId)
@@ -1765,6 +1801,14 @@ internal fun TasksSidebarContent(
                             onMoveWorkspace = {
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
+                            },
+                            onFork = if (state.canForkSession(sess, itemHostId)) {
+                                {
+                                    dismissKeyboard()
+                                    onRequestForkSessionOnHost(sess, itemHostId)
+                                }
+                            } else {
+                                null
                             },
                             onRegenerateTitle = {
                                 dismissKeyboard()
@@ -1905,6 +1949,14 @@ internal fun TasksSidebarContent(
                                                 dismissKeyboard()
                                                 onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
                                             },
+                                            onFork = if (state.canForkSession(sess, groupHostId)) {
+                                                {
+                                                    dismissKeyboard()
+                                                    onRequestForkSessionOnHost(sess, groupHostId)
+                                                }
+                                            } else {
+                                                null
+                                            },
                                             onRegenerateTitle = {
                                                 dismissKeyboard()
                                                 onRegenerateSessionTitleOnHost(sess.id, groupHostId)
@@ -1988,6 +2040,14 @@ internal fun TasksSidebarContent(
                                         dismissKeyboard()
                                         onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
                                     },
+                                    onFork = if (state.canForkSession(sess, groupHostId)) {
+                                        {
+                                            dismissKeyboard()
+                                            onRequestForkSessionOnHost(sess, groupHostId)
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onRegenerateTitle = {
                                         dismissKeyboard()
                                         onRegenerateSessionTitleOnHost(sess.id, groupHostId)
@@ -2038,6 +2098,14 @@ internal fun TasksSidebarContent(
                             onMoveWorkspace = {
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
+                            },
+                            onFork = if (state.canForkSession(sess, itemHostId)) {
+                                {
+                                    dismissKeyboard()
+                                    onRequestForkSessionOnHost(sess, itemHostId)
+                                }
+                            } else {
+                                null
                             },
                             onRegenerateTitle = {
                                 dismissKeyboard()
@@ -2674,6 +2742,7 @@ private fun SessionDrawerRow(
     onRename: () -> Unit = {},
     allowMoveWorkspace: Boolean = true,
     onMoveWorkspace: () -> Unit = {},
+    onFork: (() -> Unit)? = null,
     onRegenerateTitle: () -> Unit = {},
     onToggleArchive: () -> Unit = {},
     onMarkRead: () -> Unit = {},
@@ -2914,6 +2983,24 @@ private fun SessionDrawerRow(
                     onRename()
                 },
             )
+            if (onFork != null) {
+                DropdownMenuItem(
+                    text = { Text("分叉新会话…", fontSize = 13.sp, color = Everforest.Fg) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountTree,
+                            contentDescription = null,
+                            tint = Everforest.Aqua,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("session_menu_fork_${session.id}"),
+                    onClick = {
+                        menuExpanded = false
+                        onFork()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("智能生成标题", fontSize = 13.sp, color = Everforest.Fg) },
                 leadingIcon = {

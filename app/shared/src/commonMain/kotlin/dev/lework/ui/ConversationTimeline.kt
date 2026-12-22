@@ -152,7 +152,7 @@ private fun groupTimelineSegments(
     }
 
     for (item in items) {
-        if (item is ChatTimelineItem.Tool && isSubagentDispatchTool(item)) {
+        if (item is ChatTimelineItem.Tool && (isSubagentDispatchTool(item) || isForkMemoryTool(item))) {
             flushProcess()
             out.add(TimelineSegment.Single(item))
         } else if (item is ChatTimelineItem.Tool || item is ChatTimelineItem.Reasoning) {
@@ -216,6 +216,7 @@ internal fun ConversationStreamView(
     onApprovePlan: (() -> Unit)? = null,
     subagents: List<SubagentSummary> = emptyList(),
     onOpenSubagent: ((SubagentSummary) -> Unit)? = null,
+    onOpenParentSession: ((String) -> Unit)? = null,
     pendingJumpSeq: Int? = null,
     pendingJumpNonce: Long = 0L,
     highlightedSeq: Int? = null,
@@ -233,6 +234,9 @@ internal fun ConversationStreamView(
         }
     }
     val isDesktop = isDesktopPlatform()
+    val hasUserMessages = remember(transcript.items) {
+        transcript.items.any { it is ChatTimelineItem.User }
+    }
     val segments = remember(transcript.items, isDesktop) { groupTimelineSegments(transcript.items, isDesktop) }
     val reversedSegments = remember(segments) { segments.asReversed() }
     val latestErrorNoticeId = remember(transcript.items) {
@@ -1055,6 +1059,8 @@ internal fun ConversationStreamView(
                             isSessionRunning = isSessionRunning,
                             subagents = subagents,
                             onOpenSubagent = onOpenSubagent,
+                            hasUserMessages = hasUserMessages,
+                            onOpenParentSession = onOpenParentSession,
                             isTailCancelledNotice = segment.item is ChatTimelineItem.Notice &&
                                 segment.item.kind == TimelineNoticeKind.CANCELLED &&
                                 segment.item.id == latestCancelledTailId,
@@ -1834,6 +1840,8 @@ private fun MessageTimelineRow(
     isSessionRunning: Boolean = false,
     subagents: List<SubagentSummary> = emptyList(),
     onOpenSubagent: ((SubagentSummary) -> Unit)? = null,
+    hasUserMessages: Boolean = true,
+    onOpenParentSession: ((String) -> Unit)? = null,
     isTailCancelledNotice: Boolean = false,
     onInlineRetry: (() -> Unit)? = null,
 ) {
@@ -2083,7 +2091,13 @@ private fun MessageTimelineRow(
             }
         }
         is ChatTimelineItem.Tool -> {
-            if (isSubagentDispatchTool(item)) {
+            if (isForkMemoryTool(item)) {
+                ForkMemoryCard(
+                    item = item,
+                    defaultExpanded = !hasUserMessages,
+                    onOpenParentSession = onOpenParentSession,
+                )
+            } else if (isSubagentDispatchTool(item)) {
                 val meta = remember(item.id, item.title, item.input, item.output) { parseSubagentToolMeta(item) }
                 val matched = remember(item.id, item.ts, meta, subagents) {
                     matchSubagentForToolCall(item, meta, subagents)

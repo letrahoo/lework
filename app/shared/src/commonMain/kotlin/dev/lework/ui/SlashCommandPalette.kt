@@ -243,12 +243,20 @@ internal fun buildAvailableSlashCommands(
                     ),
                 )
             }
-            if (state.selectedEngineSupportsFork) {
+            if (state.hubSupportsMemoryFork || state.selectedEngineSupportsFork) {
                 add(
                     ResolvedSlashCommand(
                         name = "fork",
-                        description = "从当前进度创建独立分支会话",
-                        inputHint = "分支名称（可选）",
+                        description = if (state.hubSupportsMemoryFork) {
+                            "压缩记忆并分叉新会话（支持跨引擎）"
+                        } else {
+                            "从当前进度创建独立分支会话"
+                        },
+                        inputHint = if (state.hubSupportsMemoryFork) {
+                            "侧重方向或下一步目标（可选）"
+                        } else {
+                            "分支名称（可选）"
+                        },
                         category = SlashCommandCategory.LOCAL,
                         isLocal = true,
                         executeImmediatelyOnSelect = true,
@@ -369,7 +377,7 @@ internal fun parseLocalSlashAction(
         "compact" -> if (hasActiveSession && state.selectedEngineSupportsCompact) {
             LocalSlashAction.CompactSession(arg.takeIf { it.isNotEmpty() })
         } else null
-        "fork" -> if (hasActiveSession && state.selectedEngineSupportsFork) {
+        "fork" -> if (hasActiveSession && (state.hubSupportsMemoryFork || state.selectedEngineSupportsFork)) {
             LocalSlashAction.ForkSession(arg.takeIf { it.isNotEmpty() })
         } else null
         "mode" -> if (state.selectedEngineSupportsModes) LocalSlashAction.SwitchMode(parseModeArg(arg)) else null

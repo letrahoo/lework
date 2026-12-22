@@ -3,6 +3,7 @@ import path from 'node:path'
 import type {
   AutomationSessionRef,
   ReasoningEffort,
+  SessionForkOrigin,
   SessionMeta,
   SessionMode,
   SessionWorktreeInfo,
@@ -44,6 +45,7 @@ export interface SessionMetadataRecord {
   archivedAt?: number
   worktree?: SessionWorktreeInfo
   automation?: AutomationSessionRef
+  forkedFrom?: SessionForkOrigin
   preferredProviderId?: string
   preferredModel?: string
   preferredEffort?: ReasoningEffort
@@ -125,6 +127,7 @@ export class SessionMetadataStore {
     const isArchived = rec?.archived === true
     const persistedWorktree = rec?.worktree ?? meta.worktree
     const persistedAutomation = rec?.automation ?? meta.automation
+    const persistedForkedFrom = rec?.forkedFrom ?? meta.forkedFrom
     const diskModelChangedSinceOverride =
       Boolean(rec?.preferredModel) &&
       Boolean(meta.model) &&
@@ -151,6 +154,7 @@ export class SessionMetadataStore {
       !isArchived &&
       !persistedWorktree &&
       !persistedAutomation &&
+      !persistedForkedFrom &&
       effectiveProviderId === meta.providerId &&
       effectiveModel === meta.model &&
       effectiveEffort === meta.reasoningEffort &&
@@ -163,7 +167,8 @@ export class SessionMetadataStore {
         !meta.archived &&
         meta.archivedAt === undefined &&
         !meta.worktree &&
-        !meta.automation
+        !meta.automation &&
+        !meta.forkedFrom
       ) {
         return meta
       }
@@ -175,6 +180,7 @@ export class SessionMetadataStore {
       delete copy.archivedAt
       delete copy.worktree
       delete copy.automation
+      delete copy.forkedFrom
       return copy
     }
     const copy: SessionMeta = {
@@ -222,6 +228,11 @@ export class SessionMetadataStore {
     } else {
       delete copy.automation
     }
+    if (persistedForkedFrom) {
+      copy.forkedFrom = persistedForkedFrom
+    } else {
+      delete copy.forkedFrom
+    }
     return copy
   }
 
@@ -233,6 +244,7 @@ export class SessionMetadataStore {
         rec.archived ||
         rec.worktree ||
         rec.automation ||
+        rec.forkedFrom ||
         rec.preferredProviderId ||
         rec.preferredModel ||
         rec.preferredEffort ||
@@ -350,6 +362,42 @@ export class SessionMetadataStore {
         next.automation = automation
       } else {
         delete next.automation
+      }
+      if (!this.hasPersistedFields(next)) {
+        this.records.delete(id)
+      } else {
+        this.records.set(id, next)
+      }
+    }
+    this.persist()
+  }
+
+  setForkedFrom(
+    sessionId: string,
+    forkedFrom: SessionForkOrigin | undefined,
+    ctx?: {
+      hostAliasId?: string
+      filePath?: string
+      nativeId?: string
+      baseMeta?: SessionMeta
+    },
+  ): void {
+    this.ensureLoaded()
+    const now = Date.now()
+    const ids = [sessionId, ctx?.hostAliasId].filter((v): v is string => Boolean(v && v.trim()))
+    for (const id of new Set(ids)) {
+      const prev = this.records.get(id)
+      const next: SessionMetadataRecord = {
+        ...prev,
+        updatedAt: now,
+        ...(ctx?.filePath ? { filePath: ctx.filePath } : {}),
+        ...(ctx?.nativeId ? { nativeId: ctx.nativeId } : {}),
+        ...(ctx?.baseMeta ? { snapshotMeta: stripOverrides(ctx.baseMeta, id) } : {}),
+      }
+      if (forkedFrom) {
+        next.forkedFrom = forkedFrom
+      } else {
+        delete next.forkedFrom
       }
       if (!this.hasPersistedFields(next)) {
         this.records.delete(id)
@@ -600,6 +648,7 @@ export class SessionMetadataStore {
       archivedAt: hubRec?.archivedAt ?? hostRec?.archivedAt,
       worktree: hubRec?.worktree ?? hostRec?.worktree,
       automation: hubRec?.automation ?? hostRec?.automation,
+      forkedFrom: hubRec?.forkedFrom ?? hostRec?.forkedFrom,
       preferredProviderId: hubRec?.preferredProviderId ?? hostRec?.preferredProviderId,
       preferredModel: hubRec?.preferredModel ?? hostRec?.preferredModel,
       preferredEffort: hubRec?.preferredEffort ?? hostRec?.preferredEffort,

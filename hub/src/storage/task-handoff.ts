@@ -26,6 +26,8 @@ export function handoffContext(events: AgentEvent[]): string {
 export interface TaskRecord {
   meta: SessionMeta
   aliases: string[]
+  /** Optional compressed memory prompt prefix persisted until the first turn completes. */
+  pendingMemoryPrefix?: string
 }
 
 /** Only promoted tasks have a manifest. Evicted pre-handoff events are kept for later promotion. */

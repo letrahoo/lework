@@ -491,6 +491,61 @@ export const AutomationSessionRef = z.object({
 })
 export type AutomationSessionRef = z.infer<typeof AutomationSessionRef>
 
+export const SESSION_MEMORY_FORK_CAPABILITY = 'feature.session-memory-fork.v1'
+
+export const SessionForkStrategy = z.enum(['memory', 'native'])
+export type SessionForkStrategy = z.infer<typeof SessionForkStrategy>
+
+export const SessionForkMemorySource = z.enum(['llm', 'structured'])
+export type SessionForkMemorySource = z.infer<typeof SessionForkMemorySource>
+
+export const SessionForkOrigin = z.object({
+  parentSessionId: z.string(),
+  parentTitle: z.string().optional(),
+  parentEngineId: z.string().optional(),
+  strategy: SessionForkStrategy,
+  focus: z.string().optional(),
+  compressedAt: z.number().int().optional(),
+})
+export type SessionForkOrigin = z.infer<typeof SessionForkOrigin>
+
+export const SessionForkPreviewParams = z.object({
+  sessionId: z.string().min(1).max(256),
+  focus: z.string().max(2000).optional(),
+})
+export type SessionForkPreviewParams = z.infer<typeof SessionForkPreviewParams>
+
+export const SessionForkPreviewResult = z.object({
+  sessionId: z.string(),
+  sourceTitle: z.string(),
+  sourceEngineId: z.string(),
+  suggestedTitle: z.string(),
+  memory: z.string(),
+  source: SessionForkMemorySource,
+  modelLabel: z.string().optional(),
+  sourceMessageCount: z.number().int().nonnegative(),
+  sourceCharCount: z.number().int().nonnegative(),
+  compressedCharCount: z.number().int().nonnegative(),
+  touchedFiles: z.array(z.string()),
+  nativeForkSupported: z.boolean(),
+})
+export type SessionForkPreviewResult = z.infer<typeof SessionForkPreviewResult>
+
+export const SessionForkParams = z.object({
+  sessionId: z.string().min(1).max(256),
+  title: z.string().max(200).optional(),
+  strategy: SessionForkStrategy.optional(),
+  memory: z.string().max(32_000).optional(),
+  focus: z.string().max(2000).optional(),
+  engineId: z.string().min(1).max(64).optional(),
+  providerId: z.string().max(64).optional(),
+  modelId: z.string().max(160).optional(),
+  reasoningEffort: ReasoningEffort.optional(),
+  mode: SessionMode.optional(),
+  initialPrompt: z.string().max(200_000).optional(),
+})
+export type SessionForkParams = z.infer<typeof SessionForkParams>
+
 export const SessionMeta = z.object({
   id: z.string(),
   engineId: z.string(),
@@ -499,6 +554,7 @@ export const SessionMeta = z.object({
   workspaces: z.array(z.string()).optional(),
   worktree: SessionWorktreeInfo.optional(),
   automation: AutomationSessionRef.optional(),
+  forkedFrom: SessionForkOrigin.optional(),
   title: z.string(),
   autoTitle: z.string().optional(),
   customTitle: z.string().optional(),
@@ -523,6 +579,13 @@ export const SessionMeta = z.object({
   slashCommands: z.array(SlashCommandInfo).optional(),
 })
 export type SessionMeta = z.infer<typeof SessionMeta>
+
+export const SessionForkResult = z.object({
+  session: SessionMeta,
+  memory: z.string().optional(),
+  strategy: SessionForkStrategy.optional(),
+})
+export type SessionForkResult = z.infer<typeof SessionForkResult>
 
 export const ArtifactKind = z.enum([
   'plan',
@@ -2028,12 +2091,13 @@ export const Methods = {
     }),
     result: z.object({ ok: z.literal(true) }),
   },
+  'session.forkPreview': {
+    params: SessionForkPreviewParams,
+    result: SessionForkPreviewResult,
+  },
   'session.fork': {
-    params: z.object({
-      sessionId: z.string().min(1).max(256),
-      title: z.string().max(200).optional(),
-    }),
-    result: z.object({ session: SessionMeta }),
+    params: SessionForkParams,
+    result: SessionForkResult,
   },
   'session.rename': {
     params: z.object({ sessionId: z.string().min(1).max(256), title: z.string().max(160) }),
