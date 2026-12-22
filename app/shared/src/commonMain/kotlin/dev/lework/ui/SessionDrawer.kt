@@ -286,9 +286,6 @@ internal fun TasksSidebarContent(
     onOpenPluginHome: () -> Unit = {},
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
-    onOpenPortalItem: (PortalItem) -> Unit = {},
-    onRefreshPortals: () -> Unit = {},
-    onOpenQuickAction: (QuickActionSpec) -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     onSelectFilter: (String?) -> Unit,
     onSelectSession: (String) -> Unit,
@@ -2103,27 +2100,6 @@ internal fun TasksSidebarContent(
                             showHostSwitcher = false
                             dismissKeyboard()
                             onJumpToSearchHit(hit.sessionId, seq, hitHostId, state.drawerSearchQuery)
-                        },
-                    )
-                }
-            }
-            if (pluginScope.portals.isNotEmpty() || pluginScope.quickActions.isNotEmpty()) {
-                item(key = "plugin_portals_section") {
-                    SidebarPluginSection(
-                        portals = pluginScope.portals,
-                        quickActions = pluginScope.quickActions,
-                        portalsRefreshing = pluginScope.portalsRefreshing,
-                        searchQuery = state.drawerSearchQuery,
-                        onOpenPortal = { item ->
-                            showHostSwitcher = false
-                            dismissKeyboard()
-                            onOpenPortalItem(item)
-                        },
-                        onRefreshPortals = onRefreshPortals,
-                        onOpenQuickAction = { spec ->
-                            showHostSwitcher = false
-                            dismissKeyboard()
-                            onOpenQuickAction(spec)
                         },
                     )
                 }

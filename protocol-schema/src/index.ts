@@ -298,6 +298,8 @@ export const PortalItem = z.object({
   subtitle: z.string().max(160).optional(),
   url: z.string().min(1).max(1024),
   category: z.string().max(48).optional(),
+  /** Optional standard icon token (e.g. "wallet", "heart", "idea", "photo", "document", "chart", "tune", "router", "map", "globe"). */
+  icon: z.string().min(1).max(32).optional(),
   channel: PortalChannel.optional(),
   requireBiometric: z.boolean().optional(),
   health: PortalHealthState.optional(),

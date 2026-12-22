@@ -48,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.platform.PairedHost
 import dev.lework.platform.epochMillis
-import dev.lework.protocol.QuickActionSpec
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConnectionStatus
@@ -74,7 +73,6 @@ import dev.lework.ui.formatTokenCompact
 import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
-import dev.lework.ui.SidebarPluginSection
 import dev.lework.ui.rememberImeSafeTextFieldSync
 import dev.lework.ui.SidebarRunningFilterPill
 import dev.lework.ui.SidebarSessionLeadingIndicator
@@ -311,7 +309,6 @@ internal fun DesktopSidebar(
     onOpenPluginHome: () -> Unit = {},
     onOpenUsage: () -> Unit,
     onOpenAutomations: () -> Unit = {},
-    onOpenQuickAction: (QuickActionSpec) -> Unit = {},
     onOpenSettings: () -> Unit,
     onCollapseSidebar: () -> Unit,
     showCollapseButton: Boolean = true,
@@ -1845,18 +1842,6 @@ internal fun DesktopSidebar(
                             )
                         }
                     }
-                }
-            }
-            if (pluginScope.quickActions.isNotEmpty()) {
-                item(key = "desktop_plugin_quick_actions") {
-                    SidebarPluginSection(
-                        quickActions = pluginScope.quickActions,
-                        searchQuery = state.drawerSearchQuery,
-                        onOpenQuickAction = { spec ->
-                            showHostSwitcher = false
-                            onOpenQuickAction(spec)
-                        },
-                    )
                 }
             }
         }

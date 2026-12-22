@@ -28,6 +28,7 @@ describe('PluginRegistry host boundary metadata and subject-aware gating', () =>
             id: 'acme-health',
             title: 'Acme Health',
             url: 'https://acme.tail1234.ts.net:9443/',
+            icon: 'heart',
             channel: 'tailnet',
             roles: ['owner', 'family_member'],
             // Plugin decides which subjects receive healthArchive (e.g. owner + mapped family subject)
@@ -58,6 +59,7 @@ describe('PluginRegistry host boundary metadata and subject-aware gating', () =>
 
     const ownerPortals = await registry.listPortals({ viewerRole: 'owner', viewerSubject: 'owner' })
     expect(ownerPortals).toHaveLength(1)
+    expect(ownerPortals[0]?.icon).toBe('heart')
     expect(ownerPortals[0]?.healthArchive).toEqual(archive)
 
     const mappedMemberPortals = await registry.listPortals({
