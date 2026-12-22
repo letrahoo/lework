@@ -8,17 +8,73 @@ import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
 
+enum ActiveNativeSheet: Identifiable, Equatable {
+    case qrScanner(reqId: Int64)
+    case photoPicker(reqId: Int64, selectionLimit: Int)
+
+    var id: String {
+        switch self {
+        case let .qrScanner(reqId):
+            return "qr-\(reqId)"
+        case let .photoPicker(reqId, _):
+            return "photo-\(reqId)"
+        }
+    }
+}
+
+enum ActiveNativeFullScreenCover: Identifiable, Equatable {
+    case cameraCapture(reqId: Int64)
+    case portal(PortalBrowserPresentation)
+
+    var id: String {
+        switch self {
+        case let .cameraCapture(reqId):
+            return "camera-\(reqId)"
+        case let .portal(presentation):
+            return "portal-\(presentation.id.uuidString)"
+        }
+    }
+}
+
 final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelegate, UNUserNotificationCenterDelegate {
-    @Published var isShowingScanner: Bool = false
-    @Published var isShowingPhotoPicker: Bool = false
-    @Published var isShowingCameraCapture: Bool = false
-    @Published var isShowingDocumentPicker: Bool = false
-    @Published var activePortalPresentation: PortalBrowserPresentation?
-    @Published var photoSelectionLimit: Int = 4
-    @Published var fileSelectionLimit: Int = 4
-    private var activeQrReqId: Int64?
-    private var activeImageReqId: Int64?
-    private var activeFileReqId: Int64?
+    @Published var activeSheet: ActiveNativeSheet? {
+        didSet {
+            if let oldValue, activeSheet?.id != oldValue.id {
+                pendingDismissedSheet = oldValue
+            }
+        }
+    }
+    @Published var activeFullScreenCover: ActiveNativeFullScreenCover? {
+        didSet {
+            if let oldValue, activeFullScreenCover?.id != oldValue.id {
+                pendingDismissedCover = oldValue
+            }
+        }
+    }
+
+    private var pendingDismissedSheet: ActiveNativeSheet?
+    private var pendingDismissedCover: ActiveNativeFullScreenCover?
+
+    var activePortalPresentation: PortalBrowserPresentation? {
+        get {
+            if case let .portal(presentation) = activeFullScreenCover {
+                return presentation
+            }
+            return nil
+        }
+        set {
+            if let newValue {
+                activeFullScreenCover = .portal(newValue)
+            } else if case .portal = activeFullScreenCover {
+                activeFullScreenCover = nil
+            }
+        }
+    }
+
+    private var qrTracker = PickerRequestTracker()
+    private var imagePickerTracker = PickerRequestTracker()
+    private var filePickerTracker = PickerRequestTracker()
+    private var activeDocumentPickerSession: DocumentPickerSession?
     private let tsnetQueue = DispatchQueue(label: "dev.lework.tsnet", qos: .userInitiated)
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "dev.lework.pathmonitor", qos: .utility)
@@ -341,96 +397,247 @@ final class NativeBridgeCoordinator: NSObject, ObservableObject, IosNativeDelega
         }
     }
 
-    func presentQrScanner(reqId: Int64) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let prev = self.activeQrReqId {
-                IosNativeBridge.shared.completeQrScan(reqId: prev, scannedText: nil)
-            }
-            self.activeQrReqId = reqId
-            self.isShowingScanner = true
+    private func deliverQrIfNeeded(_ delivery: PickerRequestTracker.Delivery) {
+        if case let .deliver(reqId, payload) = delivery {
+            IosNativeBridge.shared.completeQrScan(reqId: reqId, scannedText: payload)
         }
     }
 
-    func finishQrScan(_ result: String?) {
+    private func deliverImagePickIfNeeded(_ delivery: PickerRequestTracker.Delivery) {
+        if case let .deliver(reqId, payload) = delivery {
+            IosNativeBridge.shared.completeMultiImagePick(reqId: reqId, payloadsJson: payload)
+        }
+    }
+
+    private func deliverFilePickIfNeeded(_ delivery: PickerRequestTracker.Delivery) {
+        if case let .deliver(reqId, payload) = delivery {
+            IosNativeBridge.shared.completeFilePick(reqId: reqId, payloadJson: payload)
+        }
+    }
+
+    func handleActiveSheetDismissed() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.isShowingScanner = false
-            if let reqId = self.activeQrReqId {
-                self.activeQrReqId = nil
-                IosNativeBridge.shared.completeQrScan(reqId: reqId, scannedText: result)
+            let dismissed = self.pendingDismissedSheet
+            self.pendingDismissedSheet = nil
+            switch dismissed {
+            case let .qrScanner(reqId):
+                self.deliverQrIfNeeded(self.qrTracker.handleDismissed(reqId: reqId))
+            case let .photoPicker(reqId, _):
+                self.deliverImagePickIfNeeded(self.imagePickerTracker.handleDismissed(reqId: reqId))
+            case nil:
+                if self.activeSheet == nil {
+                    self.deliverQrIfNeeded(self.qrTracker.handleDismissed())
+                    self.deliverImagePickIfNeeded(self.imagePickerTracker.handleDismissed())
+                }
             }
+        }
+    }
+
+    func handleActiveFullScreenCoverDismissed() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let dismissed = self.pendingDismissedCover
+            self.pendingDismissedCover = nil
+            switch dismissed {
+            case let .cameraCapture(reqId):
+                self.deliverImagePickIfNeeded(self.imagePickerTracker.handleDismissed(reqId: reqId))
+            case .portal:
+                break
+            case nil:
+                if self.activeFullScreenCover == nil {
+                    self.deliverImagePickIfNeeded(self.imagePickerTracker.handleDismissed())
+                }
+            }
+        }
+    }
+
+    func presentQrScanner(reqId: Int64) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.deliverQrIfNeeded(self.qrTracker.begin(reqId: reqId))
+            self.activeSheet = .qrScanner(reqId: reqId)
+        }
+    }
+
+    func finishQrScan(reqId: Int64, result: String?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if case let .qrScanner(currentReqId) = self.activeSheet, currentReqId == reqId {
+                self.activeSheet = nil
+            }
+            self.deliverQrIfNeeded(self.qrTracker.complete(reqId: reqId, payload: result))
         }
     }
 
     func presentImagePicker(reqId: Int64, useCamera: Bool, maxCount: Int32) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if let prev = self.activeImageReqId {
-                IosNativeBridge.shared.completeMultiImagePick(reqId: prev, payloadsJson: nil)
-            }
-            self.activeImageReqId = reqId
+            self.deliverImagePickIfNeeded(self.imagePickerTracker.begin(reqId: reqId))
             let clamped = max(1, min(4, Int(maxCount)))
-            self.photoSelectionLimit = clamped
 
             if useCamera && UIImagePickerController.isSourceTypeAvailable(.camera) {
                 let auth = AVCaptureDevice.authorizationStatus(for: .video)
                 switch auth {
                 case .authorized:
-                    self.isShowingCameraCapture = true
+                    self.activeFullScreenCover = .cameraCapture(reqId: reqId)
                 case .notDetermined:
                     AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                         DispatchQueue.main.async {
-                            guard let self else { return }
+                            guard let self, self.imagePickerTracker.activeReqId == reqId else { return }
                             if granted {
-                                self.isShowingCameraCapture = true
+                                self.activeFullScreenCover = .cameraCapture(reqId: reqId)
                             } else {
-                                self.finishMultiImagePick(nil)
+                                self.finishMultiImagePick(reqId: reqId, payloadsJson: nil)
                             }
                         }
                     }
                 default:
-                    self.finishMultiImagePick(nil)
+                    self.finishMultiImagePick(reqId: reqId, payloadsJson: nil)
                 }
             } else {
-                self.isShowingPhotoPicker = true
+                self.activeSheet = .photoPicker(reqId: reqId, selectionLimit: clamped)
             }
         }
     }
 
-    func finishMultiImagePick(_ payloadsJson: String?) {
+    func markImagePickProcessing(reqId: Int64) {
+        let apply = {
+            guard self.imagePickerTracker.markProcessing(reqId: reqId) else { return }
+            if case let .photoPicker(currentReqId, _) = self.activeSheet, currentReqId == reqId {
+                self.activeSheet = nil
+            }
+            if case let .cameraCapture(currentReqId) = self.activeFullScreenCover, currentReqId == reqId {
+                self.activeFullScreenCover = nil
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    func finishMultiImagePick(reqId: Int64, payloadsJson: String?) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.isShowingPhotoPicker = false
-            self.isShowingCameraCapture = false
-            if let reqId = self.activeImageReqId {
-                self.activeImageReqId = nil
-                IosNativeBridge.shared.completeMultiImagePick(reqId: reqId, payloadsJson: payloadsJson)
+            if case let .photoPicker(currentReqId, _) = self.activeSheet, currentReqId == reqId {
+                self.activeSheet = nil
             }
+            if case let .cameraCapture(currentReqId) = self.activeFullScreenCover, currentReqId == reqId {
+                self.activeFullScreenCover = nil
+            }
+            self.deliverImagePickIfNeeded(
+                self.imagePickerTracker.complete(reqId: reqId, payload: payloadsJson)
+            )
         }
     }
 
     func presentFilePicker(reqId: Int64, maxCount: Int32) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if let prev = self.activeFileReqId {
-                IosNativeBridge.shared.completeFilePick(reqId: prev, payloadJson: nil)
+            self.deliverFilePickIfNeeded(self.filePickerTracker.begin(reqId: reqId))
+            if let oldSession = self.activeDocumentPickerSession {
+                self.activeDocumentPickerSession = nil
+                oldSession.picker?.dismiss(animated: false)
             }
-            self.activeFileReqId = reqId
-            self.fileSelectionLimit = max(1, min(4, Int(maxCount)))
-            self.isShowingDocumentPicker = true
+            let clamped = max(1, min(4, Int(maxCount)))
+            self.presentDocumentPickerWithRetry(reqId: reqId, selectionLimit: clamped, remainingRetries: 6)
         }
     }
 
-    func finishFilePick(_ payloadJson: String?) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.isShowingDocumentPicker = false
-            if let reqId = self.activeFileReqId {
-                self.activeFileReqId = nil
-                IosNativeBridge.shared.completeFilePick(reqId: reqId, payloadJson: payloadJson)
+    private func presentDocumentPickerWithRetry(reqId: Int64, selectionLimit: Int, remainingRetries: Int) {
+        guard self.filePickerTracker.activeReqId == reqId else { return }
+        guard let presenter = Self.topMostViewController(),
+              !presenter.isBeingDismissed,
+              presenter.presentedViewController?.isBeingDismissed != true
+        else {
+            if remainingRetries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.presentDocumentPickerWithRetry(
+                        reqId: reqId,
+                        selectionLimit: selectionLimit,
+                        remainingRetries: remainingRetries - 1
+                    )
+                }
+            } else {
+                self.finishFilePick(reqId: reqId, payloadJson: nil)
+            }
+            return
+        }
+
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = selectionLimit > 1
+        let session = DocumentPickerSession(
+            reqId: reqId,
+            selectionLimit: selectionLimit,
+            onPickStarted: { [weak self] startedReqId in
+                self?.markFilePickProcessing(reqId: startedReqId)
+            },
+            onComplete: { [weak self] completedReqId, payloadJson in
+                self?.finishFilePick(reqId: completedReqId, payloadJson: payloadJson)
+            },
+            onInteractiveDismiss: { [weak self] dismissedReqId in
+                self?.handleFilePickerInteractiveDismiss(reqId: dismissedReqId)
+            }
+        )
+        session.picker = picker
+        picker.delegate = session
+        picker.presentationController?.delegate = session
+        self.activeDocumentPickerSession = session
+        presenter.present(picker, animated: true)
+    }
+
+    private func markFilePickProcessing(reqId: Int64) {
+        if Thread.isMainThread {
+            self.filePickerTracker.markProcessing(reqId: reqId)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.filePickerTracker.markProcessing(reqId: reqId)
             }
         }
+    }
+
+    private func handleFilePickerInteractiveDismiss(reqId: Int64) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let delivery = self.filePickerTracker.handleDismissed(reqId: reqId)
+            if case .deliver = delivery {
+                if self.activeDocumentPickerSession?.reqId == reqId {
+                    self.activeDocumentPickerSession = nil
+                }
+                self.deliverFilePickIfNeeded(delivery)
+            }
+        }
+    }
+
+    func finishFilePick(reqId: Int64, payloadJson: String?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.activeDocumentPickerSession?.reqId == reqId {
+                self.activeDocumentPickerSession = nil
+            }
+            self.deliverFilePickIfNeeded(
+                self.filePickerTracker.complete(reqId: reqId, payload: payloadJson)
+            )
+        }
+    }
+
+    private static func topMostViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let windows = activeScene?.windows ?? []
+        let keyWindow = windows.first(where: \.isKeyWindow)
+            ?? windows.first(where: { !$0.isHidden && $0.rootViewController != nil })
+        var current = keyWindow?.rootViewController
+        while let presented = current?.presentedViewController {
+            if presented.isBeingDismissed {
+                break
+            }
+            current = presented
+        }
+        return current
     }
 
     private struct ReadyPortalProxy {
@@ -702,10 +909,11 @@ private enum IosImageEncoder {
 
 struct PhotoPickerSheet: UIViewControllerRepresentable {
     let selectionLimit: Int
+    let onPickStarted: () -> Void
     let onComplete: (String?) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onComplete: onComplete)
+        Coordinator(onPickStarted: onPickStarted, onComplete: onComplete)
     }
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
@@ -723,27 +931,30 @@ struct PhotoPickerSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPickStarted: () -> Void
         let onComplete: (String?) -> Void
         private var didFinish = false
 
-        init(onComplete: @escaping (String?) -> Void) {
+        init(onPickStarted: @escaping () -> Void, onComplete: @escaping (String?) -> Void) {
+            self.onPickStarted = onPickStarted
             self.onComplete = onComplete
         }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             guard !didFinish else { return }
             didFinish = true
-            let valid = results.filter { $0.itemProvider.canLoadObject(ofClass: UIImage.self) }
+            let valid = Array(results.filter { $0.itemProvider.canLoadObject(ofClass: UIImage.self) }.prefix(4))
             guard !valid.isEmpty else {
                 onComplete(nil)
                 return
             }
 
+            onPickStarted()
             let group = DispatchGroup()
             let lock = NSLock()
             var loadedByIdx: [Int: (UIImage, String)] = [:]
 
-            for (idx, item) in valid.prefix(4).enumerated() {
+            for (idx, item) in valid.enumerated() {
                 let suggested = item.itemProvider.suggestedName ?? "photo_\(idx + 1)"
                 group.enter()
                 item.itemProvider.loadObject(ofClass: UIImage.self) { obj, _ in
@@ -768,10 +979,11 @@ struct PhotoPickerSheet: UIViewControllerRepresentable {
 }
 
 struct CameraPhotoCaptureSheet: UIViewControllerRepresentable {
+    let onPickStarted: () -> Void
     let onComplete: (String?) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onComplete: onComplete)
+        Coordinator(onPickStarted: onPickStarted, onComplete: onComplete)
     }
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
@@ -785,10 +997,12 @@ struct CameraPhotoCaptureSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 
     final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onPickStarted: () -> Void
         let onComplete: (String?) -> Void
         private var didFinish = false
 
-        init(onComplete: @escaping (String?) -> Void) {
+        init(onPickStarted: @escaping () -> Void, onComplete: @escaping (String?) -> Void) {
+            self.onPickStarted = onPickStarted
             self.onComplete = onComplete
         }
 
@@ -808,6 +1022,7 @@ struct CameraPhotoCaptureSheet: UIViewControllerRepresentable {
                 onComplete(nil)
                 return
             }
+            onPickStarted()
             let ts = Int(Date().timeIntervalSince1970)
             DispatchQueue.global(qos: .userInitiated).async { [onComplete] in
                 let json = IosImageEncoder.encodeBatchToJson([(uiImage, "camera_\(ts)")])
@@ -820,152 +1035,81 @@ struct CameraPhotoCaptureSheet: UIViewControllerRepresentable {
 }
 
 private enum IosFileEncoder {
-    private static let maxFileBytes = 5 * 1024 * 1024
-
-    struct EncodedFileItem: Codable {
-        let fileName: String
-        let mimeType: String
-        let dataBase64: String
-        let sizeBytes: Int64
-        let thumbnailBase64: String?
-        let isImage: Bool
-    }
-
-    struct EncodedOutcome: Codable {
-        let files: [EncodedFileItem]
-        let skippedOversizedCount: Int
-        let skippedUnreadableCount: Int
-    }
-
-    static func encodeDocumentsToJson(_ urls: [URL], limit: Int) -> String? {
-        var encoded: [EncodedFileItem] = []
-        var skippedOversized = 0
-        var skippedUnreadable = 0
-
-        for (idx, url) in urls.prefix(max(1, min(4, limit))).enumerated() {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
-                }
-                // `asCopy: true` delivers temporary inbox copies owned by this app; remove once encoded
-                try? FileManager.default.removeItem(at: url)
+    static func encodeStagedBatchToJson(_ batch: PickedFileStaging.StagedBatch) -> String? {
+        PickedFileStaging.encode(batch: batch) { url, fileName, index in
+            guard let uiImg = UIImage(contentsOfFile: url.path),
+                  let imgItem = IosImageEncoder.encodeSingle(image: uiImg, rawName: fileName, index: index)
+            else {
+                return nil
             }
-
-            let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-            let fileName = rawName.isEmpty ? "file_\(idx + 1)" : String(rawName.prefix(180))
-            let utType = UTType(filenameExtension: url.pathExtension)
-            let mimeType = utType?.preferredMIMEType ?? "application/octet-stream"
-            let isRasterImage = (utType?.conforms(to: .image) == true) && (utType != .svg)
-
-            if isRasterImage, let uiImg = UIImage(contentsOfFile: url.path),
-               let imgItem = IosImageEncoder.encodeSingle(image: uiImg, rawName: fileName, index: idx + 1)
-            {
-                let approxBytes = Int64((imgItem.dataBase64.count * 3) / 4)
-                encoded.append(
-                    EncodedFileItem(
-                        fileName: imgItem.fileName,
-                        mimeType: imgItem.mimeType,
-                        dataBase64: imgItem.dataBase64,
-                        sizeBytes: approxBytes,
-                        thumbnailBase64: imgItem.thumbnailBase64,
-                        isImage: true
-                    )
-                )
-                continue
-            }
-
-            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-               let reportedSize = values.fileSize,
-               reportedSize > maxFileBytes
-            {
-                skippedOversized += 1
-                continue
-            }
-
-            guard let data = try? Data(contentsOf: url) else {
-                skippedUnreadable += 1
-                continue
-            }
-            if data.count > maxFileBytes {
-                skippedOversized += 1
-                continue
-            }
-
-            encoded.append(
-                EncodedFileItem(
-                    fileName: fileName,
-                    mimeType: String(mimeType.prefix(120)),
-                    dataBase64: data.base64EncodedString(),
-                    sizeBytes: Int64(data.count),
-                    thumbnailBase64: nil,
-                    isImage: false
-                )
+            let approxBytes = Int64((imgItem.dataBase64.count * 3) / 4)
+            return PickedFileStaging.EncodedFileItem(
+                fileName: imgItem.fileName,
+                mimeType: imgItem.mimeType,
+                dataBase64: imgItem.dataBase64,
+                sizeBytes: approxBytes,
+                thumbnailBase64: imgItem.thumbnailBase64,
+                isImage: true
             )
         }
-
-        let outcome = EncodedOutcome(
-            files: encoded,
-            skippedOversizedCount: skippedOversized,
-            skippedUnreadableCount: skippedUnreadable
-        )
-        guard let data = try? JSONEncoder().encode(outcome),
-              let json = String(data: data, encoding: .utf8)
-        else {
-            return nil
-        }
-        return json
     }
 }
 
-struct DocumentPickerSheet: UIViewControllerRepresentable {
+/// Strongly retained by `NativeBridgeCoordinator` for the full lifetime of a direct UIKit
+/// `UIDocumentPickerViewController` presentation so weak delegate deallocation or SwiftUI
+/// `.sheet(onDismiss:)` teardown can never drop picked documents.
+private final class DocumentPickerSession: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    let reqId: Int64
     let selectionLimit: Int
-    let onComplete: (String?) -> Void
+    weak var picker: UIDocumentPickerViewController?
+    private let onPickStarted: (Int64) -> Void
+    private let onComplete: (Int64, String?) -> Void
+    private let onInteractiveDismiss: (Int64) -> Void
+    private var didFinish = false
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(selectionLimit: selectionLimit, onComplete: onComplete)
+    init(
+        reqId: Int64,
+        selectionLimit: Int,
+        onPickStarted: @escaping (Int64) -> Void,
+        onComplete: @escaping (Int64, String?) -> Void,
+        onInteractiveDismiss: @escaping (Int64) -> Void
+    ) {
+        self.reqId = reqId
+        self.selectionLimit = selectionLimit
+        self.onPickStarted = onPickStarted
+        self.onComplete = onComplete
+        self.onInteractiveDismiss = onInteractiveDismiss
     }
 
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
-        picker.allowsMultipleSelection = selectionLimit > 1
-        picker.delegate = context.coordinator
-        return picker
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        guard !didFinish else { return }
+        didFinish = true
+        onComplete(reqId, nil)
     }
 
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let selectionLimit: Int
-        let onComplete: (String?) -> Void
-        private var didFinish = false
-
-        init(selectionLimit: Int, onComplete: @escaping (String?) -> Void) {
-            self.selectionLimit = selectionLimit
-            self.onComplete = onComplete
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard !didFinish else { return }
+        didFinish = true
+        guard !urls.isEmpty else {
+            onComplete(reqId, nil)
+            return
         }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            guard !didFinish else { return }
-            didFinish = true
-            onComplete(nil)
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard !didFinish else { return }
-            didFinish = true
-            guard !urls.isEmpty else {
-                onComplete(nil)
-                return
-            }
-            let limit = selectionLimit
-            DispatchQueue.global(qos: .userInitiated).async { [onComplete] in
-                let json = IosFileEncoder.encodeDocumentsToJson(urls, limit: limit)
-                DispatchQueue.main.async {
-                    onComplete(json)
-                }
+        let reqId = self.reqId
+        let limit = self.selectionLimit
+        onPickStarted(reqId)
+        let batch = PickedFileStaging.stage(urls: urls, limit: limit)
+        DispatchQueue.global(qos: .userInitiated).async { [onComplete] in
+            let json = IosFileEncoder.encodeStagedBatchToJson(batch)
+            DispatchQueue.main.async {
+                onComplete(reqId, json)
             }
         }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard !didFinish else { return }
+        didFinish = true
+        onInteractiveDismiss(reqId)
     }
 }
 

@@ -16502,7 +16502,7 @@
                   },
                   "dataBase64": {
                     "type": "string",
-                    "maxLength": 6800000
+                    "maxLength": 7000000
                   },
                   "sizeBytes": {
                     "type": "integer",
@@ -16668,7 +16668,7 @@
                   },
                   "dataBase64": {
                     "type": "string",
-                    "maxLength": 6800000
+                    "maxLength": 7000000
                   },
                   "sizeBytes": {
                     "type": "integer",

@@ -345,6 +345,8 @@ object IosNativeBridge {
         }
         val parsed = runCatching {
             ProtocolJson.decodeFromString(ListSerializer(PickedImagePayload.serializer()), payloadsJson)
+        }.onFailure { err ->
+            logRuntimeEvent("IOS_IMAGE_PICK", "decode failed reqId=$reqId err=${err.message}")
         }.getOrDefault(emptyList())
         cb.invoke(parsed.filter { it.dataBase64.isNotBlank() })
     }
@@ -357,6 +359,8 @@ object IosNativeBridge {
         }
         val parsed = runCatching {
             ProtocolJson.decodeFromString(FilePickOutcome.serializer(), payloadJson)
+        }.onFailure { err ->
+            logRuntimeEvent("IOS_FILE_PICK", "decode failed reqId=$reqId err=${err.message}")
         }.getOrDefault(FilePickOutcome())
         cb.invoke(parsed)
     }
