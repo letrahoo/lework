@@ -849,6 +849,12 @@ class FakeHubTransport : HubTransport {
             ),
         )
         val cleanMemory = params.memory?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (effectiveStrategy == SessionForkStrategy.MEMORY) {
+                val focusPart = params.focus?.trim()?.takeIf { it.isNotEmpty() }?.let { "\n- 聚焦：$it" }.orEmpty()
+                "## 核心目标与背景\n- 续接「${parent.title}」$focusPart"
+            } else {
+                null
+            }
         if (effectiveStrategy == SessionForkStrategy.MEMORY && cleanMemory != null) {
             sessionEventsMap[forkedId] = mutableListOf(
                 AgentEvent.ToolCall(
@@ -863,6 +869,20 @@ class FakeHubTransport : HubTransport {
                     output = cleanMemory,
                 ),
             )
+        } else if (effectiveStrategy == SessionForkStrategy.NATIVE) {
+            val parentEvents = sessionEventsMap[parent.id].orEmpty()
+            if (parentEvents.isNotEmpty()) {
+                sessionEventsMap[forkedId] = parentEvents.mapIndexed { idx, ev ->
+                    when (ev) {
+                        is AgentEvent.UserMessage -> ev.copy(seq = idx, sessionId = forkedId)
+                        is AgentEvent.AssistantDelta -> ev.copy(seq = idx, sessionId = forkedId)
+                        is AgentEvent.ReasoningDelta -> ev.copy(seq = idx, sessionId = forkedId)
+                        is AgentEvent.ToolCall -> ev.copy(seq = idx, sessionId = forkedId)
+                        is AgentEvent.ToolUpdate -> ev.copy(seq = idx, sessionId = forkedId)
+                        else -> ev
+                    }
+                }.toMutableList()
+            }
         }
         sessions.add(0, forked)
         return SessionForkResult(

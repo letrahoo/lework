@@ -369,6 +369,122 @@ function condenseParagraph(text: string, maxLen: number): string {
   return `${normalized.slice(0, maxLen - 1).trimEnd()}…`
 }
 
+const STOP_WORDS_EN = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'that',
+  'this',
+  'from',
+  'into',
+  'have',
+  'will',
+  'just',
+  'make',
+  'please',
+  'then',
+  'when',
+  'what',
+  'where',
+  'how',
+  'why',
+  'can',
+  'could',
+  'would',
+  'should',
+  'about',
+  'after',
+  'before',
+  'only',
+  'also',
+  'need',
+  'want',
+  'help',
+])
+
+const STOP_WORDS_ZH = new Set([
+  '一下',
+  '帮我',
+  '帮忙',
+  '请帮',
+  '我们',
+  '这个',
+  '那个',
+  '现在',
+  '继续',
+  '然后',
+  '就是',
+  '可以',
+  '需要',
+  '应该',
+  '直接',
+  '看看',
+  '一下吧',
+  '问题',
+  '功能',
+  '一下呢',
+])
+
+export function extractFocusKeywords(focus: string | undefined): string[] {
+  const clean = focus?.trim()
+  if (!clean) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (token: string) => {
+    const norm = token.trim().toLowerCase()
+    if (norm.length < 2 || seen.has(norm)) return
+    if (STOP_WORDS_EN.has(norm) || STOP_WORDS_ZH.has(norm)) return
+    seen.add(norm)
+    out.push(norm)
+  }
+
+  // Identifiers, filenames, paths, error codes (e.g. `session-manager.ts`, `WS_TIMEOUT`, `auth/jwt`)
+  const latinMatches = clean.match(/[A-Za-z0-9_./:-]{2,}/g) ?? []
+  for (const m of latinMatches) {
+    push(m)
+    // Also index basename/segments for paths like `hub/src/server.ts`
+    for (const seg of m.split(/[/\\:.-]+/)) {
+      if (seg.length >= 2) push(seg)
+    }
+  }
+
+  // CJK segments + overlapping 2-char bigrams for high-recall Chinese matching
+  const cjkRuns = clean.match(/[\u4e00-\u9fff]{2,}/g) ?? []
+  for (const run of cjkRuns) {
+    if (run.length <= 6) push(run)
+    for (let i = 0; i <= run.length - 2 && out.length < 40; i++) {
+      push(run.slice(i, i + 2))
+    }
+  }
+
+  return out.slice(0, 32)
+}
+
+function scoreTextByFocusKeywords(text: string, keywords: string[]): number {
+  if (!text || keywords.length === 0) return 0
+  const lower = text.toLowerCase()
+  let score = 0
+  for (const kw of keywords) {
+    if (!lower.includes(kw)) continue
+    // Identifiers / paths / longer phrases carry stronger signal than 2-char CJK bigrams
+    score += /[a-z0-9_./-]/i.test(kw) || kw.length >= 3 ? 3 : 1
+  }
+  return score
+}
+
+function rankFilesByFocus(files: string[], keywords: string[]): string[] {
+  if (keywords.length === 0 || files.length <= 1) return files
+  return files
+    .map((file, index) => ({
+      file,
+      index,
+      score: scoreTextByFocusKeywords(file, keywords),
+    }))
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+    .map(item => item.file)
+}
+
 export function buildStructuredFallbackMemory(
   snapshot: ForkMemorySnapshot,
   opts?: { focus?: string },
@@ -378,9 +494,12 @@ export function buildStructuredFallbackMemory(
   }
 
   const zh = prefersChinese(snapshot, opts?.focus)
+  const focusKeywords = extractFocusKeywords(opts?.focus)
   const sections: string[] = []
   const userMessages = snapshot.messages.filter(m => m.role === 'user')
   const assistantMessages = snapshot.messages.filter(m => m.role === 'assistant')
+
+  const includedSeqs = new Set<number>()
 
   // 1. Core goal & background
   const goalLines: string[] = []
@@ -395,11 +514,22 @@ export function buildStructuredFallbackMemory(
     )
   }
   if (userMessages.length > 0) {
-    const first = condenseParagraph(userMessages[0]!.text, 420)
-    goalLines.push(zh ? `- 初始诉求：${first}` : `- Initial goal: ${first}`)
-    const followUps = userMessages.slice(1).slice(-4)
+    const first = userMessages[0]!
+    includedSeqs.add(first.seq)
+    goalLines.push(
+      zh
+        ? `- 初始诉求：${condenseParagraph(first.text, 420)}`
+        : `- Initial goal: ${condenseParagraph(first.text, 420)}`,
+    )
+    const recentUserBudget = focusKeywords.length > 0 && snapshot.messages.length > 6 ? 2 : 4
+    const followUps = userMessages.slice(1).slice(-recentUserBudget)
     for (const msg of followUps) {
-      goalLines.push(zh ? `- 后续要求：${condenseParagraph(msg.text, 240)}` : `- Follow-up: ${condenseParagraph(msg.text, 240)}`)
+      includedSeqs.add(msg.seq)
+      goalLines.push(
+        zh
+          ? `- 后续要求：${condenseParagraph(msg.text, 240)}`
+          : `- Follow-up: ${condenseParagraph(msg.text, 240)}`,
+      )
     }
   }
   if (goalLines.length > 0) {
@@ -407,13 +537,36 @@ export function buildStructuredFallbackMemory(
   }
 
   // 2. Key conclusions & current progress
+  const recentAssistantBudget = focusKeywords.length > 0 && snapshot.messages.length > 6 ? 2 : 3
   if (assistantMessages.length > 0) {
-    const recentReplies = assistantMessages.slice(-3)
+    const recentReplies = assistantMessages.slice(-recentAssistantBudget)
     const progressLines = recentReplies.map((m, idx) => {
+      includedSeqs.add(m.seq)
       const budget = idx === recentReplies.length - 1 ? 900 : 380
       return `- ${condenseParagraph(m.text, budget)}`
     })
     sections.push(`${zh ? '## 关键结论与当前进展' : '## Key Decisions & Progress'}\n${progressLines.join('\n')}`)
+  }
+
+  // 2b. Query-aware middle context retrieval (0ms deterministic relevance ranking for focused forks)
+  if (focusKeywords.length > 0 && snapshot.messages.length > 4) {
+    const middleScored = snapshot.messages
+      .filter(m => !includedSeqs.has(m.seq))
+      .map(m => ({ msg: m, score: scoreTextByFocusKeywords(m.text, focusKeywords) }))
+      .filter(entry => entry.score > 0)
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : b.msg.seq - a.msg.seq))
+      .slice(0, 4)
+      .sort((a, b) => a.msg.seq - b.msg.seq)
+
+    if (middleScored.length > 0) {
+      const focusedLines = middleScored.map(({ msg }) => {
+        const speaker = msg.role === 'user' ? (zh ? '用户' : 'User') : (zh ? '助手' : 'Assistant')
+        return `- [${speaker}] ${condenseParagraph(msg.text, 340)}`
+      })
+      sections.push(
+        `${zh ? '## 与当前任务相关的历史要点' : '## Relevant Prior Context'}\n${focusedLines.join('\n')}`,
+      )
+    }
   }
 
   // 3. Plan checklist
@@ -432,16 +585,21 @@ export function buildStructuredFallbackMemory(
     sections.push(`${zh ? '## 当前任务清单' : '## Task Checklist'}\n${planLines.join('\n')}`)
   }
 
-  // 4. Touched files & artifacts
+  // 4. Touched files & artifacts (prioritize files matching the fork focus)
+  const rankedEdited = rankFilesByFocus(snapshot.editedFiles, focusKeywords)
+  const rankedReadOnly = rankFilesByFocus(
+    snapshot.touchedFiles.filter(f => !snapshot.editedFiles.includes(f)),
+    focusKeywords,
+  )
   const fileLines: string[] = []
-  if (snapshot.editedFiles.length > 0) {
+  if (rankedEdited.length > 0) {
     fileLines.push(
       zh
-        ? `- 已修改文件：${snapshot.editedFiles.slice(0, 12).map(f => `\`${f}\``).join('、')}`
-        : `- Modified files: ${snapshot.editedFiles.slice(0, 12).map(f => `\`${f}\``).join(', ')}`,
+        ? `- 已修改文件：${rankedEdited.slice(0, 12).map(f => `\`${f}\``).join('、')}`
+        : `- Modified files: ${rankedEdited.slice(0, 12).map(f => `\`${f}\``).join(', ')}`,
     )
   }
-  const readOnlyFiles = snapshot.touchedFiles.filter(f => !snapshot.editedFiles.includes(f)).slice(0, 10)
+  const readOnlyFiles = rankedReadOnly.slice(0, 10)
   if (readOnlyFiles.length > 0) {
     fileLines.push(
       zh
@@ -498,14 +656,14 @@ const MEMORY_COMPRESSOR_SYSTEM_PROMPT = [
   '   - ## 下一步行动',
 ].join('\n')
 
-function buildBudgetedDialogueExcerpt(messages: ForkMemoryDialogueMessage[]): string {
+function buildBudgetedDialogueExcerpt(messages: ForkMemoryDialogueMessage[], focus?: string): string {
   const formatted = messages.map((m, idx) => `[#${idx + 1} ${m.role}]\n${m.text}`)
   const joined = formatted.join('\n\n')
   if (joined.length <= MAX_SOURCE_DIALOGUE_CHARS) {
     return joined
   }
 
-  // Preserve opening context, middle user milestones, and detailed recent tail.
+  // Preserve opening context, query-relevant middle turns, and detailed recent tail.
   const openingBudget = 5_000
   const middleBudget = 8_000
   const tailBudget = MAX_SOURCE_DIALOGUE_CHARS - openingBudget - middleBudget
@@ -533,16 +691,32 @@ function buildBudgetedDialogueExcerpt(messages: ForkMemoryDialogueMessage[]): st
     tailStart = i
   }
 
-  const middleParts: string[] = []
-  let middleChars = 0
+  const focusKeywords = extractFocusKeywords(focus)
+  const middleIndices: number[] = []
   for (let i = headEnd; i < tailStart; i++) {
-    const msg = messages[i]!
+    middleIndices.push(i)
+  }
+  const orderedMiddleIndices =
+    focusKeywords.length > 0
+      ? [...middleIndices].sort((a, b) => {
+          const sa = scoreTextByFocusKeywords(messages[a]!.text, focusKeywords)
+          const sb = scoreTextByFocusKeywords(messages[b]!.text, focusKeywords)
+          return sb !== sa ? sb - sa : b - a
+        })
+      : middleIndices
+
+  const pickedMiddle: Array<{ idx: number; snippet: string }> = []
+  let middleChars = 0
+  for (const idx of orderedMiddleIndices) {
+    const msg = messages[idx]!
     const limit = msg.role === 'user' ? 420 : 260
-    const snippet = `[#${i + 1} ${msg.role}] ${msg.text.replace(/\s+/g, ' ').slice(0, limit)}`
+    const snippet = `[#${idx + 1} ${msg.role}] ${msg.text.replace(/\s+/g, ' ').slice(0, limit)}`
     if (middleChars + snippet.length > middleBudget) break
-    middleParts.push(snippet)
+    pickedMiddle.push({ idx, snippet })
     middleChars += snippet.length
   }
+  pickedMiddle.sort((a, b) => a.idx - b.idx)
+  const middleParts = pickedMiddle.map(item => item.snippet)
 
   return [
     headParts.join('\n\n'),
@@ -601,7 +775,9 @@ function buildCompressorUserMessage(snapshot: ForkMemorySnapshot, focus?: string
     parts.push(`最近报错：\n${snapshot.errors.map(e => `- ${e}`).join('\n')}`)
   }
   if (snapshot.messages.length > 0) {
-    parts.push(`对话记录（共 ${snapshot.messages.length} 条）：\n${buildBudgetedDialogueExcerpt(snapshot.messages)}`)
+    parts.push(
+      `对话记录（共 ${snapshot.messages.length} 条）：\n${buildBudgetedDialogueExcerpt(snapshot.messages, cleanFocus)}`,
+    )
   }
   parts.push('请输出压缩后的结构化交接记忆（Markdown）：')
   return parts.join('\n\n')
@@ -626,6 +802,7 @@ async function callMemoryHttpWireApi(
   wireApi: WireApi,
   candidate: HttpTitleModelCandidate,
   userMessage: string,
+  maxTokens: number,
   signal: AbortSignal,
   fetchFn: typeof fetch,
 ): Promise<string | undefined> {
@@ -641,7 +818,7 @@ async function callMemoryHttpWireApi(
       },
       body: JSON.stringify({
         model: candidate.modelId,
-        max_tokens: 1800,
+        max_tokens: maxTokens,
         temperature: 0.15,
         system: MEMORY_COMPRESSOR_SYSTEM_PROMPT,
         messages: [{ role: 'user', content: userMessage }],
@@ -667,7 +844,7 @@ async function callMemoryHttpWireApi(
         model: candidate.modelId,
         instructions: MEMORY_COMPRESSOR_SYSTEM_PROMPT,
         input: userMessage,
-        max_output_tokens: 1800,
+        max_output_tokens: maxTokens,
       }),
       signal,
     })
@@ -697,7 +874,7 @@ async function callMemoryHttpWireApi(
         model: candidate.modelId,
         stream: false,
         temperature: 0.15,
-        max_tokens: 1800,
+        max_tokens: maxTokens,
         messages: [
           { role: 'system', content: MEMORY_COMPRESSOR_SYSTEM_PROMPT },
           { role: 'user', content: userMessage },
@@ -793,8 +970,12 @@ export async function compressSessionMemory(
   opts?: {
     focus?: string
     candidate?: ResolvedTitleModelCandidate
-    /** When > 0, skip the LLM roundtrip for tiny sessions that are already shorter than this threshold. */
+    /** When > 0, skip the LLM roundtrip for sessions shorter than this char threshold. */
     minCharsForLlm?: number
+    /** When > 0, skip the LLM roundtrip for sessions with fewer dialogue messages than this threshold. */
+    minMessagesForLlm?: number
+    /** When false, never cold-spawn `claude -p` CLI subprocesses (prevents 10–25s hot-path stalls). */
+    allowCliFallback?: boolean
     timeoutMs?: number
     signal?: AbortSignal
     fetchImpl?: typeof fetch
@@ -806,17 +987,23 @@ export async function compressSessionMemory(
   }
 
   const minCharsForLlm = opts?.minCharsForLlm ?? 0
-  const skipLlmForTinySession =
-    minCharsForLlm > 0 &&
+  const minMessagesForLlm = opts?.minMessagesForLlm ?? 0
+  const skipLlmForCompactSession =
     !snapshot.priorInheritedMemory &&
-    snapshot.sourceMessageCount <= 2 &&
-    snapshot.sourceCharCount < minCharsForLlm
+    ((minCharsForLlm > 0 && snapshot.sourceCharCount < minCharsForLlm) ||
+      (minMessagesForLlm > 0 && snapshot.sourceMessageCount < minMessagesForLlm))
 
-  const candidate = skipLlmForTinySession ? undefined : opts?.candidate
+  const rawCandidate = skipLlmForCompactSession ? undefined : opts?.candidate
+  const candidate =
+    rawCandidate && rawCandidate.kind === 'claude-cli' && opts?.allowCliFallback === false
+      ? undefined
+      : rawCandidate
+
   if (candidate) {
     const userMessage = buildCompressorUserMessage(snapshot, opts?.focus)
+    const maxTokens = opts?.focus?.trim() ? 1024 : 1400
     const ctl = new AbortController()
-    const defaultTimeout = candidate.kind === 'claude-cli' ? 35_000 : 25_000
+    const defaultTimeout = candidate.kind === 'claude-cli' ? 35_000 : 12_000
     const timeoutMs = opts?.timeoutMs ?? defaultTimeout
     const timer = setTimeout(() => ctl.abort(), timeoutMs)
     timer.unref?.()
@@ -859,7 +1046,14 @@ export async function compressSessionMemory(
         for (const wireApi of wireApis) {
           if (ctl.signal.aborted) break
           try {
-            const text = await callMemoryHttpWireApi(wireApi, candidate, userMessage, ctl.signal, fetchFn)
+            const text = await callMemoryHttpWireApi(
+              wireApi,
+              candidate,
+              userMessage,
+              maxTokens,
+              ctl.signal,
+              fetchFn,
+            )
             if (text && text.trim()) {
               rawText = text
               break

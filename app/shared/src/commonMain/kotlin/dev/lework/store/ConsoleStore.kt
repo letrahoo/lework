@@ -5943,6 +5943,11 @@ class ConsoleStore(
             val nativeSupported = targetSession.state != SessionState.RUNNING &&
                 targetSession.state != SessionState.WAITING_PERMISSION &&
                 parentEng?.capabilities?.fork == true
+            val defaultStrategy = resolveDefaultForkStrategy(
+                targetSession = targetSession,
+                nativeForkSupported = nativeSupported,
+                sessionUsage = s.activeSessionUsage,
+            )
 
             val forkOrigin = DraftForkOrigin(
                 parentSessionId = targetSession.id,
@@ -5951,7 +5956,7 @@ class ConsoleStore(
                 parentHostId = resolvedHostId ?: s.effectiveActiveHostId,
                 parentCwd = baseCwd,
                 parentWorkspaces = extraWs,
-                strategy = SessionForkStrategy.MEMORY,
+                strategy = defaultStrategy,
                 nativeForkSupported = nativeSupported,
             )
             val draftKey = s.draftKeyFor(null, resolvedHostId ?: s.effectiveActiveHostId)
@@ -8401,11 +8406,7 @@ class ConsoleStore(
                         sessionId = forkOrigin.parentSessionId,
                         strategy = effectiveStrategy,
                         memory = if (effectiveStrategy == SessionForkStrategy.MEMORY) forkOrigin.customMemory else null,
-                        focus = if (effectiveStrategy == SessionForkStrategy.MEMORY) {
-                            trimmed.take(2000).takeIf { it.isNotEmpty() }
-                        } else {
-                            null
-                        },
+                        focus = trimmed.take(2000).takeIf { it.isNotEmpty() },
                         engineId = snapshot.engineId.takeIf { it.isNotBlank() },
                         providerId = snapshot.providerId,
                         modelId = snapshot.modelId,
@@ -8474,6 +8475,10 @@ class ConsoleStore(
                     draftForkOrigin = if (forkOrigin != null && sameHost) null else st.draftForkOrigin,
                     draftForkingInProgress = if (forkOrigin != null) false else st.draftForkingInProgress,
                 )
+            }
+            if (forkOrigin != null && stillOnSameHostDraft) {
+                // Immediately hydrate seeded ForkMemoryCard or cloned native history before sending turn 1.
+                runCatching { subscribeAndCatchUp(created.id, targetHostId = targetHostId) }
             }
             created.id
         }

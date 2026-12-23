@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import dev.lework.platform.JvmPlatformTestHooks
+import dev.lework.platform.epochMillis
 import dev.lework.protocol.*
 import dev.lework.store.*
 import dev.lework.ui.*
@@ -182,6 +183,147 @@ class SessionMemoryForkTest {
             assertNull(store.state.value.activeDraftForkOrigin)
             assertFalse(store.state.value.draftForkingInProgress)
             assertEquals(createdId to "把重连超时改成 8 秒并补单测", transport.sentPrompts.last())
+            // Both parent and forked child remain two independent conversations in sidebar state
+            assertTrue(store.state.value.sessions.any { it.id == parent.id })
+            assertTrue(store.state.value.sessions.any { it.id == createdId })
+            // Seeded ForkMemoryCard is hydrated immediately into active transcript on send
+            assertTrue(
+                store.activeTranscript.value.items
+                    .filterIsInstance<ChatTimelineItem.Tool>()
+                    .any(::isForkMemoryTool),
+            )
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun smartDefaultRoutesWarmHealthySessionToNativeAndHeavyOrColdToMemory() = runTest {
+        val now = 1_700_000_000_000L
+        val warmHealthy = SessionMeta(
+            id = "sess_warm",
+            engineId = "codex",
+            cwd = "/tmp/repo",
+            title = "热会话",
+            state = SessionState.IDLE,
+            createdAt = now - 60_000L,
+            updatedAt = now - 30_000L,
+            lastSeq = 16,
+        )
+        val lightUsage = SessionUsageResult(
+            sessionId = "sess_warm",
+            engineId = "codex",
+            supported = true,
+            contextTokens = 20_000L,
+            contextWindow = 200_000L,
+            contextPercent = 10.0,
+            lastInputTokens = 18_000L,
+            lastOutputTokens = 2_000L,
+            totals = UsageTotals(),
+        )
+        val heavyUsage = lightUsage.copy(contextTokens = 140_000L, contextPercent = 70.0)
+
+        // Warm + healthy + native-capable -> NATIVE (reuses Prompt Cache, 0 compression stall)
+        assertEquals(
+            SessionForkStrategy.NATIVE,
+            resolveDefaultForkStrategy(warmHealthy, nativeForkSupported = true, sessionUsage = lightUsage, nowMs = now),
+        )
+        // Heavy context (>= 60%) -> MEMORY (sheds bloated history)
+        assertEquals(
+            SessionForkStrategy.MEMORY,
+            resolveDefaultForkStrategy(warmHealthy, nativeForkSupported = true, sessionUsage = heavyUsage, nowMs = now),
+        )
+        // Long timeline (lastSeq >= 160) without telemetry -> MEMORY
+        assertEquals(
+            SessionForkStrategy.MEMORY,
+            resolveDefaultForkStrategy(
+                warmHealthy.copy(lastSeq = SMART_NATIVE_FORK_MAX_LAST_SEQ),
+                nativeForkSupported = true,
+                sessionUsage = null,
+                nowMs = now,
+            ),
+        )
+        // Cold / stale session (> 15 min, Prompt Cache expired) -> MEMORY
+        assertEquals(
+            SessionForkStrategy.MEMORY,
+            resolveDefaultForkStrategy(
+                warmHealthy.copy(updatedAt = now - SMART_NATIVE_FORK_CACHE_WINDOW_MS - 60_000L),
+                nativeForkSupported = true,
+                sessionUsage = lightUsage,
+                nowMs = now,
+            ),
+        )
+        // Engine without native fork -> MEMORY
+        assertEquals(
+            SessionForkStrategy.MEMORY,
+            resolveDefaultForkStrategy(warmHealthy, nativeForkSupported = false, sessionUsage = lightUsage, nowMs = now),
+        )
+    }
+
+    @Test
+    fun warmCodexForkDefaultsToNativeHydratesHistoryAndKeepsTwoIndependentConversations() = runTest {
+        val transport = FakeHubTransport().apply {
+            customCapabilities = listOf("stream", "approvals", SESSION_MEMORY_FORK_CAPABILITY)
+            customEngines = listOf(dshNoNativeForkEngine(), codexNativeForkEngine())
+        }
+        val recentTs = epochMillis() - 15_000L
+        val parent = SessionMeta(
+            id = "sess_warm_codex",
+            engineId = "codex",
+            cwd = "/tmp/repo",
+            title = "实现限流器",
+            state = SessionState.IDLE,
+            createdAt = recentTs - 30_000L,
+            updatedAt = recentTs,
+            lastSeq = 1,
+        )
+        transport.sessions.add(parent)
+        transport.sessionEventsMap[parent.id] = mutableListOf(
+            AgentEvent.UserMessage(seq = 0, sessionId = parent.id, ts = recentTs - 20_000L, messageId = "u1", text = "先梳理限流接口"),
+            AgentEvent.AssistantDelta(seq = 1, sessionId = parent.id, ts = recentTs - 10_000L, messageId = "a1", text = "已梳理令牌桶和滑动窗口两种实现"),
+        )
+
+        val storeScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(storeScope, transport)
+            store.bootstrapOrConnect()
+            runCurrent()
+            store.selectSession(parent.id)
+            runCurrent()
+
+            // Clicking Fork on a warm, healthy Codex session defaults to instant NATIVE fork (0 RPC on click)
+            store.startForkDraft(sessionId = parent.id)
+            runCurrent()
+            val origin = store.state.value.activeDraftForkOrigin
+            assertNotNull(origin)
+            assertEquals(SessionForkStrategy.NATIVE, origin.strategy)
+            assertTrue(origin.nativeForkSupported)
+            assertTrue(transport.forkPreviewCalls.isEmpty())
+            assertTrue(transport.forkCalls.isEmpty())
+
+            // Sending dispatches native fork (with focus for fallback/title), hydrates cloned history, and sends turn 1
+            store.sendPrompt("直接写滑动窗口限流原型")
+            runCurrent()
+
+            val lastFork = transport.forkCalls.last()
+            assertEquals(parent.id, lastFork.sessionId)
+            assertEquals(SessionForkStrategy.NATIVE, lastFork.strategy)
+            assertEquals("直接写滑动窗口限流原型", lastFork.focus)
+            assertNull(lastFork.memory)
+
+            val childId = store.state.value.activeSessionId
+            assertNotNull(childId)
+            assertTrue(childId != parent.id)
+            // Both parent and child appear as two independent conversations in Lework
+            assertTrue(store.state.value.sessions.any { it.id == parent.id })
+            assertTrue(store.state.value.sessions.any { it.id == childId })
+            // Cloned parent history was hydrated immediately before turn 1
+            assertTrue(
+                store.activeTranscript.value.items
+                    .filterIsInstance<ChatTimelineItem.User>()
+                    .any { it.text.contains("先梳理限流接口") },
+            )
+            assertEquals(childId to "直接写滑动窗口限流原型", transport.sentPrompts.last())
         } finally {
             storeScope.cancel()
         }
