@@ -117,6 +117,7 @@ internal fun MobileSettingsDialog(
     onCancelHubUpdate: () -> Unit,
     onToggleHubAutoUpdate: (enabled: Boolean) -> Unit,
     onSelectThemeMode: (ConsoleThemeMode) -> Unit,
+    onToggleAutoDetectClipboardShare: (Boolean) -> Unit = {},
     onRefreshBrowser: () -> Unit,
     onSelectBrowser: (enabled: Boolean, providerId: String?) -> Unit,
     onUpsertCustomBrowser: (BrowserCustomProviderInput, onSuccess: () -> Unit) -> Unit,
@@ -288,6 +289,39 @@ internal fun MobileSettingsDialog(
                                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp).testTag("drawer_update_error"),
                                 )
                             }
+                        }
+                        HorizontalDivider(color = Everforest.Bg2)
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                                .clickable(role = Role.Switch) {
+                                    onToggleAutoDetectClipboardShare(!state.autoDetectClipboardShare)
+                                }
+                                .testTag("drawer_clipboard_share_toggle")
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, null, tint = Everforest.Green, modifier = Modifier.size(19.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("自动识别剪贴板分享链接", color = Everforest.Fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "回到 App 时检测有效分享链接并弹窗提示",
+                                    color = Everforest.Grey1,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                )
+                            }
+                            Switch(
+                                checked = state.autoDetectClipboardShare,
+                                onCheckedChange = null,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Everforest.BgDim,
+                                    checkedTrackColor = Everforest.Green,
+                                    uncheckedThumbColor = Everforest.Grey1,
+                                    uncheckedTrackColor = Everforest.Bg2,
+                                    uncheckedBorderColor = Everforest.Bg3,
+                                ),
+                            )
                         }
                         HorizontalDivider(color = Everforest.Bg2)
                         SettingsAction("版本与诊断", "drawer_diagnostics_btn", Icons.Rounded.Info, {

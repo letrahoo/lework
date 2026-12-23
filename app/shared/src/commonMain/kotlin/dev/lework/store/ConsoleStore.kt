@@ -122,6 +122,7 @@ class ConsoleStore(
                 SidebarGroupingMode.TIME
             },
             themeMode = ConsoleThemeMode.fromWire(initialPrefs.themeMode),
+            autoDetectClipboardShare = initialPrefs.autoDetectClipboardShare,
             collapsedProjectGroupKeys = initialPrefs.collapsedProjectGroupKeys.toSet(),
             selectedWorkspacePath = initialPrefs.workspacePath,
             currentBrowsePath = initialPrefs.workspacePath,
@@ -977,6 +978,14 @@ class ConsoleStore(
             }
         }
         scope.launch {
+            var lastClipboardFocusEpoch = observeClipboardFocusEpoch().value
+            observeClipboardFocusEpoch().collect { epoch ->
+                if (epoch <= lastClipboardFocusEpoch) return@collect
+                lastClipboardFocusEpoch = epoch
+                sharing.checkClipboardForShareLink()
+            }
+        }
+        scope.launch {
             var lastSeenEpoch = observeNetworkEpoch().value
             observeNetworkEpoch().collect { epoch ->
                 if (epoch <= lastSeenEpoch) return@collect
@@ -1066,7 +1075,8 @@ class ConsoleStore(
                 _chromeState.value = st.withoutTranscriptsForChrome()
                 _activeTranscript.value = st.activeTranscript
                 val hubId = st.hub?.id
-                if (prevEntered != st.hasEnteredWorkspace ||
+                val enteredChanged = prevEntered != st.hasEnteredWorkspace
+                if (enteredChanged ||
                     prevStatus != st.connectionStatus ||
                     prevHubId != hubId ||
                     prevBaseUrl != st.discoveredBaseUrl ||
@@ -1085,6 +1095,13 @@ class ConsoleStore(
                     prevBaseUrl = st.discoveredBaseUrl
                     prevSessionId = st.activeSessionId
                     prevConnErr = st.connectionError
+                    if (enteredChanged) {
+                        if (st.hasEnteredWorkspace) {
+                            sharing.checkClipboardForShareLink()
+                        } else {
+                            sharing.clearDetectedClipboardShare()
+                        }
+                    }
                 }
 
                 val activeSess = st.activeSession?.takeIf { it.id == st.activeSessionId }
@@ -2775,8 +2792,18 @@ class ConsoleStore(
                 themeMode = st.themeMode.wireId,
                 localNotificationsEnabled = st.notificationCenter.localEnabled,
                 notifyWhenFocusedOtherSession = st.notificationCenter.notifyWhenFocusedOtherSession,
+                autoDetectClipboardShare = st.autoDetectClipboardShare,
             ),
         )
+    }
+
+    fun setAutoDetectClipboardShare(enabled: Boolean) {
+        if (_state.value.autoDetectClipboardShare == enabled) return
+        _state.update { it.copy(autoDetectClipboardShare = enabled) }
+        if (!enabled) {
+            sharing.clearDetectedClipboardShare()
+        }
+        persistCurrentPrefs()
     }
 
     private fun upsertPairedHost(

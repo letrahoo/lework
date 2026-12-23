@@ -49,7 +49,23 @@ internal fun rememberShareAction(store: ConsoleStore, state: ConsoleUiState): ((
 @Composable
 internal fun ConversationShareDialog(store: ConsoleStore, state: ConsoleUiState) {
     val sharing = store.sharing
-    val panel = sharing.panel.collectAsState().value ?: return
+    val panel = sharing.panel.collectAsState().value
+    val detectedClipboard = sharing.detectedClipboardShare.collectAsState().value
+    if (panel == null) {
+        if (detectedClipboard != null) {
+            ClipboardSharePromptDialog(
+                detected = detectedClipboard,
+                hostDisplayName = state.hostDisplayNameFor(detectedClipboard.ref.hubId),
+                onOpen = sharing::confirmDetectedClipboardShare,
+                onPairAnotherHost = {
+                    sharing.dismissDetectedClipboardShare()
+                    store.preparePairAnotherHost()
+                },
+                onDismiss = sharing::dismissDetectedClipboardShare,
+            )
+        }
+        return
+    }
     val snapshot = panel as? SharePanel.Snapshot
     val preview = panel as? SharePanel.Preview
     val hasMessages = snapshot != null || !preview?.data?.messages.isNullOrEmpty()
@@ -106,7 +122,7 @@ internal fun ConversationShareDialog(store: ConsoleStore, state: ConsoleUiState)
                                 Text("复制失败，请长按或选中链接手动复制。", color = Everforest.Orange, fontSize = 12.sp)
                                 SelectionContainer { Text(panel.ref.link(), color = Everforest.Fg, fontSize = 12.sp) }
                             } else if (panel.data.canRevoke) {
-                                Text("若无法直接打开，可将链接粘贴到 Lework 侧栏搜索框。", color = Everforest.Grey2, fontSize = 12.sp)
+                                Text("对方复制链接后打开 Lework 即可识别查看，也可粘贴到侧栏搜索框。", color = Everforest.Grey2, fontSize = 12.sp)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (panel.data.canRevoke) TextButton(onClick = { confirmRevoke = true }, enabled = !panel.revoking) {
@@ -185,6 +201,80 @@ private fun ColumnScope.ShareMessages(
             }
         }
     }
+}
+
+@Composable
+private fun ClipboardSharePromptDialog(
+    detected: DetectedClipboardShare,
+    hostDisplayName: String?,
+    onOpen: () -> Unit,
+    onPairAnotherHost: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalEscapeEffect(onDismiss = onDismiss)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Everforest.Bg1,
+        titleContentColor = Everforest.Fg,
+        textContentColor = Everforest.Grey2,
+        modifier = Modifier.testTag("clipboard_share_prompt_dialog"),
+        title = {
+            Text(
+                text = "检测到对话分享",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (hostDisplayName != null) {
+                        "剪贴板中有一条来自主机「$hostDisplayName」的对话分享。"
+                    } else {
+                        "剪贴板中有一条对话分享链接，但尚未连接对应的 Lework Hub 主机。"
+                    },
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = Everforest.Fg,
+                )
+                Text(
+                    text = if (hostDisplayName != null) {
+                        "将以只读快照打开，不会切换当前会话或影响草稿。"
+                    } else {
+                        "请先在 Lework 中连接分享所在的主机，再打开链接。"
+                    },
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = Everforest.Grey1,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = if (hostDisplayName != null) onOpen else onPairAnotherHost,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Everforest.Green,
+                    contentColor = Everforest.BgDim,
+                ),
+                modifier = Modifier.testTag(
+                    if (hostDisplayName != null) "clipboard_share_open_btn" else "clipboard_share_pair_btn",
+                ),
+            ) {
+                Text(
+                    text = if (hostDisplayName != null) "查看分享" else "去连接主机",
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("clipboard_share_dismiss_btn"),
+            ) {
+                Text("忽略", color = Everforest.Grey1)
+            }
+        },
+    )
 }
 
 @Composable

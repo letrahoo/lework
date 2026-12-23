@@ -578,6 +578,8 @@ private object IosBonjourScanner {
 private object IosAppLifecycle {
     private val _isForeground = MutableStateFlow(true)
     val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
+    private val _clipboardFocusEpoch = MutableStateFlow(0L)
+    val clipboardFocusEpoch: StateFlow<Long> = _clipboardFocusEpoch.asStateFlow()
     private var registered = false
     private var activeObserver: Any? = null
     private var bgObserver: Any? = null
@@ -596,6 +598,7 @@ private object IosAppLifecycle {
                     logRuntimeEvent("IOS_LIFE", "UIApplicationDidBecomeActive")
                 }
                 _isForeground.value = true
+                _clipboardFocusEpoch.value = _clipboardFocusEpoch.value + 1L
             }
             bgObserver = center.addObserverForName(
                 name = UIApplicationDidEnterBackgroundNotification,
@@ -842,6 +845,10 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         "false" -> false
         else -> true
     }
+    val autoDetectClipboardShare = when (d.stringForKey("lework_pref_auto_detect_clipboard_share")?.trim()?.lowercase()) {
+        "false" -> false
+        else -> true
+    }
     return SavedSessionPrefs(
         engineId = d.stringForKey(KEY_PREF_ENGINE)?.ifBlank { null } ?: "claude",
         providerId = d.stringForKey(KEY_PREF_PROVIDER)?.ifBlank { null },
@@ -860,6 +867,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         themeMode = d.stringForKey("lework_pref_theme_mode")?.ifBlank { null } ?: "everforest",
         localNotificationsEnabled = localNotificationsEnabled,
         notifyWhenFocusedOtherSession = notifyFocusedOther,
+        autoDetectClipboardShare = autoDetectClipboardShare,
     )
 }
 
@@ -902,6 +910,10 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
     d.setObject(
         if (prefs.notifyWhenFocusedOtherSession) "true" else "false",
         forKey = "lework_pref_notify_focused_other",
+    )
+    d.setObject(
+        if (prefs.autoDetectClipboardShare) "true" else "false",
+        forKey = "lework_pref_auto_detect_clipboard_share",
     )
     if (prefs.collapsedProjectGroupKeys.isNotEmpty()) {
         d.setObject(
@@ -947,14 +959,20 @@ actual fun canOpenLocalFileExternally(path: String): Boolean = false
 
 actual fun openLocalFileExternally(path: String): Boolean = false
 
+private var lastAppWrittenPasteboardChangeCount: Long? = null
+
 actual fun copyTextToClipboard(text: String): Boolean =
     runCatching {
-        UIPasteboard.generalPasteboard.string = text
+        val pb = UIPasteboard.generalPasteboard
+        pb.string = text
+        lastAppWrittenPasteboardChangeCount = pb.changeCount.toLong()
     }.isSuccess
 
 actual fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolean =
     runCatching {
-        UIPasteboard.generalPasteboard.string = plainTsv
+        val pb = UIPasteboard.generalPasteboard
+        pb.string = plainTsv
+        lastAppWrittenPasteboardChangeCount = pb.changeCount.toLong()
     }.isSuccess
 
 actual fun createPlainTextClipEntry(text: String): ClipEntry? = null
@@ -1465,6 +1483,27 @@ internal actual fun observeApnsEndpoint(): kotlinx.coroutines.flow.Flow<Attentio
 actual fun isDesktopPlatform(): Boolean = false
 
 actual fun isDevPreviewBuild(): Boolean = false
+
+actual fun observeClipboardFocusEpoch(): StateFlow<Long> {
+    IosAppLifecycle.ensureRegistered()
+    return IosAppLifecycle.clipboardFocusEpoch
+}
+
+actual fun probeClipboardMetadata(): ClipboardProbeMetadata = runCatching {
+    IosAppLifecycle.ensureRegistered()
+    val readableNow = IosAppLifecycle.isForeground.value
+    if (!readableNow) {
+        return@runCatching ClipboardProbeMetadata(readableNow = false)
+    }
+    val pb = UIPasteboard.generalPasteboard
+    val count = pb.changeCount.toLong()
+    ClipboardProbeMetadata(
+        changeToken = count.toString(),
+        hasText = pb.hasStrings,
+        readableNow = true,
+        fromSelf = lastAppWrittenPasteboardChangeCount == count,
+    )
+}.getOrDefault(ClipboardProbeMetadata(readableNow = false))
 
 actual fun readTextFromClipboard(): String? =
     UIPasteboard.generalPasteboard.string?.takeIf { it.isNotBlank() }

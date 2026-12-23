@@ -268,6 +268,11 @@ class MainActivity : ComponentActivity(), AndroidNativeDelegate {
         super.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        AndroidPlatformRuntime.onWindowFocusChanged(hasFocus)
+    }
+
     override fun presentQrScanner(onResult: (String?) -> Unit) {
         runOnUiThread {
             qrCallback?.invoke(null)

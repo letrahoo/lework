@@ -144,6 +144,11 @@ object AndroidPlatformRuntime {
     internal var tsnetForwarderSecret: String = ""
 
     internal val foregroundFlow = MutableStateFlow(true)
+    internal val clipboardFocusEpochFlow = MutableStateFlow(0L)
+    @Volatile
+    internal var windowFocused: Boolean = false
+    @Volatile
+    internal var lastAppWrittenClipToken: String? = null
     internal val networkEpochFlow = MutableStateFlow(0L)
     internal val incomingUriFlow = MutableStateFlow<String?>(null)
     private var activeDiscoveryListener: NsdManager.DiscoveryListener? = null
@@ -231,8 +236,22 @@ object AndroidPlatformRuntime {
     fun onForegroundChanged(isForeground: Boolean) {
         val prev = foregroundFlow.value
         foregroundFlow.value = isForeground
+        if (!isForeground) {
+            windowFocused = false
+        }
         if (prev != isForeground) {
             logRuntimeEvent("ANDROID", "foreground changed $prev->$isForeground")
+        }
+    }
+
+    fun onWindowFocusChanged(hasFocus: Boolean) {
+        val prev = windowFocused
+        windowFocused = hasFocus
+        if (hasFocus) {
+            clipboardFocusEpochFlow.value = clipboardFocusEpochFlow.value + 1L
+        }
+        if (prev != hasFocus) {
+            logRuntimeEvent("ANDROID", "windowFocus changed $prev->$hasFocus")
         }
     }
 
@@ -1001,6 +1020,10 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
             "pref_notify_focused_other_session",
             memPrefs.notifyWhenFocusedOtherSession,
         ),
+        autoDetectClipboardShare = p.getBoolean(
+            "pref_auto_detect_clipboard_share",
+            memPrefs.autoDetectClipboardShare,
+        ),
     )
 }
 
@@ -1024,6 +1047,7 @@ actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
         ?.putString("pref_theme_mode", prefs.themeMode)
         ?.putBoolean("pref_local_notifications_enabled", prefs.localNotificationsEnabled)
         ?.putBoolean("pref_notify_focused_other_session", prefs.notifyWhenFocusedOtherSession)
+        ?.putBoolean("pref_auto_detect_clipboard_share", prefs.autoDetectClipboardShare)
         ?.apply()
 }
 
@@ -1047,6 +1071,7 @@ actual fun copyTextToClipboard(text: String): Boolean {
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
     return runCatching {
         cm.setPrimaryClip(ClipData.newPlainText("Lework", text))
+        AndroidPlatformRuntime.lastAppWrittenClipToken = readAndroidClipToken(cm)
     }.isSuccess
 }
 
@@ -1055,7 +1080,18 @@ actual fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolea
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
     return runCatching {
         cm.setPrimaryClip(ClipData.newHtmlText("Lework", plainTsv, htmlTable))
+        AndroidPlatformRuntime.lastAppWrittenClipToken = readAndroidClipToken(cm)
     }.isSuccess
+}
+
+private fun readAndroidClipToken(cm: ClipboardManager): String? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+    val desc = cm.primaryClipDescription ?: return null
+    val ts = desc.timestamp
+    if (ts <= 0L) return null
+    val label = desc.label?.toString().orEmpty()
+    val mimes = (0 until desc.mimeTypeCount).joinToString(",") { desc.getMimeType(it) }
+    return "$ts:$label:$mimes"
 }
 
 actual fun createPlainTextClipEntry(text: String): ClipEntry? =
@@ -1213,6 +1249,34 @@ actual fun signingExpiryRemainingHours(): Int? = null
 actual fun dismissNativeKeyboard() = Unit
 
 actual fun isDesktopPlatform(): Boolean = false
+
+actual fun observeClipboardFocusEpoch(): StateFlow<Long> = AndroidPlatformRuntime.clipboardFocusEpochFlow.asStateFlow()
+
+actual fun probeClipboardMetadata(): ClipboardProbeMetadata = runCatching {
+    val readableNow = AndroidPlatformRuntime.foregroundFlow.value && AndroidPlatformRuntime.windowFocused
+    if (!readableNow) {
+        return@runCatching ClipboardProbeMetadata(readableNow = false)
+    }
+    val ctx = AndroidPlatformRuntime.appContext ?: return@runCatching ClipboardProbeMetadata(readableNow = false)
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        ?: return@runCatching ClipboardProbeMetadata(readableNow = false)
+    if (!cm.hasPrimaryClip()) {
+        return@runCatching ClipboardProbeMetadata(hasText = false, readableNow = true)
+    }
+    val desc = cm.primaryClipDescription
+        ?: return@runCatching ClipboardProbeMetadata(hasText = false, readableNow = true)
+    val hasText = (0 until desc.mimeTypeCount).any { idx ->
+        desc.getMimeType(idx).startsWith("text/", ignoreCase = true)
+    }
+    val token = readAndroidClipToken(cm)
+    val fromSelf = token != null && token == AndroidPlatformRuntime.lastAppWrittenClipToken
+    ClipboardProbeMetadata(
+        changeToken = token,
+        hasText = hasText,
+        readableNow = true,
+        fromSelf = fromSelf,
+    )
+}.getOrDefault(ClipboardProbeMetadata(readableNow = false))
 
 actual fun readTextFromClipboard(): String? = runCatching {
     val ctx = AndroidPlatformRuntime.appContext ?: return@runCatching null

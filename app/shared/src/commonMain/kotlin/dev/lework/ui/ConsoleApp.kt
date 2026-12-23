@@ -386,6 +386,7 @@ private fun MobileConsoleApp(
                                 store.configureHubAutoUpdate(enabled = enabled)
                             },
                             onSelectThemeMode = store::setThemeMode,
+                            onToggleAutoDetectClipboardShare = store::setAutoDetectClipboardShare,
                             onRefreshBrowser = { store.refreshBrowserProviders(forceRefresh = true) },
                             onSelectBrowser = store::selectBrowserProvider,
                             onUpsertCustomBrowser = store::upsertCustomBrowserProvider,
