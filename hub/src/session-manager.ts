@@ -144,6 +144,7 @@ interface QueuedTurnItem {
   reasoningEffort?: ReasoningEffort
   mode?: SessionMode
   turnContext?: TurnExecutionContext
+  allowedWorkspaceRoots?: string[]
 }
 
 interface ManagedSession {
@@ -305,6 +306,66 @@ export class SessionManager {
     } catch {
       // ignore if session was closed concurrently
     }
+  }
+
+  private shouldPersistManagedSession(engineId: string, ownerRole: ViewerRole): boolean {
+    return this.pluginAdapterIds.has(engineId) || ownerRole !== 'owner'
+  }
+
+  private syncPersistedTaskMeta(managed: ManagedSession): void {
+    const task = this.tasks.get(managed.meta.id)
+    if (!task) return
+    task.meta = managed.meta
+    this.history.save(task, [])
+  }
+
+  private resolveVirtualAssistantWorkspace(adapterId: string): string {
+    const assistantRoot = path.join(defaultDataDir(), 'assistant-workspaces', adapterId)
+    fs.mkdirSync(assistantRoot, { recursive: true, mode: 0o700 })
+    return assistantRoot
+  }
+
+  private resolveAdapterOpenCwd(adapter: EngineAdapter, metaCwd: string): string {
+    const trimmed = (metaCwd ?? '').trim()
+    if (adapter.capabilities().requiresWorkspace === false && (!trimmed || trimmed.startsWith('assistant://'))) {
+      return this.resolveVirtualAssistantWorkspace(adapter.id)
+    }
+    return trimmed
+  }
+
+  private resolveTaskResumeNativeId(
+    sessionId: string,
+    engineId: string,
+    record?: TaskRecord,
+    previous?: ManagedSession,
+  ): string | undefined {
+    if (previous?.meta.engineId === engineId && previous.nativeId?.trim()) {
+      return previous.nativeId.trim()
+    }
+    const prefix = `host:${engineId}:`
+    if (record?.aliases) {
+      for (let i = record.aliases.length - 1; i >= 0; i--) {
+        const alias = record.aliases[i]!
+        if (alias.startsWith(prefix)) {
+          const suffix = alias.slice(prefix.length).trim()
+          if (suffix) return suffix
+        }
+      }
+    }
+    if (sessionId.startsWith(prefix)) {
+      const suffix = sessionId.slice(prefix.length).trim()
+      if (suffix) return suffix
+    }
+    const stored = this.metaStore.get(sessionId)
+    const storedNative = stored?.nativeId?.trim()
+    if (
+      storedNative &&
+      (!record?.aliases.length || record.aliases.some(a => a.startsWith(prefix))) &&
+      (!stored?.snapshotMeta?.engineId || stored.snapshotMeta.engineId === engineId)
+    ) {
+      return storedNative
+    }
+    return undefined
   }
 
   private resolveSessionOwnerSubject(sessionId: string): string {
@@ -630,9 +691,7 @@ export class SessionManager {
 
     let requestedCwd: string
     if (useVirtualAssistantWorkspace) {
-      const assistantRoot = path.join(defaultDataDir(), 'assistant-workspaces', adapter.id)
-      fs.mkdirSync(assistantRoot, { recursive: true, mode: 0o700 })
-      requestedCwd = assistantRoot
+      requestedCwd = this.resolveVirtualAssistantWorkspace(adapter.id)
     } else {
       if (!trimmedCwd) {
         throw new HubRpcError(ErrorCode.InvalidParams, '请选择有效的工作区目录')
@@ -764,6 +823,7 @@ export class SessionManager {
           if (managed.closed) return
           managed.meta.slashCommands = commands.length > 0 ? commands : undefined
           managed.meta = this.decorateManagedMeta(managed)
+          this.syncPersistedTaskMeta(managed)
           this.callbacks.onSessionUpdated(managed.meta)
         },
         onModeChanged: nextMode => {
@@ -771,6 +831,7 @@ export class SessionManager {
           if (managed.meta.mode !== nextMode) {
             managed.meta.mode = nextMode
             managed.meta = this.decorateManagedMeta(managed)
+            this.syncPersistedTaskMeta(managed)
             this.callbacks.onSessionUpdated(managed.meta)
           }
         },
@@ -801,6 +862,14 @@ export class SessionManager {
     }
 
     managed.meta = this.decorateManagedMeta(managed)
+    if (!sessionId.startsWith('host:') && this.shouldPersistManagedSession(adapter.id, ownerRole)) {
+      const aliases = managed.nativeId ? [`host:${adapter.id}:${managed.nativeId}`] : []
+      const record: TaskRecord = { meta: managed.meta, aliases }
+      this.tasks.set(sessionId, record)
+      managed.meta = this.decorateManagedMeta(managed)
+      record.meta = managed.meta
+      this.history.save(record, managed.events)
+    }
     this.callbacks.onSessionUpdated(managed.meta)
     return managed.meta
   }
@@ -836,6 +905,7 @@ export class SessionManager {
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
       turnContext?: TurnExecutionContext
+      allowedWorkspaceRoots?: string[]
     },
   ): Promise<{ turnId: string }> {
     if (this.dispatching.has(sessionId)) {
@@ -892,6 +962,7 @@ export class SessionManager {
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
       turnContext?: TurnExecutionContext
+      allowedWorkspaceRoots?: string[]
     },
   ): Promise<{ turnId: string }> {
     const rawImages = overrides?.images ?? []
@@ -976,7 +1047,10 @@ export class SessionManager {
     }
 
     const record = this.tasks.get(sessionId)
-    const source = managed?.meta ?? record?.meta ?? (overrides?.engineId ? this.getSessionMeta(sessionId) : undefined)
+    const source =
+      managed?.meta ??
+      (record ? this.metaStore.applyToMeta(record.meta) : undefined) ??
+      (overrides?.engineId ? this.getSessionMeta(sessionId) : undefined)
     if (source && ((!managed && record) || (overrides?.engineId && overrides.engineId !== source.engineId))) {
       if (managed?.meta.state === 'running' || managed?.meta.state === 'waiting_permission') {
         if (managed.queuedTurns.length >= 8) throw new HubRpcError(ErrorCode.Conflict, '待执行消息队列已满')
@@ -1170,6 +1244,7 @@ export class SessionManager {
         reasoningEffort: overrides?.reasoningEffort,
         mode: overrides?.mode,
         turnContext: overrides?.turnContext,
+        allowedWorkspaceRoots: overrides?.allowedWorkspaceRoots,
       })
       this.syncManagedQueuedMeta(managed)
       managed.meta.updatedAt = Date.now()
@@ -1224,45 +1299,149 @@ export class SessionManager {
     const restoring = engineId === source.engineId
     const providerId = opts.providerId ?? (restoring ? source.providerId : undefined)
     const model = opts.modelId ?? (restoring ? source.model : undefined)
-    const cwd = resolveAllowedWorkspacePath(previous?.meta.cwd ?? this.resolveHostMaterializeCwd(source),
-      [...this.getWorkspaceRoots(), getManagedWorktreesRoot()])
     const { adapter, extraEnv: env } = await this.resolveEngine({ engineId, providerId, modelId: model })
+    const requiresWorkspace = adapter.capabilities().requiresWorkspace !== false
+    const allowedRoots =
+      opts.allowedWorkspaceRoots !== undefined
+        ? [...new Set(opts.allowedWorkspaceRoots)]
+        : [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
+
+    const candidateCwd = (previous?.meta.cwd ?? source.cwd ?? '').trim()
+    let openCwd: string
+    let metaCwd: string
+    let metaWorkspaces: string[] | undefined
+
+    if (!requiresWorkspace) {
+      if (!candidateCwd || candidateCwd.startsWith('assistant://')) {
+        openCwd = this.resolveVirtualAssistantWorkspace(adapter.id)
+        metaCwd = ''
+        metaWorkspaces = undefined
+      } else {
+        try {
+          const resolved = resolveAllowedWorkspacePath(candidateCwd, allowedRoots)
+          openCwd = resolved
+          metaCwd = resolved
+          const resolvedWorkspaces = [resolved]
+          for (const extra of previous?.meta.workspaces ?? source.workspaces ?? []) {
+            try {
+              const w = resolveAllowedWorkspacePath(extra, allowedRoots)
+              if (!resolvedWorkspaces.includes(w)) resolvedWorkspaces.push(w)
+            } catch {
+              // ignore disallowed extra workspace
+            }
+          }
+          metaWorkspaces = resolvedWorkspaces
+        } catch {
+          openCwd = this.resolveVirtualAssistantWorkspace(adapter.id)
+          metaCwd = ''
+          metaWorkspaces = undefined
+        }
+      }
+    } else {
+      const resolved = previous?.meta.cwd?.trim()
+        ? resolveAllowedWorkspacePath(previous.meta.cwd, allowedRoots)
+        : this.resolveHostMaterializeCwd(source, opts.allowedWorkspaceRoots)
+      openCwd = resolved
+      metaCwd = resolved
+      const resolvedWorkspaces = [resolved]
+      for (const extra of previous?.meta.workspaces ?? source.workspaces ?? []) {
+        try {
+          const w = resolveAllowedWorkspacePath(extra, allowedRoots)
+          if (!resolvedWorkspaces.includes(w)) resolvedWorkspaces.push(w)
+        } catch {
+          // ignore disallowed extra workspace
+        }
+      }
+      metaWorkspaces = resolvedWorkspaces
+    }
+
+    const storedMeta = this.metaStore.get(id)
+    const ownerRole: ViewerRole = previous?.ownerRole ?? storedMeta?.ownerRole ?? 'owner'
+    const ownerSubject =
+      previous?.ownerSubject ??
+      storedMeta?.ownerSubject ??
+      (ownerRole === 'owner' ? OWNER_SUBJECT : `legacy:${ownerRole}`)
+    const ownerTokenKid = previous?.ownerTokenKid ?? storedMeta?.ownerTokenKid
+
     const meta: SessionMeta = {
-      ...source, id, engineId, cwd, providerId, model, models: undefined,
+      ...source,
+      id,
+      engineId,
+      cwd: metaCwd,
+      workspaces: metaWorkspaces,
+      providerId,
+      model,
+      models: undefined,
       reasoningEffort: opts.reasoningEffort ?? (restoring ? source.reasoningEffort : undefined),
       mode: opts.mode ?? (restoring ? source.mode : undefined),
-      state: 'idle', updatedAt: Date.now(), lastSeq: events.at(-1)?.seq ?? -1,
-      slashCommands: undefined, subagents: undefined, liveStatusText: undefined, turnStartedAt: undefined,
+      state: 'idle',
+      updatedAt: Date.now(),
+      lastSeq: events.at(-1)?.seq ?? -1,
+      slashCommands: undefined,
+      subagents: undefined,
+      liveStatusText: undefined,
+      turnStartedAt: undefined,
     }
     const aliases = new Set(record?.aliases ?? [])
     if (previous?.nativeId) aliases.add('host:' + source.engineId + ':' + previous.nativeId)
     if (id.startsWith('host:')) aliases.add(id)
     const hasUserTurn = events.some(e => e.type === 'message.user')
-    const initialHandoffPrefix =
-      restoring && !hasUserTurn && record?.pendingMemoryPrefix
-        ? record.pendingMemoryPrefix
-        : handoffContext(events)
+    const hasPriorContext = events.some(
+      e =>
+        e.type === 'message.user' ||
+        e.type === 'message.assistant.delta' ||
+        e.type === 'tool.call' ||
+        e.type === 'plan.updated',
+    )
+    const resumeNativeId = restoring
+      ? this.resolveTaskResumeNativeId(id, engineId, record, previous)
+      : undefined
+    const pendingMemoryPrefix = restoring && !hasUserTurn ? record?.pendingMemoryPrefix : undefined
+
     const next: ManagedSession = {
-      meta, autoTitle: previous?.autoTitle ?? source.title, handle: undefined as unknown as EngineSession,
-      events: events.slice(-MAX_EVENTS_PER_SESSION), baseSeq: events.at(-MAX_EVENTS_PER_SESSION)?.seq ?? events[0]?.seq ?? 0,
-      queuedTurns: previous?.queuedTurns ?? [], turnGeneration: 0, providerId, extraEnv: env,
-      handoffPrefix: initialHandoffPrefix,
+      meta,
+      autoTitle: previous?.autoTitle ?? storedMeta?.autoTitle ?? source.autoTitle ?? source.title,
+      originalCwd: metaCwd,
+      originalWorkspaces: metaWorkspaces ? [...metaWorkspaces] : undefined,
+      handle: undefined as unknown as EngineSession,
+      events: events.slice(-MAX_EVENTS_PER_SESSION),
+      baseSeq: events.at(-MAX_EVENTS_PER_SESSION)?.seq ?? events[0]?.seq ?? 0,
+      queuedTurns: previous?.queuedTurns ?? [],
+      turnGeneration: 0,
+      ...(resumeNativeId ? { nativeId: resumeNativeId } : {}),
+      providerId,
+      extraEnv: env,
+      ownerRole,
+      ownerSubject,
+      ...(ownerTokenKid ? { ownerTokenKid } : {}),
     }
     let committed = false
     const pending: AgentEventBody[] = []
     const publishMeta = () => {
       if (!committed || next.closed) return
       next.meta.updatedAt = Date.now()
-      const current = { meta: next.meta, aliases: [...aliases] }
+      next.meta = this.decorateManagedMeta(next)
+      const activePendingMemory = this.tasks.get(id)?.pendingMemoryPrefix
+      const current: TaskRecord = {
+        meta: next.meta,
+        aliases: [...aliases],
+        ...(activePendingMemory ? { pendingMemoryPrefix: activePendingMemory } : {}),
+      }
       this.history.save(current, [])
       this.tasks.set(id, current)
       this.callbacks.onSessionUpdated(next.meta)
     }
     const browserBinding = await this.resolveBrowserSessionBinding(id)
     const handle = await adapter.openSession({
-      sessionId: id, cwd,
-      ...(meta.workspaces && meta.workspaces.length > 1 ? { additionalWorkspaces: meta.workspaces.slice(1) } : {}),
-      providerId, modelId: model, mode: meta.mode, reasoningEffort: meta.reasoningEffort, env,
+      sessionId: id,
+      cwd: openCwd,
+      ...(metaWorkspaces && metaWorkspaces.length > 1 ? { additionalWorkspaces: metaWorkspaces.slice(1) } : {}),
+      providerId,
+      modelId: model,
+      mode: meta.mode,
+      reasoningEffort: meta.reasoningEffort,
+      ...(resumeNativeId ? { resumeNativeId } : {}),
+      env,
       ...browserBinding,
       emit: body => {
         if (next.closed) return
@@ -1271,8 +1450,13 @@ export class SessionManager {
       },
       onNativeSessionLinked: nativeId => {
         if (next.closed) return
-        next.nativeId = nativeId
-        aliases.add('host:' + engineId + ':' + nativeId)
+        const clean = nativeId.trim()
+        if (!clean) return
+        next.nativeId = clean
+        const aliasId = 'host:' + engineId + ':' + clean
+        aliases.add(aliasId)
+        this.metaStore.linkAlias(id, aliasId)
+        linkSessionAttachmentAlias(id, aliasId)
         publishMeta()
       },
       onModelsChanged: (current, models) => {
@@ -1293,15 +1477,32 @@ export class SessionManager {
       },
     })
     next.handle = handle
+    if (pendingMemoryPrefix) {
+      next.handoffPrefix = pendingMemoryPrefix
+    } else if (restoring && (Boolean(resumeNativeId) || handle.hasRestoredHistory === true)) {
+      next.handoffPrefix = undefined
+    } else if (hasPriorContext) {
+      next.handoffPrefix = handoffContext(events)
+    } else {
+      next.handoffPrefix = undefined
+    }
     try {
       if (signal.aborted || this.closedAll || previous?.closed || this.sessions.get(id) !== previous ||
           previous?.turnGeneration !== generation || source.lastSeq !== lastSeq || this.tasks.get(id) !== record) {
         throw new HubRpcError(ErrorCode.Conflict, '任务已更新或取消，请重新发送。')
       }
-      const updated = { meta: next.meta, aliases: [...aliases] }
-      this.history.save(updated, tail)
+      const updated: TaskRecord = {
+        meta: next.meta,
+        aliases: [...aliases],
+        ...(pendingMemoryPrefix ? { pendingMemoryPrefix } : {}),
+      }
       this.tasks.set(id, updated)
+      next.meta = this.decorateManagedMeta(next)
+      updated.meta = next.meta
+      this.history.save(updated, tail)
     } catch (err) {
+      if (record) this.tasks.set(id, record)
+      else this.tasks.delete(id)
       next.closed = true
       await handle.close().catch(() => undefined)
       throw err
@@ -1327,7 +1528,7 @@ export class SessionManager {
       const browserBinding = await this.resolveBrowserSessionBinding(sessionId)
       const freshHandle = await adapter.openSession({
         sessionId,
-        cwd: managed.meta.cwd,
+        cwd: this.resolveAdapterOpenCwd(adapter, managed.meta.cwd),
         ...(managed.meta.workspaces && managed.meta.workspaces.length > 1
           ? { additionalWorkspaces: managed.meta.workspaces.slice(1) }
           : {}),
@@ -1362,6 +1563,7 @@ export class SessionManager {
           if (managed.closed) return
           managed.meta.slashCommands = commands.length > 0 ? commands : undefined
           managed.meta = this.decorateManagedMeta(managed)
+          this.syncPersistedTaskMeta(managed)
           this.callbacks.onSessionUpdated(managed.meta)
         },
         onModeChanged: nextMode => {
@@ -1369,6 +1571,7 @@ export class SessionManager {
           if (managed.meta.mode !== nextMode) {
             managed.meta.mode = nextMode
             managed.meta = this.decorateManagedMeta(managed)
+            this.syncPersistedTaskMeta(managed)
             this.callbacks.onSessionUpdated(managed.meta)
           }
         },
@@ -2143,13 +2346,19 @@ export class SessionManager {
       }
       managed.meta.updatedAt = Date.now()
       managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
       this.callbacks.onSessionUpdated(managed.meta)
       return managed.meta
     }
 
     if (saved) {
-      saved.meta = { ...saved.meta, providerId: cleanProvider ?? saved.meta.providerId, model: cleanModel,
-        reasoningEffort: opts?.reasoningEffort ?? saved.meta.reasoningEffort, mode: opts?.mode ?? saved.meta.mode }
+      saved.meta = this.metaStore.applyToMeta({
+        ...saved.meta,
+        providerId: cleanProvider ?? saved.meta.providerId,
+        model: cleanModel,
+        reasoningEffort: opts?.reasoningEffort ?? saved.meta.reasoningEffort,
+        mode: opts?.mode ?? saved.meta.mode,
+      })
       this.history.save(saved, [])
       this.callbacks.onSessionUpdated(saved.meta)
       return saved.meta
@@ -2213,11 +2422,12 @@ export class SessionManager {
       managed.meta.mode = mode
       managed.meta.updatedAt = Date.now()
       managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
       this.callbacks.onSessionUpdated(managed.meta)
       return managed.meta
     }
     if (saved) {
-      saved.meta = { ...saved.meta, mode }
+      saved.meta = this.metaStore.applyToMeta({ ...saved.meta, mode })
       this.history.save(saved, [])
       this.callbacks.onSessionUpdated(saved.meta)
       return saved.meta
@@ -2262,11 +2472,12 @@ export class SessionManager {
       managed.meta.reasoningEffort = reasoningEffort
       managed.meta.updatedAt = Date.now()
       managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
       this.callbacks.onSessionUpdated(managed.meta)
       return managed.meta
     }
     if (saved) {
-      saved.meta = { ...saved.meta, reasoningEffort }
+      saved.meta = this.metaStore.applyToMeta({ ...saved.meta, reasoningEffort })
       this.history.save(saved, [])
       this.callbacks.onSessionUpdated(saved.meta)
       return saved.meta
@@ -2281,9 +2492,20 @@ export class SessionManager {
     return updated
   }
 
-  private async ensureLiveSessionForControl(sessionId: string): Promise<ManagedSession> {
+  private async ensureLiveSessionForControl(
+    sessionId: string,
+    opts?: { allowedWorkspaceRoots?: string[] },
+  ): Promise<ManagedSession> {
     const existing = this.sessions.get(sessionId)
     if (existing) return existing
+    const saved = this.tasks.get(sessionId)
+    if (saved) {
+      return await this.handoff(
+        this.metaStore.applyToMeta(saved.meta),
+        { ...(opts?.allowedWorkspaceRoots !== undefined ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots } : {}) },
+        undefined,
+      )
+    }
     if (sessionId.startsWith('host:') && !this.tasks.has(sessionId)) {
       const hostLoaded = this.hostInspector.readHostSessionEvents(sessionId)
       const hostEntry = this.hostInspector.getHostSession(sessionId)
@@ -2308,8 +2530,12 @@ export class SessionManager {
     throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
   }
 
-  async compactSession(sessionId: string, instructions?: string): Promise<void> {
-    const managed = await this.ensureLiveSessionForControl(sessionId)
+  async compactSession(
+    sessionId: string,
+    instructions?: string,
+    opts?: { allowedWorkspaceRoots?: string[] },
+  ): Promise<void> {
+    const managed = await this.ensureLiveSessionForControl(sessionId, opts)
     if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
       throw new HubRpcError(ErrorCode.Conflict, '当前会话正在执行任务，请等待完成后再压缩上下文。')
     }
@@ -2489,7 +2715,11 @@ export class SessionManager {
           '保留完整原历史仅支持在原引擎内创建分支；跨引擎分叉请使用压缩记忆模式。',
         )
       }
-      const managed = await this.ensureLiveSessionForControl(params.sessionId)
+      const managed = await this.ensureLiveSessionForControl(params.sessionId, {
+        ...(opts?.allowedWorkspaceRoots !== undefined
+          ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
+          : {}),
+      })
       if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
         throw new HubRpcError(ErrorCode.Conflict, '当前会话正在执行任务，请等待完成后再创建分支。')
       }
@@ -2646,12 +2876,12 @@ export class SessionManager {
         focus: cleanFocus,
       })
       createdManaged.handoffPrefix = memoryPrefix
-      const aliases = createdManaged.nativeId
-        ? [`host:${targetEngineId}:${createdManaged.nativeId}`]
-        : []
+      const existingTask = this.tasks.get(forkedSessionId)
+      const aliases = new Set(existingTask?.aliases ?? [])
+      if (createdManaged.nativeId) aliases.add(`host:${targetEngineId}:${createdManaged.nativeId}`)
       const record: TaskRecord = {
         meta: createdManaged.meta,
-        aliases,
+        aliases: [...aliases],
         pendingMemoryPrefix: memoryPrefix,
       }
       this.history.save(record, createdManaged.events)
@@ -2662,6 +2892,9 @@ export class SessionManager {
     if (cleanInitialPrompt) {
       await this.prompt(forkedSessionId, cleanInitialPrompt, {
         turnContext: opts?.turnContext,
+        ...(opts?.allowedWorkspaceRoots !== undefined
+          ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
+          : {}),
       })
     }
 
@@ -2685,7 +2918,8 @@ export class SessionManager {
         ? this.hostInspector.getHostSession(hostAliasId)
         : undefined
 
-    const saved = this.tasks.get(sessionId)?.meta
+    const savedRecord = this.tasks.get(sessionId)
+    const saved = savedRecord?.meta
     if (!managed && !hostEntry && !saved) {
       throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
     }
@@ -2700,6 +2934,7 @@ export class SessionManager {
 
     if (managed) {
       managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
       this.callbacks.onSessionUpdated(managed.meta)
       if (!title.trim()) {
         this.scheduleAutoTitleRefresh(sessionId)
@@ -2707,6 +2942,10 @@ export class SessionManager {
       return managed.meta
     }
     const updated = this.metaStore.applyToMeta(saved ?? hostEntry!.meta)
+    if (savedRecord) {
+      savedRecord.meta = updated
+      this.history.save(savedRecord, [])
+    }
     this.callbacks.onSessionUpdated(updated)
     if (!title.trim()) {
       this.scheduleAutoTitleRefresh(sessionId)
@@ -2764,16 +3003,22 @@ export class SessionManager {
 
     if (managed) {
       managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
       this.callbacks.onSessionUpdated(managed.meta)
       return managed.meta
     }
     const updated = this.metaStore.applyToMeta(saved ?? hostEntry!.meta)
+    if (savedRecord) {
+      savedRecord.meta = updated
+      this.history.save(savedRecord, [])
+    }
     this.callbacks.onSessionUpdated(updated)
     return updated
   }
 
   private resolveTitleTarget(sessionId: string): {
     managed?: ManagedSession
+    savedRecord?: TaskRecord
     hostAliasId?: string
     hostEntry?: ReturnType<HostTaskInspector['getHostSession']>
     meta: SessionMeta
@@ -2796,7 +3041,15 @@ export class SessionManager {
         hostAliasId,
         hostEntry,
         meta: this.decorateManagedMeta(managed),
-        events: managed.events,
+        events: this.tasks.has(sessionId) ? this.history.events(sessionId) : managed.events,
+      }
+    }
+    const savedRecord = this.tasks.get(sessionId)
+    if (savedRecord) {
+      return {
+        savedRecord,
+        meta: this.metaStore.applyToMeta(savedRecord.meta),
+        events: this.history.events(sessionId),
       }
     }
     if (hostEntry) {
@@ -2819,6 +3072,7 @@ export class SessionManager {
     clearCustomTitle = false,
   ): SessionMeta | undefined {
     const managed = this.sessions.get(sessionId)
+    const savedRecord = this.tasks.get(sessionId)
     const hostAliasId =
       managed?.nativeId && !sessionId.startsWith('host:')
         ? `host:${managed.meta.engineId}:${managed.nativeId}`
@@ -2828,17 +3082,21 @@ export class SessionManager {
       : hostAliasId
         ? this.hostInspector.getHostSession(hostAliasId)
         : undefined
-    if (!managed && !hostEntry) return undefined
+    if (!managed && !savedRecord && !hostEntry) return undefined
 
     const existing = this.metaStore.get(sessionId)
     if (!clearCustomTitle && existing?.customTitle) {
-      return managed ? this.decorateManagedMeta(managed) : this.metaStore.applyToMeta(hostEntry!.meta)
+      return managed
+        ? this.decorateManagedMeta(managed)
+        : this.metaStore.applyToMeta(savedRecord?.meta ?? hostEntry!.meta)
     }
     const prevEffectiveTitle = managed
       ? this.decorateManagedMeta(managed).title
-      : this.metaStore.applyToMeta(hostEntry!.meta).title
+      : this.metaStore.applyToMeta(savedRecord?.meta ?? hostEntry!.meta).title
 
-    const baseMeta = hostEntry?.meta ?? (managed ? { ...managed.meta, title: managed.autoTitle } : undefined)
+    const baseMeta =
+      hostEntry?.meta ??
+      (managed ? { ...managed.meta, title: managed.autoTitle } : savedRecord?.meta)
     this.metaStore.setAutoTitle(
       sessionId,
       nextTitle,
@@ -2854,12 +3112,17 @@ export class SessionManager {
     if (managed) {
       managed.autoTitle = nextTitle
       managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
       if (managed.meta.title !== prevEffectiveTitle || clearCustomTitle) {
         this.callbacks.onSessionUpdated(managed.meta)
       }
       return managed.meta
     }
-    const updated = this.metaStore.applyToMeta(hostEntry!.meta)
+    const updated = this.metaStore.applyToMeta(savedRecord?.meta ?? hostEntry!.meta)
+    if (savedRecord) {
+      savedRecord.meta = updated
+      this.history.save(savedRecord, [])
+    }
     if (updated.title !== prevEffectiveTitle || clearCustomTitle) {
       this.callbacks.onSessionUpdated(updated)
     }
@@ -3082,7 +3345,8 @@ export class SessionManager {
         ? this.hostInspector.getHostSession(hostAliasId)
         : undefined
 
-    const saved = this.tasks.get(sessionId)?.meta
+    const savedRecord = this.tasks.get(sessionId)
+    const saved = savedRecord?.meta
     if (!managed && !hostEntry && !saved) {
       throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
     }
@@ -3119,10 +3383,15 @@ export class SessionManager {
 
     if (managed) {
       managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
       this.callbacks.onSessionUpdated(managed.meta)
       return managed.meta
     }
     const updated = this.metaStore.applyToMeta(saved ?? hostEntry!.meta)
+    if (savedRecord) {
+      savedRecord.meta = updated
+      this.history.save(savedRecord, [])
+    }
     this.callbacks.onSessionUpdated(updated)
     return updated
   }
@@ -3155,8 +3424,12 @@ export class SessionManager {
     removeSessionAttachments(sessionId, aliasId)
   }
 
-  private resolveHostMaterializeCwd(hostMeta: SessionMeta): string {
-    const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
+  private resolveHostMaterializeCwd(hostMeta: SessionMeta, customAllowedRoots?: string[]): string {
+    const allowedRoots =
+      customAllowedRoots !== undefined
+        ? [...new Set(customAllowedRoots)]
+        : [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
+    const fallbackRoots = customAllowedRoots !== undefined ? allowedRoots : this.getWorkspaceRoots()
     const candidates = [hostMeta.cwd, ...(hostMeta.workspaces ?? [])].filter(
       (p): p is string => typeof p === 'string' && p.trim().length > 0,
     )
@@ -3213,7 +3486,7 @@ export class SessionManager {
       (homeAliases.has(realCwd) && hasOnlyHomeWorkspaces)
 
     if (isGenericFallbackCwd) {
-      for (const root of this.getWorkspaceRoots()) {
+      for (const root of fallbackRoots) {
         try {
           return resolveAllowedWorkspacePath(root, allowedRoots)
         } catch {
@@ -3532,8 +3805,10 @@ export class SessionManager {
     const task = this.tasks.get(sessionId)
     if (task) {
       const events = this.history.events(sessionId)
-      const meta = managed?.meta ?? { ...task.meta, lastSeq: events.at(-1)?.seq ?? -1 }
-      return sliceSessionWindow(this.metaStore.applyToMeta(meta), events, afterSeq, events[0]?.seq ?? 0, opts)
+      const meta = managed
+        ? this.decorateManagedMeta(managed)
+        : this.metaStore.applyToMeta({ ...task.meta, lastSeq: events.at(-1)?.seq ?? -1 })
+      return sliceSessionWindow(meta, events, afterSeq, events[0]?.seq ?? 0, opts)
     }
     if (managed && sessionId.startsWith('host:')) {
       const hostProbe = this.hostInspector.readHostSessionEvents(sessionId)
@@ -3765,7 +4040,14 @@ export class SessionManager {
     if (task) {
       this.history.append(event)
       task.meta = managed.meta
-      if (event.type === 'turn.done' || event.type === 'session.state') this.history.save(task, [])
+      if (
+        event.type === 'message.user' ||
+        event.type === 'turn.done' ||
+        event.type === 'session.state' ||
+        event.type === 'error'
+      ) {
+        this.history.save(task, [])
+      }
     }
     managed.events.push(event)
     if (managed.events.length > MAX_EVENTS_PER_SESSION) {
@@ -3786,6 +4068,7 @@ export class SessionManager {
     managed.meta.models = models
     managed.meta.updatedAt = Date.now()
     managed.meta = this.decorateManagedMeta(managed)
+    this.syncPersistedTaskMeta(managed)
     this.callbacks.onSessionUpdated(managed.meta)
   }
 }

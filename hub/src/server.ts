@@ -2087,6 +2087,10 @@ export class HubServer {
           conn.subscribedSessions.add(p.sessionId)
           this.sessionManager.retainHostWatch(p.sessionId)
         }
+        const scopedRootsForPrompt =
+          conn.viewerRole !== 'owner'
+            ? await this.resolveViewerScopedRoots(viewer)
+            : undefined
         // A client that saw the legacy projection must never implicitly inherit full access.
         const legacyFullAccess = !conn.supportsCodexFullAccess && !p.mode &&
           this.sessionManager.getSessionMeta(p.sessionId)?.mode === 'fullAccess'
@@ -2099,6 +2103,7 @@ export class HubServer {
           modelId: p.modelId,
           reasoningEffort: p.reasoningEffort,
           mode: legacyFullAccess ? 'auto' : p.mode,
+          ...(scopedRootsForPrompt !== undefined ? { allowedWorkspaceRoots: scopedRootsForPrompt } : {}),
           turnContext: {
             viewerRole: conn.viewerRole,
             viewerSubject: conn.viewerSubject,
@@ -2170,8 +2175,15 @@ export class HubServer {
       }
       case 'session.compact': {
         const p = params as { sessionId: string; instructions?: string }
-        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
-        await this.sessionManager.compactSession(p.sessionId, p.instructions)
+        const viewer = this.viewerOf(conn)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, viewer)
+        const scopedRootsForCompact =
+          conn.viewerRole !== 'owner'
+            ? await this.resolveViewerScopedRoots(viewer)
+            : undefined
+        await this.sessionManager.compactSession(p.sessionId, p.instructions, {
+          ...(scopedRootsForCompact !== undefined ? { allowedWorkspaceRoots: scopedRootsForCompact } : {}),
+        })
         return { ok: true }
       }
       case 'session.forkPreview': {
