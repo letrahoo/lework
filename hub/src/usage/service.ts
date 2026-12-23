@@ -382,14 +382,21 @@ export class UsageService {
     }
   }
 
-  getSessionUsage(sessionId: string): SessionUsageResult {
+  getSessionUsage(
+    sessionId: string,
+    opts?: { allowHostTranscriptScan?: boolean },
+  ): SessionUsageResult {
     const trimmedId = sessionId.trim()
     if (!trimmedId) {
       throw new HubRpcError(ErrorCode.InvalidParams, 'sessionId is required')
     }
+    const allowHostScan = opts?.allowHostTranscriptScan !== false
 
     const hostMatch = trimmedId.match(/^host:([^:]+):(.+)$/)
     if (hostMatch) {
+      if (!allowHostScan) {
+        throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权读取宿主机原始会话用量')
+      }
       const engineId = hostMatch[1]!
       const nativeId = hostMatch[2]!
 
@@ -444,7 +451,7 @@ export class UsageService {
     // can read exact token, cache-hit, and context-window metrics directly from the native transcript.
     const engineId = managedSnap.session.engineId
     const linkedNativeId = managedSnap.nativeId?.trim()
-    if (linkedNativeId && isScannedEngineId(engineId)) {
+    if (allowHostScan && linkedNativeId && isScannedEngineId(engineId)) {
       const fileEntry = this.scanner.scanHostSession(engineId, linkedNativeId)
       if (fileEntry && fileEntry.records.length > 0) {
         return this.buildScannedSessionUsage(trimmedId, engineId, fileEntry, managedSnap)

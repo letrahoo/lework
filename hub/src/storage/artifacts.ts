@@ -55,6 +55,8 @@ export interface ArtifactSessionContext {
   homeDir: string
   dataDir?: string
   events: AgentEvent[]
+  /** Defaults to true; set false for non-owner sessions so only virtual session-event artifacts are exposed. */
+  allowHostFiles?: boolean
 }
 
 interface VirtualArtifactRecord {
@@ -513,10 +515,12 @@ const KIND_ORDER: Record<ArtifactKind, number> = {
 
 export function listSessionArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[] {
   const byId = new Map<string, ArtifactInfo>()
-  for (const a of collectAgyBrainArtifacts(ctx)) byId.set(a.id, a)
-  for (const a of collectClaudePlanFiles(ctx)) byId.set(a.id, a)
-  for (const a of listBrowserCaptureArtifacts(ctx.dataDir ?? defaultDataDir(), ctx.sessionId)) {
-    byId.set(a.id, a)
+  if (ctx.allowHostFiles !== false) {
+    for (const a of collectAgyBrainArtifacts(ctx)) byId.set(a.id, a)
+    for (const a of collectClaudePlanFiles(ctx)) byId.set(a.id, a)
+    for (const a of listBrowserCaptureArtifacts(ctx.dataDir ?? defaultDataDir(), ctx.sessionId)) {
+      byId.set(a.id, a)
+    }
   }
   for (const v of collectVirtualArtifacts(ctx)) {
     // Avoid duplicating a virtual `session_plan` if AGY already has a native `task_list` artifact
@@ -543,6 +547,15 @@ export function readSessionArtifact(
 ): ArtifactContentResult {
   if (!artifactId || artifactId.length > 512) {
     throw new HubRpcError(ErrorCode.InvalidParams, 'Invalid artifactId.')
+  }
+
+  if (
+    ctx.allowHostFiles === false &&
+    (artifactId.startsWith('agy_file:') ||
+      artifactId.startsWith('claude_plan:') ||
+      artifactId.startsWith('browser_capture:'))
+  ) {
+    throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权读取宿主机产物文件')
   }
 
   if (artifactId.startsWith('agy_file:')) {

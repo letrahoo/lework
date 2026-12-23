@@ -942,15 +942,21 @@ private fun MobileConsoleApp(
                         store.startNewDraftInWorkspace(path)
                         showWorkspaceSheet = false
                     },
-                    onAddDirectory = {
-                        showWorkspaceSheet = false
-                        store.openAddDirectoryFlow(selectAfterAdd = state.activeSessionId == null)
+                    onAddDirectory = if (!state.isFamilyMemberRole) {
+                        {
+                            showWorkspaceSheet = false
+                            store.openAddDirectoryFlow(selectAfterAdd = state.activeSessionId == null)
+                        }
+                    } else {
+                        null
                     },
-                    onRemoveWorkspace = { ws ->
-                        store.removeWorkspaceDirectory(ws.path)
+                    onRemoveWorkspace = if (!state.isFamilyMemberRole) {
+                        { ws -> store.removeWorkspaceDirectory(ws.path) }
+                    } else {
+                        null
                     },
                     onMoveActiveSessionWorkspace = state.activeSession
-                        ?.takeIf { !state.isFamilyMemberRole && it.worktree == null }
+                        ?.takeIf { state.canMoveActiveSessionWorkspace && it.worktree == null }
                         ?.let { sess ->
                             {
                                 showWorkspaceSheet = false
@@ -1759,62 +1765,66 @@ private fun MinimalTopBar(
             }
         }
 
-        if (state.selectedEngineRequiresWorkspace && !state.isFamilyMemberRole) {
+        if (state.selectedEngineRequiresWorkspace && (!state.isFamilyMemberRole || state.canBrowseActiveWorkspaceFiles)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (state.githubPr.isGitHubReady) {
-                    val curPr = state.githubPr.currentBranchPr
-                    val dotColor = when {
-                        curPr == null -> null
-                        curPr.checks.failed > 0 || curPr.mergeable == GitHubMergeableState.CONFLICTING -> Everforest.Red
-                        curPr.checks.pending > 0 -> Everforest.BoldGold
-                        curPr.checks.total > 0 && curPr.checks.passed == curPr.checks.total -> Everforest.Green
-                        else -> Everforest.Aqua
+                if (!state.isFamilyMemberRole) {
+                    if (state.githubPr.isGitHubReady) {
+                        val curPr = state.githubPr.currentBranchPr
+                        val dotColor = when {
+                            curPr == null -> null
+                            curPr.checks.failed > 0 || curPr.mergeable == GitHubMergeableState.CONFLICTING -> Everforest.Red
+                            curPr.checks.pending > 0 -> Everforest.BoldGold
+                            curPr.checks.total > 0 && curPr.checks.passed == curPr.checks.total -> Everforest.Green
+                            else -> Everforest.Aqua
+                        }
+                        Box {
+                            IconButton(
+                                onClick = onOpenGitHubPrSheet,
+                                modifier = Modifier.size(36.dp).testTag("topbar_btn_github_pr"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MergeType,
+                                    contentDescription = "GitHub 拉取请求",
+                                    tint = if (curPr != null) Everforest.BoldGold else Everforest.Grey2,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            if (dotColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 6.dp, end = 6.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
+                            }
+                        }
                     }
-                    Box {
-                        IconButton(
-                            onClick = onOpenGitHubPrSheet,
-                            modifier = Modifier.size(36.dp).testTag("topbar_btn_github_pr"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.MergeType,
-                                contentDescription = "GitHub 拉取请求",
-                                tint = if (curPr != null) Everforest.BoldGold else Everforest.Grey2,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        if (dotColor != null) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 6.dp, end = 6.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor),
-                            )
-                        }
+                    IconButton(
+                        onClick = onOpenDiffSheet,
+                        modifier = Modifier.size(36.dp).testTag("topbar_btn_diff"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
+                            contentDescription = "变更与快照",
+                            tint = Everforest.Grey2,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
-                IconButton(
-                    onClick = onOpenDiffSheet,
-                    modifier = Modifier.size(36.dp).testTag("topbar_btn_diff"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
-                        contentDescription = "变更与快照",
-                        tint = Everforest.Grey2,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onOpenFilesSheet,
-                    modifier = Modifier.size(36.dp).testTag("topbar_btn_files"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = "浏览文件",
-                        tint = Everforest.Grey2,
-                        modifier = Modifier.size(20.dp),
-                    )
+                if (state.canBrowseActiveWorkspaceFiles) {
+                    IconButton(
+                        onClick = onOpenFilesSheet,
+                        modifier = Modifier.size(36.dp).testTag("topbar_btn_files"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = "浏览文件",
+                            tint = Everforest.Grey2,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         } else {

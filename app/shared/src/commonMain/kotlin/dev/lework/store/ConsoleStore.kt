@@ -1683,12 +1683,26 @@ class ConsoleStore(
             scope.launch {
                 runCatching { subscribeAndCatchUp(updated.id) }
                 refreshActiveSessionUsage(updated.id)
-                refreshSessionArtifacts(updated.id)
+                refreshSessionArtifacts(updated.id, silent = true)
             }
         }
     }
 
+    private fun isHostOwner(hubId: String?): Boolean {
+        val cur = _state.value
+        val clean = hubId?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null) {
+            val realId = resolveRealHubId(clean, cur)
+            cur.connectedHosts[realId]?.let { return it.viewerRole == ViewerRole.OWNER }
+            if (cur.effectiveActiveHostId == realId || cur.hub?.id == realId) {
+                return cur.viewerRole == ViewerRole.OWNER
+            }
+        }
+        return cur.viewerRole == ViewerRole.OWNER
+    }
+
     private fun handleHostAutomationUpdated(hubId: String, updated: AutomationUpdatedNotification) {
+        if (!isHostOwner(hubId)) return
         val nowMs = epochMillis()
         val cur = _state.value
         val realHubId = resolveRealHubId(hubId, cur)
@@ -1720,6 +1734,7 @@ class ConsoleStore(
     }
 
     private fun handleHostAutomationRunUpdated(hubId: String, updated: AutomationRunUpdatedNotification) {
+        if (!isHostOwner(hubId)) return
         val nowMs = epochMillis()
         val cur = _state.value
         val realHubId = resolveRealHubId(hubId, cur)
@@ -2434,7 +2449,7 @@ class ConsoleStore(
             if (activateAfterConnect) {
                 activateHostContext(realHubId)
             }
-            if (HUB_SELF_UPDATE_CAPABILITY in hello.capabilities) {
+            if (resolvedViewerRole == ViewerRole.OWNER && HUB_SELF_UPDATE_CAPABILITY in hello.capabilities) {
                 reconcilePostUpgradeReconnect(realHubId, status.hub.version)
                 refreshHubUpdateStatus(hubId = realHubId, silent = true)
             }
@@ -7059,13 +7074,15 @@ class ConsoleStore(
                     if (s.loadingSessionId == sessionId) s.copy(loadingSessionId = null) else s
                 }
             }
-            runCatching {
-                val ckpts = targetTransport.listCheckpoints(sessionId)
-                _state.update { s ->
-                    if (s.activeSessionId == sessionId && s.effectiveActiveHostId == resolvedHostId) {
-                        s.copy(checkpoints = ckpts)
-                    } else {
-                        s
+            if (isHostOwner(resolvedHostId)) {
+                runCatching {
+                    val ckpts = targetTransport.listCheckpoints(sessionId)
+                    _state.update { s ->
+                        if (s.activeSessionId == sessionId && s.effectiveActiveHostId == resolvedHostId) {
+                            s.copy(checkpoints = ckpts)
+                        } else {
+                            s
+                        }
                     }
                 }
             }
@@ -7079,7 +7096,7 @@ class ConsoleStore(
                     }
                 }
             }
-            refreshSessionArtifacts(sessionId)
+            refreshSessionArtifacts(sessionId, silent = true)
         }
     }
 
@@ -9640,6 +9657,7 @@ class ConsoleStore(
     }
 
     private fun handleHostHubUpdateChanged(hubId: String, status: HubUpdateStatus) {
+        if (!isHostOwner(hubId)) return
         _state.update { s ->
             val prev = s.hubUpdateStates[hubId] ?: HostHubUpdateUiState()
             val nextRestartingTo = when (status.phase) {
@@ -10518,7 +10536,7 @@ class ConsoleStore(
                 refreshActiveSessionUsage(sessionId)
             }
             if (events.any { it is AgentEvent.TurnDone || it is AgentEvent.PlanUpdated }) {
-                refreshSessionArtifacts(sessionId)
+                refreshSessionArtifacts(sessionId, silent = true)
             }
         }
     }
@@ -10527,10 +10545,17 @@ class ConsoleStore(
     // Unified Per-Engine Artifacts & Proposed Plan Actions
     // -----------------------------------------------------------------------
 
-    fun refreshSessionArtifacts(sessionId: String = _state.value.activeSessionId.orEmpty()) {
+    fun refreshSessionArtifacts(
+        sessionId: String = _state.value.activeSessionId.orEmpty(),
+        silent: Boolean = false,
+    ) {
         if (sessionId.isBlank()) return
         _state.update { s ->
-            if (s.activeSessionId == sessionId) s.copy(artifactsLoading = true, artifactError = null) else s
+            if (s.activeSessionId == sessionId) {
+                s.copy(artifactsLoading = !silent, artifactError = if (silent) s.artifactError else null)
+            } else {
+                s
+            }
         }
         scope.launch {
             runCatching {
@@ -10549,12 +10574,24 @@ class ConsoleStore(
                     )
                 }
             }.onFailure { err ->
+                val suppressUnauthorized =
+                    err is RpcCallException &&
+                        err.code == ErrorCode.UNAUTHORIZED &&
+                        (silent || _state.value.isFamilyMemberRole)
                 _state.update { s ->
                     if (s.activeSessionId != sessionId) return@update s
-                    s.copy(
-                        artifactsLoading = false,
-                        artifactError = err.message ?: "无法获取会话产物",
-                    )
+                    if (suppressUnauthorized) {
+                        s.copy(
+                            artifactsLoading = false,
+                            activeSessionArtifacts = emptyList(),
+                            artifactError = null,
+                        )
+                    } else {
+                        s.copy(
+                            artifactsLoading = false,
+                            artifactError = if (silent) s.artifactError else (err.message ?: "无法获取会话产物"),
+                        )
+                    }
                 }
             }
         }
@@ -11003,6 +11040,7 @@ class ConsoleStore(
             .ifBlank { _state.value.selectedWorkspacePath }
 
     fun refreshDiffAndCheckpoints(workspacePath: String? = null) {
+        if (_state.value.isFamilyMemberRole) return
         val resolvedPath = resolveDiffWorkspacePath(workspacePath)
         if (resolvedPath.isBlank()) return
         val activeSid = _state.value.activeSessionId
@@ -11964,7 +12002,7 @@ class ConsoleStore(
             if (switchingSession) {
                 scope.launch {
                     runCatching { subscribeAndCatchUp(sessionId, targetHostId = resolvedHostId) }
-                    refreshSessionArtifacts(sessionId)
+                    refreshSessionArtifacts(sessionId, silent = true)
                 }
             }
             return
@@ -12009,7 +12047,7 @@ class ConsoleStore(
                     )
                 }
                 if (switchingSession) {
-                    refreshSessionArtifacts(sessionId)
+                    refreshSessionArtifacts(sessionId, silent = true)
                 }
             } catch (ce: CancellationException) {
                 throw ce

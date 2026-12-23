@@ -317,7 +317,7 @@ internal fun WorkspacePickerSheet(
                     color = Everforest.CommentGrey,
                     modifier = Modifier.weight(1f),
                 )
-                if (!state.isFamilyMemberRole && activeWt == null && onMoveActiveSessionWorkspace != null) {
+                if (state.canMoveActiveSessionWorkspace && activeWt == null && onMoveActiveSessionWorkspace != null) {
                     Surface(
                         shape = RoundedCornerShape(7.dp),
                         color = Everforest.Bg2,
@@ -436,96 +436,101 @@ internal fun WorkspacePickerSheet(
                 color = Everforest.CommentGrey,
             )
         } else {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (state.draftUseWorktree) Everforest.BgGreen else Everforest.Bg2.copy(alpha = 0.65f),
-                border = BorderStroke(
-                    1.dp,
-                    if (state.draftUseWorktree) Everforest.Aqua.copy(alpha = 0.6f) else Everforest.Bg3,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("workspace_worktree_toggle_card"),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            val showWorktreeToggle =
+                !state.isFamilyMemberRole &&
+                    (state.hubCapabilities.isEmpty() || "workspace.worktree.v1" in state.hubCapabilities)
+            if (showWorktreeToggle) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (state.draftUseWorktree) Everforest.BgGreen else Everforest.Bg2.copy(alpha = 0.65f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.draftUseWorktree) Everforest.Aqua.copy(alpha = 0.6f) else Everforest.Bg3,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("workspace_worktree_toggle_card"),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountTree,
-                                contentDescription = null,
-                                tint = if (state.draftUseWorktree) Everforest.Aqua else Everforest.Grey1,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Column {
-                                Text(
-                                    text = "独立分支工作区",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Everforest.Fg,
-                                )
-                                Text(
-                                    text = "在独立 Git 分支目录中运行此会话，与主工作区代码互不干扰",
-                                    fontSize = 11.sp,
-                                    color = Everforest.CommentGrey,
-                                )
-                            }
-                        }
-                        Switch(
-                            checked = state.draftUseWorktree,
-                            onCheckedChange = onToggleUseWorktree,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Everforest.BgDim,
-                                checkedTrackColor = Everforest.Aqua,
-                                uncheckedThumbColor = Everforest.Grey1,
-                                uncheckedTrackColor = Everforest.Bg0,
-                            ),
-                            modifier = Modifier.testTag("workspace_worktree_switch"),
-                        )
-                    }
-
-                    if (state.draftUseWorktree) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Everforest.Bg0,
-                            border = BorderStroke(1.dp, Everforest.Bg3),
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.CenterStart,
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (state.draftWorktreeBranch.isEmpty()) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountTree,
+                                    contentDescription = null,
+                                    tint = if (state.draftUseWorktree) Everforest.Aqua else Everforest.Grey1,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column {
                                     Text(
-                                        text = "分支名称（留空自动生成，如 lework/1123-a4f2）",
-                                        fontSize = 12.sp,
+                                        text = "独立分支工作区",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Everforest.Fg,
+                                    )
+                                    Text(
+                                        text = "在独立 Git 分支目录中运行此会话，与主工作区代码互不干扰",
+                                        fontSize = 11.sp,
                                         color = Everforest.CommentGrey,
                                     )
                                 }
-                                BasicTextField(
-                                    value = state.draftWorktreeBranch,
-                                    onValueChange = onChangeWorktreeBranch,
-                                    singleLine = true,
-                                    textStyle = TextStyle(
-                                        fontSize = 12.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Everforest.Fg,
-                                    ),
-                                    cursorBrush = SolidColor(Everforest.Aqua),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("workspace_worktree_branch_input"),
-                                )
+                            }
+                            Switch(
+                                checked = state.draftUseWorktree,
+                                onCheckedChange = onToggleUseWorktree,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Everforest.BgDim,
+                                    checkedTrackColor = Everforest.Aqua,
+                                    uncheckedThumbColor = Everforest.Grey1,
+                                    uncheckedTrackColor = Everforest.Bg0,
+                                ),
+                                modifier = Modifier.testTag("workspace_worktree_switch"),
+                            )
+                        }
+
+                        if (state.draftUseWorktree) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Everforest.Bg0,
+                                border = BorderStroke(1.dp, Everforest.Bg3),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (state.draftWorktreeBranch.isEmpty()) {
+                                        Text(
+                                            text = "分支名称（留空自动生成，如 lework/1123-a4f2）",
+                                            fontSize = 12.sp,
+                                            color = Everforest.CommentGrey,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = state.draftWorktreeBranch,
+                                        onValueChange = onChangeWorktreeBranch,
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            fontSize = 12.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = Everforest.Fg,
+                                        ),
+                                        cursorBrush = SolidColor(Everforest.Aqua),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("workspace_worktree_branch_input"),
+                                    )
+                                }
                             }
                         }
                     }

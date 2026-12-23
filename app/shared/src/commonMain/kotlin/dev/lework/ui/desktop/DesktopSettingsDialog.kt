@@ -288,8 +288,8 @@ private fun HostSettings(
     val online = host.phase == HostConnectionPhase.CONNECTED
     val disconnectLabel = if (state.connectedHosts.size > 1) "断开所有主机连接" else "断开连接"
     val onlineCount = state.engines.count { it.status.ready }
-    val hubCapabilityHint = remember(state.hubCapabilities) {
-        evaluateHubCapabilityHint(state.hubCapabilities)
+    val hubCapabilityHint = remember(state.hubCapabilities, state.viewerRole) {
+        evaluateHubCapabilityHint(state.hubCapabilities, state.viewerRole)
     }
 
     LaunchedEffect(fingerprintCopyCount) {

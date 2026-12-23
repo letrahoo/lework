@@ -134,8 +134,8 @@ internal fun MobileSettingsDialog(
     var showInlineUpToDate by remember { mutableStateOf(false) }
     var showInlineUpdateError by remember { mutableStateOf(false) }
     val mobileDiagnostics = remember { inspectClientDiagnostics() }
-    val hubCapabilityHint = remember(state.hubCapabilities) {
-        evaluateHubCapabilityHint(state.hubCapabilities)
+    val hubCapabilityHint = remember(state.hubCapabilities, state.viewerRole) {
+        evaluateHubCapabilityHint(state.hubCapabilities, state.viewerRole)
     }
     LaunchedEffect(mobileDiagCopyCount) {
         if (mobileDiagCopyCount > 0) {
