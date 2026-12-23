@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lework.protocol.PlanEntry
@@ -159,11 +160,18 @@ internal data class SelectionSummaryStats(
     val hasOffScreenEndpoint: Boolean,
 )
 
+internal data class SelectionHandleGeometry(
+    val topInRoot: Offset,
+    val bottomInRoot: Offset,
+    val lineHeightPx: Float,
+)
+
 internal data class MarkdownBlockParseCacheEntry(
     val textLength: Int,
     val textHash: Int,
     val rawText: String,
     val blocks: List<MdBlock>,
+    val nodes: List<ConversationDocNode>,
 )
 
 private val AUTO_PLACEHOLDER_REGEX_SELECTION =
@@ -229,29 +237,32 @@ internal fun buildConversationSelectableDoc(
             }
             is ChatTimelineItem.Assistant -> {
                 if (item.text.isBlank()) continue
+                val msgKey = ConversationSelectionKeys.assistantMessageId(item.id)
                 val cached = parseCache?.get(item.id)
-                val blocks = if (
+                val blocks: List<MdBlock>
+                val nodes: List<ConversationDocNode>
+                if (
                     cached != null &&
                     cached.textLength == item.text.length &&
                     cached.textHash == item.text.hashCode() &&
                     cached.rawText == item.text
                 ) {
-                    cached.blocks
+                    blocks = cached.blocks
+                    nodes = cached.nodes
                 } else {
-                    val parsed = parseMarkdownBlocks(item.text)
+                    blocks = parseMarkdownBlocks(item.text)
+                    nodes = buildMarkdownDocNodes(msgId = item.id, messageKey = msgKey, blocks = blocks)
                     parseCache?.put(
                         item.id,
                         MarkdownBlockParseCacheEntry(
                             textLength = item.text.length,
                             textHash = item.text.hashCode(),
                             rawText = item.text,
-                            blocks = parsed,
+                            blocks = blocks,
+                            nodes = nodes,
                         ),
                     )
-                    parsed
                 }
-                val msgKey = ConversationSelectionKeys.assistantMessageId(item.id)
-                val nodes = buildMarkdownDocNodes(msgId = item.id, messageKey = msgKey, blocks = blocks)
                 addMessage(
                     messageKey = msgKey,
                     role = ConversationMessageRole.ASSISTANT,
@@ -543,6 +554,13 @@ internal class ConversationSelectionController {
     /** Mounted text nodes currently inside the LazyColumn viewport. */
     private val mountedNodes = LinkedHashMap<String, MountedTextNode>()
 
+    /** Mounted atomic blocks (Math / Mermaid cards) used to anchor boundary handles. */
+    private val mountedAtomicBlocks = LinkedHashMap<String, LayoutCoordinates>()
+
+    /** Increments when mounted nodes attach/detach or change TextLayoutResult so overlays redraw cleanly. */
+    var layoutRevision by mutableIntStateOf(0)
+        private set
+
     /** Interactive/editable regions (e.g. inline queued prompt editor) excluded from conversation selection. */
     private val excludedRegions = LinkedHashMap<Any, LayoutCoordinates>()
 
@@ -586,10 +604,12 @@ internal class ConversationSelectionController {
     ) {
         val existing = mountedNodes[nodeKey]
         if (existing != null) {
+            val layoutChanged = layoutResult != null && existing.layoutResult !== layoutResult
             if (coords != null) existing.coords = coords
             if (layoutResult != null) existing.layoutResult = layoutResult
             existing.liveText = liveText
             existing.liveTextLength = liveText.length
+            if (layoutChanged) layoutRevision++
         } else {
             mountedNodes[nodeKey] = MountedTextNode(
                 nodeKey = nodeKey,
@@ -598,11 +618,26 @@ internal class ConversationSelectionController {
                 liveTextLength = liveText.length,
                 liveText = liveText,
             )
+            layoutRevision++
         }
     }
 
     fun unregisterMountedTextNode(nodeKey: String) {
-        mountedNodes.remove(nodeKey)
+        if (mountedNodes.remove(nodeKey) != null) {
+            layoutRevision++
+        }
+    }
+
+    fun updateMountedAtomicBlock(nodeKey: String, coords: LayoutCoordinates) {
+        val hadPrev = mountedAtomicBlocks.containsKey(nodeKey)
+        mountedAtomicBlocks[nodeKey] = coords
+        if (!hadPrev) layoutRevision++
+    }
+
+    fun unregisterMountedAtomicBlock(nodeKey: String) {
+        if (mountedAtomicBlocks.remove(nodeKey) != null) {
+            layoutRevision++
+        }
     }
 
     fun updateMountedMessageBounds(
@@ -708,14 +743,177 @@ internal class ConversationSelectionController {
             idx == startMsgIdx || idx == endMsgIdx || msg.includeInCrossMessageRange
         }
         val text = buildSelectedText(ConversationCopyFormat.SMART_TEXT)
-        val startMounted = mountedNodes[startPos.nodeKey]?.coords?.isAttached == true
-        val endMounted = mountedNodes[endPos.nodeKey]?.coords?.isAttached == true
+        val startMounted = mountedNodes[startPos.nodeKey]?.coords?.isAttached == true ||
+            mountedAtomicBlocks[startPos.nodeKey]?.isAttached == true
+        val endMounted = mountedNodes[endPos.nodeKey]?.coords?.isAttached == true ||
+            mountedAtomicBlocks[endPos.nodeKey]?.isAttached == true
         return SelectionSummaryStats(
             messageCount = includedMessages,
             charCount = text.length,
             spansMultipleMessages = startMsgIdx != endMsgIdx,
             hasOffScreenEndpoint = !startMounted || !endMounted,
         )
+    }
+
+    val selectableMessageCount: Int
+        get() = doc.messages.count { it.includeInCrossMessageRange }.takeIf { it > 0 } ?: doc.messages.size
+
+    fun primarySelectedMessage(): ConversationDocMessage? {
+        val (startPos, endPos) = orderedBounds() ?: return null
+        val startNode = doc.nodeByKey(startPos.nodeKey) ?: return null
+        val endNode = doc.nodeByKey(endPos.nodeKey) ?: return null
+        if (startNode.messageIndex != endNode.messageIndex) return null
+        return doc.messages.getOrNull(startNode.messageIndex)
+    }
+
+    fun isEntireMessageSelected(messageKey: String): Boolean {
+        val (startPos, endPos) = orderedBounds() ?: return false
+        val msg = doc.messages.firstOrNull { it.messageKey == messageKey } ?: return false
+        val first = msg.nodes.firstOrNull() ?: return false
+        val last = msg.nodes.lastOrNull() ?: return false
+        return startPos.nodeKey == first.nodeKey &&
+            startPos.charOffset == 0 &&
+            endPos.nodeKey == last.nodeKey &&
+            endPos.charOffset >= last.renderedText.length
+    }
+
+    fun isEntireConversationSelected(): Boolean {
+        val (startPos, endPos) = orderedBounds() ?: return false
+        val firstMsg = doc.messages.firstOrNull { it.includeInCrossMessageRange } ?: doc.messages.firstOrNull() ?: return false
+        val lastMsg = doc.messages.lastOrNull { it.includeInCrossMessageRange } ?: doc.messages.lastOrNull() ?: return false
+        val first = firstMsg.nodes.firstOrNull() ?: return false
+        val last = lastMsg.nodes.lastOrNull() ?: return false
+        return startPos.nodeKey == first.nodeKey &&
+            startPos.charOffset == 0 &&
+            endPos.nodeKey == last.nodeKey &&
+            endPos.charOffset >= last.renderedText.length
+    }
+
+    fun selectionContainsAssistantMarkdown(): Boolean {
+        val (startPos, endPos) = orderedBounds() ?: return false
+        val startMsgIdx = doc.nodeByKey(startPos.nodeKey)?.messageIndex ?: return false
+        val endMsgIdx = doc.nodeByKey(endPos.nodeKey)?.messageIndex ?: return false
+        return (startMsgIdx..endMsgIdx).any { idx ->
+            doc.messages.getOrNull(idx)?.role == ConversationMessageRole.ASSISTANT
+        }
+    }
+
+    /**
+     * Resolves visual handle stem coordinates in Root space for [pos], respecting wrapped-line
+     * end boundaries and clipping inside horizontally scrolled code blocks / tables.
+     */
+    fun resolveHandleGeometry(
+        pos: DocTextPosition,
+        isEndHandle: Boolean,
+    ): SelectionHandleGeometry? {
+        val mounted = mountedNodes[pos.nodeKey]
+        if (mounted != null) {
+            val coords = mounted.coords ?: return null
+            val layout = mounted.layoutResult ?: return null
+            if (!coords.isAttached) return null
+            val visibleBounds = runCatching { coords.boundsInRoot() }.getOrNull() ?: return null
+            if (visibleBounds.width <= 0f || visibleBounds.height <= 0f) return null
+            val originInRoot = runCatching { coords.localToRoot(Offset.Zero) }.getOrNull() ?: return null
+            val text = layout.layoutInput.text.text
+            if (text.isEmpty()) return null
+            val safeOffset = pos.charOffset.coerceIn(0, text.length)
+            val x: Float
+            val lineTop: Float
+            val lineBottom: Float
+            if (isEndHandle && safeOffset > 0) {
+                val prev = safeOffset - 1
+                if (text[prev] != '\n') {
+                    val line = layout.getLineForOffset(prev)
+                    val box = layout.getBoundingBox(prev)
+                    val isRtl = layout.getBidiRunDirection(prev) == ResolvedTextDirection.Rtl
+                    x = if (isRtl) box.left else box.right
+                    lineTop = layout.getLineTop(line)
+                    lineBottom = layout.getLineBottom(line)
+                } else {
+                    val rect = layout.getCursorRect(safeOffset)
+                    val line = layout.getLineForOffset(safeOffset.coerceAtMost(text.lastIndex))
+                    x = rect.left
+                    lineTop = layout.getLineTop(line)
+                    lineBottom = layout.getLineBottom(line)
+                }
+            } else if (safeOffset < text.length) {
+                val line = layout.getLineForOffset(safeOffset)
+                val box = layout.getBoundingBox(safeOffset)
+                val isRtl = layout.getBidiRunDirection(safeOffset) == ResolvedTextDirection.Rtl
+                x = if (isRtl) box.right else box.left
+                lineTop = layout.getLineTop(line)
+                lineBottom = layout.getLineBottom(line)
+            } else {
+                val rect = layout.getCursorRect(safeOffset)
+                val line = layout.getLineForOffset(text.lastIndex)
+                x = rect.left
+                lineTop = layout.getLineTop(line)
+                lineBottom = layout.getLineBottom(line)
+            }
+            val topInRoot = originInRoot + Offset(x, lineTop)
+            val bottomInRoot = originInRoot + Offset(x, lineBottom)
+            val midY = (topInRoot.y + bottomInRoot.y) * 0.5f
+            if (
+                topInRoot.x < visibleBounds.left - 3f ||
+                topInRoot.x > visibleBounds.right + 3f ||
+                midY < visibleBounds.top - 3f ||
+                midY > visibleBounds.bottom + 3f
+            ) {
+                return null
+            }
+            return SelectionHandleGeometry(
+                topInRoot = topInRoot,
+                bottomInRoot = bottomInRoot,
+                lineHeightPx = (lineBottom - lineTop).coerceAtLeast(1f),
+            )
+        }
+
+        val atomicCoords = mountedAtomicBlocks[pos.nodeKey] ?: return null
+        if (!atomicCoords.isAttached) return null
+        val bounds = runCatching { atomicCoords.boundsInRoot() }.getOrNull() ?: return null
+        if (bounds.width <= 0f || bounds.height <= 0f) return null
+        val lineH = (bounds.height).coerceIn(18f, 36f)
+        return if (isEndHandle) {
+            SelectionHandleGeometry(
+                topInRoot = Offset(bounds.right, bounds.bottom - lineH),
+                bottomInRoot = Offset(bounds.right, bounds.bottom),
+                lineHeightPx = lineH,
+            )
+        } else {
+            SelectionHandleGeometry(
+                topInRoot = Offset(bounds.left, bounds.top),
+                bottomInRoot = Offset(bounds.left, bounds.top + lineH),
+                lineHeightPx = lineH,
+            )
+        }
+    }
+
+    fun boundaryPreviewSnippet(
+        pos: DocTextPosition,
+        isStart: Boolean,
+        maxChars: Int = 18,
+    ): String {
+        val node = doc.nodeByKey(pos.nodeKey) ?: return ""
+        val live = mountedNodes[pos.nodeKey]?.liveText?.takeIf { it.isNotEmpty() } ?: node.renderedText
+        if (live.isEmpty()) return ""
+        val safeOffset = pos.charOffset.coerceIn(0, live.length)
+        val rawSlice = if (isStart) {
+            live.substring(safeOffset, (safeOffset + maxChars + 8).coerceAtMost(live.length))
+        } else {
+            live.substring((safeOffset - maxChars - 8).coerceAtLeast(0), safeOffset)
+        }
+        val compact = cleanInlineCopyText(rawSlice)
+            .replace('\n', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (compact.isEmpty()) return ""
+        return if (compact.length <= maxChars) {
+            compact
+        } else if (isStart) {
+            compact.take(maxChars) + "…"
+        } else {
+            "…" + compact.takeLast(maxChars)
+        }
     }
 
     fun clearSelection() {
@@ -779,6 +977,66 @@ internal class ConversationSelectionController {
         pendingClickAnchor = start
     }
 
+    /**
+     * Touch-optimized word/phrase selection for mobile long-press:
+     * nudges off punctuation/whitespace onto adjacent text and caps ultra-long unpunctuated
+     * CJK runs so both handles remain comfortably visible beside the user's thumb.
+     */
+    fun selectTouchWordAt(pos: DocTextPosition): Pair<DocTextPosition, DocTextPosition>? {
+        val node = doc.nodeByKey(pos.nodeKey) ?: return null
+        val liveText = mountedNodes[pos.nodeKey]?.liveText?.takeIf { it.isNotEmpty() } ?: node.renderedText
+        if (liveText.isEmpty()) return null
+        val range = findTouchWordRangeAt(liveText, pos.charOffset)
+        if (range.isEmpty()) return null
+        val start = DocTextPosition(pos.nodeKey, range.first)
+        val end = DocTextPosition(pos.nodeKey, range.last + 1)
+        selection = DocTextSelection(anchor = start, focus = end)
+        anchorBaseSpan = start to end
+        pendingClickAnchor = start
+        return start to end
+    }
+
+    /**
+     * Updates selection while dragging a mobile handle, allowing handles to cross seamlessly
+     * without ever accidentally collapsing the active selection to zero characters mid-drag.
+     */
+    fun updateHandleDrag(
+        fixedAnchor: DocTextPosition,
+        movingFocus: DocTextPosition,
+    ) {
+        if (movingFocus == fixedAnchor) return
+        selection = DocTextSelection(anchor = fixedAnchor, focus = movingFocus)
+        val ordered = if (doc.comparePositions(fixedAnchor, movingFocus) <= 0) {
+            fixedAnchor to movingFocus
+        } else {
+            movingFocus to fixedAnchor
+        }
+        anchorBaseSpan = ordered
+    }
+
+    /**
+     * Extends selection during mobile long-press-and-drag while preserving the entire initially
+     * selected word/phrase span regardless of drag direction.
+     */
+    fun extendSelectionFromBaseSpan(
+        baseSpan: Pair<DocTextPosition, DocTextPosition>,
+        target: DocTextPosition,
+    ) {
+        val (baseMin, baseMax) = baseSpan
+        val newSel = when {
+            doc.comparePositions(target, baseMin) < 0 -> DocTextSelection(anchor = baseMax, focus = target)
+            doc.comparePositions(target, baseMax) > 0 -> DocTextSelection(anchor = baseMin, focus = target)
+            else -> DocTextSelection(anchor = baseMin, focus = baseMax)
+        }
+        selection = newSel
+        val ordered = if (doc.comparePositions(newSel.anchor, newSel.focus) <= 0) {
+            newSel.anchor to newSel.focus
+        } else {
+            newSel.focus to newSel.anchor
+        }
+        anchorBaseSpan = ordered
+    }
+
     fun selectBlockAt(pos: DocTextPosition) {
         val node = doc.nodeByKey(pos.nodeKey) ?: return
         val len = mountedNodes[pos.nodeKey]?.liveTextLength?.takeIf { it > 0 } ?: node.renderedText.length
@@ -815,49 +1073,60 @@ internal class ConversationSelectionController {
         return true
     }
 
+    private data class HitCandidate(
+        val orderIdx: Int,
+        val mounted: MountedTextNode,
+        val visibleBounds: Rect,
+        val originInRoot: Offset,
+    )
+
     /**
      * Resolves a root pointer coordinate to the exact nearest [DocTextPosition] across all
      * currently mounted text nodes, seamlessly bridging vertical gaps and horizontal margins
-     * between right-aligned user bubbles and left-aligned agent replies.
+     * between right-aligned user bubbles and left-aligned agent replies while staying accurate
+     * on partially scrolled / clipped multi-line paragraphs and code blocks.
      */
     fun hitTestPosition(
         rootOffset: Offset,
         strictDirectHitOnly: Boolean = false,
     ): DocTextPosition? {
-        val candidates = ArrayList<Triple<Int, MountedTextNode, Rect>>(mountedNodes.size)
+        val candidates = ArrayList<HitCandidate>(mountedNodes.size)
         for (mounted in mountedNodes.values) {
             val coords = mounted.coords ?: continue
             val layout = mounted.layoutResult ?: continue
             if (!coords.isAttached) continue
             val orderIdx = doc.indexOfNode(mounted.nodeKey)
             if (orderIdx < 0) continue
-            val bounds = runCatching { coords.boundsInRoot() }.getOrNull() ?: continue
-            if (bounds.width <= 0f || bounds.height <= 0f) continue
+            val visibleBounds = runCatching { coords.boundsInRoot() }.getOrNull() ?: continue
+            if (visibleBounds.width <= 0f || visibleBounds.height <= 0f) continue
+            val originInRoot = runCatching { coords.localToRoot(Offset.Zero) }.getOrNull() ?: continue
             if (layout.layoutInput.text.isEmpty()) continue
-            candidates.add(Triple(orderIdx, mounted, bounds))
+            candidates.add(HitCandidate(orderIdx, mounted, visibleBounds, originInRoot))
         }
         if (candidates.isEmpty()) return null
-        candidates.sortBy { it.first }
+        candidates.sortBy { it.orderIdx }
 
-        // Pass 1: Direct hit inside text layout bounds
-        for ((_, mounted, bounds) in candidates) {
-            if (bounds.contains(rootOffset)) {
-                val layout = mounted.layoutResult ?: continue
+        // Pass 1: Direct hit inside visible text layout bounds (mapped via unclipped originInRoot!)
+        for (cand in candidates) {
+            if (cand.visibleBounds.contains(rootOffset)) {
+                val layout = cand.mounted.layoutResult ?: continue
+                val layoutW = layout.size.width.toFloat().coerceAtLeast(1f)
+                val layoutH = layout.size.height.toFloat().coerceAtLeast(1f)
                 val local = Offset(
-                    x = (rootOffset.x - bounds.left).coerceIn(0f, bounds.width),
-                    y = (rootOffset.y - bounds.top).coerceIn(0f, bounds.height),
+                    x = (rootOffset.x - cand.originInRoot.x).coerceIn(0f, layoutW),
+                    y = (rootOffset.y - cand.originInRoot.y).coerceIn(0f, layoutH),
                 )
-                val offset = layout.getOffsetForPosition(local).coerceIn(0, mounted.liveTextLength)
-                return DocTextPosition(mounted.nodeKey, offset)
+                val offset = layout.getOffsetForPosition(local).coerceIn(0, cand.mounted.liveTextLength)
+                return DocTextPosition(cand.mounted.nodeKey, offset)
             }
         }
         if (strictDirectHitOnly) return null
 
         // Pass 2: Same vertical band (e.g. left of a right-aligned user bubble or right of a short line)
-        var bestBandNode: MountedTextNode? = null
-        var bestBandBounds: Rect? = null
+        var bestBand: HitCandidate? = null
         var bestHorizDist = Float.MAX_VALUE
-        for ((_, mounted, bounds) in candidates) {
+        for (cand in candidates) {
+            val bounds = cand.visibleBounds
             if (rootOffset.y >= bounds.top - 4f && rootOffset.y <= bounds.bottom + 4f) {
                 val hDist = when {
                     rootOffset.x < bounds.left -> bounds.left - rootOffset.x
@@ -866,42 +1135,73 @@ internal class ConversationSelectionController {
                 }
                 if (hDist < bestHorizDist) {
                     bestHorizDist = hDist
-                    bestBandNode = mounted
-                    bestBandBounds = bounds
+                    bestBand = cand
                 }
             }
         }
-        if (bestBandNode != null && bestBandBounds != null) {
-            val layout = bestBandNode.layoutResult
+        if (bestBand != null) {
+            val layout = bestBand.mounted.layoutResult
             if (layout != null) {
-                val clampedX = if (rootOffset.x <= bestBandBounds.left) 0f else bestBandBounds.width
-                val localY = (rootOffset.y - bestBandBounds.top).coerceIn(0f, bestBandBounds.height)
+                val layoutW = layout.size.width.toFloat().coerceAtLeast(1f)
+                val layoutH = layout.size.height.toFloat().coerceAtLeast(1f)
+                val bounds = bestBand.visibleBounds
+                val clampedX = if (rootOffset.x <= bounds.left) {
+                    (bounds.left - bestBand.originInRoot.x).coerceIn(0f, layoutW)
+                } else {
+                    (bounds.right - bestBand.originInRoot.x).coerceIn(0f, layoutW)
+                }
+                val localY = (rootOffset.y - bestBand.originInRoot.y).coerceIn(0f, layoutH)
                 val offset = layout.getOffsetForPosition(Offset(clampedX, localY))
-                    .coerceIn(0, bestBandNode.liveTextLength)
-                return DocTextPosition(bestBandNode.nodeKey, offset)
+                    .coerceIn(0, bestBand.mounted.liveTextLength)
+                return DocTextPosition(bestBand.mounted.nodeKey, offset)
             }
         }
 
         // Pass 3: Vertical gap between messages/blocks or outside viewport top/bottom
-        var lastAbove: Pair<MountedTextNode, Rect>? = null
-        var firstBelow: Pair<MountedTextNode, Rect>? = null
-        for ((_, mounted, bounds) in candidates) {
-            if (bounds.bottom <= rootOffset.y) {
-                lastAbove = mounted to bounds
-            } else if (bounds.top >= rootOffset.y && firstBelow == null) {
-                firstBelow = mounted to bounds
+        var lastAbove: HitCandidate? = null
+        var firstBelow: HitCandidate? = null
+        for (cand in candidates) {
+            if (cand.visibleBounds.bottom <= rootOffset.y) {
+                lastAbove = cand
+            } else if (cand.visibleBounds.top >= rootOffset.y && firstBelow == null) {
+                firstBelow = cand
             }
         }
         return when {
-            lastAbove == null && firstBelow != null -> DocTextPosition(firstBelow.first.nodeKey, 0)
-            lastAbove != null && firstBelow == null -> DocTextPosition(lastAbove.first.nodeKey, lastAbove.first.liveTextLength)
-            lastAbove != null && firstBelow != null -> {
-                val distAbove = abs(rootOffset.y - lastAbove.second.bottom)
-                val distBelow = abs(firstBelow.second.top - rootOffset.y)
-                if (distAbove <= distBelow) {
-                    DocTextPosition(lastAbove.first.nodeKey, lastAbove.first.liveTextLength)
+            lastAbove == null && firstBelow != null -> {
+                val layout = firstBelow.mounted.layoutResult
+                if (layout != null && firstBelow.originInRoot.y < firstBelow.visibleBounds.top - 1f) {
+                    val layoutH = layout.size.height.toFloat().coerceAtLeast(1f)
+                    val localY = (rootOffset.y - firstBelow.originInRoot.y).coerceIn(0f, layoutH)
+                    val offset = layout.getOffsetForPosition(Offset(0f, localY))
+                        .coerceIn(0, firstBelow.mounted.liveTextLength)
+                    DocTextPosition(firstBelow.mounted.nodeKey, offset)
                 } else {
-                    DocTextPosition(firstBelow.first.nodeKey, 0)
+                    DocTextPosition(firstBelow.mounted.nodeKey, 0)
+                }
+            }
+            lastAbove != null && firstBelow == null -> {
+                val layout = lastAbove.mounted.layoutResult
+                if (layout != null &&
+                    lastAbove.originInRoot.y + layout.size.height > lastAbove.visibleBounds.bottom + 1f
+                ) {
+                    val layoutW = layout.size.width.toFloat().coerceAtLeast(1f)
+                    val layoutH = layout.size.height.toFloat().coerceAtLeast(1f)
+                    val localY = (rootOffset.y - lastAbove.originInRoot.y).coerceIn(0f, layoutH)
+                    val offset = layout.getOffsetForPosition(Offset(layoutW, localY))
+                        .coerceIn(0, lastAbove.mounted.liveTextLength)
+                    DocTextPosition(lastAbove.mounted.nodeKey, offset)
+                } else {
+                    DocTextPosition(lastAbove.mounted.nodeKey, lastAbove.mounted.liveTextLength)
+                }
+            }
+            lastAbove != null && firstBelow != null -> {
+                val distAbove = abs(rootOffset.y - lastAbove.visibleBounds.bottom)
+                val distBelow = abs(firstBelow.visibleBounds.top - rootOffset.y)
+                if (distAbove <= distBelow) {
+                    DocTextPosition(lastAbove.mounted.nodeKey, lastAbove.mounted.liveTextLength)
+                } else {
+                    DocTextPosition(firstBelow.mounted.nodeKey, 0)
                 }
             }
             else -> null
@@ -1221,9 +1521,11 @@ private fun extractNodeTextSlice(
     mountedLiveTexts: Map<String, String>,
 ): String {
     // If a code block is folded on screen, liveText is shorter than fullText.
-    // When selection extends PAST the folded block into subsequent blocks/messages, copy fullText!
+    // When selection extends PAST the folded block (or covers the full node via "全选本条"), copy fullText!
     val live = mountedLiveTexts[node.nodeKey]
+    val coversEntireFullText = isStartNode && isEndNode && startOffset == 0 && endOffset >= node.fullText.length
     val source = when {
+        coversEntireFullText -> node.fullText
         !isEndNode && node.fullText.length > node.renderedText.length -> node.fullText
         isStartNode && isEndNode && live != null && live.isNotEmpty() -> live
         else -> node.fullText
@@ -1241,6 +1543,41 @@ internal fun findWordRangeAt(text: String, rawOffset: Int): IntRange {
     var end = idx
     while (start > 0 && charWordClass(text[start - 1]) == cls) start--
     while (end < text.lastIndex && charWordClass(text[end + 1]) == cls) end++
+    return start..end
+}
+
+internal fun findTouchWordRangeAt(text: String, rawOffset: Int): IntRange {
+    if (text.isEmpty()) return IntRange.EMPTY
+    var idx = rawOffset.coerceIn(0, text.lastIndex)
+    var cls = charWordClass(text[idx])
+    if (cls == 0 || cls == 3) {
+        val leftCls = if (idx > 0) charWordClass(text[idx - 1]) else -1
+        val rightCls = if (idx < text.lastIndex) charWordClass(text[idx + 1]) else -1
+        when {
+            rightCls == 1 || rightCls == 2 -> {
+                idx += 1
+                cls = rightCls
+            }
+            leftCls == 1 || leftCls == 2 -> {
+                idx -= 1
+                cls = leftCls
+            }
+        }
+    }
+    var start = idx
+    var end = idx
+    while (start > 0 && charWordClass(text[start - 1]) == cls) start--
+    while (end < text.lastIndex && charWordClass(text[end + 1]) == cls) end++
+    // Cap very long unpunctuated CJK runs so handles remain right beside the user's thumb.
+    if (cls == 1 && (end - start + 1) > 18) {
+        val windowLen = 12
+        var wStart = (idx - windowLen / 2).coerceAtLeast(start)
+        var wEnd = (wStart + windowLen - 1).coerceAtMost(end)
+        if (wEnd - wStart + 1 < windowLen) {
+            wStart = (wEnd - windowLen + 1).coerceAtLeast(start)
+        }
+        return wStart..wEnd
+    }
     return start..end
 }
 
@@ -1322,6 +1659,22 @@ internal fun Modifier.conversationSelectableText(
                 }
             }
         }
+}
+
+/**
+ * Registers an atomic visual block (such as a stacked Math formula or Mermaid diagram card)
+ * with [ConversationSelectionController] so boundary selection handles anchor cleanly on mobile.
+ */
+@Composable
+internal fun Modifier.conversationSelectableAtomicBlock(nodeKey: String?): Modifier {
+    val controller = LocalConversationSelectionController.current
+    if (controller == null || nodeKey == null) return this
+    DisposableEffect(controller, nodeKey) {
+        onDispose { controller.unregisterMountedAtomicBlock(nodeKey) }
+    }
+    return this.onGloballyPositioned { coords ->
+        controller.updateMountedAtomicBlock(nodeKey, coords)
+    }
 }
 
 /**

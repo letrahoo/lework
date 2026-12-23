@@ -804,6 +804,7 @@ internal fun MathBlockView(
         ),
         modifier = modifier
             .fillMaxWidth()
+            .conversationSelectableAtomicBlock(selectionNodeKey)
             .registerMarkdownContextTarget(MarkdownContextTarget.MathBlock(latex))
             .testTag("md_math_block"),
     ) {

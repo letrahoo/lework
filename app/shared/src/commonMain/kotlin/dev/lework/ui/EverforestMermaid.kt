@@ -2194,6 +2194,13 @@ internal fun MermaidDiagramBlockView(
         ),
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (isSupported && !showSource) {
+                    Modifier.conversationSelectableAtomicBlock(selectionNodeKey)
+                } else {
+                    Modifier
+                },
+            )
             .registerMarkdownContextTarget(MarkdownContextTarget.MermaidDiagram(code))
             .testTag("mermaid_diagram_card"),
     ) {
