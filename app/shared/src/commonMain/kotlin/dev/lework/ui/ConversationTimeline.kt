@@ -52,8 +52,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -441,35 +443,30 @@ internal fun ConversationStreamView(
         }
     }
 
-    // Desktop unified cross-conversation & Shift+Scroll selection engine (zero-recomposition draw-phase)
-    val selectionController = remember(sessionKey, isDesktop) {
-        if (isDesktop) ConversationSelectionController() else null
+    // Unified document-anchored selection engine (Desktop mouse/Shift + Mobile touch handles & auto-scroll)
+    val selectionController = remember(sessionKey) {
+        ConversationSelectionController()
     }
-    val markdownParseCache = remember(sessionKey, isDesktop) {
-        if (isDesktop) HashMap<String, MarkdownBlockParseCacheEntry>() else null
+    val markdownParseCache = remember(sessionKey) {
+        HashMap<String, MarkdownBlockParseCacheEntry>()
     }
-    val selectableDoc = remember(transcript.items, transcript.planEntries, queuedPrompts, isDesktop) {
-        if (isDesktop) {
-            buildConversationSelectableDoc(
-                items = transcript.items,
-                planEntries = transcript.planEntries,
-                queuedPrompts = queuedPrompts,
-                parseCache = markdownParseCache,
-            )
-        } else {
-            ConversationSelectableDoc.EMPTY
-        }
+    val selectableDoc = remember(transcript.items, transcript.planEntries, queuedPrompts) {
+        buildConversationSelectableDoc(
+            items = transcript.items,
+            planEntries = transcript.planEntries,
+            queuedPrompts = queuedPrompts,
+            parseCache = markdownParseCache,
+        )
     }
-    if (selectionController != null) {
-        SideEffect {
-            selectionController.updateDocument(selectableDoc)
-        }
+    SideEffect {
+        selectionController.updateDocument(selectableDoc)
     }
 
     val conversationFocusRequester = remember(sessionKey) { FocusRequester() }
     val composeClipboard = LocalClipboard.current
     val copyFeedback = LocalCopyFeedbackController.current
     val targetRegistry = LocalMarkdownContextTargetRegistry.current
+    val hapticFeedback = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val pendingQuestion = remember(transcript.items, transcript.hasMoreAfter) { transcript.pendingQuestion }
     val answerState = remember(questionHostId, sessionKey, pendingQuestion?.id, pendingQuestion?.questions) {
@@ -483,6 +480,13 @@ internal fun ConversationStreamView(
     var autoScrollVelocityPx by remember(sessionKey) { mutableFloatStateOf(0f) }
     var activeDragRootPos by remember(sessionKey) { mutableStateOf<Offset?>(null) }
     var activeDragShiftMode by remember(sessionKey) { mutableStateOf(false) }
+
+    // Mobile touch handle / long-press drag state
+    var mobileActiveDrag by remember(sessionKey) { mutableStateOf<MobileActiveDragState?>(null) }
+    var mobileAutoScrollVelocityPxPerSec by remember(sessionKey) { mutableFloatStateOf(0f) }
+    var mobileAutoScrollFixedAnchor by remember(sessionKey) { mutableStateOf<DocTextPosition?>(null) }
+    var mobileAutoScrollBaseSpan by remember(sessionKey) { mutableStateOf<Pair<DocTextPosition, DocTextPosition>?>(null) }
+    var mobileAutoScrollAimRoot by remember(sessionKey) { mutableStateOf<Offset?>(null) }
 
     fun writeToClipboards(text: String, toastMessage: String? = null): Boolean {
         if (text.isEmpty()) return false
@@ -499,10 +503,9 @@ internal fun ConversationStreamView(
     }
 
     fun copyActiveConversationSelection(format: ConversationCopyFormat): Boolean {
-        val controller = selectionController ?: return false
-        val text = controller.buildSelectedText(format)
+        val text = selectionController.buildSelectedText(format)
         if (text.isEmpty()) return false
-        val stats = controller.summaryStats()
+        val stats = selectionController.summaryStats()
         val toast = when {
             format == ConversationCopyFormat.MARKDOWN -> "已复制为 Markdown"
             stats != null && stats.spansMultipleMessages -> "已复制 ${stats.messageCount} 条对话（${stats.charCount} 字）"
@@ -511,15 +514,13 @@ internal fun ConversationStreamView(
         return writeToClipboards(text, toast)
     }
 
-    ModalEscapeEffect(enabled = selectionController?.hasSelection == true) {
-        selectionController?.clearSelection()
+    ModalEscapeEffect(enabled = selectionController.hasSelection) {
+        selectionController.clearSelection()
     }
 
-    // Smooth 60fps edge auto-scroll when drag-selecting past the top or bottom of the conversation list.
-    // Keyed only on active state (Boolean) so smooth speed adjustments never cancel/restart the loop.
-    val isEdgeAutoScrolling = autoScrollVelocityPx != 0f
+    // Smooth 60fps edge auto-scroll when desktop drag-selecting past the top or bottom of the list.
+    val isEdgeAutoScrolling = isDesktop && autoScrollVelocityPx != 0f
     LaunchedEffect(sessionKey, isEdgeAutoScrolling) {
-        val controller = selectionController ?: return@LaunchedEffect
         if (!isEdgeAutoScrolling) return@LaunchedEffect
         while (isActive) {
             withFrameNanos {}
@@ -528,19 +529,43 @@ internal fun ConversationStreamView(
             listState.scrollBy(delta)
             val rootPos = activeDragRootPos
             if (rootPos != null) {
-                val target = controller.hitTestPosition(rootPos)
+                val target = selectionController.hitTestPosition(rootPos)
                 if (target != null) {
                     if (activeDragShiftMode) {
-                        controller.extendSelectionWithShift(target)
+                        selectionController.extendSelectionWithShift(target)
                     } else {
-                        controller.updateDragFocus(target)
+                        selectionController.updateDragFocus(target)
                     }
                 }
             }
         }
     }
 
-    val desktopKeyboardModifier = if (selectionController != null) {
+    // Frame-rate-independent (60Hz / 120Hz) progressive edge auto-scroll for mobile handle drags.
+    val isMobileEdgeAutoScrolling = !isDesktop && mobileAutoScrollVelocityPxPerSec != 0f
+    LaunchedEffect(sessionKey, isMobileEdgeAutoScrolling) {
+        if (!isMobileEdgeAutoScrolling) return@LaunchedEffect
+        var lastFrameNanos = withFrameNanos { it }
+        while (isActive) {
+            val nowNanos = withFrameNanos { it }
+            val dtSec = ((nowNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+            lastFrameNanos = nowNanos
+            val speedPxPerSec = mobileAutoScrollVelocityPxPerSec
+            if (speedPxPerSec == 0f) break
+            listState.scrollBy(speedPxPerSec * dtSec)
+            val aimRoot = mobileAutoScrollAimRoot ?: continue
+            val target = selectionController.hitTestPosition(aimRoot) ?: continue
+            val fixed = mobileAutoScrollFixedAnchor
+            val baseSpan = mobileAutoScrollBaseSpan
+            if (fixed != null) {
+                selectionController.updateHandleDrag(fixedAnchor = fixed, movingFocus = target)
+            } else if (baseSpan != null) {
+                selectionController.extendSelectionFromBaseSpan(baseSpan = baseSpan, target = target)
+            }
+        }
+    }
+
+    val desktopKeyboardModifier = if (isDesktop) {
         Modifier
             .onKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -572,7 +597,7 @@ internal fun ConversationStreamView(
         Modifier
     }
 
-    val desktopPointerSelectionModifier = if (selectionController != null) {
+    val desktopPointerSelectionModifier = if (isDesktop) {
         Modifier
             .onGloballyPositioned { coords -> streamContainerCoords = coords }
             .pointerInput(sessionKey, density.density) {
@@ -755,9 +780,31 @@ internal fun ConversationStreamView(
         Modifier
     }
 
+    val mobilePointerSelectionModifier = if (!isDesktop) {
+        Modifier
+            .onGloballyPositioned { coords -> streamContainerCoords = coords }
+            .mobileConversationSelection(
+                sessionKey = sessionKey,
+                controller = selectionController,
+                density = density,
+                hapticFeedback = hapticFeedback,
+                containerCoordsProvider = { streamContainerCoords },
+                onDismissKeyboard = onDismissKeyboard,
+                onDragStateChange = { mobileActiveDrag = it },
+                onAutoScrollVelocityChange = { mobileAutoScrollVelocityPxPerSec = it },
+                onUpdateAutoScrollTarget = { fixed, baseSpan, aim ->
+                    mobileAutoScrollFixedAnchor = fixed
+                    mobileAutoScrollBaseSpan = baseSpan
+                    mobileAutoScrollAimRoot = aim
+                },
+            )
+    } else {
+        Modifier
+    }
+
     val buildDesktopContextMenuEntries: (Offset) -> List<LeworkContextMenuEntry> = { rootOffset ->
         val controller = selectionController
-        if (controller == null || controller.isPointInExcludedRegion(rootOffset)) {
+        if (!isDesktop || controller.isPointInExcludedRegion(rootOffset)) {
             emptyList()
         } else {
             buildList {
@@ -892,16 +939,7 @@ internal fun ConversationStreamView(
         modifier = Modifier
             .fillMaxSize()
             .then(desktopPointerSelectionModifier)
-            .then(
-                if (!isDesktop) {
-                    Modifier.clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() },
-                    ) { onDismissKeyboard() }
-                } else {
-                    Modifier
-                },
-            )
+            .then(mobilePointerSelectionModifier)
             .padding(horizontal = 16.dp)
             .testTag(listTestTag),
         contentPadding = PaddingValues(vertical = 12.dp),
@@ -993,7 +1031,7 @@ internal fun ConversationStreamView(
                         is TimelineSegment.AssistantBlock -> {
                             val msgKey = ConversationSelectionKeys.assistantMessageId(segment.messageId)
                             DisposableEffect(selectionController, segment.key) {
-                                onDispose { selectionController?.unregisterMountedMessageBounds(segment.key) }
+                                onDispose { selectionController.unregisterMountedMessageBounds(segment.key) }
                             }
                             CompositionLocalProvider(
                                 LocalMarkdownSelectionScope provides MarkdownSelectionScope(
@@ -1001,16 +1039,12 @@ internal fun ConversationStreamView(
                                     blockIndexOffset = segment.blockIndex,
                                 ),
                             ) {
-                                val blockModifier = if (selectionController != null) {
-                                    Modifier.onGloballyPositioned { coords ->
-                                        selectionController.updateMountedMessageBounds(
-                                            instanceKey = segment.key,
-                                            messageKey = msgKey,
-                                            coords = coords,
-                                        )
-                                    }
-                                } else {
-                                    Modifier
+                                val blockModifier = Modifier.onGloballyPositioned { coords ->
+                                    selectionController.updateMountedMessageBounds(
+                                        instanceKey = segment.key,
+                                        messageKey = msgKey,
+                                        coords = coords,
+                                    )
                                 }
                                 if (segment.isLastBlockOfMessage) {
                                     Column(modifier = Modifier.fillMaxWidth().then(blockModifier)) {
@@ -1133,11 +1167,82 @@ internal fun ConversationStreamView(
             }
         }
     }
-    val showJumpLatest = transcript.hasMoreAfter && onJumpToLatest != null
-    val activeSelectionStats = remember(selectionController?.selection, selectableDoc) {
-        selectionController?.summaryStats()?.takeIf { it.spansMultipleMessages || it.hasOffScreenEndpoint }
+    if (!isDesktop) {
+        MobileSelectionHandlesOverlay(
+            controller = selectionController,
+            listState = listState,
+            containerCoordsProvider = { streamContainerCoords },
+            activeDragRole = mobileActiveDrag?.role,
+        )
     }
-    if (activeSelectionStats != null || showJumpLatest) {
+
+    val showJumpLatest = transcript.hasMoreAfter && onJumpToLatest != null
+    val desktopSelectionStats = remember(isDesktop, selectionController.selection, selectableDoc) {
+        if (isDesktop) {
+            selectionController.summaryStats()?.takeIf { it.spansMultipleMessages || it.hasOffScreenEndpoint }
+        } else {
+            null
+        }
+    }
+    val mobileSelectionStats = remember(isDesktop, selectionController.selection, selectableDoc) {
+        if (!isDesktop) selectionController.summaryStats() else null
+    }
+    val activeDrag = mobileActiveDrag
+    val bottomDockZonePx = with(density) { 88.dp.toPx() }
+    val topClearancePx = with(density) { 84.dp.toPx() }
+    val dockMobileBarAtTop by remember(selectionController, listState, bottomDockZonePx, topClearancePx) {
+        derivedStateOf {
+            @Suppress("UNUSED_VARIABLE")
+            val rev = selectionController.layoutRevision
+            @Suppress("UNUSED_VARIABLE")
+            val firstIdx = listState.firstVisibleItemIndex
+            @Suppress("UNUSED_VARIABLE")
+            val firstOff = listState.firstVisibleItemScrollOffset
+            shouldDockMobileSelectionBarAtTop(
+                controller = selectionController,
+                containerCoords = streamContainerCoords,
+                bottomDockZonePx = bottomDockZonePx,
+                topClearancePx = topClearancePx,
+            )
+        }
+    }
+
+    if (!isDesktop && activeDrag != null) {
+        val topThresholdPx = with(density) { 112.dp.toPx() }
+        val previewAtBottom = activeDrag.pointerLocalPos.y < topThresholdPx
+        MobileSelectionDragPreviewPill(
+            dragState = activeDrag,
+            controller = selectionController,
+            modifier = Modifier
+                .align(if (previewAtBottom) Alignment.BottomCenter else Alignment.TopCenter)
+                .padding(
+                    top = if (previewAtBottom) 0.dp else 10.dp,
+                    bottom = if (previewAtBottom) 14.dp else 0.dp,
+                ),
+        )
+    } else if (!isDesktop && mobileSelectionStats != null && dockMobileBarAtTop) {
+        MobileSelectionActionBar(
+            controller = selectionController,
+            stats = mobileSelectionStats,
+            onCopySmart = { copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT) },
+            onCopyMarkdown = { copyActiveConversationSelection(ConversationCopyFormat.MARKDOWN) },
+            onSelectEntireMessage = { msgKey ->
+                runCatching { hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                selectionController.selectEntireMessage(msgKey)
+            },
+            onSelectAllConversation = {
+                runCatching { hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                selectionController.selectAllConversation()
+            },
+            onClear = { selectionController.clearSelection() },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 10.dp),
+        )
+    }
+
+    val showMobileBottomBar = !isDesktop && activeDrag == null && mobileSelectionStats != null && !dockMobileBarAtTop
+    if (desktopSelectionStats != null || showMobileBottomBar || showJumpLatest) {
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1145,9 +1250,9 @@ internal fun ConversationStreamView(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (activeSelectionStats != null) {
+            if (desktopSelectionStats != null) {
                 ConversationSelectionActionBar(
-                    stats = activeSelectionStats,
+                    stats = desktopSelectionStats,
                     onCopySmart = {
                         val ok = copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT)
                         runCatching { conversationFocusRequester.requestFocus() }
@@ -1158,7 +1263,25 @@ internal fun ConversationStreamView(
                         runCatching { conversationFocusRequester.requestFocus() }
                         ok
                     },
-                    onClear = { selectionController?.clearSelection() },
+                    onClear = { selectionController.clearSelection() },
+                )
+            }
+            val bottomMobileStats = mobileSelectionStats.takeIf { showMobileBottomBar }
+            if (bottomMobileStats != null) {
+                MobileSelectionActionBar(
+                    controller = selectionController,
+                    stats = bottomMobileStats,
+                    onCopySmart = { copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT) },
+                    onCopyMarkdown = { copyActiveConversationSelection(ConversationCopyFormat.MARKDOWN) },
+                    onSelectEntireMessage = { msgKey ->
+                        runCatching { hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                        selectionController.selectEntireMessage(msgKey)
+                    },
+                    onSelectAllConversation = {
+                        runCatching { hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                        selectionController.selectAllConversation()
+                    },
+                    onClear = { selectionController.clearSelection() },
                 )
             }
             if (showJumpLatest) {
