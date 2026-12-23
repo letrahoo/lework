@@ -115,6 +115,7 @@ import { HandoffHistory, handoffContext, type TaskRecord } from './storage/task-
 import {
   buildForkMemoryInjectionPrefix,
   buildForkMemoryTimelineEvent,
+  buildStructuredFallbackMemory,
   compressSessionMemory,
   extractForkMemorySnapshot,
   suggestForkSessionTitle,
@@ -171,6 +172,26 @@ interface ManagedSession {
   ownerRole?: ViewerRole
   ownerTokenKid?: string
   ownerSubject?: string
+}
+
+const FORK_HOT_MIN_CHARS_FOR_LLM = 8_000
+const FORK_HOT_MIN_MESSAGES_FOR_LLM = 6
+const FORK_HOT_LLM_TIMEOUT_MS = 5_500
+const FORK_PREVIEW_MIN_CHARS_FOR_LLM = 4_000
+const FORK_PREVIEW_MIN_MESSAGES_FOR_LLM = 4
+const FORK_PREVIEW_LLM_TIMEOUT_MS = 10_000
+
+function isNativeForkUnsupportedError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase()
+  return (
+    msg.includes('暂不支持会话分支') ||
+    msg.includes('尚无可供分支的消息节点') ||
+    msg.includes('method not found') ||
+    msg.includes('-32601') ||
+    msg.includes('not supported') ||
+    msg.includes('unsupported') ||
+    msg.includes('does not support fork')
+  )
 }
 
 export interface SessionManagerCallbacks {
@@ -708,6 +729,8 @@ export class SessionManager {
     tokenKid?: string
     /** Optional per-viewer jailed workspace roots (strictly replaces host workspace roots for non-owner roles). */
     allowedWorkspaceRoots?: string[]
+    /** Internal: let `forkSessionDetailed` attach parallel-compressed memory before persisting and broadcasting. */
+    deferPersistAndBroadcast?: boolean
   }): Promise<SessionMeta> {
     checkModeForEngine(params.engineId, params.mode, this.getEngineFamily(params.engineId))
     const { adapter, extraEnv } = await this.resolveEngine(params)
@@ -905,19 +928,21 @@ export class SessionManager {
     }
 
     managed.meta = this.decorateManagedMeta(managed)
-    if (!sessionId.startsWith('host:') && this.shouldPersistManagedSession(adapter.id, ownerRole)) {
-      const aliases = managed.nativeId ? [`host:${adapter.id}:${managed.nativeId}`] : []
-      const record: TaskRecord = {
-        meta: managed.meta,
-        aliases,
-        ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, params.tokenKid),
+    if (!params.deferPersistAndBroadcast) {
+      if (!sessionId.startsWith('host:') && this.shouldPersistManagedSession(adapter.id, ownerRole)) {
+        const aliases = managed.nativeId ? [`host:${adapter.id}:${managed.nativeId}`] : []
+        const record: TaskRecord = {
+          meta: managed.meta,
+          aliases,
+          ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, params.tokenKid),
+        }
+        this.tasks.set(sessionId, record)
+        managed.meta = this.decorateManagedMeta(managed)
+        record.meta = managed.meta
+        this.history.save(record, managed.events)
       }
-      this.tasks.set(sessionId, record)
-      managed.meta = this.decorateManagedMeta(managed)
-      record.meta = managed.meta
-      this.history.save(record, managed.events)
+      this.callbacks.onSessionUpdated(managed.meta)
     }
-    this.callbacks.onSessionUpdated(managed.meta)
     return managed.meta
   }
 
@@ -2694,18 +2719,25 @@ export class SessionManager {
     }
     const snapshot = extractForkMemorySnapshot(source.meta, source.events, { artifacts })
     const cleanFocus = opts?.focus?.trim() || undefined
-    const candidate =
-      snapshot.sourceMessageCount > 0 || snapshot.priorInheritedMemory
-        ? await this.resolveTitleModelCandidate({ probeIfNeeded: true })
-        : undefined
+    const needsLlm =
+      snapshot.priorInheritedMemory !== undefined ||
+      (snapshot.sourceCharCount >= FORK_PREVIEW_MIN_CHARS_FOR_LLM &&
+        snapshot.sourceMessageCount >= FORK_PREVIEW_MIN_MESSAGES_FOR_LLM)
+    const candidate = needsLlm
+      ? await this.resolveTitleModelCandidate({ probeIfNeeded: false, allowClaudeCli: false })
+      : undefined
+    if (needsLlm && !candidate && this.registry) {
+      // Warm HTTP provider probing asynchronously for future forks without stalling this preview.
+      void this.registry.ensureProvidersProbedForAutoTitle().catch(() => undefined)
+    }
     const compressed = await compressSessionMemory(snapshot, {
       focus: cleanFocus,
       candidate,
-      minCharsForLlm: 800,
+      minCharsForLlm: FORK_PREVIEW_MIN_CHARS_FOR_LLM,
+      minMessagesForLlm: FORK_PREVIEW_MIN_MESSAGES_FOR_LLM,
+      allowCliFallback: false,
+      timeoutMs: FORK_PREVIEW_LLM_TIMEOUT_MS,
     })
-    if (candidate?.kind === 'claude-cli' && compressed.source !== 'llm') {
-      this.claudeCliTitleBackoffUntil = Date.now() + 5 * 60_000
-    }
     return {
       sessionId,
       sourceTitle: source.meta.title,
@@ -2771,65 +2803,96 @@ export class SessionManager {
           '保留完整原历史仅支持在原引擎内创建分支；跨引擎分叉请使用压缩记忆模式。',
         )
       }
-      const managed = await this.ensureLiveSessionForControl(params.sessionId, {
-        ...(opts?.allowedWorkspaceRoots !== undefined
-          ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
-          : {}),
-      })
-      if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
+      if (source.meta.state === 'running' || source.meta.state === 'waiting_permission') {
         throw new HubRpcError(ErrorCode.Conflict, '当前会话正在执行任务，请等待完成后再创建分支。')
       }
-      if (!managed.handle.fork) {
-        throw new HubRpcError(ErrorCode.EngineUnavailable, '当前引擎暂不支持保留完整历史的原生分支。')
-      }
-      let forkedNativeId: string
-      try {
-        const forked = await managed.handle.fork()
-        forkedNativeId = forked.nativeSessionId
-      } catch (err) {
-        throw new HubRpcError(ErrorCode.EngineError, formatEngineTurnError(err))
-      }
 
-      const now = Date.now()
-      const forkedSessionId = `sess_${crypto.randomBytes(8).toString('hex')}`
-      const resolvedTitle =
-        params.title?.trim() || suggestForkSessionTitle(managed.meta.title, 'native')
-      const forkedFrom: SessionForkOrigin = {
-        parentSessionId: params.sessionId,
-        parentTitle: managed.meta.title,
-        parentEngineId: managed.meta.engineId,
-        strategy: 'native',
-        compressedAt: now,
+      // Check runtime native-fork capability; if the engine or live ACP session doesn't expose
+      // native fork (e.g. older Claude/AGY ACP without `session/fork`), fall back cleanly to fast
+      // memory fork instead of failing the user's send.
+      if (this.isNativeForkAvailableForSource(source)) {
+        const managed = await this.ensureLiveSessionForControl(params.sessionId, {
+          ...(opts?.allowedWorkspaceRoots !== undefined
+            ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
+            : {}),
+        })
+        if (managed.meta.state === 'running' || managed.meta.state === 'waiting_permission') {
+          throw new HubRpcError(ErrorCode.Conflict, '当前会话正在执行任务，请等待完成后再创建分支。')
+        }
+        const liveSupportsFork =
+          typeof managed.handle.fork === 'function' &&
+          (typeof managed.handle.supportsNativeFork !== 'function' || managed.handle.supportsNativeFork())
+
+        if (liveSupportsFork) {
+          let forkedNativeId: string | undefined
+          let fallbackToMemory = false
+          try {
+            const forked = await managed.handle.fork!()
+            forkedNativeId = forked.nativeSessionId
+          } catch (err) {
+            if (isNativeForkUnsupportedError(err)) {
+              fallbackToMemory = true
+            } else {
+              throw new HubRpcError(ErrorCode.EngineError, formatEngineTurnError(err))
+            }
+          }
+
+          if (!fallbackToMemory && forkedNativeId) {
+            const now = Date.now()
+            const forkedSessionId = `sess_${crypto.randomBytes(8).toString('hex')}`
+            const resolvedTitle =
+              params.title?.trim() || suggestForkSessionTitle(managed.meta.title, 'native', cleanFocus)
+            const forkedFrom: SessionForkOrigin = {
+              parentSessionId: params.sessionId,
+              parentTitle: managed.meta.title,
+              parentEngineId: managed.meta.engineId,
+              strategy: 'native',
+              ...(cleanFocus ? { focus: cleanFocus } : {}),
+              compressedAt: now,
+            }
+            const seedEvents = managed.events.map((ev, index) => ({
+              ...ev,
+              seq: index,
+              sessionId: forkedSessionId,
+            }))
+            const forkedMeta = await this.createSession({
+              engineId: managed.meta.engineId,
+              cwd: managed.meta.cwd,
+              workspaces: managed.meta.workspaces,
+              title: resolvedTitle,
+              providerId: params.providerId ?? managed.providerId ?? managed.meta.providerId,
+              modelId: params.modelId ?? managed.meta.model,
+              reasoningEffort: params.reasoningEffort ?? managed.meta.reasoningEffort,
+              mode: params.mode ?? managed.meta.mode,
+              forkedFrom,
+              fixedSessionId: forkedSessionId,
+              resumeNativeId: forkedNativeId,
+              seedEvents,
+              viewerRole: managed.ownerRole,
+              viewerSubject: managed.ownerSubject,
+              tokenKid: managed.ownerTokenKid,
+              ...(opts?.allowedWorkspaceRoots !== undefined
+                ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
+                : {}),
+            })
+            const cleanInitialPrompt = params.initialPrompt?.trim()
+            if (cleanInitialPrompt) {
+              await this.prompt(forkedSessionId, cleanInitialPrompt, {
+                turnContext: opts?.turnContext,
+                ...(opts?.allowedWorkspaceRoots !== undefined
+                  ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
+                  : {}),
+              })
+            }
+            const finalMeta = this.sessions.get(forkedSessionId)?.meta ?? forkedMeta
+            return { session: finalMeta, strategy: 'native' }
+          }
+        }
       }
-      const seedEvents = managed.events.map((ev, index) => ({
-        ...ev,
-        seq: index,
-        sessionId: forkedSessionId,
-      }))
-      const forkedMeta = await this.createSession({
-        engineId: managed.meta.engineId,
-        cwd: managed.meta.cwd,
-        workspaces: managed.meta.workspaces,
-        title: resolvedTitle,
-        providerId: managed.providerId ?? managed.meta.providerId,
-        modelId: managed.meta.model,
-        reasoningEffort: managed.meta.reasoningEffort,
-        mode: managed.meta.mode,
-        forkedFrom,
-        fixedSessionId: forkedSessionId,
-        resumeNativeId: forkedNativeId,
-        seedEvents,
-        viewerRole: managed.ownerRole,
-        viewerSubject: managed.ownerSubject,
-        tokenKid: managed.ownerTokenKid,
-        ...(opts?.allowedWorkspaceRoots !== undefined
-          ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
-          : {}),
-      })
-      return { session: forkedMeta, strategy: 'native' }
     }
 
-    // Memory-compressed fork: works universally across all engines and supports cross-engine handoff.
+    // Memory-compressed fork: works universally across all engines, supports cross-engine handoff,
+    // and parallelizes context compression with target engine startup to eliminate serial latency.
     const targetEngineId = cleanTargetEngine || source.meta.engineId
     const sameEngine = targetEngineId === source.meta.engineId
     const targetProviderId = params.providerId ?? (sameEngine ? source.providerId : undefined)
@@ -2845,29 +2908,6 @@ export class SessionManager {
     }
     const snapshot = extractForkMemorySnapshot(source.meta, source.events, { artifacts })
 
-    let resolvedMemory: string
-    let memorySource: 'llm' | 'structured' | undefined
-    let modelLabel: string | undefined
-    if (params.memory !== undefined) {
-      resolvedMemory = params.memory.trim()
-    } else {
-      const candidate =
-        snapshot.sourceMessageCount > 0 || snapshot.priorInheritedMemory
-          ? await this.resolveTitleModelCandidate({ probeIfNeeded: true })
-          : undefined
-      const compressed = await compressSessionMemory(snapshot, {
-        focus: cleanFocus,
-        candidate,
-        minCharsForLlm: 800,
-      })
-      if (candidate?.kind === 'claude-cli' && compressed.source !== 'llm') {
-        this.claudeCliTitleBackoffUntil = Date.now() + 5 * 60_000
-      }
-      resolvedMemory = compressed.memory.trim()
-      memorySource = compressed.source
-      modelLabel = compressed.modelLabel
-    }
-
     const now = Date.now()
     const forkedSessionId = `sess_${crypto.randomBytes(8).toString('hex')}`
     const resolvedTitle =
@@ -2881,23 +2921,6 @@ export class SessionManager {
       compressedAt: now,
     }
 
-    const seedEvents: AgentEvent[] = resolvedMemory
-      ? [
-          buildForkMemoryTimelineEvent({
-            sessionId: forkedSessionId,
-            memory: resolvedMemory,
-            origin: forkedFrom,
-            targetEngineId,
-            source: memorySource,
-            modelLabel,
-            sourceMessageCount: snapshot.sourceMessageCount,
-            sourceCharCount: snapshot.sourceCharCount,
-            touchedFiles: snapshot.touchedFiles,
-            ts: now,
-          }),
-        ]
-      : []
-
     // Avoid binding a fresh forked session directly to a parent's temporary managed worktree path.
     const baseCwd = source.meta.worktree?.baseRepoPath || source.meta.cwd
     const extraWorkspaces = (source.meta.workspaces ?? []).filter(
@@ -2905,7 +2928,47 @@ export class SessionManager {
     )
     const resolvedWorkspaces = baseCwd ? [baseCwd, ...extraWorkspaces] : extraWorkspaces
 
-    const forkedMeta = await this.createSession({
+    const compressPromise: Promise<{
+      memory: string
+      source?: 'llm' | 'structured'
+      modelLabel?: string
+    }> =
+      params.memory !== undefined
+        ? Promise.resolve({ memory: params.memory.trim() })
+        : (async () => {
+            try {
+              const needsLlm =
+                snapshot.priorInheritedMemory !== undefined ||
+                (snapshot.sourceCharCount >= FORK_HOT_MIN_CHARS_FOR_LLM &&
+                  snapshot.sourceMessageCount >= FORK_HOT_MIN_MESSAGES_FOR_LLM)
+              const candidate = needsLlm
+                ? await this.resolveTitleModelCandidate({ probeIfNeeded: false, allowClaudeCli: false })
+                : undefined
+              if (needsLlm && !candidate && this.registry) {
+                void this.registry.ensureProvidersProbedForAutoTitle().catch(() => undefined)
+              }
+              const compressed = await compressSessionMemory(snapshot, {
+                focus: cleanFocus,
+                candidate,
+                minCharsForLlm: FORK_HOT_MIN_CHARS_FOR_LLM,
+                minMessagesForLlm: FORK_HOT_MIN_MESSAGES_FOR_LLM,
+                allowCliFallback: false,
+                timeoutMs: FORK_HOT_LLM_TIMEOUT_MS,
+              })
+              return {
+                memory: compressed.memory.trim(),
+                source: compressed.source,
+                modelLabel: compressed.modelLabel,
+              }
+            } catch {
+              return {
+                memory: buildStructuredFallbackMemory(snapshot, { focus: cleanFocus }).trim(),
+                source: 'structured' as const,
+              }
+            }
+          })()
+
+    const createSessionPromise = this.createSession({
       engineId: targetEngineId,
       cwd: baseCwd,
       ...(resolvedWorkspaces.length > 0 ? { workspaces: resolvedWorkspaces } : {}),
@@ -2916,38 +2979,73 @@ export class SessionManager {
       mode: targetMode,
       forkedFrom,
       fixedSessionId: forkedSessionId,
-      seedEvents,
       viewerRole: source.ownerRole,
       viewerSubject: source.ownerSubject,
       tokenKid: source.ownerTokenKid,
+      deferPersistAndBroadcast: true,
       ...(opts?.allowedWorkspaceRoots !== undefined
         ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
         : {}),
     })
 
+    const [compressedResult, forkedMeta] = await Promise.all([compressPromise, createSessionPromise])
+    const resolvedMemory = compressedResult.memory
+    const memorySource = compressedResult.source
+    const modelLabel = compressedResult.modelLabel
+
     const createdManaged = this.sessions.get(forkedSessionId)
-    if (createdManaged && resolvedMemory) {
-      const memoryPrefix = buildForkMemoryInjectionPrefix(resolvedMemory, {
-        parentTitle: source.meta.title,
-        parentEngineId: source.meta.engineId,
-        focus: cleanFocus,
-      })
-      createdManaged.handoffPrefix = memoryPrefix
-      const existingTask = this.tasks.get(forkedSessionId)
-      const aliases = new Set(existingTask?.aliases ?? [])
-      if (createdManaged.nativeId) aliases.add(`host:${targetEngineId}:${createdManaged.nativeId}`)
-      const record: TaskRecord = {
-        meta: createdManaged.meta,
-        aliases: [...aliases],
-        pendingMemoryPrefix: memoryPrefix,
-        ...this.buildTaskOwnershipFields(
-          createdManaged.ownerRole,
-          createdManaged.ownerSubject,
-          createdManaged.ownerTokenKid,
-        ),
+    if (createdManaged) {
+      let memoryPrefix: string | undefined
+      if (resolvedMemory) {
+        const memoryEvent = buildForkMemoryTimelineEvent({
+          sessionId: forkedSessionId,
+          memory: resolvedMemory,
+          origin: forkedFrom,
+          targetEngineId,
+          source: memorySource,
+          modelLabel,
+          sourceMessageCount: snapshot.sourceMessageCount,
+          sourceCharCount: snapshot.sourceCharCount,
+          touchedFiles: snapshot.touchedFiles,
+          ts: now,
+        })
+        const existingEvents = createdManaged.events
+        createdManaged.events = [
+          memoryEvent,
+          ...existingEvents.map((ev, idx) => ({ ...ev, seq: idx + 1 })),
+        ]
+        createdManaged.baseSeq = 0
+        createdManaged.meta.lastSeq = createdManaged.events[createdManaged.events.length - 1]!.seq
+
+        memoryPrefix = buildForkMemoryInjectionPrefix(resolvedMemory, {
+          parentTitle: source.meta.title,
+          parentEngineId: source.meta.engineId,
+          focus: cleanFocus,
+        })
+        createdManaged.handoffPrefix = memoryPrefix
       }
-      this.history.save(record, createdManaged.events)
-      this.tasks.set(forkedSessionId, record)
+
+      createdManaged.meta = this.decorateManagedMeta(createdManaged)
+      if (memoryPrefix || this.shouldPersistManagedSession(targetEngineId, createdManaged.ownerRole ?? 'owner')) {
+        const existingTask = this.tasks.get(forkedSessionId)
+        const aliases = new Set(existingTask?.aliases ?? [])
+        if (createdManaged.nativeId) aliases.add(`host:${targetEngineId}:${createdManaged.nativeId}`)
+        const record: TaskRecord = {
+          meta: createdManaged.meta,
+          aliases: [...aliases],
+          ...(memoryPrefix ? { pendingMemoryPrefix: memoryPrefix } : {}),
+          ...this.buildTaskOwnershipFields(
+            createdManaged.ownerRole,
+            createdManaged.ownerSubject,
+            createdManaged.ownerTokenKid,
+          ),
+        }
+        this.tasks.set(forkedSessionId, record)
+        createdManaged.meta = this.decorateManagedMeta(createdManaged)
+        record.meta = createdManaged.meta
+        this.history.save(record, createdManaged.events)
+      }
+      this.callbacks.onSessionUpdated(createdManaged.meta)
     }
 
     const cleanInitialPrompt = params.initialPrompt?.trim()
@@ -3191,13 +3289,17 @@ export class SessionManager {
     return updated
   }
 
-  private resolveCachedTitleModelCandidate(): ResolvedTitleModelCandidate | undefined {
+  private resolveCachedTitleModelCandidate(opts?: {
+    allowClaudeCli?: boolean
+  }): ResolvedTitleModelCandidate | undefined {
     const fromRegistry = this.registry?.resolveAutoTitleCandidate()
     if (fromRegistry) return fromRegistry
+    const allowClaudeCli = opts?.allowClaudeCli !== false
     return resolveHostAutoTitleFallbackCandidate({
       homeDir: this.hostInspector.getHomeDir(),
       allowProcessEnv: !process.env.VITEST,
       allowClaudeCli:
+        allowClaudeCli &&
         !process.env.VITEST &&
         this.adapters.has('claude') &&
         Date.now() >= this.claudeCliTitleBackoffUntil,
@@ -3207,13 +3309,14 @@ export class SessionManager {
 
   private async resolveTitleModelCandidate(opts?: {
     probeIfNeeded?: boolean
+    allowClaudeCli?: boolean
   }): Promise<ResolvedTitleModelCandidate | undefined> {
     const existing = this.registry?.resolveAutoTitleCandidate()
     if (existing) return existing
     if (opts?.probeIfNeeded && this.registry) {
       await this.registry.ensureProvidersProbedForAutoTitle()
     }
-    return this.resolveCachedTitleModelCandidate()
+    return this.resolveCachedTitleModelCandidate({ allowClaudeCli: opts?.allowClaudeCli })
   }
 
   async regenerateSessionTitle(sessionId: string): Promise<SessionMeta> {

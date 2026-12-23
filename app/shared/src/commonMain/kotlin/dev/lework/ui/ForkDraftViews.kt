@@ -69,9 +69,9 @@ internal fun ForkDraftComposerStrip(
                 )
                 Text(
                     text = if (effectiveStrategy == SessionForkStrategy.NATIVE) {
-                        "正在克隆「${origin.parentTitle}」完整历史并发送消息…"
+                        "正在开启「${origin.parentTitle}」分支并发送消息…"
                     } else {
-                        "正在结合你的消息按需压缩「${origin.parentTitle}」记忆…"
+                        "正在按需压缩「${origin.parentTitle}」记忆并发送消息…"
                     },
                     fontSize = 11.5.sp,
                     color = Everforest.Aqua,
@@ -120,7 +120,7 @@ internal fun ForkDraftComposerStrip(
                     } else {
                         Text(
                             text = when {
-                                effectiveStrategy == SessionForkStrategy.NATIVE -> "· 完整原历史"
+                                effectiveStrategy == SessionForkStrategy.NATIVE -> "· 原生分支（复用缓存）"
                                 !origin.customMemory.isNullOrBlank() -> "· 已自定义记忆"
                                 else -> "· 发送时按需压缩"
                             },
@@ -151,7 +151,7 @@ internal fun ForkDraftComposerStrip(
                             .testTag("draft_fork_strategy_toggle"),
                     ) {
                         Text(
-                            text = if (effectiveStrategy == SessionForkStrategy.MEMORY) "改用完整历史" else "改用按需压缩",
+                            text = if (effectiveStrategy == SessionForkStrategy.MEMORY) "改用原生分支" else "改用按需压缩",
                             fontSize = 10.5.sp,
                             color = Everforest.Grey2,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -259,13 +259,13 @@ internal fun ForkDraftEmptyState(
             Text(
                 text = when {
                     state.draftForkingInProgress && effectiveStrategy == SessionForkStrategy.NATIVE ->
-                        "正在原样克隆父会话完整历史并发送你的消息…"
+                        "正在克隆父会话上下文并发送你的消息…"
                     state.draftForkingInProgress ->
                         "正在结合你的消息按需提炼父会话记忆并开启新会话，完成后立即开始回答…"
                     effectiveStrategy == SessionForkStrategy.NATIVE ->
-                        "输入下一条消息并发送，将在 ${shortEngineLabel(origin.parentEngineId)} 内克隆完整历史并继续对话；取消分叉不会产生额外开销。"
+                        "输入下一条消息并发送，将在 ${shortEngineLabel(origin.parentEngineId)} 内开启独立分支对话并复用上下文缓存；原对话保持不变，取消分叉零开销。"
                     else ->
-                        "输入你的下一条问题或任务即可发送。系统会在发送时结合这条消息按需压缩父会话记忆，剔除无关上下文以节省 Token。"
+                        "输入下一条消息即可开启独立新对话。系统会在发送时结合这条消息按需压缩父会话记忆，剔除无关上下文以节省 Token。"
                 },
                 fontSize = 13.sp,
                 lineHeight = 20.sp,

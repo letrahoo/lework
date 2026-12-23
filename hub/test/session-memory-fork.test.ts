@@ -1,13 +1,15 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentEvent, EngineCapabilities, SessionMeta } from '@lework/protocol'
 import type { EngineAdapter, EngineSession, EngineSessionInit } from '../src/engines/types.ts'
+import type { ModelRegistry } from '../src/registry/model-registry.ts'
 import { SessionManager } from '../src/session-manager.ts'
 import {
   buildStructuredFallbackMemory,
   compressSessionMemory,
+  extractFocusKeywords,
   extractForkMemorySnapshot,
   FORK_MEMORY_TOOL_CALL_PREFIX,
   suggestForkSessionTitle,
@@ -31,6 +33,11 @@ function createMockAdapter(opts: {
   id: string
   displayName?: string
   supportsFork?: boolean
+  liveSupportsNativeFork?: boolean
+  forkError?: Error
+  openDelayMs?: number
+  onOpenStart?: (init: EngineSessionInit) => void
+  onOpenEnd?: (init: EngineSessionInit) => void
   promptsReceived?: Array<{ sessionId: string; text: string }>
   openedInits?: EngineSessionInit[]
 }): EngineAdapter {
@@ -55,9 +62,14 @@ function createMockAdapter(opts: {
       }
     },
     async openSession(init): Promise<EngineSession> {
+      opts.onOpenStart?.(init)
+      if (opts.openDelayMs && opts.openDelayMs > 0) {
+        await new Promise(r => setTimeout(r, opts.openDelayMs))
+      }
       opts.openedInits?.push(init)
       const nativeId = init.resumeNativeId ?? `${opts.id}_native_${++seq}`
       init.onNativeSessionLinked?.(nativeId)
+      opts.onOpenEnd?.(init)
       return {
         sessionId: init.sessionId,
         cwd: init.cwd,
@@ -73,7 +85,11 @@ function createMockAdapter(opts: {
         },
         ...(opts.supportsFork
           ? {
+              supportsNativeFork() {
+                return opts.liveSupportsNativeFork !== false
+              },
               async fork() {
+                if (opts.forkError) throw opts.forkError
                 return { nativeSessionId: `${opts.id}_forked_${++seq}` }
               },
             }
@@ -428,6 +444,337 @@ describe('session memory compression & fork engine', () => {
       expect(childPrompts).toHaveLength(1)
       expect(childPrompts[0]!.text).toContain('实现定时归档脚本')
       expect(childPrompts[0]!.text).toContain('请按上述方案生成归档脚本')
+    } finally {
+      await sm.closeAll()
+      if (prevLeworkHome === undefined) delete process.env.LEWORK_HOME
+      else process.env.LEWORK_HOME = prevLeworkHome
+    }
+  })
+
+  it('ranks relevant middle turns and files deterministically by focus keywords with 0 LLM tokens', async () => {
+    const keywords = extractFocusKeywords('修复 transport.ts 的 WebSocket 心跳超时')
+    expect(keywords).toContain('transport.ts')
+    expect(keywords).toContain('websocket')
+    expect(keywords).toContain('心跳')
+
+    const meta: SessionMeta = {
+      id: 'sess_multi_topic',
+      engineId: 'codex',
+      cwd: '/workspace/lework',
+      title: '多主题排查',
+      state: 'idle',
+      createdAt: 1000,
+      updatedAt: 9000,
+      lastSeq: 12,
+    }
+    const events: AgentEvent[] = [
+      { seq: 0, sessionId: meta.id, ts: 1000, type: 'message.user', messageId: 'u1', text: '先整体检查一下客户端启动慢的问题' },
+      { seq: 1, sessionId: meta.id, ts: 1100, type: 'message.assistant.delta', messageId: 'a1', text: '好的，我们分模块排查。' },
+      { seq: 2, sessionId: meta.id, ts: 1200, type: 'message.user', messageId: 'u2', text: '看一下 WebSocket 心跳在 transport.ts 里为什么超时' },
+      {
+        seq: 3,
+        sessionId: meta.id,
+        ts: 1300,
+        type: 'tool.call',
+        toolCallId: 't_ws',
+        title: 'Edit transport.ts',
+        kind: 'edit',
+        status: 'completed',
+        locations: ['/workspace/lework/app/src/transport.ts'],
+      },
+      {
+        seq: 4,
+        sessionId: meta.id,
+        ts: 1400,
+        type: 'message.assistant.delta',
+        messageId: 'a2',
+        text: '在 transport.ts 中发现心跳超时阈值被写死成了 3 秒，弱网下会触发频繁重连。',
+      },
+      { seq: 5, sessionId: meta.id, ts: 1500, type: 'message.user', messageId: 'u3', text: '顺便把按钮圆角改成 10dp' },
+      {
+        seq: 6,
+        sessionId: meta.id,
+        ts: 1600,
+        type: 'tool.call',
+        toolCallId: 't_css',
+        title: 'Edit theme.kt',
+        kind: 'edit',
+        status: 'completed',
+        locations: ['/workspace/lework/app/src/theme.kt'],
+      },
+      { seq: 7, sessionId: meta.id, ts: 1700, type: 'message.assistant.delta', messageId: 'a3', text: '已调整 theme.kt 的圆角参数。' },
+      { seq: 8, sessionId: meta.id, ts: 1800, type: 'message.user', messageId: 'u4', text: '再顺手更新一下 README 里的截图说明' },
+      {
+        seq: 9,
+        sessionId: meta.id,
+        ts: 1900,
+        type: 'tool.call',
+        toolCallId: 't_doc',
+        title: 'Edit README.md',
+        kind: 'edit',
+        status: 'completed',
+        locations: ['/workspace/lework/README.md'],
+      },
+      { seq: 10, sessionId: meta.id, ts: 2000, type: 'message.assistant.delta', messageId: 'a4', text: '已更新 README.md 说明。' },
+      { seq: 11, sessionId: meta.id, ts: 2100, type: 'message.user', messageId: 'u5', text: '好的，文档没问题了' },
+      { seq: 12, sessionId: meta.id, ts: 2200, type: 'message.assistant.delta', messageId: 'a5', text: '随时可以继续下一个任务。' },
+    ]
+
+    const snap = extractForkMemorySnapshot(meta, events)
+    const memory = buildStructuredFallbackMemory(snap, {
+      focus: '修复 transport.ts 的 WebSocket 心跳超时',
+    })
+    expect(memory).toContain('## 与当前任务相关的历史要点')
+    expect(memory).toContain('心跳超时阈值被写死成了 3 秒')
+    // Matching file `app/src/transport.ts` must float ahead of unrelated more-recently-edited files
+    const filesSectionStart = memory.indexOf('## 涉及文件与产物')
+    expect(filesSectionStart).toBeGreaterThan(-1)
+    const filesSection = memory.slice(filesSectionStart)
+    const transportIdx = filesSection.indexOf('app/src/transport.ts')
+    const readmeIdx = filesSection.indexOf('README.md')
+    expect(transportIdx).toBeGreaterThan(-1)
+    expect(readmeIdx).toBeGreaterThan(-1)
+    expect(transportIdx).toBeLessThan(readmeIdx)
+
+    // `allowCliFallback: false` never cold-spawns claude CLI even when passed a claude-cli candidate
+    let cliSpawned = 0
+    const noCliRes = await compressSessionMemory(snap, {
+      focus: '修复心跳超时',
+      allowCliFallback: false,
+      candidate: {
+        kind: 'claude-cli',
+        providerId: 'sub_claude',
+        providerName: 'Claude Code CLI',
+        binaryPath: '/usr/local/bin/claude',
+        modelId: 'haiku',
+      },
+      execClaudeCliImpl: async () => {
+        cliSpawned++
+        return 'should never run'
+      },
+    })
+    expect(cliSpawned).toBe(0)
+    expect(noCliRes.source).toBe('structured')
+
+    // Compact sessions below `minCharsForLlm` or `minMessagesForLlm` skip HTTP LLM roundtrip completely
+    let httpCalls = 0
+    const skippedRes = await compressSessionMemory(snap, {
+      focus: '修复心跳超时',
+      minCharsForLlm: 8_000,
+      minMessagesForLlm: 6,
+      candidate: {
+        kind: 'http',
+        providerId: 'test_http',
+        providerName: 'Fast HTTP',
+        baseUrl: 'https://api.example.com',
+        apiKey: 'sk-test',
+        wireApis: ['openai-chat'],
+        modelId: 'gpt-4o-mini',
+      },
+      fetchImpl: (async () => {
+        httpCalls++
+        return { ok: true, json: async () => ({ choices: [{ message: { content: 'unused' } }] }) } as Response
+      }) as typeof fetch,
+    })
+    expect(httpCalls).toBe(0)
+    expect(skippedRes.source).toBe('structured')
+  })
+
+  it('parallelizes HTTP memory compression with target engine openSession on long sessions', async () => {
+    const repoDir = makeTmpDir('lework-mf-par-repo-')
+    const dataDir = makeTmpDir('lework-mf-par-home-')
+    const prevLeworkHome = process.env.LEWORK_HOME
+    process.env.LEWORK_HOME = dataDir
+
+    let openStart = 0
+    let openEnd = 0
+    let fetchStart = 0
+    let fetchEnd = 0
+
+    const slowBootAdapter = createMockAdapter({
+      id: 'codex',
+      displayName: 'Codex',
+      supportsFork: false,
+      openDelayMs: 90,
+      onOpenStart: init => {
+        if (init.sessionId !== parentId) openStart = Date.now()
+      },
+      onOpenEnd: init => {
+        if (init.sessionId !== parentId) openEnd = Date.now()
+      },
+    })
+
+    const fakeRegistry = {
+      resolveAutoTitleCandidate: () => ({
+        kind: 'http' as const,
+        providerId: 'fast_http',
+        providerName: 'Fast HTTP',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-test',
+        wireApis: ['openai-chat' as const],
+        modelId: 'gpt-4o-mini',
+      }),
+      resolveSessionEnv: () => undefined,
+      ensureProvidersProbedForAutoTitle: async () => {},
+    } as unknown as ModelRegistry
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((async () => {
+      fetchStart = Date.now()
+      await new Promise(r => setTimeout(r, 90))
+      fetchEnd = Date.now()
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: '## 核心目标与约束\n- 并发压缩并启动新会话验证通过',
+              },
+            },
+          ],
+        }),
+      } as Response
+    }) as typeof fetch)
+
+    let parentId = ''
+    const sm = new SessionManager(
+      [repoDir],
+      [slowBootAdapter],
+      { onEvent: () => {}, onSessionUpdated: () => {} },
+      fakeRegistry,
+    )
+
+    try {
+      const parent = await sm.createSession({ engineId: 'codex', cwd: repoDir, title: '超长重构任务' })
+      parentId = parent.id
+      // Populate >= 6 messages and >= 8,000 chars so the hot path invokes the fast HTTP model
+      const longChunk = '需要保留的关键实现细节与上下文分析说明。'.repeat(110)
+      for (let i = 0; i < 4; i++) {
+        await sm.prompt(parent.id, `第 ${i + 1} 轮需求：${longChunk}`)
+        await new Promise(r => setTimeout(r, 15))
+      }
+
+      const forked = await sm.forkSessionDetailed({
+        sessionId: parent.id,
+        strategy: 'memory',
+        focus: '只关注最后一步缓存优化',
+      })
+
+      expect(forked.strategy).toBe('memory')
+      expect(forked.memory).toContain('并发压缩并启动新会话验证通过')
+      // Verify true overlapping parallel execution of HTTP compression & engine openSession
+      expect(openStart).toBeGreaterThan(0)
+      expect(fetchStart).toBeGreaterThan(0)
+      expect(openStart).toBeLessThan(fetchEnd)
+      expect(fetchStart).toBeLessThan(openEnd)
+
+      // Seeded ForkMemoryCard is at seq 0
+      const snap = sm.subscribeSnapshot(forked.session.id, -1)
+      expect(snap.events[0]?.seq).toBe(0)
+      expect(snap.events[0]?.type).toBe('tool.call')
+    } finally {
+      fetchSpy.mockRestore()
+      await sm.closeAll()
+      if (prevLeworkHome === undefined) delete process.env.LEWORK_HOME
+      else process.env.LEWORK_HOME = prevLeworkHome
+    }
+  })
+
+  it('falls back seamlessly from native fork to fast memory fork when live ACP lacks session/fork, and keeps two independent conversations for both paths', async () => {
+    const repoDir = makeTmpDir('lework-mf-fallback-repo-')
+    const dataDir = makeTmpDir('lework-mf-fallback-home-')
+    const prevLeworkHome = process.env.LEWORK_HOME
+    process.env.LEWORK_HOME = dataDir
+
+    const promptsReceived: Array<{ sessionId: string; text: string }> = []
+    // Case 1: ACP adapter advertises capabilities.fork = true, but live session returns supportsNativeFork() = false
+    const claudeNoForkRuntime = createMockAdapter({
+      id: 'claude',
+      displayName: 'Claude',
+      supportsFork: true,
+      liveSupportsNativeFork: false,
+      promptsReceived,
+    })
+    // Case 2: ACP live session throws an unsupported method error when fork() is invoked
+    const agyThrowingFork = createMockAdapter({
+      id: 'agy',
+      displayName: 'AGY',
+      supportsFork: true,
+      liveSupportsNativeFork: true,
+      forkError: new Error('当前 AGY ACP 版本暂不支持会话分支（session/fork）。'),
+      promptsReceived,
+    })
+    // Case 3: Native fork fully supported (Codex thread/fork)
+    const codexNative = createMockAdapter({
+      id: 'codex',
+      displayName: 'Codex',
+      supportsFork: true,
+      liveSupportsNativeFork: true,
+      promptsReceived,
+    })
+
+    const sm = new SessionManager(
+      [repoDir],
+      [claudeNoForkRuntime, agyThrowingFork, codexNative],
+      { onEvent: () => {}, onSessionUpdated: () => {} },
+    )
+
+    try {
+      // 1. Live `supportsNativeFork() === false` -> auto-fallback to memory fork
+      const claudeParent = await sm.createSession({ engineId: 'claude', cwd: repoDir, title: '分析限流算法' })
+      await sm.prompt(claudeParent.id, '先评估令牌桶和滑动窗口')
+      await new Promise(r => setTimeout(r, 20))
+
+      const claudeForked = await sm.forkSessionDetailed({
+        sessionId: claudeParent.id,
+        strategy: 'native',
+        focus: '优先实现滑动窗口限流',
+      })
+      expect(claudeForked.strategy).toBe('memory')
+      expect(claudeForked.session.id).not.toBe(claudeParent.id)
+      expect(claudeForked.session.forkedFrom?.strategy).toBe('memory')
+      expect(claudeForked.memory).toContain('滑动窗口')
+
+      // 2. Live `fork()` throws unsupported error -> auto-fallback to memory fork
+      const agyParent = await sm.createSession({ engineId: 'agy', cwd: repoDir, title: '整理发布清单' })
+      await sm.prompt(agyParent.id, '列出 Android 与 Desktop 发版检查项')
+      await new Promise(r => setTimeout(r, 20))
+
+      const agyForked = await sm.forkSessionDetailed({
+        sessionId: agyParent.id,
+        strategy: 'native',
+        focus: '只看 Android 签名检查',
+      })
+      expect(agyForked.strategy).toBe('memory')
+      expect(agyForked.session.id).not.toBe(agyParent.id)
+      expect(agyForked.memory).toContain('Android')
+
+      // 3. True native fork -> BOTH parent and child exist as two independent conversations!
+      const codexParent = await sm.createSession({ engineId: 'codex', cwd: repoDir, title: '重写路由模块' })
+      await sm.prompt(codexParent.id, '先理清当前路由表结构')
+      await new Promise(r => setTimeout(r, 20))
+      const parentSeqBeforeFork = sm.subscribeSnapshot(codexParent.id, -1).events.length
+
+      const codexForked = await sm.forkSessionDetailed({
+        sessionId: codexParent.id,
+        strategy: 'native',
+        focus: '探索零拷贝路由方案',
+      })
+      expect(codexForked.strategy).toBe('native')
+      expect(codexForked.session.id).not.toBe(codexParent.id)
+      expect(codexForked.session.title).toBe('探索零拷贝路由方案')
+      expect(codexForked.session.forkedFrom?.parentSessionId).toBe(codexParent.id)
+      expect(codexForked.session.forkedFrom?.strategy).toBe('native')
+
+      // Sending a new prompt in the forked conversation must NOT mutate the parent conversation
+      await sm.prompt(codexForked.session.id, '开始写零拷贝原型')
+      await new Promise(r => setTimeout(r, 20))
+
+      const allIds = sm.listSessions().map(s => s.id)
+      expect(allIds).toContain(codexParent.id)
+      expect(allIds).toContain(codexForked.session.id)
+      expect(sm.subscribeSnapshot(codexParent.id, -1).events.length).toBe(parentSeqBeforeFork)
+      expect(sm.subscribeSnapshot(codexForked.session.id, -1).events.length).toBeGreaterThan(parentSeqBeforeFork)
     } finally {
       await sm.closeAll()
       if (prevLeworkHome === undefined) delete process.env.LEWORK_HOME

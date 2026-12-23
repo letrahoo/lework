@@ -1,5 +1,6 @@
 package dev.lework.store
 
+import dev.lework.platform.epochMillis
 import dev.lework.protocol.ErrorCode
 import dev.lework.protocol.SESSION_MEMORY_FORK_CAPABILITY
 import dev.lework.protocol.SessionForkParams
@@ -7,6 +8,7 @@ import dev.lework.protocol.SessionForkPreviewResult
 import dev.lework.protocol.SessionForkResult
 import dev.lework.protocol.SessionForkStrategy
 import dev.lework.protocol.SessionMeta
+import dev.lework.protocol.SessionUsageResult
 import dev.lework.transport.HubTransport
 import dev.lework.transport.RpcCallException
 import kotlinx.coroutines.CancellationException
@@ -18,6 +20,42 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+internal const val SMART_NATIVE_FORK_CACHE_WINDOW_MS = 15L * 60L * 1000L
+internal const val SMART_NATIVE_FORK_MAX_CONTEXT_PERCENT = 60.0
+internal const val SMART_NATIVE_FORK_MAX_LAST_SEQ = 160
+
+/**
+ * Smart default strategy selector for lazy Fork drafts:
+ * - Warm, healthy same-engine sessions with native fork support default to [SessionForkStrategy.NATIVE]
+ *   (instant, zero compression latency, reuses engine Prompt/KV cache).
+ * - Heavy/bloated contexts, cold/stale sessions (cache expired), or engines without native fork
+ *   default to [SessionForkStrategy.MEMORY] (parallelized on-demand compression).
+ */
+internal fun resolveDefaultForkStrategy(
+    targetSession: SessionMeta,
+    nativeForkSupported: Boolean,
+    sessionUsage: SessionUsageResult?,
+    nowMs: Long = epochMillis(),
+): SessionForkStrategy {
+    if (!nativeForkSupported) return SessionForkStrategy.MEMORY
+
+    val matchingUsage = sessionUsage?.takeIf { it.supported && it.sessionId == targetSession.id }
+    if (matchingUsage != null && matchingUsage.contextPercent >= SMART_NATIVE_FORK_MAX_CONTEXT_PERCENT) {
+        return SessionForkStrategy.MEMORY
+    }
+
+    if (targetSession.lastSeq >= SMART_NATIVE_FORK_MAX_LAST_SEQ) {
+        return SessionForkStrategy.MEMORY
+    }
+
+    val ageMs = nowMs - targetSession.updatedAt
+    if (targetSession.updatedAt > 0L && ageMs in 0L..SMART_NATIVE_FORK_CACHE_WINDOW_MS) {
+        return SessionForkStrategy.NATIVE
+    }
+
+    return SessionForkStrategy.MEMORY
+}
 
 internal sealed interface ForkSessionPanel {
     val sessionId: String
