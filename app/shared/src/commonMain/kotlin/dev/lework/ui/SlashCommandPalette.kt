@@ -248,12 +248,12 @@ internal fun buildAvailableSlashCommands(
                     ResolvedSlashCommand(
                         name = "fork",
                         description = if (state.hubSupportsMemoryFork) {
-                            "压缩记忆并分叉新会话（支持跨引擎）"
+                            "关联当前会话并开启分叉草稿（发消息时按需压缩记忆）"
                         } else {
                             "从当前进度创建独立分支会话"
                         },
                         inputHint = if (state.hubSupportsMemoryFork) {
-                            "侧重方向或下一步目标（可选）"
+                            "首条消息内容（可选）"
                         } else {
                             "分支名称（可选）"
                         },

@@ -2701,6 +2701,7 @@ export class SessionManager {
     const compressed = await compressSessionMemory(snapshot, {
       focus: cleanFocus,
       candidate,
+      minCharsForLlm: 800,
     })
     if (candidate?.kind === 'claude-cli' && compressed.source !== 'llm') {
       this.claudeCliTitleBackoffUntil = Date.now() + 5 * 60_000
@@ -2857,6 +2858,7 @@ export class SessionManager {
       const compressed = await compressSessionMemory(snapshot, {
         focus: cleanFocus,
         candidate,
+        minCharsForLlm: 800,
       })
       if (candidate?.kind === 'claude-cli' && compressed.source !== 'llm') {
         this.claudeCliTitleBackoffUntil = Date.now() + 5 * 60_000

@@ -88,6 +88,7 @@ internal fun parseForkMemoryMeta(item: ChatTimelineItem.Tool): ParsedForkMemoryM
 internal fun ForkMemoryCard(
     item: ChatTimelineItem.Tool,
     defaultExpanded: Boolean,
+    firstUserMessageText: String? = null,
     onOpenParentSession: ((String) -> Unit)? = null,
 ) {
     val meta = remember(item.id, item.input, item.output) { parseForkMemoryMeta(item) }
@@ -274,15 +275,20 @@ internal fun ForkMemoryCard(
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (!meta.focus.isNullOrBlank()) {
+                        val distinctFocus = meta.focus?.trim()?.takeIf { f ->
+                            f.isNotEmpty() && f != firstUserMessageText?.trim()
+                        }
+                        if (distinctFocus != null) {
                             Surface(
                                 shape = RoundedCornerShape(7.dp),
                                 color = Everforest.Bg2,
                             ) {
                                 Text(
-                                    text = "侧重方向：${meta.focus}",
+                                    text = "侧重方向：$distinctFocus",
                                     fontSize = 11.5.sp,
                                     color = Everforest.BoldGold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }

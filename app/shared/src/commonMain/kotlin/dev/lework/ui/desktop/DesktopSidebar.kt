@@ -2759,7 +2759,7 @@ private fun DesktopSessionRow(
                     add(
                         LeworkContextMenuEntry.Action(
                             id = "fork_${session.id}",
-                            label = "分叉新会话…",
+                            label = "分叉新会话",
                             icon = Icons.Rounded.AccountTree,
                             onClick = onFork,
                         ),

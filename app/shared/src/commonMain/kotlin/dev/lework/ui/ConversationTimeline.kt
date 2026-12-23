@@ -236,9 +236,10 @@ internal fun ConversationStreamView(
         }
     }
     val isDesktop = isDesktopPlatform()
-    val hasUserMessages = remember(transcript.items) {
-        transcript.items.any { it is ChatTimelineItem.User }
+    val firstUserMessageText = remember(transcript.items) {
+        transcript.items.firstOrNull { it is ChatTimelineItem.User }?.let { (it as ChatTimelineItem.User).text }
     }
+    val hasUserMessages = firstUserMessageText != null
     val segments = remember(transcript.items, isDesktop) { groupTimelineSegments(transcript.items, isDesktop) }
     val reversedSegments = remember(segments) { segments.asReversed() }
     val latestErrorNoticeId = remember(transcript.items) {
@@ -1094,6 +1095,7 @@ internal fun ConversationStreamView(
                             subagents = subagents,
                             onOpenSubagent = onOpenSubagent,
                             hasUserMessages = hasUserMessages,
+                            firstUserMessageText = firstUserMessageText,
                             onOpenParentSession = onOpenParentSession,
                             isTailCancelledNotice = segment.item is ChatTimelineItem.Notice &&
                                 segment.item.kind == TimelineNoticeKind.CANCELLED &&
@@ -1964,6 +1966,7 @@ private fun MessageTimelineRow(
     subagents: List<SubagentSummary> = emptyList(),
     onOpenSubagent: ((SubagentSummary) -> Unit)? = null,
     hasUserMessages: Boolean = true,
+    firstUserMessageText: String? = null,
     onOpenParentSession: ((String) -> Unit)? = null,
     isTailCancelledNotice: Boolean = false,
     onInlineRetry: (() -> Unit)? = null,
@@ -2218,6 +2221,7 @@ private fun MessageTimelineRow(
                 ForkMemoryCard(
                     item = item,
                     defaultExpanded = !hasUserMessages,
+                    firstUserMessageText = firstUserMessageText,
                     onOpenParentSession = onOpenParentSession,
                 )
             } else if (isSubagentDispatchTool(item)) {

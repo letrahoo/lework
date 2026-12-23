@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import dev.lework.platform.MAX_ATTACHED_FILES
 import dev.lework.platform.canPickFiles
 import dev.lework.platform.canPickImages
+import dev.lework.protocol.SessionForkStrategy
 import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
 import dev.lework.store.ConsoleUiState
@@ -99,6 +100,10 @@ internal fun DesktopComposer(
     onSelectSlashCommand: (ResolvedSlashCommand) -> Unit = {},
     onToggleTurnGrant: (String) -> Unit = {},
     onUpdateTurnGrantSelections: (String, List<String>) -> Unit = { _, _ -> },
+    onOpenForkParent: () -> Unit = {},
+    onClearForkOrigin: () -> Unit = {},
+    onToggleForkStrategy: (SessionForkStrategy) -> Unit = {},
+    onPreviewForkMemory: () -> Unit = {},
 ) {
     val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
     val isSessionRunning = activeSess != null &&
@@ -163,12 +168,14 @@ internal fun DesktopComposer(
         }
     }
     val submitDraft = {
-        val currentLive = fieldSync.fieldValue.text
-        if (currentLive != text) {
-            onTextChange(currentLive)
+        if (!state.draftForkingInProgress) {
+            val currentLive = fieldSync.fieldValue.text
+            if (currentLive != text) {
+                onTextChange(currentLive)
+            }
+            fieldSync.expectExternalSync()
+            onSend()
         }
-        fieldSync.expectExternalSync()
-        onSend()
     }
     val selectSlashCommand: (ResolvedSlashCommand) -> Unit = { cmd ->
         browseSlashManually = false
@@ -312,6 +319,17 @@ internal fun DesktopComposer(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                state.activeDraftForkOrigin?.let { forkOrigin ->
+                    ForkDraftComposerStrip(
+                        origin = forkOrigin,
+                        selectedEngineId = state.selectedEngineId,
+                        isForkingInProgress = state.draftForkingInProgress,
+                        onOpenParent = onOpenForkParent,
+                        onToggleStrategy = onToggleForkStrategy,
+                        onPreviewMemory = onPreviewForkMemory,
+                        onClear = onClearForkOrigin,
+                    )
+                }
                 if (queuedCount > 0) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1039,27 +1057,40 @@ internal fun DesktopComposer(
                         }
 
                         if (!isSessionRunning || canQueueWhileRunning) {
+                            val sendEnabled = hasDraft && !state.draftForkingInProgress
                             LeworkTooltip(
-                                label = if (canQueueWhileRunning) "加入待发队列" else "发送消息",
-                                shortcut = if (hasDraft) "Enter" else null,
-                                subtitle = if (!hasDraft) "输入内容或添加附件后发送" else null,
+                                label = when {
+                                    state.draftForkingInProgress -> "正在按需压缩记忆并发送…"
+                                    canQueueWhileRunning -> "加入待发队列"
+                                    else -> "发送消息"
+                                },
+                                shortcut = if (sendEnabled) "Enter" else null,
+                                subtitle = if (!hasDraft && !state.draftForkingInProgress) "输入内容或添加附件后发送" else null,
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (hasDraft) Everforest.Green else Everforest.Bg2,
+                                    color = if (sendEnabled || state.draftForkingInProgress) Everforest.Green else Everforest.Bg2,
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(CircleShape)
-                                        .clickable(enabled = hasDraft) { submitDraft() }
+                                        .clickable(enabled = sendEnabled) { submitDraft() }
                                         .testTag("composer_send_btn"),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ArrowUpward,
-                                            contentDescription = if (canQueueWhileRunning) "排队发送" else "发送",
-                                            tint = if (hasDraft) Everforest.BgDim else Everforest.Grey0,
-                                            modifier = Modifier.size(17.dp),
-                                        )
+                                        if (state.draftForkingInProgress) {
+                                            CircularProgressIndicator(
+                                                color = Everforest.BgDim,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                contentDescription = if (canQueueWhileRunning) "排队发送" else "发送",
+                                                tint = if (sendEnabled) Everforest.BgDim else Everforest.Grey0,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }

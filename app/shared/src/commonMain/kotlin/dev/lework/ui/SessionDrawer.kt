@@ -2987,7 +2987,7 @@ private fun SessionDrawerRow(
             )
             if (onFork != null) {
                 DropdownMenuItem(
-                    text = { Text("分叉新会话…", fontSize = 13.sp, color = Everforest.Fg) },
+                    text = { Text("分叉新会话", fontSize = 13.sp, color = Everforest.Fg) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.AccountTree,

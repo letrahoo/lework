@@ -484,13 +484,13 @@ export function buildStructuredFallbackMemory(
 }
 
 const MEMORY_COMPRESSOR_SYSTEM_PROMPT = [
-  '你是上下文记忆压缩专家，负责把一段较长的 AI 编程/任务对话提炼成一份高密度、结构化、可直接交给全新会话接续执行的「交接记忆（Handoff Memory）」。',
+  '你是上下文记忆压缩专家，负责把一段较长的 AI 编程/任务对话按需提炼成一份高密度、结构化、可直接交给全新会话接续执行的「交接记忆（Handoff Memory）」。',
   '严格遵守以下原则：',
   '1. 语言与源对话保持一致（中文对话输出中文，英文对话输出英文）。',
   '2. 只保留高价值事实，彻底剔除寒暄、重复试错日志与冗长工具输出，但必须明确保留：已否决的错误方向（避免新会话重踩坑）、精确的相对文件路径/符号名/分支名/命令、未解决的报错或失败测试。',
   '3. 严禁编造任何源对话中未出现的文件、结论或进度。',
-  '4. 如果用户指定了「侧重方向 / 下一步目标」，优先保留与该目标强相关的上下文，并大幅裁剪无关支线。',
-  '5. 使用简洁的 Markdown 分节（仅保留有内容的节，总长度控制在 400–1400 字左右，不要外层代码围栏）：',
+  '4. 【按需裁剪（省 Token 核心）】如果提供了「用户即将发送的新消息 / 侧重方向」，请以该请求为核心锚点：只保留完成该请求真正需要的背景、约束、决策、文件路径与报错，激进丢弃与之无关的早期讨论与支线任务。',
+  '5. 使用简洁的 Markdown 分节（仅保留有内容的节，聚焦模式下尽量控制在 250–1000 字，通用模式 400–1400 字，不要外层代码围栏）：',
   '   - ## 核心目标与约束',
   '   - ## 已达成结论与关键决策',
   '   - ## 当前进度与变更文件',
@@ -562,7 +562,9 @@ function buildCompressorUserMessage(snapshot: ForkMemorySnapshot, focus?: string
   }
   const cleanFocus = focus?.trim()
   if (cleanFocus) {
-    parts.push(`用户指定的侧重方向 / 下一步目标：${cleanFocus}`)
+    parts.push(
+      `用户即将发送的新消息 / 侧重方向（请仅保留与完成该请求强相关的上下文以节省 Token）：\n${cleanFocus}`,
+    )
   }
   if (snapshot.priorInheritedMemory) {
     parts.push(`此前已继承的前序压缩记忆：\n${snapshot.priorInheritedMemory.slice(0, 4_000)}`)
@@ -791,6 +793,8 @@ export async function compressSessionMemory(
   opts?: {
     focus?: string
     candidate?: ResolvedTitleModelCandidate
+    /** When > 0, skip the LLM roundtrip for tiny sessions that are already shorter than this threshold. */
+    minCharsForLlm?: number
     timeoutMs?: number
     signal?: AbortSignal
     fetchImpl?: typeof fetch
@@ -801,7 +805,14 @@ export async function compressSessionMemory(
     return { memory: '', source: 'structured' }
   }
 
-  const candidate = opts?.candidate
+  const minCharsForLlm = opts?.minCharsForLlm ?? 0
+  const skipLlmForTinySession =
+    minCharsForLlm > 0 &&
+    !snapshot.priorInheritedMemory &&
+    snapshot.sourceMessageCount <= 2 &&
+    snapshot.sourceCharCount < minCharsForLlm
+
+  const candidate = skipLlmForTinySession ? undefined : opts?.candidate
   if (candidate) {
     const userMessage = buildCompressorUserMessage(snapshot, opts?.focus)
     const ctl = new AbortController()
@@ -900,14 +911,11 @@ export function buildForkMemoryInjectionPrefix(
     attrs.push(`source_engine="${origin.parentEngineId.trim().replace(/"/g, "'")}"`)
   }
   const openTag = attrs.length > 0 ? `<inherited_session_memory ${attrs.join(' ')}>` : '<inherited_session_memory>'
-  const parts = [`${openTag}\n${cleanMemory}\n</inherited_session_memory>`]
-  if (origin.focus?.trim()) {
-    parts.push(`本次分叉侧重方向：${origin.focus.trim()}`)
-  }
-  parts.push(
-    '以上是从原会话压缩继承的上下文记忆，请直接在此基础上响应下方当前请求，无需重复复述上述记忆全文。',
-  )
-  parts.push('当前用户请求：')
+  const parts = [
+    `${openTag}\n${cleanMemory}\n</inherited_session_memory>`,
+    '以上是从原会话按需压缩继承的上下文记忆，请直接在此基础上响应下方当前请求，无需重复复述上述记忆全文。',
+    '当前用户请求：',
+  ]
   return parts.join('\n\n')
 }
 

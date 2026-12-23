@@ -10,6 +10,7 @@ import dev.lework.platform.JvmPlatformTestHooks
 import dev.lework.protocol.*
 import dev.lework.store.*
 import dev.lework.ui.*
+import dev.lework.ui.desktop.DesktopComposer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -100,6 +101,186 @@ class SessionMemoryForkTest {
             parseLocalSlashAction("/fork 聚焦鉴权重构", stateWithCap),
         )
     }
+
+    @Test
+    fun lazyForkDraftBindsWithoutRpcAndCompressesOnSend() = runTest {
+        val transport = FakeHubTransport().apply {
+            customCapabilities = listOf("stream", "approvals", SESSION_MEMORY_FORK_CAPABILITY)
+            customEngines = listOf(dshNoNativeForkEngine(), codexNativeForkEngine())
+        }
+        val parent = SessionMeta(
+            id = "sess_parent_lazy",
+            engineId = "dsh",
+            cwd = "/tmp/repo",
+            title = "排查重连超时",
+            state = SessionState.IDLE,
+            createdAt = 10L,
+            updatedAt = 20L,
+            lastSeq = 2,
+        )
+        transport.sessions.add(parent)
+
+        val storeScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(storeScope, transport)
+            store.bootstrapOrConnect()
+            runCurrent()
+            store.selectSession(parent.id)
+            runCurrent()
+
+            // Clicking Fork binds client-side draft with ZERO RPCs and ZERO token compression!
+            store.startForkDraft(sessionId = parent.id)
+            runCurrent()
+            assertNull(store.state.value.activeSessionId)
+            assertEquals(parent.id, store.state.value.activeDraftForkOrigin?.parentSessionId)
+            assertTrue(transport.forkPreviewCalls.isEmpty())
+            assertTrue(transport.forkCalls.isEmpty())
+
+            // Cancelling the fork draft preserves any typed text with ZERO RPCs
+            store.updateSessionDraft("先保留这段输入")
+            store.clearDraftForkOrigin()
+            runCurrent()
+            assertNull(store.state.value.activeDraftForkOrigin)
+            assertEquals("先保留这段输入", store.state.value.activeDraftText)
+            assertTrue(transport.forkPreviewCalls.isEmpty())
+            assertTrue(transport.forkCalls.isEmpty())
+
+            // Re-bind via /fork with prefilled text and switch target engine to Codex
+            store.startForkDraft(sessionId = parent.id, initialPromptText = "把重连超时改成 8 秒并补单测")
+            runCurrent()
+            assertEquals("把重连超时改成 8 秒并补单测", store.state.value.activeDraftText)
+            store.selectEngineAndModel("codex")
+            runCurrent()
+            assertEquals("codex", store.state.value.selectedEngineId)
+            assertEquals(SessionForkStrategy.MEMORY, store.state.value.activeDraftForkOrigin?.strategy)
+            assertTrue(transport.forkPreviewCalls.isEmpty())
+            assertTrue(transport.forkCalls.isEmpty())
+
+            // Failure during send-time fork must preserve draftForkOrigin for retry
+            transport.forkSessionException = RuntimeException("主机短暂不可达")
+            store.sendPrompt("把重连超时改成 8 秒并补单测")
+            runCurrent()
+            assertEquals(parent.id, store.state.value.activeDraftForkOrigin?.parentSessionId)
+            assertFalse(store.state.value.draftForkingInProgress)
+
+            // Sending succeeds: Hub compresses parent on-demand using the exact outgoing message as focus
+            transport.forkSessionException = null
+            store.sendPrompt("把重连超时改成 8 秒并补单测")
+            runCurrent()
+
+            assertTrue(transport.forkPreviewCalls.isEmpty())
+            val lastFork = transport.forkCalls.last()
+            assertEquals(parent.id, lastFork.sessionId)
+            assertEquals(SessionForkStrategy.MEMORY, lastFork.strategy)
+            assertEquals("codex", lastFork.engineId)
+            assertEquals("把重连超时改成 8 秒并补单测", lastFork.focus)
+            assertNull(lastFork.memory)
+
+            val createdId = store.state.value.activeSessionId
+            assertNotNull(createdId)
+            assertTrue(createdId.startsWith("sess_fork_"))
+            assertNull(store.state.value.activeDraftForkOrigin)
+            assertFalse(store.state.value.draftForkingInProgress)
+            assertEquals(createdId to "把重连超时改成 8 秒并补单测", transport.sentPrompts.last())
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun lazyForkDraftExplicitPreviewPassesTypedDraftAsFocus() = runTest {
+        val transport = FakeHubTransport().apply {
+            customCapabilities = listOf("stream", "approvals", SESSION_MEMORY_FORK_CAPABILITY)
+            customEngines = listOf(dshNoNativeForkEngine(), codexNativeForkEngine())
+        }
+        val parent = SessionMeta(
+            id = "sess_parent_preview",
+            engineId = "codex",
+            cwd = "/tmp/repo",
+            title = "接口重构",
+            state = SessionState.IDLE,
+            createdAt = 10L,
+            updatedAt = 20L,
+            lastSeq = 2,
+        )
+        transport.sessions.add(parent)
+
+        val storeScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(storeScope, transport)
+            store.bootstrapOrConnect()
+            runCurrent()
+            store.startForkDraft(sessionId = parent.id, initialPromptText = "聚焦错误码收敛")
+            runCurrent()
+            assertTrue(transport.forkPreviewCalls.isEmpty())
+
+            store.openDraftForkMemoryPreview()
+            runCurrent()
+            assertEquals(1, transport.forkPreviewCalls.size)
+            assertEquals("聚焦错误码收敛", transport.forkPreviewCalls.first().focus)
+            assertTrue(store.sessionFork.panel.value is ForkSessionPanel.Ready)
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun forkDraftStripAndEmptyStateRenderLazyControls() =
+        runDesktopComposeUiTest(width = 860, height = 560) {
+            val origin = DraftForkOrigin(
+                parentSessionId = "sess_origin_1",
+                parentTitle = "排查断连问题",
+                parentEngineId = "codex",
+                parentHostId = "hub_1",
+                parentCwd = "/tmp/repo",
+                strategy = SessionForkStrategy.MEMORY,
+                nativeForkSupported = true,
+            )
+            var cleared = false
+            var previewed = false
+            var toggledTo: SessionForkStrategy? = null
+            val state = ConsoleUiState(
+                hasEnteredWorkspace = true,
+                connectionStatus = ConnectionStatus.CONNECTED,
+                engines = listOf(codexNativeForkEngine()),
+                selectedEngineId = "codex",
+                activeSessionId = null,
+                draftForkOrigin = origin,
+            )
+
+            setContent {
+                MaterialTheme(colorScheme = EverforestColorScheme) {
+                    Box(modifier = Modifier.size(860.dp, 560.dp)) {
+                        DesktopComposer(
+                            state = state,
+                            text = "把超时改成 8 秒",
+                            onTextChange = {},
+                            onOpenWorkspaceDialog = {},
+                            onOpenModelPicker = {},
+                            onSelectMode = {},
+                            onSend = {},
+                            onCancel = {},
+                            onPickImage = {},
+                            onRemoveImage = {},
+                            onSelectMentionFile = {},
+                            onDismissMention = {},
+                            onClearForkOrigin = { cleared = true },
+                            onToggleForkStrategy = { toggledTo = it },
+                            onPreviewForkMemory = { previewed = true },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            onNodeWithTag("draft_fork_composer_strip").assertIsDisplayed()
+            onNodeWithTag("draft_fork_strategy_toggle").performClick()
+            assertEquals(SessionForkStrategy.NATIVE, toggledTo)
+            onNodeWithTag("draft_fork_preview_btn").performClick()
+            assertTrue(previewed)
+            onNodeWithTag("draft_fork_clear_btn").performClick()
+            assertTrue(cleared)
+        }
 
     @Test
     fun controllerPreviewsRegeneratesAndCreatesCrossEngineMemoryFork() = runTest {
