@@ -16,6 +16,9 @@ object JvmPlatformTestHooks {
     private val _foreground = MutableStateFlow(true)
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
 
+    private val _clipboardFocusEpoch = MutableStateFlow(0L)
+    val clipboardFocusEpoch: StateFlow<Long> = _clipboardFocusEpoch.asStateFlow()
+
     private val _networkEpoch = MutableStateFlow(0L)
     val networkEpoch: StateFlow<Long> = _networkEpoch.asStateFlow()
 
@@ -36,6 +39,12 @@ object JvmPlatformTestHooks {
     var clipboardText: String = ""
     var clipboardHtml: String? = null
     var clipboardWriteSucceeds: Boolean = true
+    var clipboardChangeCount: Long = 0L
+    var lastAppWrittenClipboardChangeCount: Long? = null
+    var clipboardChangeTokenOverride: String? = null
+    var clipboardHasTextOverride: Boolean? = null
+    var clipboardReadableNow: Boolean = true
+    var clipboardReadCount: Int = 0
     val openedUrls = mutableListOf<String>()
     val openedLocalFiles = mutableListOf<String>()
     var canOpenLocalFiles: Boolean = false
@@ -135,7 +144,21 @@ object JvmPlatformTestHooks {
     fun snapshotRuntimeLogs(): List<String> = synchronized(runtimeLogs) { runtimeLogs.toList() }
 
     fun setForeground(isForeground: Boolean) {
+        val prev = _foreground.value
         _foreground.value = isForeground
+        if (!prev && isForeground) {
+            _clipboardFocusEpoch.value = _clipboardFocusEpoch.value + 1L
+        }
+    }
+
+    fun bumpClipboardFocusEpoch() {
+        _clipboardFocusEpoch.value = _clipboardFocusEpoch.value + 1L
+    }
+
+    fun setExternalClipboardText(text: String) {
+        clipboardText = text
+        clipboardHtml = null
+        clipboardChangeCount += 1L
     }
 
     fun bumpNetworkEpoch() {
@@ -152,6 +175,7 @@ object JvmPlatformTestHooks {
 
     fun reset() {
         _foreground.value = true
+        _clipboardFocusEpoch.value = 0L
         _networkEpoch.value = 0L
         _bonjourUrls.value = emptyList()
         _incomingPairingUri.value = null
@@ -166,6 +190,12 @@ object JvmPlatformTestHooks {
         clipboardText = ""
         clipboardHtml = null
         clipboardWriteSucceeds = true
+        clipboardChangeCount = 0L
+        lastAppWrittenClipboardChangeCount = null
+        clipboardChangeTokenOverride = null
+        clipboardHasTextOverride = null
+        clipboardReadableNow = true
+        clipboardReadCount = 0
         openedUrls.clear()
         openedLocalFiles.clear()
         canOpenLocalFiles = false
@@ -461,6 +491,8 @@ actual fun copyTextToClipboard(text: String): Boolean =
     } else if (JvmPlatformTestHooks.clipboardWriteSucceeds) {
         JvmPlatformTestHooks.clipboardText = text
         JvmPlatformTestHooks.clipboardHtml = null
+        JvmPlatformTestHooks.clipboardChangeCount += 1L
+        JvmPlatformTestHooks.lastAppWrittenClipboardChangeCount = JvmPlatformTestHooks.clipboardChangeCount
         true
     } else {
         false
@@ -472,6 +504,8 @@ actual fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolea
     } else if (JvmPlatformTestHooks.clipboardWriteSucceeds) {
         JvmPlatformTestHooks.clipboardText = plainTsv
         JvmPlatformTestHooks.clipboardHtml = htmlTable
+        JvmPlatformTestHooks.clipboardChangeCount += 1L
+        JvmPlatformTestHooks.lastAppWrittenClipboardChangeCount = JvmPlatformTestHooks.clipboardChangeCount
         true
     } else {
         false
@@ -479,10 +513,33 @@ actual fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolea
 
 actual fun createPlainTextClipEntry(text: String): ClipEntry? = ClipEntry(StringSelection(text))
 
+private val desktopStaticClipboardFocusEpoch = MutableStateFlow(0L)
+
+actual fun observeClipboardFocusEpoch(): StateFlow<Long> =
+    if (JvmDesktopRuntime.isEnabled) desktopStaticClipboardFocusEpoch else JvmPlatformTestHooks.clipboardFocusEpoch
+
+actual fun probeClipboardMetadata(): ClipboardProbeMetadata =
+    if (JvmDesktopRuntime.isEnabled) {
+        ClipboardProbeMetadata(changeToken = null, hasText = false, readableNow = false)
+    } else {
+        val readable = JvmPlatformTestHooks.foreground.value && JvmPlatformTestHooks.clipboardReadableNow
+        val hasText = JvmPlatformTestHooks.clipboardHasTextOverride ?: JvmPlatformTestHooks.clipboardText.isNotBlank()
+        val token = JvmPlatformTestHooks.clipboardChangeTokenOverride ?: JvmPlatformTestHooks.clipboardChangeCount.toString()
+        val fromSelf = JvmPlatformTestHooks.lastAppWrittenClipboardChangeCount != null &&
+            JvmPlatformTestHooks.lastAppWrittenClipboardChangeCount == JvmPlatformTestHooks.clipboardChangeCount
+        ClipboardProbeMetadata(
+            changeToken = token,
+            hasText = hasText,
+            readableNow = readable,
+            fromSelf = fromSelf,
+        )
+    }
+
 actual fun readTextFromClipboard(): String? =
     if (JvmDesktopRuntime.isEnabled) {
         JvmDesktopRuntime.readFromClipboard()
     } else {
+        JvmPlatformTestHooks.clipboardReadCount += 1
         JvmPlatformTestHooks.clipboardText.takeIf { it.isNotBlank() }
     }
 

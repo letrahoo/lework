@@ -1,7 +1,10 @@
 package dev.lework.store
 
 import dev.lework.platform.copyTextToClipboard
+import dev.lework.platform.isDesktopPlatform
 import dev.lework.platform.observeAppForeground
+import dev.lework.platform.probeClipboardMetadata
+import dev.lework.platform.readTextFromClipboard
 import dev.lework.protocol.ShareCreateParams
 import dev.lework.protocol.SharePreview
 import dev.lework.protocol.SharePreviewParams
@@ -26,11 +29,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val SHARE_CAPABILITY = "feature.conversation-share.v1"
 private const val SHARE_URI = "lework://share"
+private const val MAX_CLIPBOARD_SHARE_SCAN_CHARS = 4096
 private val shareIdPattern = Regex("[0-9a-f]{32}")
+private val embeddedShareLinkPattern = Regex("lework://share\\?[^\\s<>\"'）)」】\\]}]+", RegexOption.IGNORE_CASE)
+private val trailingLinkPunctuation = charArrayOf('.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？')
 
 internal fun isShareLink(raw: String) = raw.trimStart().startsWith(SHARE_URI, ignoreCase = true)
 
 internal fun ShareRef.link() = "$SHARE_URI?hubId=${hubId.encodeURLParameter()}&id=$shareId"
+
+internal data class DetectedClipboardShare(
+    val rawLink: String,
+    val ref: ShareRef,
+)
 
 internal fun parseShareLink(raw: String): ShareRef? {
     val uri = raw.trim()
@@ -43,6 +54,20 @@ internal fun parseShareLink(raw: String): ShareRef? {
     val hubId = runCatching { encoded.decodeURLQueryComponent() }.getOrNull() ?: return null
     if (hubId.isBlank() || hubId.length > 256 || hubId.any { it.isISOControl() } || hubId.encodeURLParameter() != encoded) return null
     return ShareRef(hubId, id)
+}
+
+internal fun extractClipboardShareCandidate(raw: String): DetectedClipboardShare? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > MAX_CLIPBOARD_SHARE_SCAN_CHARS) return null
+    parseShareLink(trimmed)?.let { return DetectedClipboardShare(trimmed, it) }
+    val validMatches = embeddedShareLinkPattern.findAll(trimmed)
+        .mapNotNull { match ->
+            val cleaned = match.value.trimEnd(*trailingLinkPunctuation)
+            parseShareLink(cleaned)?.let { ref -> DetectedClipboardShare(cleaned, ref) }
+        }
+        .distinctBy { it.ref }
+        .toList()
+    return validMatches.singleOrNull()
 }
 
 internal sealed interface SharePanel {
@@ -67,6 +92,13 @@ internal class ConversationSharing(
 ) {
     private val current = MutableStateFlow<SharePanel?>(null)
     val panel = current.asStateFlow()
+    private val detected = MutableStateFlow<DetectedClipboardShare?>(null)
+    val detectedClipboardShare = detected.asStateFlow()
+    private var lastCheckedClipboardToken: String? = null
+    private var lastSelfCopiedRef: ShareRef? = null
+    private var lastHandledClipboardRef: ShareRef? = null
+    private var lastDirectOpenedRef: ShareRef? = null
+    private var lastDirectOpenedClipboardToken: String? = null
     private var task: Job? = null
     private var feedback: Job? = null
 
@@ -76,13 +108,70 @@ internal class ConversationSharing(
         current.value = null
     }
 
+    fun clearDetectedClipboardShare() {
+        detected.value = null
+    }
+
+    fun dismissDetectedClipboardShare() {
+        detected.value?.let { lastHandledClipboardRef = it.ref }
+        detected.value = null
+    }
+
+    fun confirmDetectedClipboardShare() {
+        val hit = detected.value ?: return
+        lastHandledClipboardRef = hit.ref
+        detected.value = null
+        openLink(hit.rawLink)
+    }
+
+    fun checkClipboardForShareLink() {
+        if (isDesktopPlatform()) return
+        val st = workspace.value
+        if (!st.autoDetectClipboardShare || !st.hasEnteredWorkspace || st.pendingDeepLinkPairing != null) return
+        if (current.value != null) return
+        val probe = probeClipboardMetadata()
+        if (!probe.readableNow) return
+        val token = probe.changeToken
+        if (token != null && token == lastCheckedClipboardToken) return
+        if (probe.fromSelf) {
+            if (token != null) lastCheckedClipboardToken = token
+            return
+        }
+        if (!probe.hasText) {
+            if (token != null) lastCheckedClipboardToken = token
+            lastSelfCopiedRef = null
+            lastHandledClipboardRef = null
+            return
+        }
+        // Record the clipboard token before reading so an iOS 16+ system paste confirmation sheet
+        // re-firing UIApplicationDidBecomeActive never loops on the same clipboard entry.
+        if (token != null) lastCheckedClipboardToken = token
+        val raw = runCatching { readTextFromClipboard() }.getOrNull().orEmpty()
+        val hit = extractClipboardShareCandidate(raw)
+        if (hit == null) {
+            if (raw.isNotBlank()) {
+                lastSelfCopiedRef = null
+                lastHandledClipboardRef = null
+            }
+            return
+        }
+        if (hit.ref == lastSelfCopiedRef) return
+        if (hit.ref == lastDirectOpenedRef && (token == null || token == lastDirectOpenedClipboardToken)) return
+        if (token == null && hit.ref == lastHandledClipboardRef) return
+        detected.value = hit
+    }
+
     fun openLink(raw: String) {
+        detected.value = null
         val ref = parseShareLink(raw)
         if (ref == null) {
             dismiss()
             current.value = SharePanel.Error("分享链接不完整，请重新复制完整链接。")
             return
         }
+        lastDirectOpenedRef = ref
+        lastDirectOpenedClipboardToken = probeClipboardMetadata().changeToken
+        lastHandledClipboardRef = ref
         read(ref)
     }
 
@@ -114,6 +203,10 @@ internal class ConversationSharing(
         val p = current.value as? SharePanel.Snapshot ?: return
         if (p.revoking) return
         val copied = copyTextToClipboard(p.ref.link())
+        if (copied) {
+            lastSelfCopiedRef = p.ref
+            probeClipboardMetadata().changeToken?.let { lastCheckedClipboardToken = it }
+        }
         current.value = p.copy(copied = copied, copyFailed = !copied)
         feedback?.cancel()
         if (copied) feedback = scope.launch {

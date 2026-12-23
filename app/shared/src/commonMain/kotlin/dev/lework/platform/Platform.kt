@@ -58,6 +58,7 @@ data class SavedSessionPrefs(
     val themeMode: String = "everforest",
     val localNotificationsEnabled: Boolean = true,
     val notifyWhenFocusedOtherSession: Boolean = true,
+    val autoDetectClipboardShare: Boolean = true,
 )
 
 @Serializable
@@ -315,9 +316,26 @@ expect fun openPathInExternalApp(path: String, appId: String, lineNumber: Int? =
 expect fun isRemoteTunnelEndpoint(baseUrl: String, hubId: String? = null): Boolean
 expect fun canPickLocalDirectory(): Boolean
 expect fun requestLocalDirectoryPick(initialPath: String? = null, onResult: (String?) -> Unit)
+/**
+ * Silent clipboard metadata snapshot that must NOT trigger OS paste permission dialogs or toasts.
+ * - [changeToken]: opaque monotonic token (iOS `UIPasteboard.changeCount`, Android API 26+
+ *   `ClipDescription.timestamp` + metadata) used to skip re-reading unchanged items.
+ * - [hasText]: false when the clipboard is empty or holds non-text data (e.g. images only).
+ * - [readableNow]: false when the OS temporarily blocks clipboard reads (e.g. Android 10+ before
+ *   `Activity.onWindowFocusChanged(true)`).
+ */
+data class ClipboardProbeMetadata(
+    val changeToken: String? = null,
+    val hasText: Boolean = false,
+    val readableNow: Boolean = true,
+    val fromSelf: Boolean = false,
+)
+
 expect fun copyTextToClipboard(text: String): Boolean
 expect fun copyRichTableToClipboard(plainTsv: String, htmlTable: String): Boolean
 expect fun createPlainTextClipEntry(text: String): ClipEntry?
+expect fun probeClipboardMetadata(): ClipboardProbeMetadata
+expect fun observeClipboardFocusEpoch(): StateFlow<Long>
 expect fun readTextFromClipboard(): String?
 expect fun readImagesFromClipboard(maxCount: Int = 4): List<PickedImagePayload>
 

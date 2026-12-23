@@ -524,6 +524,7 @@ data class ConsoleUiState(
     val canReturnToWorkspace: Boolean = false,
     val returnWorkspaceHostName: String? = null,
     val clipboardPairingPreview: PendingDeepLinkPairing? = null,
+    val autoDetectClipboardShare: Boolean = true,
     val discoveredBaseUrl: String = "",
     val discoveredWsUrl: String = "",
     val oauthEnabled: Boolean = false,
