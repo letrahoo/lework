@@ -64,6 +64,12 @@ export interface EngineSessionInit {
 export interface EngineSession {
   readonly sessionId: string
   readonly cwd: string
+  /**
+   * Set to `true` when `openSession()` restored prior conversation context from the engine's own
+   * persistent store (for example keyed by `sessionId`), so the Hub should not prepend a duplicate
+   * `handoffContext` summary on same-engine restore.
+   */
+  readonly hasRestoredHistory?: boolean
   prompt(
     turnId: string,
     text: string,
