@@ -519,6 +519,18 @@ data class HostHubUpdateUiState(
         get() = status?.phase == HubUpdatePhase.RESTARTING || !restartingToVersion.isNullOrBlank()
 }
 
+data class DraftForkOrigin(
+    val parentSessionId: String,
+    val parentTitle: String,
+    val parentEngineId: String,
+    val parentHostId: String?,
+    val parentCwd: String,
+    val parentWorkspaces: List<String> = emptyList(),
+    val strategy: SessionForkStrategy = SessionForkStrategy.MEMORY,
+    val nativeForkSupported: Boolean = false,
+    val customMemory: String? = null,
+)
+
 data class ConsoleUiState(
     val hasEnteredWorkspace: Boolean = false,
     val canReturnToWorkspace: Boolean = false,
@@ -583,6 +595,8 @@ data class ConsoleUiState(
     val selectedExtraWorkspaces: List<String> = emptyList(),
     val draftUseWorktree: Boolean = false,
     val draftWorktreeBranch: String = "",
+    val draftForkOrigin: DraftForkOrigin? = null,
+    val draftForkingInProgress: Boolean = false,
     val drawerEngineFilter: String? = null,
     val drawerShowArchived: Boolean = false,
     val drawerSearchQuery: String = "",
@@ -1221,6 +1235,9 @@ data class ConsoleUiState(
 
     val hubSupportsMemoryFork: Boolean
         get() = SESSION_MEMORY_FORK_CAPABILITY in hubCapabilities
+
+    val activeDraftForkOrigin: DraftForkOrigin?
+        get() = if (activeSessionId == null) draftForkOrigin else null
 
     fun hostSupportsMemoryFork(hostId: String? = null): Boolean {
         val key = hostId?.takeIf { it.isNotBlank() } ?: effectiveActiveHostId

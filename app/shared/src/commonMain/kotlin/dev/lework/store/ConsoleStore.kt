@@ -2096,6 +2096,7 @@ class ConsoleStore(
 
     fun switchDraftTargetHost(hubId: String) {
         if (hubId.isBlank() || hubId == _state.value.effectiveActiveHostId) return
+        _state.update { it.copy(draftForkOrigin = null, draftForkingInProgress = false) }
         if (hubId in _state.value.connectedHosts) {
             activateHostContext(targetHubId = hubId, targetSessionId = null)
         } else {
@@ -5873,6 +5874,166 @@ class ConsoleStore(
         }
     }
 
+    /**
+     * Client-side lazy Fork binding (0 RPC, 0 LLM tokens until the user actually sends their first message):
+     * opens a clean draft linked to the parent session so memory compression runs on-demand tailored to the
+     * user's upcoming prompt. Falls back to legacy direct fork on older Hubs without memory-fork capability.
+     */
+    fun startForkDraft(
+        sessionId: String? = null,
+        hostId: String? = null,
+        initialPromptText: String? = null,
+    ) {
+        val cur = _state.value
+        val resolvedHostId = hostId?.takeIf { it.isNotBlank() }
+            ?: sessionId?.let { resolveHostIdForSession(it, cur.effectiveActiveHostId) }
+            ?: cur.effectiveActiveHostId
+        val targetSession = if (sessionId != null) {
+            val fromHost = resolvedHostId?.let { cur.connectedHosts[it]?.sessions?.firstOrNull { s -> s.id == sessionId } }
+            fromHost ?: cur.sessions.firstOrNull { it.id == sessionId }
+        } else {
+            cur.activeSession?.takeIf { it.id == cur.activeSessionId }
+        } ?: return
+
+        if (!cur.canForkSession(targetSession, resolvedHostId)) {
+            showPromptNotice("当前主机或引擎暂不支持会话分叉")
+            return
+        }
+        if (!cur.hostSupportsMemoryFork(resolvedHostId)) {
+            forkSessionDirect(targetSession, resolvedHostId, initialPromptText)
+            return
+        }
+
+        if (!resolvedHostId.isNullOrBlank() && resolvedHostId != cur.effectiveActiveHostId && resolvedHostId in cur.connectedHosts) {
+            activateHostContext(targetHubId = resolvedHostId, targetSessionId = null)
+        }
+
+        userManuallyPickedModel = false
+        userManuallyPickedEffort = false
+        userManuallyPickedMode = false
+        mentionJob?.cancel()
+        promptNoticeAutoClearJob?.cancel()
+        switchSubscriptionTo(null)
+
+        val cleanInitialPrompt = initialPromptText?.trim().orEmpty()
+        _state.update { s ->
+            val hostEngines = s.enginesForHost(resolvedHostId)
+            val parentEng = hostEngines.firstOrNull { it.id == targetSession.engineId }
+                ?: s.taskEngines.draftEngine(targetSession.engineId)
+            val resolvedEngineId = parentEng?.id ?: targetSession.engineId
+            val chosenModel = targetSession.model?.let { mid ->
+                parentEng?.models?.firstOrNull {
+                    it.id == mid && (targetSession.providerId == null || it.providerId == targetSession.providerId)
+                } ?: parentEng?.models?.firstOrNull { it.id == mid }
+            } ?: parentEng?.models?.firstOrNull { it.id == parentEng.defaultModel }
+                ?: parentEng?.draftDefaultModel()
+            val resolvedModelId = chosenModel?.id ?: targetSession.model
+            val resolvedProviderId = chosenModel?.providerId ?: targetSession.providerId
+            val resolvedEffort = targetSession.reasoningEffort
+                ?: chosenModel?.defaultEffort
+                ?: parentEng?.defaultEffort
+                ?: s.selectedEffort
+            val resolvedMode = (targetSession.mode ?: parentEng?.defaultMode ?: s.selectedMode).forEngine(parentEng)
+
+            val baseCwd = targetSession.worktree?.baseRepoPath?.takeIf { it.isNotBlank() }
+                ?: targetSession.cwd
+            val extraWs = targetSession.workspaces.orEmpty()
+                .filter { it.isNotBlank() && it != targetSession.cwd && it != baseCwd }
+                .distinct()
+            val nativeSupported = targetSession.state != SessionState.RUNNING &&
+                targetSession.state != SessionState.WAITING_PERMISSION &&
+                parentEng?.capabilities?.fork == true
+
+            val forkOrigin = DraftForkOrigin(
+                parentSessionId = targetSession.id,
+                parentTitle = targetSession.title,
+                parentEngineId = targetSession.engineId,
+                parentHostId = resolvedHostId ?: s.effectiveActiveHostId,
+                parentCwd = baseCwd,
+                parentWorkspaces = extraWs,
+                strategy = SessionForkStrategy.MEMORY,
+                nativeForkSupported = nativeSupported,
+            )
+            val draftKey = s.draftKeyFor(null, resolvedHostId ?: s.effectiveActiveHostId)
+            val nextDrafts = if (cleanInitialPrompt.isNotEmpty()) {
+                s.sessionDrafts + (draftKey to cleanInitialPrompt)
+            } else {
+                s.sessionDrafts
+            }
+
+            s.copy(
+                activeSessionId = null,
+                draftForkOrigin = forkOrigin,
+                draftForkingInProgress = false,
+                draftUseWorktree = false,
+                draftWorktreeBranch = "",
+                selectedWorkspacePath = baseCwd.ifBlank { s.selectedWorkspacePath },
+                selectedExtraWorkspaces = extraWs,
+                sessionDrafts = nextDrafts,
+                canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
+                canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
+                loadingSessionId = null,
+                checkpoints = emptyList(),
+                activeSessionUsage = null,
+                activeSessionArtifacts = emptyList(),
+                openedArtifact = null,
+                artifactError = null,
+                openedDiffContent = null,
+                openedDiffTitle = null,
+                checkpointNotice = null,
+                promptErrorText = null,
+                promptNoticeText = null,
+                promptNoticeActionLabel = null,
+                promptNoticeUndoArchiveSessionId = null,
+                promptNoticeRestoreDraftText = null,
+                promptNoticeRestoreDraftSessionId = null,
+                turnRecoveryBanner = null,
+                retryingTurn = false,
+                mentionQuery = null,
+                workspaceFileSuggestions = emptyList(),
+                highlightedSeq = null,
+                highlightedQuery = null,
+                selectedEngineId = resolvedEngineId,
+                selectedProviderId = resolvedProviderId,
+                selectedModelId = resolvedModelId,
+                selectedEffort = resolvedEffort,
+                selectedMode = resolvedMode,
+            )
+        }
+    }
+
+    fun clearDraftForkOrigin() {
+        _state.update { s ->
+            if (s.draftForkOrigin == null) s else s.copy(draftForkOrigin = null, draftForkingInProgress = false)
+        }
+    }
+
+    fun setDraftForkStrategy(strategy: SessionForkStrategy) {
+        _state.update { s ->
+            val origin = s.draftForkOrigin ?: return@update s
+            val resolved = if (
+                strategy == SessionForkStrategy.NATIVE &&
+                (!origin.nativeForkSupported || s.selectedEngineId != origin.parentEngineId)
+            ) {
+                SessionForkStrategy.MEMORY
+            } else {
+                strategy
+            }
+            if (origin.strategy == resolved) s else s.copy(draftForkOrigin = origin.copy(strategy = resolved))
+        }
+    }
+
+    fun openDraftForkMemoryPreview() {
+        val cur = _state.value
+        val origin = cur.activeDraftForkOrigin ?: return
+        val draftFocus = cur.activeDraftText.trim().takeIf { it.isNotEmpty() }
+        openForkSessionDialog(
+            sessionId = origin.parentSessionId,
+            hostId = origin.parentHostId,
+            initialFocus = draftFocus,
+        )
+    }
+
     fun openForkSessionDialog(
         sessionId: String? = null,
         hostId: String? = null,
@@ -5906,12 +6067,20 @@ class ConsoleStore(
         _state.update { s ->
             if (isTargetActive) {
                 val merged = listOf(forked) + s.sessions.filterNot { it.id == forked.id }
-                s.copy(sessions = merged)
+                s.copy(
+                    sessions = merged,
+                    draftForkOrigin = null,
+                    draftForkingInProgress = false,
+                )
             } else {
                 val hostKey = targetHostId ?: return@update s
                 val slot = s.connectedHosts[hostKey] ?: return@update s
                 val merged = listOf(forked) + slot.sessions.filterNot { it.id == forked.id }
-                s.copy(connectedHosts = s.connectedHosts + (hostKey to slot.copy(sessions = merged)))
+                s.copy(
+                    connectedHosts = s.connectedHosts + (hostKey to slot.copy(sessions = merged)),
+                    draftForkOrigin = if (s.draftForkOrigin?.parentHostId == hostKey) null else s.draftForkOrigin,
+                    draftForkingInProgress = false,
+                )
             }
         }
         selectSession(forked.id, targetHostId)
@@ -6207,6 +6376,8 @@ class ConsoleStore(
                 ?: eng?.draftDefaultModel()
             s.copy(
                 activeSessionId = null,
+                draftForkOrigin = null,
+                draftForkingInProgress = false,
                 canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
                 canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
                 loadingSessionId = null,
@@ -6334,8 +6505,16 @@ class ConsoleStore(
             } else {
                 s.sessions
             }
+            val nextForkOrigin = s.draftForkOrigin?.let { origin ->
+                if (prevActive == null && origin.strategy == SessionForkStrategy.NATIVE && engineId != origin.parentEngineId) {
+                    origin.copy(strategy = SessionForkStrategy.MEMORY)
+                } else {
+                    origin
+                }
+            }
             s.copy(
                 sessions = updatedSessions,
+                draftForkOrigin = nextForkOrigin,
                 selectedEngineId = engineId,
                 selectedProviderId = chosenModel?.providerId,
                 selectedModelId = chosenModel?.id,
@@ -8128,6 +8307,7 @@ class ConsoleStore(
         val grants: List<String>?,
         val grantSelections: Map<String, List<String>>?,
         val targetSessionMeta: SessionMeta?,
+        val draftForkOrigin: DraftForkOrigin? = null,
     )
 
     private fun capturePromptDispatchSnapshot(
@@ -8188,6 +8368,7 @@ class ConsoleStore(
             grants = resolvedGrants,
             grantSelections = resolvedGrantSelections,
             targetSessionMeta = meta,
+            draftForkOrigin = if (targetSessionId == null) state.draftForkOrigin else null,
         )
     }
 
@@ -8207,30 +8388,58 @@ class ConsoleStore(
             check(hostEngines.any { it.id == snapshot.engineId && it.canStartTask }) {
                 "当前主机没有可用于此任务的引擎，请检查安装和授权后重新连接。"
             }
-            val hostWorkspaces = targetHostId?.let { cur.connectedHosts[it]?.workspaces } ?: cur.workspaces
-            val cwd = if (!snapshot.requiresWorkspace) {
-                ""
-            } else {
-                snapshot.workspacePath.ifEmpty {
-                    hostWorkspaces.firstOrNull()?.path ?: error("未找到可用工作区目录")
+            val forkOrigin = snapshot.draftForkOrigin
+            val created: SessionMeta = if (forkOrigin != null) {
+                val isCrossEngine = snapshot.engineId.isNotBlank() && snapshot.engineId != forkOrigin.parentEngineId
+                val effectiveStrategy = if (isCrossEngine || !forkOrigin.nativeForkSupported) {
+                    SessionForkStrategy.MEMORY
+                } else {
+                    forkOrigin.strategy
                 }
-            }
-            val allWs = if (!snapshot.requiresWorkspace) {
-                emptyList()
+                val forkedResult = targetTransport.forkSession(
+                    SessionForkParams(
+                        sessionId = forkOrigin.parentSessionId,
+                        strategy = effectiveStrategy,
+                        memory = if (effectiveStrategy == SessionForkStrategy.MEMORY) forkOrigin.customMemory else null,
+                        focus = if (effectiveStrategy == SessionForkStrategy.MEMORY) {
+                            trimmed.take(2000).takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        },
+                        engineId = snapshot.engineId.takeIf { it.isNotBlank() },
+                        providerId = snapshot.providerId,
+                        modelId = snapshot.modelId,
+                        reasoningEffort = snapshot.effort,
+                        mode = snapshot.mode,
+                    ),
+                )
+                forkedResult.session
             } else {
-                (listOf(cwd) + snapshot.extraWorkspaces).filter { it.isNotBlank() }.distinct()
+                val hostWorkspaces = targetHostId?.let { cur.connectedHosts[it]?.workspaces } ?: cur.workspaces
+                val cwd = if (!snapshot.requiresWorkspace) {
+                    ""
+                } else {
+                    snapshot.workspacePath.ifEmpty {
+                        hostWorkspaces.firstOrNull()?.path ?: error("未找到可用工作区目录")
+                    }
+                }
+                val allWs = if (!snapshot.requiresWorkspace) {
+                    emptyList()
+                } else {
+                    (listOf(cwd) + snapshot.extraWorkspaces).filter { it.isNotBlank() }.distinct()
+                }
+                targetTransport.createSession(
+                    engineId = snapshot.engineId,
+                    cwd = cwd,
+                    workspaces = allWs,
+                    useWorktree = snapshot.useWorktree.takeIf { it },
+                    worktreeBranch = snapshot.worktreeBranch.trim().takeIf { snapshot.useWorktree && it.isNotEmpty() },
+                    providerId = snapshot.providerId,
+                    modelId = snapshot.modelId,
+                    reasoningEffort = snapshot.effort,
+                    mode = snapshot.mode,
+                )
             }
-            val created = targetTransport.createSession(
-                engineId = snapshot.engineId,
-                cwd = cwd,
-                workspaces = allWs,
-                useWorktree = snapshot.useWorktree.takeIf { it },
-                worktreeBranch = snapshot.worktreeBranch.trim().takeIf { snapshot.useWorktree && it.isNotEmpty() },
-                providerId = snapshot.providerId,
-                modelId = snapshot.modelId,
-                reasoningEffort = snapshot.effort,
-                mode = snapshot.mode,
-            )
             val stillOnSameHostDraft = _state.value.activeSessionId == null &&
                 (targetHostId == null || _state.value.effectiveActiveHostId == targetHostId)
             if (stillOnSameHostDraft) {
@@ -8262,6 +8471,8 @@ class ConsoleStore(
                     currentBrowsePath = if (stayOnCreated) created.cwd else st.currentBrowsePath,
                     currentDiffWorkspacePath = if (stayOnCreated) created.cwd else st.currentDiffWorkspacePath,
                     draftWorktreeBranch = if (sameHost) "" else st.draftWorktreeBranch,
+                    draftForkOrigin = if (forkOrigin != null && sameHost) null else st.draftForkOrigin,
+                    draftForkingInProgress = if (forkOrigin != null) false else st.draftForkingInProgress,
                 )
             }
             created.id
@@ -8388,6 +8599,7 @@ class ConsoleStore(
                 promptNoticeRestoreDraftSessionId = null,
                 turnRecoveryBanner = null,
                 unsentDraftToRestore = null,
+                draftForkingInProgress = dispatchSnapshot.draftForkOrigin != null,
             )
         }
         scope.launch {
@@ -8469,6 +8681,10 @@ class ConsoleStore(
                     failedFiles = attachedFiles,
                     forceNetworkError = true,
                 )
+            } finally {
+                if (dispatchSnapshot.draftForkOrigin != null) {
+                    _state.update { if (it.draftForkingInProgress) it.copy(draftForkingInProgress = false) else it }
+                }
             }
         }
     }
@@ -8494,7 +8710,13 @@ class ConsoleStore(
         val captured = capturePromptDispatchSnapshot(snap, targetSid)
         val dispatchSnapshot = captured.copy(grants = captured.grants?.let { emptyList() }, grantSelections = null)
 
-        _state.update { it.copy(retryingTurn = true, promptErrorText = null) }
+        _state.update {
+            it.copy(
+                retryingTurn = true,
+                promptErrorText = null,
+                draftForkingInProgress = dispatchSnapshot.draftForkOrigin != null,
+            )
+        }
         scope.launch {
             try {
                 if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) {
@@ -8634,7 +8856,7 @@ class ConsoleStore(
                     forceNetworkError = true,
                 )
             } finally {
-                _state.update { it.copy(retryingTurn = false) }
+                _state.update { it.copy(retryingTurn = false, draftForkingInProgress = false) }
             }
         }
     }

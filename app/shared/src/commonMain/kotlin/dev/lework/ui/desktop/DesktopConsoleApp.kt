@@ -684,7 +684,8 @@ internal fun DesktopConsoleApp(
                                         movingSessionHostId = hostId
                                     },
                                     onRequestForkSessionOnHost = { sess, hostId ->
-                                        store.openForkSessionDialog(sessionId = sess.id, hostId = hostId)
+                                        store.startForkDraft(sessionId = sess.id, hostId = hostId)
+                                        focusComposerNonce++
                                     },
                                     onToggleArchiveSession = store::archiveSession,
                                     onToggleArchiveSessionOnHost = store::archiveSession,
@@ -782,7 +783,10 @@ internal fun DesktopConsoleApp(
                             state.connectionStatus == ConnectionStatus.CONNECTED &&
                             state.canForkSession(topActiveSess, state.effectiveActiveHostId)
                         ) {
-                            { store.openForkSessionDialog(sessionId = topActiveSess.id, hostId = state.effectiveActiveHostId) }
+                            {
+                                store.startForkDraft(sessionId = topActiveSess.id, hostId = state.effectiveActiveHostId)
+                                focusComposerNonce++
+                            }
                         } else {
                             null
                         },
@@ -1049,7 +1053,10 @@ internal fun DesktopConsoleApp(
                                     }
                                 },
                                 onCompactSession = store::compactActiveSession,
-                                onForkSession = { arg -> store.openForkSessionDialog(initialFocus = arg) },
+                                onForkSession = { arg ->
+                                    store.startForkDraft(initialPromptText = arg)
+                                    focusComposerNonce++
+                                },
                                 onSelectMode = store::selectMode,
                                 onSelectEffort = store::selectEffort,
                                 onShowNotice = store::showPromptNotice,
@@ -1126,6 +1133,14 @@ internal fun DesktopConsoleApp(
                             },
                             onToggleTurnGrant = store::toggleTurnGrant,
                             onUpdateTurnGrantSelections = store::setTurnGrantSelections,
+                            onOpenForkParent = {
+                                state.activeDraftForkOrigin?.let { origin ->
+                                    store.selectSession(origin.parentSessionId, origin.parentHostId)
+                                }
+                            },
+                            onClearForkOrigin = store::clearDraftForkOrigin,
+                            onToggleForkStrategy = store::setDraftForkStrategy,
+                            onPreviewForkMemory = store::openDraftForkMemoryPreview,
                         )
                         }
                         if (state.appUpdate.showMinimizedProgress) {
@@ -1987,6 +2002,18 @@ private fun DesktopActiveConversationSection(
                 .fillMaxWidth(),
         ) {
             if (state.activeSessionId == null && transcript.items.isEmpty()) {
+                val activeForkOrigin = state.activeDraftForkOrigin
+                if (activeForkOrigin != null) {
+                    ForkDraftEmptyState(
+                        state = state,
+                        origin = activeForkOrigin,
+                        onOpenParent = {
+                            store.selectSession(activeForkOrigin.parentSessionId, activeForkOrigin.parentHostId)
+                        },
+                        onPreviewMemory = store::openDraftForkMemoryPreview,
+                        onClear = store::clearDraftForkOrigin,
+                    )
+                } else {
                 CalmHomeEmptyState(
                     state = state,
                     onOpenRunningSession = store::selectSession,
@@ -2027,6 +2054,7 @@ private fun DesktopActiveConversationSection(
                         }
                     },
                 )
+                }
             } else if (
                 state.activeSessionId != null &&
                 transcript.items.isEmpty() &&

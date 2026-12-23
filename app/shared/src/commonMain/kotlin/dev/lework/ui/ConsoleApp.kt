@@ -362,7 +362,7 @@ private fun MobileConsoleApp(
                             },
                             onRequestForkSessionOnHost = { sess, hostId ->
                                 scope.launch { drawerState.close() }
-                                store.openForkSessionDialog(sessionId = sess.id, hostId = hostId)
+                                store.startForkDraft(sessionId = sess.id, hostId = hostId)
                             },
                             onRegenerateSessionTitle = store::regenerateSessionTitle,
                             onRegenerateSessionTitleOnHost = store::regenerateSessionTitle,
@@ -447,7 +447,7 @@ private fun MobileConsoleApp(
                         ) {
                             {
                                 dismissKeyboard()
-                                store.openForkSessionDialog(
+                                store.startForkDraft(
                                     sessionId = topActiveSess.id,
                                     hostId = state.effectiveActiveHostId,
                                 )
@@ -725,7 +725,7 @@ private fun MobileConsoleApp(
                             }
                         },
                         onCompactSession = store::compactActiveSession,
-                        onForkSession = { arg -> store.openForkSessionDialog(initialFocus = arg) },
+                        onForkSession = { arg -> store.startForkDraft(initialPromptText = arg) },
                         onSelectMode = store::selectMode,
                         onSelectEffort = store::selectEffort,
                         onShowNotice = store::showPromptNotice,
@@ -821,6 +821,18 @@ private fun MobileConsoleApp(
                     onRemoveFile = store::removeAttachedFile,
                     onToggleTurnGrant = store::toggleTurnGrant,
                     onUpdateTurnGrantSelections = store::setTurnGrantSelections,
+                    onOpenForkParent = {
+                        dismissKeyboard()
+                        state.activeDraftForkOrigin?.let { origin ->
+                            store.selectSession(origin.parentSessionId, origin.parentHostId)
+                        }
+                    },
+                    onClearForkOrigin = store::clearDraftForkOrigin,
+                    onToggleForkStrategy = store::setDraftForkStrategy,
+                    onPreviewForkMemory = {
+                        dismissKeyboard()
+                        store.openDraftForkMemoryPreview()
+                    },
                     onSelectMentionFile = { relPath ->
                         val (nextText, nextCursor) = replaceMentionAtCursor(
                             text = promptField.text,
@@ -2084,6 +2096,22 @@ private fun MobileActiveConversationSection(
                 },
         ) {
             if (state.activeSessionId == null && transcript.items.isEmpty()) {
+                val activeForkOrigin = state.activeDraftForkOrigin
+                if (activeForkOrigin != null) {
+                    ForkDraftEmptyState(
+                        state = state,
+                        origin = activeForkOrigin,
+                        onOpenParent = {
+                            dismissKeyboard()
+                            store.selectSession(activeForkOrigin.parentSessionId, activeForkOrigin.parentHostId)
+                        },
+                        onPreviewMemory = {
+                            dismissKeyboard()
+                            store.openDraftForkMemoryPreview()
+                        },
+                        onClear = store::clearDraftForkOrigin,
+                    )
+                } else {
                 CalmHomeEmptyState(
                     state = state,
                     onOpenRunningSession = { sid ->
@@ -2115,6 +2143,7 @@ private fun MobileActiveConversationSection(
                         }
                     },
                 )
+                }
             } else if (
                 state.activeSessionId != null &&
                 transcript.items.isEmpty() &&

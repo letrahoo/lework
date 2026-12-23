@@ -78,6 +78,10 @@ internal fun ClaudeStyleComposer(
     onSelectSlashCommand: (ResolvedSlashCommand) -> Unit = {},
     onToggleTurnGrant: (String) -> Unit = {},
     onUpdateTurnGrantSelections: (String, List<String>) -> Unit = { _, _ -> },
+    onOpenForkParent: () -> Unit = {},
+    onClearForkOrigin: () -> Unit = {},
+    onToggleForkStrategy: (SessionForkStrategy) -> Unit = {},
+    onPreviewForkMemory: () -> Unit = {},
     focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -218,6 +222,17 @@ internal fun ClaudeStyleComposer(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                state.activeDraftForkOrigin?.let { forkOrigin ->
+                    ForkDraftComposerStrip(
+                        origin = forkOrigin,
+                        selectedEngineId = state.selectedEngineId,
+                        isForkingInProgress = state.draftForkingInProgress,
+                        onOpenParent = onOpenForkParent,
+                        onToggleStrategy = onToggleForkStrategy,
+                        onPreviewMemory = onPreviewForkMemory,
+                        onClear = onClearForkOrigin,
+                    )
+                }
                 if (queuedCount > 0) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -798,22 +813,31 @@ internal fun ClaudeStyleComposer(
                         }
 
                         if (!isSessionRunning || canQueueWhileRunning) {
+                            val sendEnabled = hasDraft && !state.draftForkingInProgress
                             Surface(
                                 shape = CircleShape,
-                                color = if (hasDraft) Everforest.Green else Everforest.Bg2,
+                                color = if (sendEnabled || state.draftForkingInProgress) Everforest.Green else Everforest.Bg2,
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .clickable(enabled = hasDraft) { onSend() }
+                                    .clickable(enabled = sendEnabled) { onSend() }
                                     .testTag("composer_send_btn"),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ArrowUpward,
-                                        contentDescription = if (canQueueWhileRunning) "排队发送" else "发送",
-                                        tint = if (hasDraft) Everforest.BgDim else Everforest.Grey0,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                    if (state.draftForkingInProgress) {
+                                        CircularProgressIndicator(
+                                            color = Everforest.BgDim,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowUpward,
+                                            contentDescription = if (canQueueWhileRunning) "排队发送" else "发送",
+                                            tint = if (sendEnabled) Everforest.BgDim else Everforest.Grey0,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

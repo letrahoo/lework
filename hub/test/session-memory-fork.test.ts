@@ -238,6 +238,30 @@ describe('session memory compression & fork engine', () => {
     })
     expect(fallbackRes.source).toBe('structured')
     expect(fallbackRes.memory).toContain('Investigate sync timeout')
+
+    // Tiny session skips LLM roundtrip completely when minCharsForLlm is set (0 extra tokens spent)
+    let tinyFetchCalled = 0
+    const spyFetch = (async () => {
+      tinyFetchCalled++
+      return { ok: true, json: async () => ({ content: [{ type: 'text', text: 'should not be called' }] }) } as Response
+    }) as typeof fetch
+    const tinyRes = await compressSessionMemory(snap, {
+      focus: 'Fix timeout',
+      minCharsForLlm: 800,
+      candidate: {
+        kind: 'http',
+        providerId: 'test_anth',
+        providerName: 'Test Anthropic',
+        baseUrl: 'https://api.example.com',
+        apiKey: 'sk-test',
+        wireApis: ['anthropic-messages'],
+        modelId: 'claude-haiku-4-5',
+      },
+      fetchImpl: spyFetch,
+    })
+    expect(tinyFetchCalled).toBe(0)
+    expect(tinyRes.source).toBe('structured')
+    expect(tinyRes.memory).toContain('Investigate sync timeout')
   })
 
   it('normalizes repeated fork title suffixes cleanly', () => {

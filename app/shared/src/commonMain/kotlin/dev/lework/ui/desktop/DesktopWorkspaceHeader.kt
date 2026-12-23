@@ -528,6 +528,19 @@ private fun SessionSwitcherTrigger(
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                         )
                     }
+                } else if (activeSession == null && state.activeDraftForkOrigin != null) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = Everforest.BgBlue.copy(alpha = 0.55f),
+                        border = BorderStroke(0.8.dp, Everforest.Aqua.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            text = "分叉新会话",
+                            fontSize = 10.sp,
+                            color = Everforest.Aqua,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                        )
+                    }
                 }
                 Icon(
                     imageVector = if (switcherOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -725,7 +738,7 @@ private fun SessionSwitcherDropdown(
             )
             if (onForkSession != null) {
                 DropdownMenuItem(
-                    text = { Text("分叉新会话…", fontSize = 12.5.sp, color = Everforest.Fg) },
+                    text = { Text("分叉新会话", fontSize = 12.5.sp, color = Everforest.Fg) },
                     leadingIcon = {
                         Icon(Icons.Rounded.AccountTree, null, tint = Everforest.Aqua, modifier = Modifier.size(15.dp))
                     },
