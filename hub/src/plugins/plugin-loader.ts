@@ -49,7 +49,6 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'checkpoint.restore',
   'usage.summary',
   'usage.quota',
-  'usage.session',
   'usage.proxy',
   'git.status',
   'git.diff',

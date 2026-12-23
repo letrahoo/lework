@@ -249,8 +249,26 @@ export class SessionMetadataStore {
         rec.preferredModel ||
         rec.preferredEffort ||
         rec.preferredMode ||
+        (rec.ownerRole && rec.ownerRole !== 'owner') ||
+        (rec.ownerSubject && rec.ownerSubject !== 'owner') ||
+        rec.ownerTokenKid ||
+        rec.nativeId ||
         (rec.cancelledMarks && rec.cancelledMarks.length > 0),
     )
+  }
+
+  forget(...sessionIds: Array<string | undefined>): void {
+    this.ensureLoaded()
+    let changed = false
+    for (const rawId of sessionIds) {
+      const id = rawId?.trim()
+      if (id && this.records.delete(id)) {
+        changed = true
+      }
+    }
+    if (changed) {
+      this.persist()
+    }
   }
 
   setCustomCwd(

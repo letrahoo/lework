@@ -1435,14 +1435,20 @@ internal fun DesktopConsoleApp(
                         store.startNewDraftInWorkspace(path)
                         showWorkspaceDialog = false
                     },
-                    onAddDirectory = {
-                        store.openAddDirectoryFlow(selectAfterAdd = state.activeSessionId == null)
+                    onAddDirectory = if (!state.isFamilyMemberRole) {
+                        {
+                            store.openAddDirectoryFlow(selectAfterAdd = state.activeSessionId == null)
+                        }
+                    } else {
+                        null
                     },
-                    onRemoveWorkspace = { ws ->
-                        store.removeWorkspaceDirectory(ws.path)
+                    onRemoveWorkspace = if (!state.isFamilyMemberRole) {
+                        { ws -> store.removeWorkspaceDirectory(ws.path) }
+                    } else {
+                        null
                     },
                     onMoveActiveSessionWorkspace = state.activeSession
-                        ?.takeIf { !state.isFamilyMemberRole && it.worktree == null }
+                        ?.takeIf { state.canMoveActiveSessionWorkspace && it.worktree == null }
                         ?.let { sess ->
                             {
                                 showWorkspaceDialog = false

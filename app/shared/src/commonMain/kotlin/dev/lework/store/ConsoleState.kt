@@ -954,7 +954,7 @@ data class ConsoleUiState(
     val browserActionNotice get() = feedback?.browserActionNotice
 
     val activeHubSupportsSelfUpdate: Boolean
-        get() = HUB_SELF_UPDATE_CAPABILITY in hubCapabilities
+        get() = viewerRole == ViewerRole.OWNER && HUB_SELF_UPDATE_CAPABILITY in hubCapabilities
 
     val activeHubSupportsBrowser: Boolean
         get() = viewerRole == ViewerRole.OWNER && (BROWSER_CAPABILITY in hubCapabilities || activeBrowserState != null)
@@ -1047,6 +1047,14 @@ data class ConsoleUiState(
 
     val isFamilyMemberRole: Boolean
         get() = viewerRole != ViewerRole.OWNER
+
+    val canBrowseActiveWorkspaceFiles: Boolean
+        get() = selectedEngineRequiresWorkspace &&
+            (!isFamilyMemberRole || (workspaces.isNotEmpty() && "workspace.fs-readonly.v1" in hubCapabilities))
+
+    val canMoveActiveSessionWorkspace: Boolean
+        get() = !isFamilyMemberRole ||
+            (workspaces.size > 1 && "session.moveWorkspace.v1" in hubCapabilities)
 
     val selectedEngineRequiresWorkspace: Boolean
         get() {

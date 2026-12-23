@@ -2,6 +2,7 @@ package dev.lework.store
 
 import dev.lework.platform.ClientDiagnosticInfo
 import dev.lework.protocol.PROTOCOL_VERSION
+import dev.lework.protocol.ViewerRole
 
 /**
  * Capability-based compatibility hint for an older Lework Hub host.
@@ -21,8 +22,11 @@ private val OBSERVED_MODERN_CAPABILITIES: List<Pair<String, String>> = listOf(
     "hub.observability.v1" to "客户端连接观测",
 )
 
-fun evaluateHubCapabilityHint(capabilities: Set<String>): HubCapabilityHint? {
-    if (capabilities.isEmpty()) return null
+fun evaluateHubCapabilityHint(
+    capabilities: Set<String>,
+    viewerRole: ViewerRole = ViewerRole.OWNER,
+): HubCapabilityHint? {
+    if (viewerRole != ViewerRole.OWNER || capabilities.isEmpty()) return null
     val missing = OBSERVED_MODERN_CAPABILITIES.filter { (cap, _) -> cap !in capabilities }
     if (missing.isEmpty()) return null
     val caps = missing.map { it.first }
@@ -80,7 +84,7 @@ fun formatClientDiagnosticReport(
         val ver = formatHubVersionBadge(activeHub.version) ?: activeHub.version
         val chPart = channelLabel?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
         appendLine("当前 Lework Hub 主机：${state.activeHostDisplayName}（$ver · 协议 v${state.hubProtocolVersion} · ${activeHub.platform.name.lowercase()}$chPart）")
-        evaluateHubCapabilityHint(state.hubCapabilities)?.let { hint ->
+        evaluateHubCapabilityHint(state.hubCapabilities, state.viewerRole)?.let { hint ->
             appendLine("主机能力差异：缺少 ${hint.missingLabelsZh.joinToString("、")}")
         }
         val clients = state.connectedClients

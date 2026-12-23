@@ -362,8 +362,8 @@ internal fun TasksSidebarContent(
     var copiedResignCount by remember { mutableIntStateOf(0) }
     var copiedResign by remember { mutableStateOf(false) }
     val remainingSignHours = remember { signingExpiryRemainingHours() }
-    val hubCapabilityHint = remember(state.hubCapabilities) {
-        evaluateHubCapabilityHint(state.hubCapabilities)
+    val hubCapabilityHint = remember(state.hubCapabilities, state.viewerRole) {
+        evaluateHubCapabilityHint(state.hubCapabilities, state.viewerRole)
     }
     val dismissKeyboard = rememberKeyboardDismisser()
     val isDraggingDrawerList by drawerListState.interactionSource.collectIsDraggedAsState()

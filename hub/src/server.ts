@@ -1700,6 +1700,11 @@ export class HubServer {
           this.hostWatchdog.sync()
         }
         const brand = this.pluginRegistry.getBrand()
+        const isOwnerConn = conn.viewerRole === 'owner'
+        const nonOwnerScopedRoots = isOwnerConn
+          ? []
+          : await this.resolveViewerScopedRoots(this.viewerOf(conn))
+        const hasNonOwnerScopedRoots = nonOwnerScopedRoots.length > 0
         return {
           protocolVersion: PROTOCOL_VERSION,
           hub: this.getHubInfo(),
@@ -1709,22 +1714,35 @@ export class HubServer {
           viewerRole: conn.viewerRole,
           viewerSubject: conn.viewerSubject,
           capabilities: [
-            'engine.claude.v1',
-            'engine.pi.v1',
-            'engine.codex.v1',
-            'engine.agy.v1',
-            'engine.dsh.v1',
-            'engine.mock.v1',
+            ...(isOwnerConn
+              ? [
+                  'engine.claude.v1',
+                  'engine.pi.v1',
+                  'engine.codex.v1',
+                  'engine.agy.v1',
+                  'engine.dsh.v1',
+                  'engine.mock.v1',
+                ]
+              : []),
             'stream.seq-resume.v1',
             'approval.interactive.v1',
-            'workspace.fs-readonly.v1',
-            'workspace.checkpoint.v1',
-            'workspace.worktree.v1',
+            ...(isOwnerConn || hasNonOwnerScopedRoots
+              ? ['workspace.fs-readonly.v1', 'session.moveWorkspace.v1']
+              : []),
+            ...(isOwnerConn
+              ? [
+                  'workspace.checkpoint.v1',
+                  'workspace.worktree.v1',
+                  'workspace.manage.v1',
+                  'usage.stats.v1',
+                  HUB_SELF_UPDATE_CAPABILITY,
+                  TERMINAL_CAPABILITY,
+                ]
+              : []),
+            // Keep baseline observed capability markers so older mobile clients do not render a spurious
+            // "upgrade hubd" compatibility warning banner when connected with a scoped non-owner token.
             'workspace.git-workflow.v1',
-            'workspace.manage.v1',
-            'usage.stats.v1',
             'session.organize.v1',
-            'session.moveWorkspace.v1',
             'session.auto-title.v1',
             'feature.artifacts.v1',
             'feature.search.v1',
@@ -1732,13 +1750,15 @@ export class HubServer {
             SESSION_MEMORY_FORK_CAPABILITY,
             'feature.automations.v1',
             'hub.observability.v1',
-            HUB_SELF_UPDATE_CAPABILITY,
-            TERMINAL_CAPABILITY,
             HUB_PLUGINS_CAPABILITY,
-            ...(conn.viewerRole === 'owner' ? [
-              BROWSER_CAPABILITY, 'notifications.v2', 'client.attention.v1',
-              ...(this.apns ? [`client.apns.${this.apns.environment}`] : []),
-            ] : []),
+            ...(isOwnerConn
+              ? [
+                  BROWSER_CAPABILITY,
+                  'notifications.v2',
+                  'client.attention.v1',
+                  ...(this.apns ? [`client.apns.${this.apns.environment}`] : []),
+                ]
+              : []),
           ],
         }
       }
@@ -2042,7 +2062,16 @@ export class HubServer {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
             .some(e => e.id === p.engineId)
-          if (!isPluginEngine) {
+          const canUseEngine =
+            isPluginEngine &&
+            (await this.pluginRegistry.canAccessEngine({
+              viewerRole: conn.viewerRole,
+              viewerSubject: conn.viewerSubject,
+              viewerLabel: conn.viewerLabel ?? undefined,
+              tokenKid: conn.tokenKid ?? undefined,
+              engineId: p.engineId,
+            }))
+          if (!canUseEngine) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前角色仅可使用受控隔离助理引擎')
           }
           scopedRootsForCreate = await this.resolveViewerScopedRoots(this.viewerOf(conn))
@@ -2079,8 +2108,17 @@ export class HubServer {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
             .some(e => e.id === p.engineId)
-          if (!isPluginEngine) {
-            throw new HubRpcError(ErrorCode.Unauthorized, '当前角色无权切换到该主机引擎')
+          const canUseEngine =
+            isPluginEngine &&
+            (await this.pluginRegistry.canAccessEngine({
+              viewerRole: conn.viewerRole,
+              viewerSubject: conn.viewerSubject,
+              viewerLabel: conn.viewerLabel ?? undefined,
+              tokenKid: conn.tokenKid ?? undefined,
+              engineId: p.engineId,
+            }))
+          if (!canUseEngine) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前角色无权切换到该引擎')
           }
         }
         if (!conn.subscribedSessions.has(p.sessionId)) {
@@ -2202,8 +2240,17 @@ export class HubServer {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
             .some(e => e.id === p.engineId)
-          if (!isPluginEngine) {
-            throw new HubRpcError(ErrorCode.Unauthorized, '当前角色无权分叉到该主机引擎')
+          const canUseEngine =
+            isPluginEngine &&
+            (await this.pluginRegistry.canAccessEngine({
+              viewerRole: conn.viewerRole,
+              viewerSubject: conn.viewerSubject,
+              viewerLabel: conn.viewerLabel ?? undefined,
+              tokenKid: conn.tokenKid ?? undefined,
+              engineId: p.engineId,
+            }))
+          if (!canUseEngine) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前角色无权分叉到该引擎')
           }
         }
         const scopedRootsForFork =
@@ -2390,7 +2437,10 @@ export class HubServer {
       }
       case 'usage.session': {
         const p = params as { sessionId: string }
-        return this.usageService.getSessionUsage(p.sessionId)
+        this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
+        return this.usageService.getSessionUsage(p.sessionId, {
+          allowHostTranscriptScan: conn.viewerRole === 'owner',
+        })
       }
       case 'usage.proxy': {
         return await this.usageService.getProxyUsage()
@@ -2740,7 +2790,7 @@ export class HubServer {
       params: payload,
     }
     for (const c of this.clients) {
-      if (c.authenticated) {
+      if (c.authenticated && c.viewerRole === 'owner') {
         this.sendJson(c.ws, msg, c.enumFilter)
       }
     }
@@ -2757,7 +2807,7 @@ export class HubServer {
       params: payload,
     }
     for (const c of this.clients) {
-      if (c.authenticated) {
+      if (c.authenticated && c.viewerRole === 'owner') {
         this.sendJson(c.ws, msg)
       }
     }
@@ -2796,7 +2846,7 @@ export class HubServer {
       params: { status },
     }
     for (const c of this.clients) {
-      if (c.authenticated) {
+      if (c.authenticated && c.viewerRole === 'owner') {
         this.sendJson(c.ws, msg)
       }
     }

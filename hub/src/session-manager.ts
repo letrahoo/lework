@@ -268,6 +268,20 @@ export class SessionManager {
     if (opts?.isPlugin) {
       this.pluginAdapterIds.add(adapter.id)
     }
+    if (adapter.capabilities().requiresWorkspace === false) {
+      for (const record of this.tasks.values()) {
+        if (record.meta.engineId !== adapter.id) continue
+        const rawCwd = record.meta.cwd?.trim() ?? ''
+        if (!rawCwd) continue
+        const stored = this.metaStore.get(record.meta.id)
+        if (stored?.customCwd?.trim()) continue
+        const ownerRole = this.resolveSessionOwnerRole(record.meta.id)
+        if (rawCwd.startsWith('assistant://') || ownerRole !== 'owner') {
+          record.meta = { ...record.meta, cwd: '', workspaces: undefined }
+          this.history.save(record, [])
+        }
+      }
+    }
   }
 
   getEngineFamily(engineId: string | undefined): string | undefined {
@@ -312,10 +326,31 @@ export class SessionManager {
     return this.pluginAdapterIds.has(engineId) || ownerRole !== 'owner'
   }
 
+  private buildTaskOwnershipFields(
+    ownerRole: ViewerRole | undefined,
+    ownerSubject: string | undefined,
+    ownerTokenKid?: string,
+  ): Pick<TaskRecord, 'ownerRole' | 'ownerSubject' | 'ownerTokenKid'> {
+    const role: ViewerRole = ownerRole ?? 'owner'
+    const subject = ownerSubject?.trim() || (role === 'owner' ? OWNER_SUBJECT : `legacy:${role}`)
+    if (role === 'owner' && subject === OWNER_SUBJECT && !ownerTokenKid) {
+      return {}
+    }
+    return {
+      ownerRole: role,
+      ownerSubject: subject,
+      ...(ownerTokenKid ? { ownerTokenKid } : {}),
+    }
+  }
+
   private syncPersistedTaskMeta(managed: ManagedSession): void {
     const task = this.tasks.get(managed.meta.id)
     if (!task) return
     task.meta = managed.meta
+    Object.assign(
+      task,
+      this.buildTaskOwnershipFields(managed.ownerRole, managed.ownerSubject, managed.ownerTokenKid),
+    )
     this.history.save(task, [])
   }
 
@@ -368,12 +403,20 @@ export class SessionManager {
     return undefined
   }
 
+  private resolveSessionOwnerRole(sessionId: string): ViewerRole {
+    const managed = this.sessions.get(sessionId)
+    const task = this.tasks.get(sessionId)
+    const stored = this.metaStore.get(sessionId)
+    return managed?.ownerRole ?? task?.ownerRole ?? stored?.ownerRole ?? 'owner'
+  }
+
   private resolveSessionOwnerSubject(sessionId: string): string {
     const managed = this.sessions.get(sessionId)
+    const task = this.tasks.get(sessionId)
     const stored = this.metaStore.get(sessionId)
-    const explicit = managed?.ownerSubject ?? stored?.ownerSubject
+    const explicit = managed?.ownerSubject ?? task?.ownerSubject ?? stored?.ownerSubject
     if (explicit && explicit.trim()) return explicit.trim()
-    const role = managed?.ownerRole ?? stored?.ownerRole ?? 'owner'
+    const role = this.resolveSessionOwnerRole(sessionId)
     return role === 'owner' ? OWNER_SUBJECT : `legacy:${role}`
   }
 
@@ -864,7 +907,11 @@ export class SessionManager {
     managed.meta = this.decorateManagedMeta(managed)
     if (!sessionId.startsWith('host:') && this.shouldPersistManagedSession(adapter.id, ownerRole)) {
       const aliases = managed.nativeId ? [`host:${adapter.id}:${managed.nativeId}`] : []
-      const record: TaskRecord = { meta: managed.meta, aliases }
+      const record: TaskRecord = {
+        meta: managed.meta,
+        aliases,
+        ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, params.tokenKid),
+      }
       this.tasks.set(sessionId, record)
       managed.meta = this.decorateManagedMeta(managed)
       record.meta = managed.meta
@@ -1356,12 +1403,18 @@ export class SessionManager {
     }
 
     const storedMeta = this.metaStore.get(id)
-    const ownerRole: ViewerRole = previous?.ownerRole ?? storedMeta?.ownerRole ?? 'owner'
+    const ownerRole: ViewerRole =
+      previous?.ownerRole ?? record?.ownerRole ?? storedMeta?.ownerRole ?? 'owner'
     const ownerSubject =
       previous?.ownerSubject ??
+      record?.ownerSubject ??
       storedMeta?.ownerSubject ??
       (ownerRole === 'owner' ? OWNER_SUBJECT : `legacy:${ownerRole}`)
-    const ownerTokenKid = previous?.ownerTokenKid ?? storedMeta?.ownerTokenKid
+    const ownerTokenKid =
+      previous?.ownerTokenKid ?? record?.ownerTokenKid ?? storedMeta?.ownerTokenKid
+    if (ownerRole !== 'owner' || ownerTokenKid || ownerSubject !== OWNER_SUBJECT) {
+      this.metaStore.setOwner(id, ownerRole, ownerTokenKid, ownerSubject)
+    }
 
     const meta: SessionMeta = {
       ...source,
@@ -1426,6 +1479,7 @@ export class SessionManager {
         meta: next.meta,
         aliases: [...aliases],
         ...(activePendingMemory ? { pendingMemoryPrefix: activePendingMemory } : {}),
+        ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, ownerTokenKid),
       }
       this.history.save(current, [])
       this.tasks.set(id, current)
@@ -1495,6 +1549,7 @@ export class SessionManager {
         meta: next.meta,
         aliases: [...aliases],
         ...(pendingMemoryPrefix ? { pendingMemoryPrefix } : {}),
+        ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, ownerTokenKid),
       }
       this.tasks.set(id, updated)
       next.meta = this.decorateManagedMeta(next)
@@ -2581,9 +2636,9 @@ export class SessionManager {
       return {
         meta,
         events: this.history.events(sessionId),
-        ownerRole: storedMeta?.ownerRole,
-        ownerSubject: storedMeta?.ownerSubject,
-        ownerTokenKid: storedMeta?.ownerTokenKid,
+        ownerRole: saved.ownerRole ?? storedMeta?.ownerRole,
+        ownerSubject: saved.ownerSubject ?? storedMeta?.ownerSubject,
+        ownerTokenKid: saved.ownerTokenKid ?? storedMeta?.ownerTokenKid,
         providerId: meta.providerId,
       }
     }
@@ -2883,6 +2938,11 @@ export class SessionManager {
         meta: createdManaged.meta,
         aliases: [...aliases],
         pendingMemoryPrefix: memoryPrefix,
+        ...this.buildTaskOwnershipFields(
+          createdManaged.ownerRole,
+          createdManaged.ownerSubject,
+          createdManaged.ownerTokenKid,
+        ),
       }
       this.history.save(record, createdManaged.events)
       this.tasks.set(forkedSessionId, record)
@@ -3402,11 +3462,17 @@ export class SessionManager {
       const saved = this.tasks.get(sessionId)!
       this.history.forget(sessionId)
       this.tasks.delete(sessionId)
+      const savedAliases = saved.aliases.filter(a => a !== sessionId)
+      this.metaStore.forget(sessionId, ...savedAliases)
       this.callbacks.onSessionUpdated({ ...saved.meta, state: 'closed', updatedAt: Date.now() })
-      removeSessionAttachments(sessionId)
+      removeSessionAttachments(sessionId, savedAliases[0])
+      for (const extraAlias of savedAliases.slice(1)) {
+        removeSessionAttachments(extraAlias)
+      }
       return
     }
     const managed = this.requireSession(sessionId)
+    const saved = this.tasks.get(sessionId)
     this.history.forget(sessionId)
     this.tasks.delete(sessionId)
     managed.closed = true
@@ -3421,7 +3487,14 @@ export class SessionManager {
       managed.nativeId && !sessionId.startsWith('host:')
         ? `host:${managed.meta.engineId}:${managed.nativeId}`
         : undefined
+    const extraAliases = (saved?.aliases ?? []).filter(a => a !== sessionId && a !== aliasId)
+    if (!sessionId.startsWith('host:')) {
+      this.metaStore.forget(sessionId, aliasId, ...extraAliases)
+    }
     removeSessionAttachments(sessionId, aliasId)
+    for (const extraAlias of extraAliases) {
+      removeSessionAttachments(extraAlias)
+    }
   }
 
   private resolveHostMaterializeCwd(hostMeta: SessionMeta, customAllowedRoots?: string[]): string {
@@ -3693,10 +3766,19 @@ export class SessionManager {
 
   private buildArtifactContext(sessionId: string): ArtifactSessionContext {
     const dataDirOpt = this.browserDataDir ? { dataDir: this.browserDataDir } : {}
+    const allowHostFiles = this.resolveSessionOwnerRole(sessionId) === 'owner'
     const managed = this.sessions.get(sessionId)
     const saved = this.tasks.get(sessionId)
-    if (saved) return { sessionId, engineId: saved.meta.engineId, nativeId: managed?.nativeId,
-      homeDir: this.hostInspector.getHomeDir(), ...dataDirOpt, events: this.history.events(sessionId) }
+    if (saved)
+      return {
+        sessionId,
+        engineId: saved.meta.engineId,
+        nativeId: managed?.nativeId,
+        homeDir: this.hostInspector.getHomeDir(),
+        ...dataDirOpt,
+        allowHostFiles,
+        events: this.history.events(sessionId),
+      }
     if (managed) {
       const nativeId =
         managed.nativeId ??
@@ -3707,6 +3789,7 @@ export class SessionManager {
         nativeId,
         homeDir: this.hostInspector.getHomeDir(),
         ...dataDirOpt,
+        allowHostFiles,
         events: managed.events,
       }
     }
