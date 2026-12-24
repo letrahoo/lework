@@ -1,6 +1,7 @@
 package dev.lework
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.asSkiaBitmap
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -148,12 +150,13 @@ class DesktopUnifiedTopChromeTest {
     fun unifiedTopChromeZeroJumpSidebarAndInspectorToggles() =
         runDesktopComposeUiTest(width = 1360, height = 820) {
             val transport = buildTransport()
+            val leadingInset = mutableStateOf(68.dp)
             lateinit var store: ConsoleStore
             setContent {
                 val scope = rememberCoroutineScope()
                 val created = remember { ConsoleStore(scope, transport) }
                 store = created
-                CompositionLocalProvider(LocalWindowChromeLeadingInset provides 68.dp) {
+                CompositionLocalProvider(LocalWindowChromeLeadingInset provides leadingInset.value) {
                     ConsoleApp(externalStore = created, autoBootstrap = true)
                 }
             }
@@ -188,6 +191,18 @@ class DesktopUnifiedTopChromeTest {
                 .fetchSemanticsNode().boundsInRoot
             capture("top_chrome_1_default.png")
 
+            // Enter and leave fullscreen without moving the pointer or changing the active session.
+            val collapse = onNodeWithTag("drawer_btn_collapse_sidebar")
+            val windowedLeft = collapse.getUnclippedBoundsInRoot().left
+            runOnIdle { leadingInset.value = 0.dp }
+            waitForIdle()
+            val fullscreenBounds = collapse.getUnclippedBoundsInRoot()
+            assertEquals(68.dp, windowedLeft - fullscreenBounds.left)
+            capture("top_chrome_fullscreen.png")
+            runOnIdle { leadingInset.value = 68.dp }
+            waitForIdle()
+            assertEquals(windowedLeft, collapse.getUnclippedBoundsInRoot().left)
+
             // 2. Collapse sidebar -> expand icon sits at the EXACT same pixel coordinates
             onNodeWithTag("drawer_btn_collapse_sidebar").performClick()
             waitForIdle()
@@ -219,10 +234,18 @@ class DesktopUnifiedTopChromeTest {
             waitForIdle()
             assertEquals("sess_beta", store.state.value.activeSessionId)
 
-            // Expand sidebar back in place
+            // Enter fullscreen with the sidebar collapsed, expand in place, then exit fullscreen.
+            runOnIdle { leadingInset.value = 0.dp }
+            waitForIdle()
+            val fullscreenExpand = onNodeWithTag("desktop_btn_expand_sidebar").getUnclippedBoundsInRoot()
+            assertEquals(fullscreenBounds, fullscreenExpand)
             onNodeWithTag("desktop_btn_expand_sidebar").performClick()
             waitForIdle()
             onNodeWithTag("desktop_permanent_sidebar").assertIsDisplayed()
+            assertEquals(fullscreenBounds, collapse.getUnclippedBoundsInRoot())
+            runOnIdle { leadingInset.value = 68.dp }
+            waitForIdle()
+            assertEquals(windowedLeft, collapse.getUnclippedBoundsInRoot().left)
 
             onAllNodesWithTag("desktop_header_settings").assertCountEquals(0)
             onNodeWithTag("drawer_btn_settings").assertIsDisplayed()
