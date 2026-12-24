@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ClipEntry
 import dev.lework.protocol.ProtocolJson
+import dev.lework.shared.R
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -1590,7 +1591,6 @@ actual suspend fun deliverLocalNotification(
             PendingIntent.getActivity(ctx, notifId, it, pendingFlags)
         }
 
-        val smallIcon = ctx.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
         val bodyText = buildString {
             val sub = request.subtitle?.trim().orEmpty()
             if (sub.isNotEmpty()) {
@@ -1607,7 +1607,7 @@ actual suspend fun deliverLocalNotification(
             Notification.Builder(ctx)
         }
         builder
-            .setSmallIcon(smallIcon)
+            .setSmallIcon(R.drawable.ic_lework_monochrome)
             .setContentTitle(request.title.take(120))
             .setContentText(bodyText.take(200))
             .setStyle(Notification.BigTextStyle().bigText(bodyText.take(500)))

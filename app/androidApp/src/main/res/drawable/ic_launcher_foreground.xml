@@ -3,75 +3,50 @@
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Centered inside 66x66 safe zone (21..87) for Android Adaptive Icon masks -->
-    <group
-        android:translateX="18"
-        android:translateY="18"
-        android:scaleX="0.0703125"
-        android:scaleY="0.0703125">
-
-        <!-- Vertical mitered brushed-gold L bar -->
-        <path android:pathData="M210,342 L358,202 L358,648 L210,790 Z">
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <!-- Map the 128-unit logo to the central 72dp. The contour fits inside the 66dp safe circle. -->
+    <group android:translateX="32" android:translateY="32">
+        <clip-path android:pathData="M20 30.5A9.5 9.5 0 0 1 39 30.5V74C39 79.3 42.05 82.75 47.25 82.75C52.35 82.75 55.15 78.95 55.85 72.2L57.1 60.2C58.33 48.4 75.25 48.96 75.25 61.15V73.5C75.25 79.35 78.2 82.75 83.2 82.75C88.35 82.75 91.1 78.8 91.75 72.55L93.7 53.8C94.98 41.46 113.68 43.41 112.4 55.75L110.23 76.65C108.64 91.95 98.43 101.75 83.35 101.75C75.8 101.75 69.55 98.44 64.95 91.75C60.08 98.12 53.85 101.75 46.35 101.75C30.85 101.75 20 90.04 20 74Z" />
+        <path android:pathData="M0 0H128V128H0Z">
             <aapt:attr name="android:fillColor">
                 <gradient
-                    android:startX="210"
-                    android:startY="202"
-                    android:endX="380"
-                    android:endY="790"
+                    android:startX="52"
+                    android:startY="51"
+                    android:endX="64"
+                    android:endY="102"
                     android:type="linear">
-                    <item android:offset="0.0" android:color="#FFF8E3B5" />
-                    <item android:offset="0.52" android:color="#FFE8C688" />
-                    <item android:offset="1.0" android:color="#FFCFA45D" />
+                    <item android:offset="0" android:color="#B4FFD5" />
+                    <item android:offset="0.5" android:color="#94F8BD" />
+                    <item android:offset="1" android:color="#75EBA9" />
                 </gradient>
             </aapt:attr>
         </path>
-
-        <!-- Horizontal mitered brushed-gold L bar -->
-        <path android:pathData="M372,662 L818,662 L680,810 L224,810 Z">
+        <path android:pathData="M0 8H63L56.45 68.5C55 84.7 40.25 96.6 19 90.25L10 85Z">
             <aapt:attr name="android:fillColor">
                 <gradient
-                    android:startX="224"
-                    android:startY="662"
-                    android:endX="818"
-                    android:endY="810"
+                    android:startX="25"
+                    android:startY="22"
+                    android:endX="34"
+                    android:endY="94"
                     android:type="linear">
-                    <item android:offset="0.0" android:color="#FFF6DFB0" />
-                    <item android:offset="0.55" android:color="#FFE4BE7C" />
-                    <item android:offset="1.0" android:color="#FFC69850" />
+                    <item android:offset="0" android:color="#B2FFD1" />
+                    <item android:offset="0.55" android:color="#8BF6B7" />
+                    <item android:offset="1" android:color="#52CB89" />
                 </gradient>
             </aapt:attr>
         </path>
-
-        <!-- Upper luminous forest-green chevron facet -->
-        <path android:pathData="M492,264 L596,264 L754,420 L650,420 Z">
+        <path android:pathData="M64.95 91.75C71.25 84.5 75.25 76.8 75.25 65.5H77V34H122V112H64.95Z">
             <aapt:attr name="android:fillColor">
                 <gradient
-                    android:startX="492"
-                    android:startY="264"
-                    android:endX="754"
-                    android:endY="420"
+                    android:startX="69"
+                    android:startY="85"
+                    android:endX="102"
+                    android:endY="66"
                     android:type="linear">
-                    <item android:offset="0.0" android:color="#FFB9F0C6" />
-                    <item android:offset="0.55" android:color="#FF8BD29D" />
-                    <item android:offset="1.0" android:color="#FF6EB883" />
-                </gradient>
-            </aapt:attr>
-        </path>
-
-        <!-- Lower shaded forest-green chevron facet -->
-        <path android:pathData="M650,420 L754,420 L596,576 L492,576 Z">
-            <aapt:attr name="android:fillColor">
-                <gradient
-                    android:startX="754"
-                    android:startY="420"
-                    android:endX="492"
-                    android:endY="576"
-                    android:type="linear">
-                    <item android:offset="0.0" android:color="#FF74BD88" />
-                    <item android:offset="0.55" android:color="#FF5CA472" />
-                    <item android:offset="1.0" android:color="#FF47895C" />
+                    <item android:offset="0" android:color="#50C688" />
+                    <item android:offset="0.52" android:color="#7CECAF" />
+                    <item android:offset="1" android:color="#A5FFCD" />
                 </gradient>
             </aapt:attr>
         </path>

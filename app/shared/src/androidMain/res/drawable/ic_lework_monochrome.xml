@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <!-- Single alpha mask shared by themed launchers and both notification types. -->
+    <group android:translateX="32" android:translateY="32">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M20 30A9.5 9.5 0 0 1 39 30V74C39 86 55 86 56 74L57 60C57.86 47.96 75 48.64 75 60.5V74C75 85.75 90.75 86.2 92 74L94 53C95.2 40.5 113.85 42.5 112.6 55L110.3 77C108.7 92.5 98 102 83 102C75.5 102 69 98.2 65 90C60 98.2 54.5 102 46 102C31 102 20 90 20 74Z" />
+    </group>
+</vector>
