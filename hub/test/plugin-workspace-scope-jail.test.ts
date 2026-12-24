@@ -312,12 +312,18 @@ describe('Plugin WorkspaceScopeProvider strict root jail for non-owner viewers',
         memberClient.call('session.setWorkspace', { sessionId: created.session.id, cwd: realOwnerProject }),
       ).rejects.toMatchObject({ code: ErrorCode.PathNotAllowed })
 
-      // 7. Privileged host methods stay owner-only even with a workspace scope
+      // 7. Privileged host methods stay owner-only even with a workspace scope (read-only git.status stays jailed)
+      const jailedGit = await memberClient.call('git.status', { path: realFamilySub })
+      expect(jailedGit.isGitRepo).toBe(false)
+      await expect(memberClient.call('git.status', { path: realOwnerProject })).rejects.toMatchObject({
+        code: ErrorCode.PathNotAllowed,
+      })
       for (const [method, params] of [
         ['workspace.add', { path: realFamilySub }],
         ['workspace.remove', { path: realOwnerProject }],
         ['terminal.open', { cwd: realFamilySub }],
-        ['git.status', { path: realFamilySub }],
+        ['git.commit', { path: realFamilySub, message: 'blocked' }],
+        ['git.push', { path: realFamilySub }],
       ] as const) {
         await expect(memberClient.call(method, params)).rejects.toMatchObject({
           code: ErrorCode.Unauthorized,

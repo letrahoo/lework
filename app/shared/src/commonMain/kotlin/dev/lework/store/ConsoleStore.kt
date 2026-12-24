@@ -1701,8 +1701,32 @@ class ConsoleStore(
         return cur.viewerRole == ViewerRole.OWNER
     }
 
+    private fun supportsAutomationsForHost(
+        role: ViewerRole,
+        workspaces: List<Workspace>,
+        capabilities: Collection<String>,
+    ): Boolean = when (role) {
+        ViewerRole.OWNER -> capabilities.isEmpty() || "feature.automations.v1" in capabilities
+        else -> workspaces.isNotEmpty() && "feature.automations.v1" in capabilities
+    }
+
+    private fun hostSupportsAutomations(hubId: String?): Boolean {
+        val cur = _state.value
+        val clean = hubId?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null) {
+            val realId = resolveRealHubId(clean, cur)
+            cur.connectedHosts[realId]?.let { host ->
+                return host.viewerRole == ViewerRole.OWNER || host.automationSupported
+            }
+            if (cur.effectiveActiveHostId == realId || cur.hub?.id == realId) {
+                return cur.viewerRole == ViewerRole.OWNER || cur.automationSupported
+            }
+        }
+        return cur.viewerRole == ViewerRole.OWNER || cur.automationSupported
+    }
+
     private fun handleHostAutomationUpdated(hubId: String, updated: AutomationUpdatedNotification) {
-        if (!isHostOwner(hubId)) return
+        if (!hostSupportsAutomations(hubId)) return
         val nowMs = epochMillis()
         val cur = _state.value
         val realHubId = resolveRealHubId(hubId, cur)
@@ -1734,7 +1758,7 @@ class ConsoleStore(
     }
 
     private fun handleHostAutomationRunUpdated(hubId: String, updated: AutomationRunUpdatedNotification) {
-        if (!isHostOwner(hubId)) return
+        if (!hostSupportsAutomations(hubId)) return
         val nowMs = epochMillis()
         val cur = _state.value
         val realHubId = resolveRealHubId(hubId, cur)
@@ -2255,8 +2279,11 @@ class ConsoleStore(
             val sessions = transport.listSessions()
             val resolvedBrand = status.brand ?: hello.brand
             val resolvedViewerRole = status.viewerRole ?: hello.viewerRole ?: ViewerRole.OWNER
-            var autoSupported = resolvedViewerRole == ViewerRole.OWNER &&
-                (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities)
+            var autoSupported = supportsAutomationsForHost(
+                resolvedViewerRole,
+                workspaces,
+                hello.capabilities,
+            )
             var fetchedAutomations: List<AutomationDefinition> = emptyList()
             var fetchedAutomationRuns: List<AutomationRun> = emptyList()
             var fetchedInboxCount = 0
@@ -5116,8 +5143,11 @@ class ConsoleStore(
                 automationInboxCount = existingHostSnapshot?.automationInboxCount ?: 0,
                 automationRunningCount = existingHostSnapshot?.automationRunningCount ?: 0,
                 automationHostTimezone = existingHostSnapshot?.automationHostTimezone ?: "UTC",
-                automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
-                    (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
+                automationSupported = supportsAutomationsForHost(
+                    resolvedViewerRole,
+                    workspaces,
+                    hello.capabilities,
+                ),
                 protocolVersion = hello.protocolVersion,
                 capabilities = hello.capabilities.toSet(),
                 connectedClients = status.connectedClients,
@@ -5228,8 +5258,11 @@ class ConsoleStore(
                     automationRunningCount = if (switchedDifferentHost) existingHostSnapshot?.automationRunningCount ?: 0 else it.automationRunningCount,
                     automationHostTimezone = if (switchedDifferentHost) existingHostSnapshot?.automationHostTimezone ?: "UTC" else it.automationHostTimezone,
                     automationError = null,
-                    automationSupported = resolvedViewerRole == ViewerRole.OWNER &&
-                        (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities),
+                    automationSupported = supportsAutomationsForHost(
+                        resolvedViewerRole,
+                        workspaces,
+                        hello.capabilities,
+                    ),
                     hostDirBrowserOpen = if (switchedDifferentHost) false else it.hostDirBrowserOpen,
                     hostDirBrowserLoading = if (switchedDifferentHost) false else it.hostDirBrowserLoading,
                     hostDirBrowserPath = if (switchedDifferentHost) "" else it.hostDirBrowserPath,
@@ -5256,7 +5289,7 @@ class ConsoleStore(
                 reconcilePostUpgradeReconnect(status.hub.id, status.hub.version)
                 refreshHubUpdateStatus(hubId = status.hub.id, silent = true)
             }
-            if (resolvedViewerRole == ViewerRole.OWNER && (hello.capabilities.isEmpty() || "feature.automations.v1" in hello.capabilities)) {
+            if (supportsAutomationsForHost(resolvedViewerRole, workspaces, hello.capabilities)) {
                 refreshAutomations(silent = true, hostId = status.hub.id)
             }
 
@@ -7607,8 +7640,10 @@ class ConsoleStore(
             localEnabled = localEnabled,
             notifyWhenFocusedOtherSession = notifyWhenFocusedOtherSession,
             hubSupported = role == ViewerRole.OWNER && "notifications.v2" in capabilities,
-            needsIosPushSetup = role == ViewerRole.OWNER && !isDesktopPlatform() &&
-                !platformName().startsWith("Android") && capabilities.none { it.startsWith("client.apns.") },
+            needsIosPushSetup = !isDesktopPlatform() &&
+                !platformName().startsWith("Android") &&
+                (role == ViewerRole.OWNER || "client.attention.v1" in capabilities) &&
+                capabilities.none { it.startsWith("client.apns.") },
         )
 
     private data class NotificationResult(
@@ -9453,10 +9488,59 @@ class ConsoleStore(
     }
 
     fun navigateUpDirectory() {
-        val cur = _state.value.currentBrowsePath
+        val state = _state.value
+        if (!state.canNavigateUpInFileBrowser) return
+        val cur = state.currentBrowsePath.trimEnd('/')
         val parent = cur.substringBeforeLast('/', "")
         if (parent.isNotEmpty()) {
             browseDirectory(parent)
+        }
+    }
+
+    fun createWorkspaceSubdirectory(
+        parentPath: String,
+        name: String,
+        onSuccess: (() -> Unit)? = null,
+    ) {
+        val targetParent = parentPath.trim().ifBlank { _state.value.currentBrowsePath.trim() }
+        val cleanName = name.trim()
+        if (targetParent.isBlank() || cleanName.isBlank()) {
+            _state.update { it.copy(fsError = "请输入文件夹名称") }
+            return
+        }
+        _state.update { it.copy(fsLoading = true, fsError = null) }
+        scope.launch {
+            try {
+                val res = rpc.createDirectory(targetParent, cleanName)
+                val updatedWorkspaces = res.workspaces
+                if (updatedWorkspaces != null) {
+                    val hostId = _state.value.effectiveActiveHostId
+                    _state.update { s ->
+                        val nextConnected = if (hostId != null && s.connectedHosts.containsKey(hostId)) {
+                            s.connectedHosts + (hostId to s.connectedHosts.getValue(hostId).copy(workspaces = updatedWorkspaces))
+                        } else {
+                            s.connectedHosts
+                        }
+                        s.copy(
+                            workspaces = updatedWorkspaces,
+                            connectedHosts = nextConnected,
+                            fsError = null,
+                        )
+                    }
+                }
+                browseDirectory(targetParent)
+                onSuccess?.invoke()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: "新建文件夹失败"
+                _state.update {
+                    it.copy(
+                        fsLoading = false,
+                        fsError = "无法新建文件夹：$msg",
+                    )
+                }
+            }
         }
     }
 
@@ -11262,10 +11346,12 @@ class ConsoleStore(
             .ifBlank { _state.value.selectedWorkspacePath }
 
     fun refreshDiffAndCheckpoints(workspacePath: String? = null) {
-        if (_state.value.isFamilyMemberRole) return
+        val cur = _state.value
+        if (!cur.canInspectScopedGitDiff) return
         val resolvedPath = resolveDiffWorkspacePath(workspacePath)
         if (resolvedPath.isBlank()) return
-        val activeSid = _state.value.activeSessionId
+        val activeSid = cur.activeSessionId
+        val allowCheckpoints = !cur.isFamilyMemberRole
         _state.update {
             it.copy(
                 currentDiffWorkspacePath = resolvedPath,
@@ -11276,7 +11362,11 @@ class ConsoleStore(
         }
         scope.launch {
             val status = runCatching { rpc.fetchGitStatus(resolvedPath) }.getOrNull()
-            val ckpts = activeSid?.let { sid -> runCatching { rpc.listCheckpoints(sid) }.getOrNull() }
+            val ckpts = if (allowCheckpoints) {
+                activeSid?.let { sid -> runCatching { rpc.listCheckpoints(sid) }.getOrNull() }
+            } else {
+                emptyList()
+            }
             _state.update { s ->
                 s.copy(
                     gitLoading = false,
@@ -12550,7 +12640,7 @@ class ConsoleStore(
         val onlineHostIds = cur.connectedHosts.values
             .filter {
                 it.isOnline &&
-                    it.viewerRole == ViewerRole.OWNER &&
+                    (it.viewerRole == ViewerRole.OWNER || it.automationSupported) &&
                     (hostPool.transportFor(it.hubId) != null || it.hubId == cur.effectiveActiveHostId)
             }
             .map { it.hubId }

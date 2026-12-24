@@ -1429,7 +1429,7 @@ internal fun DesktopSidebar(
                                             onClick = { onSelectSessionOnHost(sess.id, groupHostId) },
                                             onTogglePin = {},
                                             onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
-                                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
                                             onFork = if (state.canForkSession(sess, groupHostId)) {
                                                 { onRequestForkSessionOnHost(sess, groupHostId) }
@@ -1469,7 +1469,7 @@ internal fun DesktopSidebar(
                                     onClick = { onSelectSessionOnHost(sess.id, groupHostId) },
                                     onTogglePin = {},
                                     onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
-                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                     onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
                                     onFork = if (state.canForkSession(sess, groupHostId)) {
                                         { onRequestForkSessionOnHost(sess, groupHostId) }
@@ -1495,7 +1495,7 @@ internal fun DesktopSidebar(
                             onClick = { onSelectSessionOnHost(sess.id, itemHostId) },
                             onTogglePin = {},
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
-                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                             onFork = if (state.canForkSession(sess, itemHostId)) {
                                 { onRequestForkSessionOnHost(sess, itemHostId) }
@@ -1562,7 +1562,7 @@ internal fun DesktopSidebar(
                                 },
                                 onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                                 onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
-                                allowMoveWorkspace = !state.isFamilyMemberRole,
+                                allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                 onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                                 onFork = if (state.canForkSession(sess, itemHostId)) {
                                     { onRequestForkSessionOnHost(sess, itemHostId) }
@@ -1617,7 +1617,7 @@ internal fun DesktopSidebar(
                             },
                             onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
-                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                             onFork = if (state.canForkSession(sess, itemHostId)) {
                                 { onRequestForkSessionOnHost(sess, itemHostId) }
@@ -1729,7 +1729,7 @@ internal fun DesktopSidebar(
                                             },
                                             onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
                                             onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
-                                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
                                             onFork = if (state.canForkSession(sess, groupHostId)) {
                                                 { onRequestForkSessionOnHost(sess, groupHostId) }
@@ -1789,7 +1789,7 @@ internal fun DesktopSidebar(
                                     },
                                     onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
                                     onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
-                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                     onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
                                     onFork = if (state.canForkSession(sess, groupHostId)) {
                                         { onRequestForkSessionOnHost(sess, groupHostId) }
@@ -1825,7 +1825,7 @@ internal fun DesktopSidebar(
                             },
                             onTogglePin = { onTogglePinSessionOnHost(sess.id, itemHostId) },
                             onRename = { onRequestRenameSessionOnHost(sess, itemHostId) },
-                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                             onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, itemHostId) },
                             onFork = if (state.canForkSession(sess, itemHostId)) {
                                 { onRequestForkSessionOnHost(sess, itemHostId) }
@@ -1958,6 +1958,8 @@ internal fun DesktopSidebar(
                             onOpenUsage()
                         },
                     )
+                }
+                if (!state.isFamilyMemberRole || state.automationSupported) {
                     val automationBadges = remember(
                         state.connectedHosts,
                         state.automations,

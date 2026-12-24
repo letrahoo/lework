@@ -14,11 +14,14 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ClientAttentionTest {
-    @Test fun capabilityAndOwnerAreBothRequired() {
+    @Test fun capabilityAndSupportedRoleAreRequired() {
         val hello = HubHelloResult(PROTOCOL_VERSION, HubInfo("h", "Host", HubRole.STANDALONE, PlatformType.DARWIN, "1"), listOf("client.attention.v1"), viewerRole = ViewerRole.OWNER)
         assertTrue(hello.supportsClientAttention())
+        assertTrue(hello.copy(viewerRole = ViewerRole.FAMILY_MEMBER).supportsClientAttention())
+        assertTrue(hello.copy(viewerRole = ViewerRole.MEMBER).supportsClientAttention())
         assertFalse(hello.copy(capabilities = emptyList()).supportsClientAttention())
-        for (role in listOf(null, ViewerRole.MEMBER, ViewerRole.VIEWER, ViewerRole.FAMILY_MEMBER)) {
+        assertFalse(hello.copy(capabilities = emptyList(), viewerRole = ViewerRole.FAMILY_MEMBER).supportsClientAttention())
+        for (role in listOf(null, ViewerRole.VIEWER)) {
             assertFalse(hello.copy(viewerRole = role).supportsClientAttention())
         }
     }

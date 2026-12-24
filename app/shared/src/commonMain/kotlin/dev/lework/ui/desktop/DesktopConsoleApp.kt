@@ -499,7 +499,7 @@ internal fun DesktopConsoleApp(
                             showModelPicker = true
                             true
                         }
-                        ev.key == Key.D && ev.isShiftPressed && !state.isFamilyMemberRole && state.selectedEngineRequiresWorkspace -> {
+                        ev.key == Key.D && ev.isShiftPressed && state.canInspectScopedGitDiff -> {
                             if (activeInspectorTab == DesktopInspectorTab.DIFF) {
                                 activeInspectorTab = null
                             } else {
@@ -526,7 +526,7 @@ internal fun DesktopConsoleApp(
                             }
                             true
                         }
-                        ev.key == Key.T && ev.isShiftPressed && !state.isFamilyMemberRole -> {
+                        ev.key == Key.T && ev.isShiftPressed && (!state.isFamilyMemberRole || state.automationSupported) -> {
                             if (showAutomationsDialog) {
                                 showAutomationsDialog = false
                             } else {
@@ -740,8 +740,20 @@ internal fun DesktopConsoleApp(
                                 val hasArtifacts = state.activeSessionId != null &&
                                     (state.activeSessionArtifacts.isNotEmpty() ||
                                         ((topActiveSess?.artifactCount ?: 0) > 0))
-                                val next = lastInspectorTab
-                                    ?: if (hasArtifacts) DesktopInspectorTab.ARTIFACTS else DesktopInspectorTab.FILES
+                                val fallbackTab = when {
+                                    hasArtifacts -> DesktopInspectorTab.ARTIFACTS
+                                    state.canBrowseActiveWorkspaceFiles -> DesktopInspectorTab.FILES
+                                    state.canInspectScopedGitDiff -> DesktopInspectorTab.DIFF
+                                    else -> DesktopInspectorTab.ARTIFACTS
+                                }
+                                val next = lastInspectorTab?.takeIf { candidate ->
+                                    when (candidate) {
+                                        DesktopInspectorTab.PULL_REQUESTS -> !state.isFamilyMemberRole
+                                        DesktopInspectorTab.DIFF -> state.canInspectScopedGitDiff
+                                        DesktopInspectorTab.FILES -> state.canBrowseActiveWorkspaceFiles
+                                        DesktopInspectorTab.ARTIFACTS -> state.activeSessionId != null
+                                    }
+                                } ?: fallbackTab
                                 when (next) {
                                     DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
                                     DesktopInspectorTab.PULL_REQUESTS -> store.refreshGitHubPrList(autoSelectCurrent = true)
@@ -791,7 +803,7 @@ internal fun DesktopConsoleApp(
                             null
                         },
                         onShareSession = rememberShareAction(store, state),
-                        onMoveSessionWorkspace = if (topActiveSess != null && !state.isFamilyMemberRole && topActiveSess.worktree == null) {
+                        onMoveSessionWorkspace = if (topActiveSess != null && state.canMoveActiveSessionWorkspace && topActiveSess.worktree == null) {
                             {
                                 movingSessionId = topActiveSess.id
                                 movingSessionHostId = state.effectiveActiveHostId
@@ -1311,7 +1323,7 @@ internal fun DesktopConsoleApp(
                                 }
                             },
                             onDismissGitError = store::clearGitFeedback,
-                            onOpenPullRequests = if (state.githubPr.isGitHubReady) {
+                            onOpenPullRequests = if (!state.isFamilyMemberRole && state.githubPr.isGitHubReady) {
                                 {
                                     store.refreshGitHubPrList(autoSelectCurrent = true)
                                     activeInspectorTab = DesktopInspectorTab.PULL_REQUESTS
@@ -1365,6 +1377,13 @@ internal fun DesktopConsoleApp(
                             onSwitchWorkspace = {
                                 activeInspectorTab = null
                                 showWorkspaceDialog = true
+                            },
+                            onCreateDirectory = if (state.canCreateWorkspaceSubdirectory) {
+                                { parent, name, onDone ->
+                                    store.createWorkspaceSubdirectory(parent, name, onDone)
+                                }
+                            } else {
+                                null
                             },
                             onRetryFs = store::retryLastFsOperation,
                         )
@@ -1795,18 +1814,20 @@ private fun DesktopRightInspectorPane(
                                 onClick = { onSelectTab(DesktopInspectorTab.ARTIFACTS) },
                             )
                         }
-                        LeworkIconActionButton(
-                            icon = Icons.AutoMirrored.Rounded.CompareArrows,
-                            tooltip = "代码变更与快照",
-                            shortcut = "⇧⌘D",
-                            active = tab == DesktopInspectorTab.DIFF,
-                            activeTint = Everforest.Green,
-                            size = DesktopControlSize,
-                            iconSize = 16.5.dp,
-                            testTag = "inspector_tab_diff",
-                            onClick = { onSelectTab(DesktopInspectorTab.DIFF) },
-                        )
-                        if (state.githubPr.isGitHubReady || tab == DesktopInspectorTab.PULL_REQUESTS) {
+                        if (state.canInspectScopedGitDiff) {
+                            LeworkIconActionButton(
+                                icon = Icons.AutoMirrored.Rounded.CompareArrows,
+                                tooltip = if (state.isFamilyMemberRole) "工作区变更" else "代码变更与快照",
+                                shortcut = "⇧⌘D",
+                                active = tab == DesktopInspectorTab.DIFF,
+                                activeTint = Everforest.Green,
+                                size = DesktopControlSize,
+                                iconSize = 16.5.dp,
+                                testTag = "inspector_tab_diff",
+                                onClick = { onSelectTab(DesktopInspectorTab.DIFF) },
+                            )
+                        }
+                        if (!state.isFamilyMemberRole && (state.githubPr.isGitHubReady || tab == DesktopInspectorTab.PULL_REQUESTS)) {
                             val prCur = state.githubPr.currentBranchPr
                             val prAlertDot = prCur != null && (
                                 prCur.checks.failed > 0 ||
@@ -1831,21 +1852,23 @@ private fun DesktopRightInspectorPane(
                                 onClick = { onSelectTab(DesktopInspectorTab.PULL_REQUESTS) },
                             )
                         }
-                        LeworkIconActionButton(
-                            icon = Icons.Rounded.FolderOpen,
-                            tooltip = "工作区文件",
-                            active = tab == DesktopInspectorTab.FILES,
-                            activeTint = Everforest.Aqua,
-                            size = DesktopControlSize,
-                            iconSize = 16.dp,
-                            testTag = "inspector_tab_files",
-                            onClick = { onSelectTab(DesktopInspectorTab.FILES) },
-                        )
+                        if (state.canBrowseActiveWorkspaceFiles) {
+                            LeworkIconActionButton(
+                                icon = Icons.Rounded.FolderOpen,
+                                tooltip = "工作区文件",
+                                active = tab == DesktopInspectorTab.FILES,
+                                activeTint = Everforest.Aqua,
+                                size = DesktopControlSize,
+                                iconSize = 16.dp,
+                                testTag = "inspector_tab_files",
+                                onClick = { onSelectTab(DesktopInspectorTab.FILES) },
+                            )
+                        }
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = when (tab) {
                                 DesktopInspectorTab.ARTIFACTS -> "会话产物"
-                                DesktopInspectorTab.DIFF -> "代码变更与快照"
+                                DesktopInspectorTab.DIFF -> if (state.isFamilyMemberRole) "工作区变更" else "代码变更与快照"
                                 DesktopInspectorTab.PULL_REQUESTS -> "GitHub 拉取请求"
                                 DesktopInspectorTab.FILES -> "工作区文件"
                             },
@@ -1900,7 +1923,7 @@ private fun DesktopRightInspectorPane(
                         onSendReviewComments = { store.submitDiffReviewComments(sendImmediately = true) },
                         onFillReviewComments = { store.submitDiffReviewComments(sendImmediately = false) },
                         onDismissGitError = store::clearGitFeedback,
-                        onOpenPullRequests = if (state.githubPr.isGitHubReady) {
+                        onOpenPullRequests = if (!state.isFamilyMemberRole && state.githubPr.isGitHubReady) {
                             { onSelectTab(DesktopInspectorTab.PULL_REQUESTS) }
                         } else {
                             null
@@ -1945,6 +1968,13 @@ private fun DesktopRightInspectorPane(
                         onCloseFile = store::closeOpenedFile,
                         onSelectActiveWorkspaceTab = store::switchBrowseWorkspace,
                         onSwitchWorkspace = onOpenWorkspaceDialog,
+                        onCreateDirectory = if (state.canCreateWorkspaceSubdirectory) {
+                            { parent, name, onDone ->
+                                store.createWorkspaceSubdirectory(parent, name, onDone)
+                            }
+                        } else {
+                            null
+                        },
                         onRetryFs = store::retryLastFsOperation,
                     )
                     DesktopInspectorTab.ARTIFACTS -> ArtifactsInspectorSheet(

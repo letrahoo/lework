@@ -122,5 +122,7 @@ export interface EngineAdapter {
     supportsAutoReview: boolean
     models: EngineModelSpec[]
   }): Promise<EngineAdapterDefaults | undefined> | EngineAdapterDefaults | undefined
+  /** Optional isolated directory containing file-based artifacts for a session owned by this engine. */
+  resolveArtifactDir?(ctx: { sessionId: string; nativeId?: string }): string | null | undefined
   openSession(init: EngineSessionInit): Promise<EngineSession>
 }

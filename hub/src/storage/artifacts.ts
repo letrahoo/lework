@@ -57,6 +57,8 @@ export interface ArtifactSessionContext {
   events: AgentEvent[]
   /** Defaults to true; set false for non-owner sessions so only virtual session-event artifacts are exposed. */
   allowHostFiles?: boolean
+  /** Optional isolated artifact directory explicitly provided by a plugin engine adapter (jailed to this directory). */
+  pluginArtifactDir?: string
 }
 
 interface VirtualArtifactRecord {
@@ -246,9 +248,12 @@ export function countQuickAgyArtifacts(homeDir: string, nativeId: string): numbe
   return count
 }
 
-function collectAgyBrainArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[] {
-  if (ctx.engineId !== 'agy' || !ctx.nativeId || !isSafeSingleSegment(ctx.nativeId)) return []
-  const convDir = path.join(ctx.homeDir, '.gemini', 'antigravity-cli', 'brain', ctx.nativeId)
+function collectDirArtifacts(
+  convDir: string,
+  sessionId: string,
+  idPrefix: 'agy_file:' | 'plugin_file:',
+  source: ArtifactSource,
+): ArtifactInfo[] {
   let entries: fs.Dirent[]
   try {
     entries = fs.readdirSync(convDir, { withFileTypes: true })
@@ -280,8 +285,8 @@ function collectAgyBrainArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[] {
     const summary = meta.summary || mdInfo.snippet
 
     out.push({
-      id: `agy_file:${e.name}`,
-      sessionId: ctx.sessionId,
+      id: `${idPrefix}${e.name}`,
+      sessionId,
       kind,
       title,
       ...(summary ? { summary } : {}),
@@ -289,11 +294,22 @@ function collectAgyBrainArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[] {
       mimeType,
       sizeBytes: st.size,
       updatedAt: Math.floor(meta.updatedAt ?? st.mtimeMs),
-      source: 'agy_brain',
+      source,
       ...(kind === 'plan' ? { actionable: true } : {}),
     })
   }
   return out
+}
+
+function collectAgyBrainArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[] {
+  if (ctx.engineId !== 'agy' || !ctx.nativeId || !isSafeSingleSegment(ctx.nativeId)) return []
+  const convDir = path.join(ctx.homeDir, '.gemini', 'antigravity-cli', 'brain', ctx.nativeId)
+  return collectDirArtifacts(convDir, ctx.sessionId, 'agy_file:', 'agy_brain')
+}
+
+function collectPluginDirArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[] {
+  if (!ctx.pluginArtifactDir) return []
+  return collectDirArtifacts(ctx.pluginArtifactDir, ctx.sessionId, 'plugin_file:', 'agy_brain')
 }
 
 function extractReferencedClaudePlanFiles(events: AgentEvent[]): string[] {
@@ -522,6 +538,7 @@ export function listSessionArtifacts(ctx: ArtifactSessionContext): ArtifactInfo[
       byId.set(a.id, a)
     }
   }
+  for (const a of collectPluginDirArtifacts(ctx)) byId.set(a.id, a)
   for (const v of collectVirtualArtifacts(ctx)) {
     // Avoid duplicating a virtual `session_plan` if AGY already has a native `task_list` artifact
     if (
@@ -558,17 +575,26 @@ export function readSessionArtifact(
     throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权读取宿主机产物文件')
   }
 
-  if (artifactId.startsWith('agy_file:')) {
-    if (ctx.engineId !== 'agy' || !ctx.nativeId || !isSafeSingleSegment(ctx.nativeId)) {
-      throw new HubRpcError(ErrorCode.NotFound, 'AGY artifact directory is unavailable for this session.')
+  if (artifactId.startsWith('agy_file:') || artifactId.startsWith('plugin_file:')) {
+    const isPluginFile = artifactId.startsWith('plugin_file:')
+    let convDir: string
+    if (isPluginFile) {
+      if (!ctx.pluginArtifactDir) {
+        throw new HubRpcError(ErrorCode.NotFound, 'Plugin artifact directory is unavailable for this session.')
+      }
+      convDir = ctx.pluginArtifactDir
+    } else {
+      if (ctx.engineId !== 'agy' || !ctx.nativeId || !isSafeSingleSegment(ctx.nativeId)) {
+        throw new HubRpcError(ErrorCode.NotFound, 'AGY artifact directory is unavailable for this session.')
+      }
+      convDir = path.join(ctx.homeDir, '.gemini', 'antigravity-cli', 'brain', ctx.nativeId)
     }
-    const fileName = artifactId.slice('agy_file:'.length)
+    const fileName = artifactId.slice(isPluginFile ? 'plugin_file:'.length : 'agy_file:'.length)
     const ext = path.extname(fileName).toLowerCase()
     const mimeType = ALLOWED_AGY_EXT_MIME[ext]
     if (!mimeType) {
       throw new HubRpcError(ErrorCode.PathNotAllowed, 'Artifact file extension is not permitted.')
     }
-    const convDir = path.join(ctx.homeDir, '.gemini', 'antigravity-cli', 'brain', ctx.nativeId)
     const realFile = resolveContainedFile(convDir, fileName)
     const st = fs.statSync(realFile)
     const meta = readAgyArtifactMetadata(convDir, fileName)

@@ -275,14 +275,20 @@ internal fun DesktopWorkspaceHeader(
                 }
             }
 
-            val showWorkspaceTools = state.selectedEngineRequiresWorkspace && !state.isFamilyMemberRole
-            val showPrPill = showWorkspaceTools &&
+            val showOwnerWorkspaceTools = state.selectedEngineRequiresWorkspace && !state.isFamilyMemberRole
+            val showScopedInspector = state.canBrowseActiveWorkspaceFiles ||
+                state.canInspectScopedGitDiff ||
+                (state.isFamilyMemberRole && state.activeSession != null && state.workspaces.isNotEmpty())
+            val showRightTools = showOwnerWorkspaceTools || (showScopedInspector && showInspectorToggle)
+            val showPrPill = showOwnerWorkspaceTools &&
                 state.githubPr.isGitHubReady &&
                 (state.githubPr.currentBranchPr != null || state.githubPr.prs.any { it.state == dev.lework.protocol.GitHubPrState.OPEN })
             val leftReserve: Dp = (if (showExpandSidebarButton) leadingInset + DesktopControlSize * 2 + 16.dp else 4.dp) +
                 (if (isDevPreview) 48.dp else 0.dp)
-            val rightReserve: Dp = if (!showWorkspaceTools) {
+            val rightReserve: Dp = if (!showRightTools) {
                 4.dp
+            } else if (!showOwnerWorkspaceTools) {
+                DesktopControlSize + 12.dp
             } else {
                 (if (showInspectorToggle) DesktopControlSize + 8.dp else 0.dp) +
                     (DesktopControlSize + 6.dp) +
@@ -318,7 +324,7 @@ internal fun DesktopWorkspaceHeader(
             }
 
             // Right: GitHub PR status pill + external app opener (local hosts only) + right inspector drawer toggle
-            if (showWorkspaceTools) {
+            if (showRightTools) {
                 Row(
                     modifier = Modifier.align(Alignment.CenterEnd),
                     verticalAlignment = Alignment.CenterVertically,
@@ -337,7 +343,7 @@ internal fun DesktopWorkspaceHeader(
                             )
                         }
                     }
-                    if (externalOpenPath.isNotBlank()) {
+                    if (showOwnerWorkspaceTools && externalOpenPath.isNotBlank()) {
                         ExternalAppOpenerButton(
                             targetPath = externalOpenPath,
                             isLocalHost = isLocalHost,
@@ -345,20 +351,22 @@ internal fun DesktopWorkspaceHeader(
                             testTag = "topbar_btn_open_external_app",
                         )
                     }
-                    LeworkIconActionButton(
-                        icon = Icons.Rounded.Terminal,
-                        tooltip = if (terminalOpen) "收起内置终端" else "打开内置终端",
-                        shortcut = "⌃`",
-                        active = terminalOpen,
-                        activeTint = Everforest.CodeGreen,
-                        showBadgeDot = hasActiveTerminals && !terminalOpen,
-                        badgeColor = Everforest.CodeGreen,
-                        size = DesktopControlSize,
-                        iconSize = 16.dp,
-                        testTag = "topbar_btn_terminal",
-                        onClick = onToggleTerminal,
-                    )
-                    if (showInspectorToggle) {
+                    if (showOwnerWorkspaceTools) {
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.Terminal,
+                            tooltip = if (terminalOpen) "收起内置终端" else "打开内置终端",
+                            shortcut = "⌃`",
+                            active = terminalOpen,
+                            activeTint = Everforest.CodeGreen,
+                            showBadgeDot = hasActiveTerminals && !terminalOpen,
+                            badgeColor = Everforest.CodeGreen,
+                            size = DesktopControlSize,
+                            iconSize = 16.dp,
+                            testTag = "topbar_btn_terminal",
+                            onClick = onToggleTerminal,
+                        )
+                    }
+                    if (showInspectorToggle && (showOwnerWorkspaceTools || showScopedInspector)) {
                         LeworkIconActionButton(
                             icon = LeworkPanelRightIcon,
                             tooltip = if (activeInspectorTab != null) "收起右侧面板" else "打开右侧面板",
@@ -612,7 +620,7 @@ private fun SessionSwitcherDropdown(
             modifier = Modifier.testTag("switcher_new_session"),
         )
 
-        if (state.selectedEngineRequiresWorkspace && !state.isFamilyMemberRole) {
+        if ((state.selectedEngineRequiresWorkspace && !state.isFamilyMemberRole) || state.canBrowseActiveWorkspaceFiles) {
             DropdownMenuItem(
                 text = { Text("切换工作区目录", fontSize = 12.5.sp, color = Everforest.Fg) },
                 leadingIcon = {
@@ -757,7 +765,7 @@ private fun SessionSwitcherDropdown(
                     modifier = Modifier.testTag("active_session_share"),
                 )
             }
-            if (!state.isFamilyMemberRole && activeSession.worktree == null && onMoveSessionWorkspace != null) {
+            if (state.canMoveActiveSessionWorkspace && activeSession.worktree == null && onMoveSessionWorkspace != null) {
                 DropdownMenuItem(
                     text = { Text("归类到项目目录…", fontSize = 12.5.sp, color = Everforest.Fg) },
                     leadingIcon = {

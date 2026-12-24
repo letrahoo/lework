@@ -526,7 +526,7 @@ describe('Family member core main pipeline end-to-end guarantee', () => {
     )
 
     // Alice (scoped workspace) never receives owner-only maintenance capabilities,
-    // DOES receive scoped file-browse & moveWorkspace + core session features
+    // DOES receive scoped file-browse, mkdir, read-only git, moveWorkspace, and scoped client attention
     for (const forbiddenCap of [
       HUB_SELF_UPDATE_CAPABILITY,
       TERMINAL_CAPABILITY,
@@ -536,7 +536,6 @@ describe('Family member core main pipeline end-to-end guarantee', () => {
       'workspace.manage.v1',
       'usage.stats.v1',
       'notifications.v2',
-      'client.attention.v1',
     ]) {
       expect(alice.hello.capabilities).not.toContain(forbiddenCap)
       expect(bob.hello.capabilities).not.toContain(forbiddenCap)
@@ -544,7 +543,10 @@ describe('Family member core main pipeline end-to-end guarantee', () => {
     expect(alice.hello.capabilities).toEqual(
       expect.arrayContaining([
         'workspace.fs-readonly.v1',
+        'workspace.fs-mkdir.v1',
+        'workspace.git-readonly.v1',
         'session.moveWorkspace.v1',
+        'client.attention.v1',
         'feature.artifacts.v1',
         'feature.search.v1',
         'feature.conversation-share.v1',
@@ -553,9 +555,12 @@ describe('Family member core main pipeline end-to-end guarantee', () => {
       ]),
     )
 
-    // Bob (no scoped workspace) does NOT receive workspace.fs-readonly.v1 or session.moveWorkspace.v1
+    // Bob (no scoped workspace) does NOT receive scoped workspace or client attention capabilities
     expect(bob.hello.capabilities).not.toContain('workspace.fs-readonly.v1')
+    expect(bob.hello.capabilities).not.toContain('workspace.fs-mkdir.v1')
+    expect(bob.hello.capabilities).not.toContain('workspace.git-readonly.v1')
     expect(bob.hello.capabilities).not.toContain('session.moveWorkspace.v1')
+    expect(bob.hello.capabilities).not.toContain('client.attention.v1')
 
     // Status, engines, portals, and workspaces are strictly scoped per subject
     const aliceStatus = await alice.call('hub.status')

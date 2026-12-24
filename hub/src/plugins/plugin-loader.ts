@@ -22,6 +22,7 @@ import type {
   PortalProvider,
   QuickActionHandler,
   WorkspaceScopeProvider,
+  WorkspaceVirtualMount,
 } from './types.ts'
 
 /**
@@ -50,8 +51,6 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'usage.summary',
   'usage.quota',
   'usage.proxy',
-  'git.status',
-  'git.diff',
   'git.stage',
   'git.unstage',
   'git.discard',
@@ -68,14 +67,6 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'github.prThreadReply',
   'github.prThreadResolve',
   'github.prMerge',
-  'automation.list',
-  'automation.upsert',
-  'automation.delete',
-  'automation.toggle',
-  'automation.runNow',
-  'automation.cancelRun',
-  'automation.runs',
-  'automation.markReviewed',
   'terminal.open',
   'terminal.list',
   'terminal.write',
@@ -84,9 +75,9 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
 ])
 
 /**
- * Workspace/filesystem inspection methods that are blocked by default for non-owner roles
- * and permitted ONLY when a registered `WorkspaceScopeProvider` returns at least one valid
- * jailed root directory for that viewer (enforced strictly via realpath root jail in Hub).
+ * Workspace/filesystem inspection and jailed-directory methods that are blocked by default for
+ * non-owner roles and permitted ONLY when a registered `WorkspaceScopeProvider` returns at least
+ * one valid jailed root directory for that viewer (enforced strictly via realpath root jail in Hub).
  */
 const SCOPED_WORKSPACE_KERNEL_METHODS = new Set<string>([
   'workspace.files',
@@ -94,7 +85,69 @@ const SCOPED_WORKSPACE_KERNEL_METHODS = new Set<string>([
   'host.browseDirs',
   'fs.list',
   'fs.read',
+  'fs.mkdir',
+  'git.status',
+  'git.diff',
 ])
+
+/**
+ * Scheduled automation methods that are permitted for non-owner roles ONLY when a registered
+ * `WorkspaceScopeProvider` grants them an isolated workspace jail (with Hub-level ownerSubject
+ * isolation and allowed-engine verification).
+ */
+const SCOPED_AUTOMATION_KERNEL_METHODS = new Set<string>([
+  'automation.list',
+  'automation.upsert',
+  'automation.delete',
+  'automation.toggle',
+  'automation.runNow',
+  'automation.cancelRun',
+  'automation.runs',
+  'automation.markReviewed',
+])
+
+export interface ResolvedWorkspaceScope {
+  roots: string[]
+  virtualMounts: WorkspaceVirtualMount[]
+}
+
+function sanitizeVirtualPrefix(raw: string): string | null {
+  const trimmed = typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : ''
+  if (!trimmed || trimmed === '/' || !trimmed.startsWith('/') || trimmed.includes('\0') || trimmed.includes('\\')) {
+    return null
+  }
+  const segs = trimmed.split('/').filter(Boolean)
+  if (segs.length === 0 || segs.some(s => s === '.' || s === '..')) return null
+  return `/${segs.join('/')}`
+}
+
+/**
+ * Translates an isolated runtime path (e.g. `/workspace/notes/a.md`) back to its real host path
+ * when matched against validated `virtualMounts`. Always passes through downstream root-jail checks.
+ */
+export function translateVirtualWorkspacePath(
+  rawPath: string | undefined,
+  virtualMounts: readonly WorkspaceVirtualMount[] | undefined,
+): string | undefined {
+  if (typeof rawPath !== 'string' || !virtualMounts || virtualMounts.length === 0) return rawPath
+  const trimmed = rawPath.trim()
+  if (!trimmed || trimmed.includes('\0')) return rawPath
+  const cleaned = trimmed.startsWith('file://') ? trimmed.slice('file://'.length) : trimmed
+  for (const mount of virtualMounts) {
+    if (cleaned === mount.containerPrefix) {
+      return mount.hostRoot
+    }
+    if (cleaned.startsWith(`${mount.containerPrefix}/`)) {
+      const rel = cleaned.slice(mount.containerPrefix.length + 1)
+      const segs = rel.split('/').filter(Boolean)
+      if (segs.some(s => s === '.' || s === '..' || s.includes('\\') || s.includes('\0'))) {
+        return rawPath
+      }
+      return segs.length > 0 ? path.join(mount.hostRoot, ...segs) : mount.hostRoot
+    }
+  }
+  return rawPath
+}
 
 function sanitizeScopedWorkspaceRoot(rawRoot: string): string | null {
   const trimmed = typeof rawRoot === 'string' ? rawRoot.trim() : ''
@@ -368,15 +421,16 @@ export class PluginRegistry {
     return QuickActionInvokeResult.parse(rawRes)
   }
 
-  async resolveWorkspaceScope(opts: {
+  async resolveWorkspaceScopeDetails(opts: {
     viewerRole: ViewerRole
     viewerSubject?: string
     viewerLabel?: string
-  }): Promise<string[]> {
+  }): Promise<ResolvedWorkspaceScope> {
     if (opts.viewerRole === 'owner' || this.workspaceScopeProviders.length === 0) {
-      return []
+      return { roots: [], virtualMounts: [] }
     }
-    const resolved = new Set<string>()
+    const resolvedRoots = new Set<string>()
+    const resolvedMounts = new Map<string, WorkspaceVirtualMount>()
     for (const provider of this.workspaceScopeProviders) {
       try {
         const res = await provider.resolveScope({
@@ -385,15 +439,46 @@ export class PluginRegistry {
           viewerLabel: opts.viewerLabel,
         })
         if (!res || !Array.isArray(res.roots)) continue
+        const providerRoots: string[] = []
         for (const candidate of res.roots) {
           const clean = sanitizeScopedWorkspaceRoot(candidate)
-          if (clean) resolved.add(clean)
+          if (clean) {
+            resolvedRoots.add(clean)
+            providerRoots.push(clean)
+          }
+        }
+        if (Array.isArray(res.virtualMounts) && providerRoots.length > 0) {
+          for (const mount of res.virtualMounts) {
+            const containerPrefix = sanitizeVirtualPrefix(mount?.containerPrefix)
+            const hostRoot = sanitizeScopedWorkspaceRoot(mount?.hostRoot)
+            if (!containerPrefix || !hostRoot) continue
+            const withinProviderRoot = providerRoots.some(
+              root => hostRoot === root || hostRoot.startsWith(`${root}${path.sep}`),
+            )
+            if (!withinProviderRoot) continue
+            if (!resolvedMounts.has(containerPrefix)) {
+              resolvedMounts.set(containerPrefix, { containerPrefix, hostRoot })
+            }
+          }
         }
       } catch {
         // Fail closed if a provider throws while resolving scope.
       }
     }
-    return [...resolved]
+    return {
+      roots: [...resolvedRoots],
+      virtualMounts: [...resolvedMounts.values()].sort(
+        (a, b) => b.containerPrefix.length - a.containerPrefix.length,
+      ),
+    }
+  }
+
+  async resolveWorkspaceScope(opts: {
+    viewerRole: ViewerRole
+    viewerSubject?: string
+    viewerLabel?: string
+  }): Promise<string[]> {
+    return (await this.resolveWorkspaceScopeDetails(opts)).roots
   }
 
   async enforceAccessPolicy(opts: {
@@ -408,7 +493,10 @@ export class PluginRegistry {
       if (OWNER_ONLY_KERNEL_METHODS.has(opts.method)) {
         throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权访问主机开发目录或管理接口')
       }
-      if (SCOPED_WORKSPACE_KERNEL_METHODS.has(opts.method)) {
+      if (
+        SCOPED_WORKSPACE_KERNEL_METHODS.has(opts.method) ||
+        SCOPED_AUTOMATION_KERNEL_METHODS.has(opts.method)
+      ) {
         const scopedRoots = await this.resolveWorkspaceScope({
           viewerRole: opts.viewerRole,
           viewerSubject: opts.viewerSubject,

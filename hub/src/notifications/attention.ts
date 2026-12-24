@@ -1,9 +1,11 @@
 import type { MethodParams, NotificationAlert } from '@lework/protocol'
+import { OWNER_SUBJECT } from '../config.ts'
 import type { ApnsProvider } from './apns.ts'
 
 type Target = MethodParams<'client.registerAttention'>
 interface Registration {
   kid: string
+  viewerSubject: string
   target: Target
   connection?: {
     id: number
@@ -24,16 +26,22 @@ export class AttentionRouter {
     private readonly now: () => number = Date.now,
   ) {}
 
-  register(conn: NonNullable<Registration['connection']>, kid: string, target: Target): boolean {
+  register(
+    conn: NonNullable<Registration['connection']>,
+    kid: string,
+    target: Target,
+    viewerSubject: string = OWNER_SUBJECT,
+  ): boolean {
     this.prune()
     this.unregister(conn.id, kid)
     if (!this.credentialActive(kid)) return false
+    const cleanSubject = viewerSubject.trim() || OWNER_SUBJECT
     if (target.kind === 'ios') {
       if (target.environment !== this.apns?.environment) return false
       target = { ...target, token: target.token.toLowerCase() }
       this.unregister(conn.id, kid, target.token)
     }
-    this.registrations.add({ kid, target, connection: conn, expiresAt: Infinity })
+    this.registrations.add({ kid, viewerSubject: cleanSubject, target, connection: conn, expiresAt: Infinity })
     return true
   }
 
@@ -64,14 +72,16 @@ export class AttentionRouter {
     }
   }
 
-  hasBackgroundTarget(): boolean {
+  hasBackgroundTarget(targetSubject: string = OWNER_SUBJECT): boolean {
     this.prune()
-    return [...this.registrations].some(r => r.target.kind === 'ios')
+    const clean = targetSubject.trim() || OWNER_SUBJECT
+    return [...this.registrations].some(r => r.viewerSubject === clean && r.target.kind === 'ios')
   }
 
-  async route(payload: NotificationAlert): Promise<boolean> {
+  async route(payload: NotificationAlert, targetSubject: string = OWNER_SUBJECT): Promise<boolean> {
     this.prune()
-    const candidates = [...this.registrations].reverse()
+    const clean = targetSubject.trim() || OWNER_SUBJECT
+    const candidates = [...this.registrations].filter(r => r.viewerSubject === clean).reverse()
     // Only one recipient per alert. Never send the mobile push in parallel with desktop delivery.
     for (const kind of ['desktop', 'android', 'iosLocal'] as const) {
       for (const r of candidates) {

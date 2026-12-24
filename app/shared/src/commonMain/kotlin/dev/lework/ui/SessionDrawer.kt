@@ -1510,7 +1510,7 @@ internal fun TasksSidebarContent(
                                                 dismissKeyboard()
                                                 onRequestRenameSessionOnHost(sess, groupHostId)
                                             },
-                                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                             onMoveWorkspace = {
                                                 dismissKeyboard()
                                                 onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
@@ -1568,7 +1568,7 @@ internal fun TasksSidebarContent(
                                         dismissKeyboard()
                                         onRequestRenameSessionOnHost(sess, groupHostId)
                                     },
-                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                     onMoveWorkspace = {
                                         dismissKeyboard()
                                         onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
@@ -1612,7 +1612,7 @@ internal fun TasksSidebarContent(
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
                             },
-                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                             onMoveWorkspace = {
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
@@ -1722,7 +1722,7 @@ internal fun TasksSidebarContent(
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
                             },
-                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                             onMoveWorkspace = {
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
@@ -1798,7 +1798,7 @@ internal fun TasksSidebarContent(
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
                             },
-                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                             onMoveWorkspace = {
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)
@@ -1945,7 +1945,7 @@ internal fun TasksSidebarContent(
                                                 dismissKeyboard()
                                                 onRequestRenameSessionOnHost(sess, groupHostId)
                                             },
-                                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                             onMoveWorkspace = {
                                                 dismissKeyboard()
                                                 onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
@@ -2036,7 +2036,7 @@ internal fun TasksSidebarContent(
                                         dismissKeyboard()
                                         onRequestRenameSessionOnHost(sess, groupHostId)
                                     },
-                                    allowMoveWorkspace = !state.isFamilyMemberRole,
+                                    allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                                     onMoveWorkspace = {
                                         dismissKeyboard()
                                         onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
@@ -2095,7 +2095,7 @@ internal fun TasksSidebarContent(
                                 dismissKeyboard()
                                 onRequestRenameSessionOnHost(sess, itemHostId)
                             },
-                            allowMoveWorkspace = !state.isFamilyMemberRole,
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
                             onMoveWorkspace = {
                                 dismissKeyboard()
                                 onRequestMoveSessionWorkspaceOnHost(sess, itemHostId)

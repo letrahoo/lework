@@ -5,27 +5,64 @@ import type {
   AutomationDefinition,
   AutomationInput,
   AutomationRun,
+  ViewerRole,
 } from '@lework/protocol'
+import { OWNER_SUBJECT } from '../config.ts'
 import { defaultDataDir } from '../platform/index.ts'
 import { computeNextScheduleRunAt, validateSchedule } from './cron.ts'
 
 const MAX_STORED_RUNS = 300
 
+export interface AutomationOwnerIdentity {
+  role: ViewerRole
+  subject: string
+}
+
+export type StoredAutomationDefinition = AutomationDefinition & {
+  ownerRole?: ViewerRole
+  ownerSubject?: string
+}
+
+export type StoredAutomationRun = AutomationRun & {
+  ownerRole?: ViewerRole
+  ownerSubject?: string
+}
+
+export function resolveStoredOwner(record: {
+  ownerRole?: ViewerRole
+  ownerSubject?: string
+}): AutomationOwnerIdentity {
+  const role: ViewerRole = record.ownerRole ?? 'owner'
+  const rawSub = record.ownerSubject?.trim()
+  const subject = role === 'owner' ? OWNER_SUBJECT : rawSub || `legacy:${role}`
+  return { role, subject }
+}
+
+export function stripAutomationOwner(def: StoredAutomationDefinition): AutomationDefinition {
+  const { ownerRole: _r, ownerSubject: _s, ...wire } = def
+  return wire
+}
+
+export function stripRunOwner(run: StoredAutomationRun): AutomationRun {
+  const { ownerRole: _r, ownerSubject: _s, ...wire } = run
+  return wire
+}
+
 interface PersistedAutomationsFile {
   version: 1
-  automations: AutomationDefinition[]
+  automations: StoredAutomationDefinition[]
 }
 
 interface PersistedRunsFile {
   version: 1
-  runs: AutomationRun[]
+  runs: StoredAutomationRun[]
 }
 
 export class AutomationStore {
   private loadedAutomationsPath: string | null = null
   private loadedRunsPath: string | null = null
-  private automations = new Map<string, AutomationDefinition>()
-  private runs: AutomationRun[] = []
+  private automations = new Map<string, StoredAutomationDefinition>()
+  private runs: StoredAutomationRun[] = []
 
   constructor(private readonly explicitDataDir?: string) {}
 
@@ -114,9 +151,13 @@ export class AutomationStore {
     }
   }
 
-  listAutomations(): AutomationDefinition[] {
+  listAutomations(ownerSubject?: string): StoredAutomationDefinition[] {
     this.ensureAutomationsLoaded()
-    return [...this.automations.values()].sort((a, b) => {
+    const target = ownerSubject?.trim()
+    const items = target
+      ? [...this.automations.values()].filter(def => resolveStoredOwner(def).subject === target)
+      : [...this.automations.values()]
+    return items.sort((a, b) => {
       if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
       const aNext = a.nextRunAt ?? Number.MAX_SAFE_INTEGER
       const bNext = b.nextRunAt ?? Number.MAX_SAFE_INTEGER
@@ -125,7 +166,7 @@ export class AutomationStore {
     })
   }
 
-  getAutomation(id: string): AutomationDefinition | undefined {
+  getAutomation(id: string): StoredAutomationDefinition | undefined {
     this.ensureAutomationsLoaded()
     return this.automations.get(id)
   }
@@ -136,8 +177,9 @@ export class AutomationStore {
       resolvedCwd?: string
       nowMs?: number
       supportsAutoReviewEngine?: (engineId: string) => boolean
+      owner?: AutomationOwnerIdentity
     },
-  ): AutomationDefinition {
+  ): StoredAutomationDefinition {
     this.ensureAutomationsLoaded()
     const now = opts?.nowMs ?? Date.now()
     const cleanName = input.name.trim()
@@ -147,14 +189,16 @@ export class AutomationStore {
 
     const validatedSchedule = validateSchedule(input.schedule)
     const existing = input.id ? this.automations.get(input.id) : undefined
+    const owner = opts?.owner ?? (existing ? resolveStoredOwner(existing) : { role: 'owner' as ViewerRole, subject: OWNER_SUBJECT })
     const id = existing?.id ?? input.id?.trim() ?? `auto_${crypto.randomBytes(6).toString('hex')}`
 
     const enabled = input.enabled ?? existing?.enabled ?? true
-    const workspaceStrategy = input.workspaceStrategy ?? existing?.workspaceStrategy ?? 'worktree'
+    const defaultWorkspaceStrategy = owner.role === 'owner' ? 'worktree' : 'direct'
+    const workspaceStrategy = input.workspaceStrategy ?? existing?.workspaceStrategy ?? defaultWorkspaceStrategy
     const mode =
       input.mode ??
       existing?.mode ??
-      (workspaceStrategy === 'worktree' ? 'auto' : 'plan')
+      (workspaceStrategy === 'worktree' || owner.role !== 'owner' ? 'auto' : 'plan')
     if (mode === 'fullAccess') {
       throw new Error('请在交互式 Codex 会话中开启「完全访问」。')
     }
@@ -177,8 +221,9 @@ export class AutomationStore {
       nextRunAt = computed ?? undefined
     }
 
-    const def: AutomationDefinition = {
+    const def: StoredAutomationDefinition = {
       id,
+      ...(owner.role !== 'owner' ? { ownerRole: owner.role, ownerSubject: owner.subject } : {}),
       name: cleanName,
       prompt: cleanPrompt,
       enabled,
@@ -223,7 +268,7 @@ export class AutomationStore {
     return def
   }
 
-  saveAutomation(def: AutomationDefinition): AutomationDefinition {
+  saveAutomation(def: StoredAutomationDefinition): StoredAutomationDefinition {
     this.ensureAutomationsLoaded()
     this.automations.set(def.id, def)
     this.persistAutomations()
@@ -243,9 +288,14 @@ export class AutomationStore {
     automationId?: string
     onlyInbox?: boolean
     limit?: number
-  }): AutomationRun[] {
+    ownerSubject?: string
+  }): StoredAutomationRun[] {
     this.ensureRunsLoaded()
     let list = this.runs
+    if (opts?.ownerSubject?.trim()) {
+      const target = opts.ownerSubject.trim()
+      list = list.filter(r => resolveStoredOwner(r).subject === target)
+    }
     if (opts?.automationId) {
       list = list.filter(r => r.automationId === opts.automationId)
     }
@@ -256,12 +306,12 @@ export class AutomationStore {
     return list.slice(0, maxItems)
   }
 
-  getRun(runId: string): AutomationRun | undefined {
+  getRun(runId: string): StoredAutomationRun | undefined {
     this.ensureRunsLoaded()
     return this.runs.find(r => r.id === runId)
   }
 
-  saveRun(run: AutomationRun): AutomationRun {
+  saveRun(run: StoredAutomationRun): StoredAutomationRun {
     this.ensureRunsLoaded()
     const idx = this.runs.findIndex(r => r.id === run.id)
     if (idx >= 0) {
@@ -278,13 +328,15 @@ export class AutomationStore {
   }
 
   markReviewed(
-    opts: { runId?: string; all?: boolean },
+    opts: { runId?: string; all?: boolean; ownerSubject?: string },
     nowMs = Date.now(),
   ): { updatedRunIds: string[]; inboxCount: number } {
     this.ensureRunsLoaded()
+    const targetSubject = opts.ownerSubject?.trim()
     const updatedRunIds: string[] = []
     for (let i = 0; i < this.runs.length; i++) {
       const r = this.runs[i]!
+      if (targetSubject && resolveStoredOwner(r).subject !== targetSubject) continue
       if (!r.needsReview || r.reviewedAt) continue
       if (opts.all || (opts.runId && r.id === opts.runId)) {
         this.runs[i] = { ...r, needsReview: false, reviewedAt: nowMs }
@@ -296,17 +348,17 @@ export class AutomationStore {
     }
     return {
       updatedRunIds,
-      inboxCount: this.countInbox(),
+      inboxCount: this.countInbox(targetSubject),
     }
   }
 
-  reconcileInterruptedRuns(nowMs = Date.now()): AutomationRun[] {
+  reconcileInterruptedRuns(nowMs = Date.now()): StoredAutomationRun[] {
     this.ensureRunsLoaded()
-    const interrupted: AutomationRun[] = []
+    const interrupted: StoredAutomationRun[] = []
     for (let i = 0; i < this.runs.length; i++) {
       const r = this.runs[i]!
       if (r.status === 'running' || r.status === 'queued' || r.status === 'waiting_permission') {
-        const updated: AutomationRun = {
+        const updated: StoredAutomationRun = {
           ...r,
           status: 'failed',
           error: '主机服务重启导致该次运行中断',
@@ -325,19 +377,23 @@ export class AutomationStore {
     return interrupted
   }
 
-  countInbox(): number {
+  countInbox(ownerSubject?: string): number {
     this.ensureRunsLoaded()
+    const target = ownerSubject?.trim()
     let count = 0
     for (const r of this.runs) {
+      if (target && resolveStoredOwner(r).subject !== target) continue
       if (r.needsReview && !r.reviewedAt) count++
     }
     return count
   }
 
-  countRunning(): number {
+  countRunning(ownerSubject?: string): number {
     this.ensureRunsLoaded()
+    const target = ownerSubject?.trim()
     let count = 0
     for (const r of this.runs) {
+      if (target && resolveStoredOwner(r).subject !== target) continue
       if (r.status === 'running' || r.status === 'waiting_permission' || r.status === 'queued') {
         count++
       }

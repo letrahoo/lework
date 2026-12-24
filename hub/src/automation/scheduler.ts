@@ -13,8 +13,11 @@ import type {
   SessionMeta,
   SessionMode,
   SessionWorktreeInfo,
+  ViewerRole,
 } from '@lework/protocol'
 import { ErrorCode } from '@lework/protocol'
+import { OWNER_SUBJECT } from '../config.ts'
+import type { TurnExecutionContext } from '../engines/types.ts'
 import { HubRpcError, resolveAllowedWorkspacePath } from '../security/path-guard.ts'
 import {
   buildSessionDeepLink,
@@ -25,12 +28,27 @@ import {
   inspectWorkspaceGitStatus,
 } from '../storage/workspace-fs.ts'
 import { computeNextScheduleRunAt, getHostTimezone } from './cron.ts'
-import { AutomationStore } from './store.ts'
+import {
+  AutomationStore,
+  resolveStoredOwner,
+  stripAutomationOwner,
+  stripRunOwner,
+  type AutomationOwnerIdentity,
+  type StoredAutomationDefinition,
+  type StoredAutomationRun,
+} from './store.ts'
 import { buildAutomationDispatchPrompt, classifyAutomationRunOutcome } from './triage.ts'
 
 const TICK_INTERVAL_MS = 15_000
 const NORMAL_DUE_GRACE_MS = 90_000
 const CATCH_UP_MAX_WINDOW_MS = 6 * 60 * 60_000
+const DEFAULT_OWNER: AutomationOwnerIdentity = { role: 'owner', subject: OWNER_SUBJECT }
+
+function normalizeOwnerIdentity(viewer?: AutomationOwnerIdentity): AutomationOwnerIdentity {
+  if (!viewer || viewer.role === 'owner') return DEFAULT_OWNER
+  const subject = viewer.subject.trim() || `legacy:${viewer.role}`
+  return { role: viewer.role, subject }
+}
 
 export interface AutomationSessionBridge {
   listEngines(): Promise<EngineInfo[]>
@@ -48,6 +66,9 @@ export interface AutomationSessionBridge {
     reasoningEffort?: ReasoningEffort
     mode?: SessionMode
     automation?: AutomationSessionRef
+    viewerRole?: ViewerRole
+    viewerSubject?: string
+    allowedWorkspaceRoots?: string[]
   }): Promise<SessionMeta>
   prompt(
     sessionId: string,
@@ -57,6 +78,8 @@ export interface AutomationSessionBridge {
       modelId?: string
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
+      allowedWorkspaceRoots?: string[]
+      turnContext?: TurnExecutionContext
     },
   ): Promise<{ turnId: string }>
   cancel(sessionId: string): Promise<void>
@@ -71,15 +94,20 @@ export interface AutomationSessionBridge {
 
 export interface AutomationManagerOptions {
   workspaceRoots: () => string[]
+  resolveScopedWorkspaceRoots?: (viewer: AutomationOwnerIdentity) => Promise<string[]>
+  canAccessEngine?: (viewer: AutomationOwnerIdentity, engineId: string) => Promise<boolean>
+  listAllowedEnginesForViewer?: (viewer: AutomationOwnerIdentity) => Promise<EngineInfo[]>
   sessionBridge: AutomationSessionBridge
   getHubInfo: () => HubInfo
   notifier?: NotificationService
   onAutomationsUpdated?: (payload: {
+    ownerSubject: string
     automations: AutomationDefinition[]
     inboxCount: number
     runningCount: number
   }) => void
   onRunUpdated?: (payload: {
+    ownerSubject: string
     run: AutomationRun
     inboxCount: number
     runningCount: number
@@ -90,8 +118,10 @@ export interface AutomationManagerOptions {
 }
 
 interface ActiveRunContext {
-  run: AutomationRun
-  automation: AutomationDefinition
+  owner: AutomationOwnerIdentity
+  allowedRoots: string[]
+  run: StoredAutomationRun
+  automation: StoredAutomationDefinition
   sessionId: string
   turnId?: string
   worktree?: SessionWorktreeInfo
@@ -217,54 +247,88 @@ export class AutomationManager {
     return Boolean(ctx && ctx.automation.permissionPolicy === 'reject')
   }
 
-  countRunning(): number {
-    return this.activeByRunId.size
+  countRunning(ownerSubject?: string): number {
+    if (!ownerSubject) return this.activeByRunId.size
+    let count = 0
+    for (const ctx of this.activeByRunId.values()) {
+      if (ctx.owner.subject === ownerSubject) count++
+    }
+    return count
   }
 
-  listState(): {
+  listState(viewer?: AutomationOwnerIdentity): {
     automations: AutomationDefinition[]
     inboxCount: number
     runningCount: number
     hostTimezone: string
   } {
+    const owner = normalizeOwnerIdentity(viewer)
     return {
-      automations: this.store.listAutomations(),
-      inboxCount: this.store.countInbox(),
-      runningCount: this.activeByRunId.size,
+      automations: this.store.listAutomations(owner.subject).map(stripAutomationOwner),
+      inboxCount: this.store.countInbox(owner.subject),
+      runningCount: this.countRunning(owner.subject),
       hostTimezone: getHostTimezone(),
     }
   }
 
-  listRuns(opts?: {
-    automationId?: string
-    onlyInbox?: boolean
-    limit?: number
-  }): { runs: AutomationRun[]; inboxCount: number } {
+  listRuns(
+    opts?: {
+      automationId?: string
+      onlyInbox?: boolean
+      limit?: number
+    },
+    viewer?: AutomationOwnerIdentity,
+  ): { runs: AutomationRun[]; inboxCount: number } {
+    const owner = normalizeOwnerIdentity(viewer)
     return {
-      runs: this.store.listRuns(opts),
-      inboxCount: this.store.countInbox(),
+      runs: this.store.listRuns({ ...opts, ownerSubject: owner.subject }).map(stripRunOwner),
+      inboxCount: this.store.countInbox(owner.subject),
     }
   }
 
-  upsert(input: AutomationInput): {
+  upsert(
+    input: AutomationInput,
+    viewer?: AutomationOwnerIdentity,
+    opts?: { allowedWorkspaceRoots?: string[] },
+  ): {
     automation: AutomationDefinition
     automations: AutomationDefinition[]
   } {
-    const resolvedCwd = resolveAllowedWorkspacePath(input.cwd, this.opts.workspaceRoots())
+    const owner = normalizeOwnerIdentity(viewer)
+    if (input.id) {
+      const existing = this.store.getAutomation(input.id)
+      if (existing && resolveStoredOwner(existing).subject !== owner.subject) {
+        throw new HubRpcError(ErrorCode.Unauthorized, '无权修改该定时任务')
+      }
+    }
+    if (owner.role !== 'owner' && input.workspaceStrategy === 'worktree') {
+      throw new HubRpcError(ErrorCode.Unauthorized, '当前身份不支持开启独立分支工作区')
+    }
+    const allowedRoots =
+      owner.role === 'owner'
+        ? this.opts.workspaceRoots()
+        : (opts?.allowedWorkspaceRoots ?? [])
+    if (owner.role !== 'owner' && allowedRoots.length === 0) {
+      throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权创建定时任务')
+    }
+    const resolvedCwd = resolveAllowedWorkspacePath(input.cwd, allowedRoots)
     const resolvedWorkspaces = input.workspaces?.map(w =>
-      resolveAllowedWorkspacePath(w, this.opts.workspaceRoots()),
+      resolveAllowedWorkspacePath(w, allowedRoots),
     )
-    let def: AutomationDefinition
+    const normalizedInput: AutomationInput = {
+      ...input,
+      ...(resolvedWorkspaces ? { workspaces: resolvedWorkspaces } : {}),
+      ...(owner.role !== 'owner' ? { workspaceStrategy: 'direct' } : {}),
+    }
+    let def: StoredAutomationDefinition
     try {
-      def = this.store.upsertAutomation(
-        { ...input, ...(resolvedWorkspaces ? { workspaces: resolvedWorkspaces } : {}) },
-        {
-          resolvedCwd,
-          nowMs: this.nowFn(),
-          supportsAutoReviewEngine: engineId =>
-            (this.opts.sessionBridge.getEngineFamily?.(engineId) ?? engineId) === 'codex',
-        },
-      )
+      def = this.store.upsertAutomation(normalizedInput, {
+        resolvedCwd,
+        nowMs: this.nowFn(),
+        owner,
+        supportsAutoReviewEngine: engineId =>
+          (this.opts.sessionBridge.getEngineFamily?.(engineId) ?? engineId) === 'codex',
+      })
     } catch (err) {
       throw new HubRpcError(
         ErrorCode.InvalidParams,
@@ -272,28 +336,40 @@ export class AutomationManager {
       )
     }
     this.scheduleExactNextWake()
-    this.emitAutomationsUpdated()
+    this.emitAutomationsUpdated(owner.subject)
     return {
-      automation: def,
-      automations: this.store.listAutomations(),
+      automation: stripAutomationOwner(def),
+      automations: this.store.listAutomations(owner.subject).map(stripAutomationOwner),
     }
   }
 
-  delete(automationId: string): { ok: true; automations: AutomationDefinition[] } {
+  delete(
+    automationId: string,
+    viewer?: AutomationOwnerIdentity,
+  ): { ok: true; automations: AutomationDefinition[] } {
+    const owner = normalizeOwnerIdentity(viewer)
     const existing = this.store.getAutomation(automationId)
-    if (!existing) {
+    if (!existing || resolveStoredOwner(existing).subject !== owner.subject) {
       throw new HubRpcError(ErrorCode.NotFound, `未找到定时任务：${automationId}`)
     }
     this.queuedNextByAutomationId.delete(automationId)
     this.store.deleteAutomation(automationId)
     this.scheduleExactNextWake()
-    this.emitAutomationsUpdated()
-    return { ok: true, automations: this.store.listAutomations() }
+    this.emitAutomationsUpdated(owner.subject)
+    return {
+      ok: true,
+      automations: this.store.listAutomations(owner.subject).map(stripAutomationOwner),
+    }
   }
 
-  toggle(automationId: string, enabled: boolean): { automation: AutomationDefinition } {
+  toggle(
+    automationId: string,
+    enabled: boolean,
+    viewer?: AutomationOwnerIdentity,
+  ): { automation: AutomationDefinition } {
+    const owner = normalizeOwnerIdentity(viewer)
     const existing = this.store.getAutomation(automationId)
-    if (!existing) {
+    if (!existing || resolveStoredOwner(existing).subject !== owner.subject) {
       throw new HubRpcError(ErrorCode.NotFound, `未找到定时任务：${automationId}`)
     }
     const now = this.nowFn()
@@ -319,7 +395,7 @@ export class AutomationManager {
       this.queuedNextByAutomationId.delete(automationId)
     }
 
-    const updated: AutomationDefinition = {
+    const updated: StoredAutomationDefinition = {
       ...existing,
       enabled,
       ...(enabled ? { consecutiveFailures: 0, pausedReason: undefined } : {}),
@@ -335,19 +411,23 @@ export class AutomationManager {
 
     this.store.saveAutomation(updated)
     this.scheduleExactNextWake()
-    this.emitAutomationsUpdated()
-    return { automation: updated }
+    this.emitAutomationsUpdated(owner.subject)
+    return { automation: stripAutomationOwner(updated) }
   }
 
-  async runNow(automationId: string): Promise<{ run: AutomationRun }> {
+  async runNow(
+    automationId: string,
+    viewer?: AutomationOwnerIdentity,
+  ): Promise<{ run: AutomationRun }> {
+    const owner = normalizeOwnerIdentity(viewer)
     const existing = this.store.getAutomation(automationId)
-    if (!existing) {
+    if (!existing || resolveStoredOwner(existing).subject !== owner.subject) {
       throw new HubRpcError(ErrorCode.NotFound, `未找到定时任务：${automationId}`)
     }
     if (this.activeByAutomationId.has(automationId)) {
       if (existing.overlapPolicy === 'cancel_previous') {
         const active = this.activeByAutomationId.get(automationId)!
-        await this.cancelRun(active.run.id).catch(() => {})
+        await this.cancelRun(active.run.id, owner).catch(() => {})
       } else {
         throw new HubRpcError(
           ErrorCode.Conflict,
@@ -356,44 +436,56 @@ export class AutomationManager {
       }
     }
     const run = await this.launchRun(existing, 'manual')
-    return { run }
+    return { run: stripRunOwner(run) }
   }
 
-  async cancelRun(runId: string): Promise<{ run: AutomationRun }> {
+  async cancelRun(
+    runId: string,
+    viewer?: AutomationOwnerIdentity,
+  ): Promise<{ run: AutomationRun }> {
+    const owner = normalizeOwnerIdentity(viewer)
     const ctx = this.activeByRunId.get(runId)
     if (!ctx) {
       const stored = this.store.getRun(runId)
-      if (!stored) {
+      if (!stored || resolveStoredOwner(stored).subject !== owner.subject) {
         throw new HubRpcError(ErrorCode.NotFound, `未找到运行记录：${runId}`)
       }
-      return { run: stored }
+      return { run: stripRunOwner(stored) }
+    }
+    if (ctx.owner.subject !== owner.subject) {
+      throw new HubRpcError(ErrorCode.NotFound, `未找到运行记录：${runId}`)
     }
     ctx.cancelled = true
     this.clearTimers(ctx)
     await this.opts.sessionBridge.cancel(ctx.sessionId).catch(() => {})
     const finalized = this.finalizeRun(ctx, { stopReason: 'cancelled', cancelled: true })
-    return { run: finalized }
+    return { run: stripRunOwner(finalized) }
   }
 
-  markReviewed(opts: { runId?: string; all?: boolean }): {
+  markReviewed(
+    opts: { runId?: string; all?: boolean },
+    viewer?: AutomationOwnerIdentity,
+  ): {
     ok: true
     inboxCount: number
     updatedRunIds: string[]
   } {
-    const res = this.store.markReviewed(opts, this.nowFn())
+    const owner = normalizeOwnerIdentity(viewer)
+    const res = this.store.markReviewed({ ...opts, ownerSubject: owner.subject }, this.nowFn())
     for (const id of res.updatedRunIds) {
       const updated = this.store.getRun(id)
       if (updated) this.emitRunUpdated(updated)
     }
-    this.emitAutomationsUpdated()
+    this.emitAutomationsUpdated(owner.subject)
     return { ok: true, inboxCount: res.inboxCount, updatedRunIds: res.updatedRunIds }
   }
 
   /** Wait for an active run to finish (useful in tests & CLI run). */
   waitForRun(runId: string): Promise<AutomationRun | undefined> {
     const ctx = this.activeByRunId.get(runId)
-    if (ctx) return ctx.donePromise
-    return Promise.resolve(this.store.getRun(runId))
+    if (ctx) return ctx.donePromise.then(stripRunOwner)
+    const stored = this.store.getRun(runId)
+    return Promise.resolve(stored ? stripRunOwner(stored) : undefined)
   }
 
   /** Hook called by HubServer for every SessionManager AgentEvent. */
@@ -483,18 +575,19 @@ export class AutomationManager {
 
   private reconcileSchedulesOnTick(now: number, opts: { isStartup: boolean }): void {
     const defs = this.store.listAutomations()
-    let mutatedAny = false
+    const mutatedSubjects = new Set<string>()
 
     for (const def of defs) {
       if (!def.enabled) continue
+      const ownerSubject = resolveStoredOwner(def).subject
 
       if (def.nextRunAt === undefined) {
         const computed = computeNextScheduleRunAt(def.schedule, now)
         if (computed !== null) {
           this.store.saveAutomation({ ...def, nextRunAt: computed, updatedAt: now })
-          mutatedAny = true
+          mutatedSubjects.add(ownerSubject)
         } else if (def.schedule.kind === 'once') {
-          const paused: AutomationDefinition = {
+          const paused: StoredAutomationDefinition = {
             ...def,
             enabled: false,
             pausedReason: '单次执行时间已过期',
@@ -502,7 +595,7 @@ export class AutomationManager {
           }
           delete paused.nextRunAt
           this.store.saveAutomation(paused)
-          mutatedAny = true
+          mutatedSubjects.add(ownerSubject)
         }
         continue
       }
@@ -518,7 +611,7 @@ export class AutomationManager {
           ? computeNextScheduleRunAt(def.schedule, now) ?? undefined
           : undefined
 
-      const updatedDef: AutomationDefinition = {
+      const updatedDef: StoredAutomationDefinition = {
         ...def,
         ...(def.schedule.kind === 'once'
           ? { enabled: false, pausedReason: '单次定时任务已触发' }
@@ -531,7 +624,7 @@ export class AutomationManager {
         delete updatedDef.nextRunAt
       }
       this.store.saveAutomation(updatedDef)
-      mutatedAny = true
+      mutatedSubjects.add(ownerSubject)
 
       if (lagMs <= NORMAL_DUE_GRACE_MS) {
         void this.handleScheduledTrigger(updatedDef, 'schedule', dueAt)
@@ -551,8 +644,8 @@ export class AutomationManager {
       }
     }
 
-    if (mutatedAny) {
-      this.emitAutomationsUpdated()
+    for (const subject of mutatedSubjects) {
+      this.emitAutomationsUpdated(subject)
     }
     this.scheduleExactNextWake()
   }
@@ -585,16 +678,18 @@ export class AutomationManager {
   }
 
   private async handleScheduledTrigger(
-    def: AutomationDefinition,
+    def: StoredAutomationDefinition,
     trigger: AutomationTriggerSource,
     scheduledFor: number,
   ): Promise<void> {
+    const owner = resolveStoredOwner(def)
     const active = this.activeByAutomationId.get(def.id)
     if (active) {
       if (def.overlapPolicy === 'skip') {
         const now = this.nowFn()
-        const skippedRun: AutomationRun = {
+        const skippedRun: StoredAutomationRun = {
           id: `run_${crypto.randomBytes(6).toString('hex')}`,
+          ...(owner.role !== 'owner' ? { ownerRole: owner.role, ownerSubject: owner.subject } : {}),
           automationId: def.id,
           automationName: def.name,
           trigger,
@@ -610,7 +705,7 @@ export class AutomationManager {
         this.store.saveRun(skippedRun)
         this.updateAutomationLastRun(def.id, skippedRun)
         this.emitRunUpdated(skippedRun)
-        this.emitAutomationsUpdated()
+        this.emitAutomationsUpdated(owner.subject)
         return
       }
       if (def.overlapPolicy === 'queue') {
@@ -618,7 +713,7 @@ export class AutomationManager {
         return
       }
       if (def.overlapPolicy === 'cancel_previous') {
-        await this.cancelRun(active.run.id).catch(() => {})
+        await this.cancelRun(active.run.id, owner).catch(() => {})
       }
     }
 
@@ -629,7 +724,27 @@ export class AutomationManager {
     }
   }
 
-  private async selectEngineId(preferredEngineId?: string): Promise<string> {
+  private async selectEngineId(
+    preferredEngineId: string | undefined,
+    owner: AutomationOwnerIdentity,
+  ): Promise<string> {
+    if (owner.role !== 'owner') {
+      const allowedEngines = this.opts.listAllowedEnginesForViewer
+        ? await this.opts.listAllowedEnginesForViewer(owner)
+        : []
+      if (preferredEngineId?.trim()) {
+        const requested = preferredEngineId.trim()
+        const exact = allowedEngines.find(e => e.id === requested && e.status.installed)
+        const accessOk = exact && (!this.opts.canAccessEngine || (await this.opts.canAccessEngine(owner, exact.id)))
+        if (accessOk && exact) return exact.id
+        throw new Error(`当前身份无权使用或不可用的引擎「${requested}」`)
+      }
+      const readyEngine = allowedEngines.find(e => e.status.installed && e.status.ready)
+      if (readyEngine) return readyEngine.id
+      const installedEngine = allowedEngines.find(e => e.status.installed)
+      if (installedEngine) return installedEngine.id
+      throw new Error('当前身份没有可用的受控引擎')
+    }
     const engines = await this.opts.sessionBridge.listEngines()
     if (preferredEngineId?.trim()) {
       const exact = engines.find(e => e.id === preferredEngineId.trim())
@@ -652,15 +767,17 @@ export class AutomationManager {
   }
 
   private async launchRun(
-    def: AutomationDefinition,
+    def: StoredAutomationDefinition,
     trigger: AutomationTriggerSource,
     scheduledFor?: number,
-  ): Promise<AutomationRun> {
+  ): Promise<StoredAutomationRun> {
+    const owner = resolveStoredOwner(def)
     const now = this.nowFn()
     const runId = `run_${crypto.randomBytes(6).toString('hex')}`
 
-    let run: AutomationRun = {
+    let run: StoredAutomationRun = {
       id: runId,
+      ...(owner.role !== 'owner' ? { ownerRole: owner.role, ownerSubject: owner.subject } : {}),
       automationId: def.id,
       automationName: def.name,
       trigger,
@@ -675,22 +792,36 @@ export class AutomationManager {
     this.store.saveRun(run)
     this.updateAutomationLastRun(def.id, run)
     this.emitRunUpdated(run)
-    this.emitAutomationsUpdated()
+    this.emitAutomationsUpdated(owner.subject)
 
-    let resolveDone!: (r: AutomationRun) => void
-    const donePromise = new Promise<AutomationRun>(resolve => {
+    let resolveDone!: (r: StoredAutomationRun) => void
+    const donePromise = new Promise<StoredAutomationRun>(resolve => {
       resolveDone = resolve
     })
 
     try {
-      const resolvedCwd = resolveAllowedWorkspacePath(def.cwd, this.opts.workspaceRoots())
-      const engineId = await this.selectEngineId(def.engineId)
+      const allowedRoots =
+        owner.role === 'owner'
+          ? this.opts.workspaceRoots()
+          : (await this.opts.resolveScopedWorkspaceRoots?.(owner)) ?? []
+      if (owner.role !== 'owner' && allowedRoots.length === 0) {
+        throw new Error('当前身份没有可用的隔离工作区目录')
+      }
+      const resolvedCwd = resolveAllowedWorkspacePath(def.cwd, allowedRoots)
+      const resolvedWorkspaces = def.workspaces?.map(w =>
+        resolveAllowedWorkspacePath(w, allowedRoots),
+      )
+      const engineId = await this.selectEngineId(def.engineId, owner)
 
       let isGitRepo = false
       let preRunDirtyFiles = new Set<string>()
       let preRunHeadSha: string | undefined
       try {
-        const st = inspectWorkspaceGitStatus(resolvedCwd, this.opts.workspaceRoots())
+        const st = inspectWorkspaceGitStatus(
+          resolvedCwd,
+          allowedRoots,
+          owner.role !== 'owner' ? { jailRoots: allowedRoots } : undefined,
+        )
         isGitRepo = st.isGitRepo
         if (isGitRepo) {
           preRunDirtyFiles = new Set(st.files.map(f => f.path))
@@ -700,7 +831,7 @@ export class AutomationManager {
         isGitRepo = false
       }
 
-      const wantWorktree = def.workspaceStrategy === 'worktree' && isGitRepo
+      const wantWorktree = owner.role === 'owner' && def.workspaceStrategy === 'worktree' && isGitRepo
       const automationRef: AutomationSessionRef = {
         automationId: def.id,
         automationName: def.name,
@@ -722,7 +853,7 @@ export class AutomationManager {
         sessionMeta = await this.opts.sessionBridge.createSession({
           engineId,
           cwd: resolvedCwd,
-          ...(def.workspaces?.length ? { workspaces: def.workspaces } : {}),
+          ...(resolvedWorkspaces?.length ? { workspaces: resolvedWorkspaces } : {}),
           ...(wantWorktree ? { useWorktree: true, worktreeBranch } : {}),
           title: `定时 · ${def.name}`,
           ...(def.providerId ? { providerId: def.providerId } : {}),
@@ -730,6 +861,13 @@ export class AutomationManager {
           ...(def.reasoningEffort ? { reasoningEffort: def.reasoningEffort } : {}),
           mode: def.mode,
           automation: automationRef,
+          ...(owner.role !== 'owner'
+            ? {
+                viewerRole: owner.role,
+                viewerSubject: owner.subject,
+                allowedWorkspaceRoots: allowedRoots,
+              }
+            : {}),
         })
         if (def.sessionStrategy === 'reuse') {
           const latestDef = this.store.getAutomation(def.id)
@@ -752,6 +890,8 @@ export class AutomationManager {
       })
 
       const ctx: ActiveRunContext = {
+        owner,
+        allowedRoots,
         run,
         automation: def,
         sessionId: sessionMeta.id,
@@ -774,7 +914,7 @@ export class AutomationManager {
       this.activeBySessionId.set(sessionMeta.id, ctx)
       this.activeByAutomationId.set(def.id, ctx)
       this.emitRunUpdated(run)
-      this.emitAutomationsUpdated()
+      this.emitAutomationsUpdated(owner.subject)
 
       // Arm run execution timeout
       const timeoutMs = Math.max(30, def.timeoutSec) * 1_000
@@ -796,13 +936,22 @@ export class AutomationManager {
         ...(def.modelId ? { modelId: def.modelId } : {}),
         ...(def.reasoningEffort ? { reasoningEffort: def.reasoningEffort } : {}),
         mode: def.mode,
+        ...(owner.role !== 'owner'
+          ? {
+              allowedWorkspaceRoots: allowedRoots,
+              turnContext: {
+                viewerRole: owner.role,
+                viewerSubject: owner.subject,
+              },
+            }
+          : {}),
       })
       ctx.turnId = turnId
       return ctx.run
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       const finishedAt = this.nowFn()
-      const failedRun: AutomationRun = {
+      const failedRun: StoredAutomationRun = {
         ...run,
         status: 'failed',
         error: msg.slice(0, 400),
@@ -814,7 +963,7 @@ export class AutomationManager {
       this.store.saveRun(failedRun)
       this.applyFailureCircuitBreaker(def.id, failedRun)
       this.emitRunUpdated(failedRun)
-      this.emitAutomationsUpdated()
+      this.emitAutomationsUpdated(owner.subject)
       this.dispatchRunNotification(def, failedRun)
       resolveDone(failedRun)
       return failedRun
@@ -865,9 +1014,13 @@ export class AutomationManager {
     try {
       const targetDir = ctx.worktree?.worktreePath ?? ctx.run.cwd
       const roots = ctx.worktree?.worktreePath
-        ? [ctx.worktree.worktreePath, ...this.opts.workspaceRoots()]
-        : this.opts.workspaceRoots()
-      const status = inspectWorkspaceGitStatus(targetDir, roots)
+        ? [ctx.worktree.worktreePath, ...ctx.allowedRoots]
+        : ctx.allowedRoots
+      const status = inspectWorkspaceGitStatus(
+        targetDir,
+        roots,
+        ctx.owner.role !== 'owner' ? { jailRoots: ctx.allowedRoots } : undefined,
+      )
       if (!status.isGitRepo) return 0
 
       const changedSet = new Set<string>()
@@ -904,7 +1057,7 @@ export class AutomationManager {
       timedOut?: boolean
       cancelled?: boolean
     },
-  ): AutomationRun {
+  ): StoredAutomationRun {
     if (ctx.finalized) return ctx.run
     ctx.finalized = true
     this.clearTimers(ctx)
@@ -960,7 +1113,7 @@ export class AutomationManager {
     }
 
     const finishedAt = this.nowFn()
-    const finalRun: AutomationRun = {
+    const finalRun: StoredAutomationRun = {
       ...ctx.run,
       status: classified.status,
       summary: classified.summary,
@@ -982,7 +1135,7 @@ export class AutomationManager {
     } else {
       const curDef = this.store.getAutomation(ctx.automation.id)
       if (curDef) {
-        const nextDef: AutomationDefinition = {
+        const nextDef: StoredAutomationDefinition = {
           ...curDef,
           consecutiveFailures: 0,
           lastRunAt: finalRun.startedAt,
@@ -1003,7 +1156,7 @@ export class AutomationManager {
     }
 
     this.emitRunUpdated(finalRun)
-    this.emitAutomationsUpdated()
+    this.emitAutomationsUpdated(ctx.owner.subject)
     this.dispatchRunNotification(ctx.automation, finalRun, circuitBreakerTripped)
     ctx.resolveDone(finalRun)
 
@@ -1058,8 +1211,8 @@ export class AutomationManager {
   }
 
   private dispatchRunNotification(
-    def: AutomationDefinition,
-    run: AutomationRun,
+    def: StoredAutomationDefinition,
+    run: StoredAutomationRun,
     circuitBreakerTripped = false,
   ): void {
     if (!this.opts.notifier) return
@@ -1093,29 +1246,38 @@ export class AutomationManager {
         : `定时任务已完成 · ${def.name}`
     const body = `${run.summary || '点击查看本次运行详情'}${changeHint}${breakerHint}\n主机：${hub.name}`
 
-    void this.opts.notifier.notifyCustom({
-      kind: isFailure ? 'turn_failed' : 'turn_completed',
+    const owner = resolveStoredOwner(def)
+    const alertPayload = {
+      kind: (isFailure ? 'turn_failed' : 'turn_completed') as 'turn_failed' | 'turn_completed',
       title,
       body,
       deepLink,
       sessionId: run.sessionId,
       sessionTitle: def.name,
-    })
+    }
+    if (owner.role === 'owner') {
+      void this.opts.notifier.notifyCustom(alertPayload)
+    } else {
+      void this.opts.notifier.notifyScopedClient?.(alertPayload, owner.subject)
+    }
   }
 
-  private emitAutomationsUpdated(): void {
+  private emitAutomationsUpdated(ownerSubject: string = OWNER_SUBJECT): void {
     this.opts.onAutomationsUpdated?.({
-      automations: this.store.listAutomations(),
-      inboxCount: this.store.countInbox(),
-      runningCount: this.activeByRunId.size,
+      ownerSubject,
+      automations: this.store.listAutomations(ownerSubject).map(stripAutomationOwner),
+      inboxCount: this.store.countInbox(ownerSubject),
+      runningCount: this.countRunning(ownerSubject),
     })
   }
 
-  private emitRunUpdated(run: AutomationRun): void {
+  private emitRunUpdated(run: StoredAutomationRun): void {
+    const ownerSubject = resolveStoredOwner(run).subject
     this.opts.onRunUpdated?.({
-      run,
-      inboxCount: this.store.countInbox(),
-      runningCount: this.activeByRunId.size,
+      ownerSubject,
+      run: stripRunOwner(run),
+      inboxCount: this.store.countInbox(ownerSubject),
+      runningCount: this.countRunning(ownerSubject),
     })
   }
 }
