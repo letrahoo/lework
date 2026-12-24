@@ -1,364 +1,78 @@
 #!/usr/bin/env swift
-// Generates all Lework cross-platform app icons from a single mathematical Everforest Dark vector definition:
-//   1. macOS `.icns` (`app/desktopApp/src/jvmMain/resources/Lework.icns`, Apple HIG 824/1024 squircle + soft shadow)
-//   2. iOS `AppIcon.appiconset` (`1024x1024`, `180x180`, `120x120`, opaque full-bleed PNGs)
-//   3. Android legacy `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher{,_round}.png`
-//   4. Preview sheet (optional `--preview <path>`)
-import CoreGraphics
-import Foundation
+// Run on macOS: swift scripts/generate-brand-icons.swift [--preview /tmp/lework.png]
+// Use the approved SVGs for the README, Apple icons and Android legacy launchers.
+// Compose and Android adaptive vectors retain their native rendering paths.
+import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
+let repoRoot = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+    .deletingLastPathComponent().deletingLastPathComponent().path
 let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
-func cgColor(_ hex: UInt32, alpha: CGFloat = 1.0) -> CGColor {
-    let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-    let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-    let b = CGFloat(hex & 0xFF) / 255.0
-    return CGColor(colorSpace: sRGB, components: [r, g, b, alpha])!
-}
-
-func squirclePath(rect: CGRect, radius: CGFloat) -> CGPath {
-    let path = CGMutablePath()
-    let x = rect.minX, y = rect.minY, w = rect.width, h = rect.height
-    let r = min(radius, min(w, h) / 2)
-    let k: CGFloat = 0.55228475 * 1.14
-    let c = r * (1.0 - k)
-
-    path.move(to: CGPoint(x: x + r, y: y))
-    path.addLine(to: CGPoint(x: x + w - r, y: y))
-    path.addCurve(to: CGPoint(x: x + w, y: y + r),
-                  control1: CGPoint(x: x + w - c, y: y),
-                  control2: CGPoint(x: x + w, y: y + c))
-    path.addLine(to: CGPoint(x: x + w, y: y + h - r))
-    path.addCurve(to: CGPoint(x: x + w - r, y: y + h),
-                  control1: CGPoint(x: x + w, y: y + h - c),
-                  control2: CGPoint(x: x + w - c, y: y + h))
-    path.addLine(to: CGPoint(x: x + r, y: y + h))
-    path.addCurve(to: CGPoint(x: x, y: y + h - r),
-                  control1: CGPoint(x: x + c, y: y + h),
-                  control2: CGPoint(x: x, y: y + h - c))
-    path.addLine(to: CGPoint(x: x, y: y + r))
-    path.addCurve(to: CGPoint(x: x + r, y: y),
-                  control1: CGPoint(x: x, y: y + c),
-                  control2: CGPoint(x: x + c, y: y))
-    path.closeSubpath()
-    return path
-}
-
-func roundedPolygonPath(_ pts: [CGPoint], radii: [CGFloat]) -> CGPath {
-    let path = CGMutablePath()
-    let n = pts.count
-    let firstMid = CGPoint(x: (pts[n - 1].x + pts[0].x) * 0.5, y: (pts[n - 1].y + pts[0].y) * 0.5)
-    path.move(to: firstMid)
-    for i in 0..<n {
-        let p = pts[i]
-        let next = pts[(i + 1) % n]
-        path.addArc(tangent1End: p, tangent2End: next, radius: radii[i])
+func artwork(_ suffix: String = "", fullBleed: Bool = false) throws -> NSImageRep {
+    let url = URL(fileURLWithPath: "\(repoRoot)/assets/brand/lework-logo\(suffix).svg")
+    var data = try Data(contentsOf: url)
+    if fullBleed {
+        // Extend only the background under the system mask. Do not scale the letterform.
+        let doc = try XMLDocument(data: data)
+        guard let tile = try doc.nodes(forXPath: "/*/*[@fill='url(#pine)']").first as? XMLElement,
+              let path = tile.attribute(forName: "d") else {
+            fatalError("Missing pine background in \(url.path)")
+        }
+        path.stringValue = "M0 0H128V128H0Z"
+        data = doc.xmlData
     }
-    path.closeSubpath()
-    return path
+    guard let image = NSImage(data: data)?.representations.first else { fatalError("Cannot render \(url.path)") }
+    return image
 }
 
-func drawObsidianBackground(ctx: CGContext, rect: CGRect) {
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let bgGrad = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0x252E34), cgColor(0x1C2327), cgColor(0x13191C)] as CFArray,
-        locations: [0.0, 0.52, 1.0]
-    )!
-    ctx.drawLinearGradient(
-        bgGrad,
-        start: CGPoint(x: rect.minX + rect.width * 0.15, y: rect.maxY),
-        end: CGPoint(x: rect.maxX - rect.width * 0.10, y: rect.minY),
-        options: []
-    )
-    let topGlow = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0x38464E, alpha: 0.35), cgColor(0x1C2327, alpha: 0.0)] as CFArray,
-        locations: [0.0, 1.0]
-    )!
-    ctx.drawRadialGradient(
-        topGlow,
-        startCenter: CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.18),
-        startRadius: 0,
-        endCenter: CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.18),
-        endRadius: rect.width * 0.68,
-        options: []
-    )
+let standard = try artwork()
+let small = try artwork("-32")
+let micro = try artwork("-16")
+let square = try artwork(fullBleed: true)
+
+func bitmap(_ size: Int, opaque: Bool = false) -> CGContext {
+    let alpha: CGImageAlphaInfo = opaque ? .noneSkipLast : .premultipliedLast
+    return CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                     bytesPerRow: 0, space: sRGB, bitmapInfo: alpha.rawValue)!
 }
 
-func drawLeworkEmblem(ctx: CGContext, frame: CGRect, emblemScale: CGFloat = 1.05) {
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let s = frame.width * emblemScale
-    let ox = frame.midX - s * 0.5
-    let oy = frame.midY - s * 0.5
-
-    func pt(_ nx: CGFloat, _ ny: CGFloat) -> CGPoint {
-        CGPoint(x: ox + nx * s, y: oy + (1.0 - ny) * s)
-    }
-
-    // Subtle ambient emerald & warm gold glows
-    ctx.saveGState()
-    let greenHalo = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0x83C995, alpha: 0.24), cgColor(0x83C995, alpha: 0.07), cgColor(0x83C995, alpha: 0.0)] as CFArray,
-        locations: [0.0, 0.45, 1.0]
-    )!
-    ctx.drawRadialGradient(
-        greenHalo,
-        startCenter: pt(0.59, 0.41),
-        startRadius: 0,
-        endCenter: pt(0.59, 0.41),
-        endRadius: s * 0.36,
-        options: []
-    )
-    let goldHalo = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0xE6C384, alpha: 0.11), cgColor(0xE6C384, alpha: 0.0)] as CFArray,
-        locations: [0.0, 1.0]
-    )!
-    ctx.drawRadialGradient(
-        goldHalo,
-        startCenter: pt(0.36, 0.66),
-        startRadius: 0,
-        endCenter: pt(0.36, 0.66),
-        endRadius: s * 0.42,
-        options: []
-    )
-    ctx.restoreGState()
-
-    let seam: CGFloat = 0.017
-    let barW: CGFloat = 0.140
-    let lx: CGFloat = 0.220
-    let ty: CGFloat = 0.215
-    let by: CGFloat = 0.780
-    let rx: CGFloat = 0.785
-    let cornerR: CGFloat = 0.016 * s
-
-    // 1. Vertical Mitered Brushed-Gold Bar
-    let vPts = [
-        pt(lx, ty + barW * 0.92),
-        pt(lx + barW, ty),
-        pt(lx + barW, by - barW - seam * 0.75),
-        pt(lx, by - seam * 0.75),
-    ]
-    let vPath = roundedPolygonPath(vPts, radii: [cornerR * 1.15, cornerR * 0.85, cornerR * 0.65, cornerR * 0.75])
-
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.022), blur: s * 0.045, color: cgColor(0x000000, alpha: 0.55))
-    ctx.addPath(vPath)
-    ctx.setFillColor(cgColor(0xE6C384))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addPath(vPath)
-    ctx.clip()
-    let vGoldGrad = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0xF8E3B5), cgColor(0xE8C688), cgColor(0xCFA45D)] as CFArray,
-        locations: [0.0, 0.52, 1.0]
-    )!
-    ctx.drawLinearGradient(vGoldGrad, start: pt(lx, ty), end: pt(lx + barW * 1.2, by), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-    ctx.addPath(vPath)
-    ctx.setStrokeColor(cgColor(0xFFF3D4, alpha: 0.45))
-    ctx.setLineWidth(s * 0.011)
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    // 2. Horizontal Mitered Brushed-Gold Bar (smooth full-span gradient, zero hard clamp seam!)
-    let hPts = [
-        pt(lx + barW + seam * 0.75, by - barW),
-        pt(rx, by - barW),
-        pt(rx - barW * 0.92, by),
-        pt(lx + seam * 0.75, by),
-    ]
-    let hPath = roundedPolygonPath(hPts, radii: [cornerR * 0.65, cornerR * 0.85, cornerR * 1.15, cornerR * 0.75])
-
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.022), blur: s * 0.045, color: cgColor(0x000000, alpha: 0.55))
-    ctx.addPath(hPath)
-    ctx.setFillColor(cgColor(0xDFB874))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addPath(hPath)
-    ctx.clip()
-    let hGoldGrad = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0xF6DFB0), cgColor(0xE4BE7C), cgColor(0xC69850)] as CFArray,
-        locations: [0.0, 0.55, 1.0]
-    )!
-    ctx.drawLinearGradient(hGoldGrad, start: pt(lx, by - barW), end: pt(rx, by), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-    ctx.addPath(hPath)
-    ctx.setStrokeColor(cgColor(0xFFF2D0, alpha: 0.40))
-    ctx.setLineWidth(s * 0.011)
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    // 3. Sculptural Faceted Forest-Green Forward Chevron `>`
-    let cLeft: CGFloat = 0.482
-    let cThick: CGFloat = 0.096
-    let cTop: CGFloat = 0.270
-    let cMid: CGFloat = 0.416
-    let cBot: CGFloat = 0.562
-    let armDx: CGFloat = cMid - cTop
-    let cInnerTipX: CGFloat = cLeft + armDx
-    let cOuterTipX: CGFloat = cInnerTipX + cThick
-
-    let cUpperPts = [
-        pt(cLeft, cTop),
-        pt(cLeft + cThick, cTop),
-        pt(cOuterTipX, cMid),
-        pt(cInnerTipX, cMid),
-    ]
-    let cLowerPts = [
-        pt(cInnerTipX, cMid),
-        pt(cOuterTipX, cMid),
-        pt(cLeft + cThick, cBot),
-        pt(cLeft, cBot),
-    ]
-    let cFullPts = [
-        pt(cLeft, cTop),
-        pt(cLeft + cThick, cTop),
-        pt(cOuterTipX, cMid),
-        pt(cLeft + cThick, cBot),
-        pt(cLeft, cBot),
-        pt(cInnerTipX, cMid),
-    ]
-    let cR = 0.012 * s
-    let cFullPath = roundedPolygonPath(cFullPts, radii: [cR, cR, cR * 1.1, cR, cR, cR * 0.8])
-
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.012), blur: s * 0.055, color: cgColor(0x83C995, alpha: 0.48))
-    ctx.addPath(cFullPath)
-    ctx.setFillColor(cgColor(0x83C995))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addPath(cFullPath)
-    ctx.clip()
-
-    ctx.saveGState()
-    let upPoly = CGMutablePath()
-    upPoly.addLines(between: cUpperPts)
-    upPoly.closeSubpath()
-    ctx.addPath(upPoly)
-    ctx.clip()
-    let upGreen = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0xB9F0C6), cgColor(0x8BD29D), cgColor(0x6EB883)] as CFArray,
-        locations: [0.0, 0.55, 1.0]
-    )!
-    ctx.drawLinearGradient(upGreen, start: pt(cLeft, cTop), end: pt(cOuterTipX, cMid), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    let loPoly = CGMutablePath()
-    loPoly.addLines(between: cLowerPts)
-    loPoly.closeSubpath()
-    ctx.addPath(loPoly)
-    ctx.clip()
-    let loGreen = CGGradient(
-        colorsSpace: cs,
-        colors: [cgColor(0x74BD88), cgColor(0x5CA472), cgColor(0x47895C)] as CFArray,
-        locations: [0.0, 0.55, 1.0]
-    )!
-    ctx.drawLinearGradient(loGreen, start: pt(cOuterTipX, cMid), end: pt(cLeft, cBot), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-    ctx.restoreGState()
-
-    ctx.beginPath()
-    ctx.move(to: pt(cInnerTipX, cMid))
-    ctx.addLine(to: pt(cOuterTipX, cMid))
-    ctx.setStrokeColor(cgColor(0xD8FAE0, alpha: 0.45))
-    ctx.setLineWidth(s * 0.005)
-    ctx.strokePath()
-
-    ctx.addPath(cFullPath)
-    ctx.setStrokeColor(cgColor(0xD7FBE0, alpha: 0.52))
-    ctx.setLineWidth(s * 0.009)
-    ctx.strokePath()
-
-    ctx.restoreGState()
+func draw(_ image: NSImageRep, in rect: CGRect, on ctx: CGContext) {
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+    guard image.draw(in: rect) else { fatalError("Cannot draw SVG") }
 }
 
-func renderFullBleed(size: Int, emblemScale: CGFloat = 1.06) -> CGImage {
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-    ctx.interpolationQuality = .high
-    ctx.setShouldAntialias(true)
-    let rect = CGRect(x: 0, y: 0, width: size, height: size)
-    drawObsidianBackground(ctx: ctx, rect: rect)
-    drawLeworkEmblem(ctx: ctx, frame: rect, emblemScale: emblemScale)
+func renderFullBleed(size: Int) -> CGImage {
+    let ctx = bitmap(size, opaque: true)
+    draw(square, in: CGRect(x: 0, y: 0, width: size, height: size), on: ctx)
     return ctx.makeImage()!
 }
 
 func renderMacOsSquircle(size: Int) -> CGImage {
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    ctx.interpolationQuality = .high
-    ctx.setShouldAntialias(true)
-    let s = CGFloat(size)
-    // Apple HIG macOS icon template: 824/1024 squircle + soft Dock shadow + subtle glass rim
-    let tileW = s * (824.0 / 1024.0)
-    let inset = (s - tileW) * 0.5
-    let tile = CGRect(x: inset, y: inset, width: tileW, height: tileW)
-    let sq = squirclePath(rect: tile, radius: tileW * 0.225)
-
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.020), blur: s * 0.042, color: cgColor(0x000000, alpha: 0.42))
-    ctx.addPath(sq)
-    ctx.setFillColor(cgColor(0x161C1F))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addPath(sq)
-    ctx.clip()
-    drawObsidianBackground(ctx: ctx, rect: tile)
-    drawLeworkEmblem(ctx: ctx, frame: tile, emblemScale: 1.06)
-
-    let rimRect = tile.insetBy(dx: tileW * 0.006, dy: tileW * 0.006)
-    ctx.addPath(squirclePath(rect: rimRect, radius: tileW * 0.220))
-    ctx.setStrokeColor(cgColor(0xE8DFCC, alpha: 0.14))
-    ctx.setLineWidth(max(1.0, tileW * 0.010))
-    ctx.strokePath()
-    ctx.restoreGState()
-
+    let ctx = bitmap(size)
+    let side = CGFloat(size)
+    let inset = side * 100 / 1024 // 824/1024 Dock tile, with room for the shadow
+    let rect = CGRect(x: 0, y: 0, width: side, height: side).insetBy(dx: inset, dy: inset)
+    ctx.setShadow(offset: CGSize(width: 0, height: -side * 0.02), blur: side * 0.042,
+                  color: CGColor(gray: 0, alpha: 0.35))
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    draw(size <= 16 ? micro : size <= 32 ? small : standard, in: rect, on: ctx)
+    ctx.endTransparencyLayer()
     return ctx.makeImage()!
 }
 
 func renderAndroidLegacy(size: Int, circular: Bool) -> CGImage {
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    ctx.interpolationQuality = .high
-    ctx.setShouldAntialias(true)
-    let s = CGFloat(size)
-    let pad = s * 0.04
-    let tile = CGRect(x: pad, y: pad, width: s - pad * 2, height: s - pad * 2)
-
-    ctx.saveGState()
+    let ctx = bitmap(size)
+    let pad = CGFloat(size) * 0.04
+    let rect = CGRect(x: 0, y: 0, width: size, height: size).insetBy(dx: pad, dy: pad)
     if circular {
-        ctx.addEllipse(in: tile)
-    } else {
-        ctx.addPath(squirclePath(rect: tile, radius: tile.width * 0.22))
+        ctx.addEllipse(in: rect)
+        ctx.clip()
     }
-    ctx.clip()
-    drawObsidianBackground(ctx: ctx, rect: tile)
-    drawLeworkEmblem(ctx: ctx, frame: tile, emblemScale: circular ? 0.96 : 1.04)
-
-    if circular {
-        ctx.addEllipse(in: tile.insetBy(dx: max(0.5, s * 0.008), dy: max(0.5, s * 0.008)))
-    } else {
-        ctx.addPath(squirclePath(rect: tile.insetBy(dx: max(0.5, s * 0.008), dy: max(0.5, s * 0.008)), radius: tile.width * 0.215))
-    }
-    ctx.setStrokeColor(cgColor(0xE8DFCC, alpha: 0.14))
-    ctx.setLineWidth(max(1.0, s * 0.012))
-    ctx.strokePath()
-    ctx.restoreGState()
+    draw(circular ? square : standard, in: rect, on: ctx)
     return ctx.makeImage()!
 }
 
@@ -374,15 +88,29 @@ func savePng(_ image: CGImage, to path: String) {
     }
 }
 
-let scriptUrl = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-let repoRoot = scriptUrl.deletingLastPathComponent().deletingLastPathComponent().path
+// 1. Follow the actual iPhone, iPad (including 83.5 pt) and App Store catalog slots.
+struct IconCatalog: Decodable {
+    struct Slot: Decodable {
+        let filename: String
+        let size: String
+        let scale: String
+    }
+    let images: [Slot]
+}
 
-// 1. iOS AppIcon.appiconset (opaque full-bleed PNGs, true 1024x1024 / 180x180 / 120x120)
 let iosIconDir = "\(repoRoot)/app/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset"
-savePng(renderFullBleed(size: 1024), to: "\(iosIconDir)/AppIcon-1024.png")
-savePng(renderFullBleed(size: 180), to: "\(iosIconDir)/AppIcon-60@3x.png")
-savePng(renderFullBleed(size: 120), to: "\(iosIconDir)/AppIcon-60@2x.png")
-print("Generated iOS AppIcon assets in \(iosIconDir)")
+let catalog = try JSONDecoder().decode(IconCatalog.self, from: Data(contentsOf:
+    URL(fileURLWithPath: "\(iosIconDir)/Contents.json")))
+for slot in catalog.images {
+    let sides = slot.size.split(separator: "x")
+    guard sides.count == 2, sides[0] == sides[1], let points = Double(sides[0]),
+          slot.scale.hasSuffix("x"), let scale = Double(slot.scale.dropLast()),
+          let pixels = Int(exactly: points * scale), pixels > 0 else {
+        fatalError("Invalid icon slot \(slot.filename)")
+    }
+    savePng(renderFullBleed(size: pixels), to: "\(iosIconDir)/\(slot.filename)")
+}
+print("Generated \(catalog.images.count) iOS AppIcon assets in \(iosIconDir)")
 
 // 2. Android legacy mipmap PNGs (all 5 densities, both square-squircle & circular)
 let androidResDir = "\(repoRoot)/app/androidApp/src/main/res"
@@ -456,7 +184,7 @@ if let idx = CommandLine.arguments.firstIndex(of: "--preview"), idx + 1 < Comman
     let W = 1600, H = 760
     let cs = CGColorSpaceCreateDeviceRGB()
     let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    ctx.setFillColor(cgColor(0x101417))
+    ctx.setFillColor(NSColor(srgbRed: 0.06, green: 0.08, blue: 0.09, alpha: 1).cgColor)
     ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
 
     let macImg = renderMacOsSquircle(size: 1024)
@@ -467,8 +195,8 @@ if let idx = CommandLine.arguments.firstIndex(of: "--preview"), idx + 1 < Comman
     // Light macOS wallpaper card
     let lightCard = CGRect(x: 560, y: 130, width: 480, height: 500)
     ctx.saveGState()
-    ctx.addPath(squirclePath(rect: lightCard, radius: 36))
-    ctx.setFillColor(cgColor(0xEAE7E1))
+    ctx.addPath(CGPath(roundedRect: lightCard, cornerWidth: 36, cornerHeight: 36, transform: nil))
+    ctx.setFillColor(NSColor(srgbRed: 0.92, green: 0.91, blue: 0.88, alpha: 1).cgColor)
     ctx.fillPath()
     ctx.draw(macImg, in: CGRect(x: 580, y: 150, width: 440, height: 440))
     ctx.restoreGState()
@@ -482,7 +210,8 @@ if let idx = CommandLine.arguments.firstIndex(of: "--preview"), idx + 1 < Comman
     // Multi-size Dock scale checks
     ctx.draw(macImg, in: CGRect(x: 1120, y: 160, width: 128, height: 128))
     ctx.draw(macImg, in: CGRect(x: 1280, y: 192, width: 64, height: 64))
-    ctx.draw(macImg, in: CGRect(x: 1376, y: 208, width: 32, height: 32))
+    ctx.draw(renderMacOsSquircle(size: 32), in: CGRect(x: 1376, y: 208, width: 32, height: 32))
+    ctx.draw(renderMacOsSquircle(size: 16), in: CGRect(x: 1440, y: 216, width: 16, height: 16))
 
     savePng(ctx.makeImage()!, to: previewPath)
     print("Generated brand preview sheet: \(previewPath)")

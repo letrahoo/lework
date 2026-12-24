@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import dev.lework.platform.logRuntimeEvent
+import dev.lework.shared.R as SharedR
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
 import kotlinx.coroutines.flow.StateFlow
@@ -62,7 +63,7 @@ class HubConnectionService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(SharedR.drawable.ic_lework_monochrome)
             .setContentTitle("已连接到 Lework Hub 主机")
             .setContentText("后台最多保持 5 分钟，点按返回会话")
             .setContentIntent(open)

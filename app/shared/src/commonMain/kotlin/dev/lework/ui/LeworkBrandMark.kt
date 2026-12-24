@@ -5,24 +5,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/**
- * Unified Lework architectural brand mark (mitered brushed-gold `L` cradling a
- * faceted luminous forest-green forward command chevron on deep Everforest obsidian).
- * Shared across macOS Desktop window icon, Desktop auth view, and Mobile auth view.
- */
 @Composable
 fun LeworkBrandMark(
     size: Dp = 52.dp,
@@ -44,135 +38,69 @@ fun rememberLeworkBrandPainter(): Painter = remember {
     }
 }
 
-private fun DrawScope.drawLeworkBrandBadge() {
-    val w = size.width
-    val h = size.height
-    val s = minOf(w, h)
-    val ox = (w - s) * 0.5f
-    val oy = (h - s) * 0.5f
-    val corner = CornerRadius(s * 0.225f, s * 0.225f)
+// Keep the 128-unit coordinates of assets/brand/lework-logo*.svg. Parse once, not on every draw.
+private fun brandPath(data: String) = PathParser().parsePathString(data).toPath()
 
-    // Deep Everforest obsidian tile
-    drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = listOf(Color(0xFF252E34), Color(0xFF1C2327), Color(0xFF13191C)),
-            start = Offset(ox + s * 0.15f, oy),
-            end = Offset(ox + s * 0.90f, oy + s),
-        ),
-        topLeft = Offset(ox, oy),
-        size = Size(s, s),
-        cornerRadius = corner,
-    )
+private val tile = brandPath("M38 0H90C117 0 128 11 128 38V90C128 117 117 128 90 128H38C11 128 0 117 0 90V38C0 11 11 0 38 0Z")
+private val contour = brandPath(
+    "M20 30.5A9.5 9.5 0 0 1 39 30.5V74C39 79.3 42.05 82.75 47.25 82.75C52.35 82.75 55.15 78.95 55.85 72.2" +
+        "L57.1 60.2C58.33 48.4 75.25 48.96 75.25 61.15V73.5C75.25 79.35 78.2 82.75 83.2 82.75" +
+        "C88.35 82.75 91.1 78.8 91.75 72.55L93.7 53.8C94.98 41.46 113.68 43.41 112.4 55.75L110.23 76.65" +
+        "C108.64 91.95 98.43 101.75 83.35 101.75C75.8 101.75 69.55 98.44 64.95 91.75" +
+        "C60.08 98.12 53.85 101.75 46.35 101.75C30.85 101.75 20 90.04 20 74Z",
+)
+private val stem = brandPath("M0 8H63L56.45 68.5C55 84.7 40.25 96.6 19 90.25L10 85Z")
+private val turn = brandPath("M64.95 91.75C71.25 84.5 75.25 76.8 75.25 65.5H77V34H122V112H64.95Z")
+private val contour16 = brandPath(
+    "M20 30A10 10 0 0 1 40 30V73C40 85 55 85 56 73L57 60C57.95 47.5 76 48 76 60.5V73C76 85 91 85 92 73" +
+        "L94 53C95.25 40.5 114 42 112.75 55L110.5 77C109 92 98 101 83 101C75 101 69 97 65 88" +
+        "C60 97 54 101 46 101C30.5 101 20 90 20 74Z",
+)
+private val contour32 = brandPath(
+    "M20 30A9.5 9.5 0 0 1 39 30V74C39 86 55 86 56 74L57 60C57.86 47.96 75 48.64 75 60.5V74" +
+        "C75 85.75 90.75 86.2 92 74L94 53C95.2 40.5 113.85 42.5 112.6 55L110.3 77" +
+        "C108.7 92.5 98 102 83 102C75.5 102 69 98.2 65 90C60 98.2 54.5 102 46 102C31 102 20 90 20 74Z",
+)
 
-    // Subtle emerald ambient halo behind chevron
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0x3883C995), Color(0x0083C995)),
-            center = Offset(ox + s * 0.60f, oy + s * 0.42f),
-            radius = s * 0.36f,
-        ),
-        radius = s * 0.36f,
-        center = Offset(ox + s * 0.60f, oy + s * 0.42f),
-    )
+private val pine = Brush.linearGradient(
+    0f to Color(0xFF123D32), 0.6f to Color(0xFF0A2D26), 1f to Color(0xFF06231E),
+    start = Offset(18f, 0f), end = Offset(102f, 128f),
+)
+private val face = Brush.linearGradient(
+    0f to Color(0xFFB4FFD5), 0.5f to Color(0xFF94F8BD), 1f to Color(0xFF75EBA9),
+    start = Offset(52f, 51f), end = Offset(64f, 102f),
+)
+private val stemFill = Brush.linearGradient(
+    0f to Color(0xFFB2FFD1), 0.55f to Color(0xFF8BF6B7), 1f to Color(0xFF52CB89),
+    start = Offset(25f, 22f), end = Offset(34f, 94f),
+)
+private val turnFill = Brush.linearGradient(
+    0f to Color(0xFF50C688), 0.52f to Color(0xFF7CECAF), 1f to Color(0xFFA5FFCD),
+    start = Offset(69f, 85f), end = Offset(102f, 66f),
+)
 
-    // Delicate inner hairline specular rim
-    drawRoundRect(
-        color = Color(0x26E8DFCC),
-        topLeft = Offset(ox + s * 0.01f, oy + s * 0.01f),
-        size = Size(s * 0.98f, s * 0.98f),
-        cornerRadius = CornerRadius(s * 0.218f, s * 0.218f),
-        style = Stroke(width = (s * 0.016f).coerceAtLeast(1f)),
-    )
-
-    fun pt(nx: Float, ny: Float) = Offset(ox + nx * s, oy + ny * s)
-
-    // 1. Vertical mitered brushed-gold bar
-    val vBar = Path().apply {
-        moveTo(pt(0.205f, 0.334f).x, pt(0.205f, 0.334f).y)
-        lineTo(pt(0.350f, 0.197f).x, pt(0.350f, 0.197f).y)
-        lineTo(pt(0.350f, 0.633f).x, pt(0.350f, 0.633f).y)
-        lineTo(pt(0.205f, 0.772f).x, pt(0.205f, 0.772f).y)
-        close()
+internal fun DrawScope.drawLeworkBrandBadge() {
+    val side = size.minDimension
+    val scale = side / 128f
+    withTransform({
+        translate((size.width - side) / 2f, (size.height - side) / 2f)
+        scale(scale, scale, pivot = Offset.Zero)
+    }) {
+        // Optical variants are selected by rendered pixels, including the desktop window icon.
+        if (side <= 32f) {
+            drawPath(tile, Color(0xFF092D25))
+            if (side <= 16f) {
+                drawPath(contour16, Color(0xFF9DFBC3))
+            } else {
+                drawPath(contour32, Color(0xFF99FCBF))
+            }
+        } else {
+            drawPath(tile, pine)
+            drawPath(contour, face)
+            clipPath(contour) {
+                drawPath(stem, stemFill)
+                drawPath(turn, turnFill)
+            }
+        }
     }
-    drawPath(
-        path = vBar,
-        brush = Brush.linearGradient(
-            colors = listOf(Color(0xFFF8E3B5), Color(0xFFE8C688), Color(0xFFCFA45D)),
-            start = pt(0.205f, 0.197f),
-            end = pt(0.370f, 0.772f),
-        ),
-    )
-    drawPath(
-        path = vBar,
-        color = Color(0x55FFF3D4),
-        style = Stroke(width = (s * 0.012f).coerceAtLeast(0.8f), join = StrokeJoin.Round),
-    )
-
-    // 2. Horizontal mitered brushed-gold bar
-    val hBar = Path().apply {
-        moveTo(pt(0.363f, 0.646f).x, pt(0.363f, 0.646f).y)
-        lineTo(pt(0.799f, 0.646f).x, pt(0.799f, 0.646f).y)
-        lineTo(pt(0.664f, 0.791f).x, pt(0.664f, 0.791f).y)
-        lineTo(pt(0.219f, 0.791f).x, pt(0.219f, 0.791f).y)
-        close()
-    }
-    drawPath(
-        path = hBar,
-        brush = Brush.linearGradient(
-            colors = listOf(Color(0xFFF6DFB0), Color(0xFFE4BE7C), Color(0xFFC69850)),
-            start = pt(0.219f, 0.646f),
-            end = pt(0.799f, 0.791f),
-        ),
-    )
-    drawPath(
-        path = hBar,
-        color = Color(0x4CFFF2D0),
-        style = Stroke(width = (s * 0.012f).coerceAtLeast(0.8f), join = StrokeJoin.Round),
-    )
-
-    // 3. Sculptural faceted forest-green forward command chevron `>`
-    val cTop = Path().apply {
-        moveTo(pt(0.480f, 0.258f).x, pt(0.480f, 0.258f).y)
-        lineTo(pt(0.582f, 0.258f).x, pt(0.582f, 0.258f).y)
-        lineTo(pt(0.736f, 0.410f).x, pt(0.736f, 0.410f).y)
-        lineTo(pt(0.634f, 0.410f).x, pt(0.634f, 0.410f).y)
-        close()
-    }
-    val cBot = Path().apply {
-        moveTo(pt(0.634f, 0.410f).x, pt(0.634f, 0.410f).y)
-        lineTo(pt(0.736f, 0.410f).x, pt(0.736f, 0.410f).y)
-        lineTo(pt(0.582f, 0.562f).x, pt(0.582f, 0.562f).y)
-        lineTo(pt(0.480f, 0.562f).x, pt(0.480f, 0.562f).y)
-        close()
-    }
-    val cOutline = Path().apply {
-        moveTo(pt(0.480f, 0.258f).x, pt(0.480f, 0.258f).y)
-        lineTo(pt(0.582f, 0.258f).x, pt(0.582f, 0.258f).y)
-        lineTo(pt(0.736f, 0.410f).x, pt(0.736f, 0.410f).y)
-        lineTo(pt(0.582f, 0.562f).x, pt(0.582f, 0.562f).y)
-        lineTo(pt(0.480f, 0.562f).x, pt(0.480f, 0.562f).y)
-        lineTo(pt(0.634f, 0.410f).x, pt(0.634f, 0.410f).y)
-        close()
-    }
-    drawPath(
-        path = cTop,
-        brush = Brush.linearGradient(
-            colors = listOf(Color(0xFFB9F0C6), Color(0xFF8BD29D), Color(0xFF6EB883)),
-            start = pt(0.480f, 0.258f),
-            end = pt(0.736f, 0.410f),
-        ),
-    )
-    drawPath(
-        path = cBot,
-        brush = Brush.linearGradient(
-            colors = listOf(Color(0xFF74BD88), Color(0xFF5CA472), Color(0xFF47895C)),
-            start = pt(0.736f, 0.410f),
-            end = pt(0.480f, 0.562f),
-        ),
-    )
-    drawPath(
-        path = cOutline,
-        color = Color(0x66D7FBE0),
-        style = Stroke(width = (s * 0.011f).coerceAtLeast(0.8f), join = StrokeJoin.Round),
-    )
 }
