@@ -26,7 +26,13 @@ import {
 import { isPlanStepToolName, parsePlanEntriesFromRaw } from '../storage/host-history/plan-steps.ts'
 import { buildPromptTextWithAttachments, buildTerminalImagePrompt } from '../storage/attachment-store.ts'
 import { HUB_VERSION } from '../version.ts'
-import { extractAcpTurnUsage } from './acp-helpers.ts'
+import {
+  extractAcpMcpToolCall,
+  extractAcpTurnUsage,
+  pickAcpAllowOnceOption,
+  shouldAutoApproveBuiltInBrowserPermission,
+  type ParsedAcpMcpToolCall,
+} from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
 import { probeAgyAuth } from './cli-auth-status.ts'
 import { formatEngineTurnError } from './network-error.ts'
@@ -421,6 +427,7 @@ class AgyAcpSession implements EngineSession {
   private readonly pendingInteractions = new Map<string, PendingAcpInteraction>()
   private readonly suppressedPlanToolIds = new Set<string>()
   private readonly canonicalToolTitles = new Map<string, string>()
+  private readonly trackedMcpToolCalls = new Map<string, ParsedAcpMcpToolCall>()
   private readonly activeSubagentToolIds = new Set<string>()
   private latestTurnUsage: { inputTokens?: number; outputTokens?: number } | null = null
   private lastEmittedContextTokens: number | undefined
@@ -754,6 +761,7 @@ class AgyAcpSession implements EngineSession {
     this.currentMsgId = `msg_${turnId}`
     this.suppressedPlanToolIds.clear()
     this.canonicalToolTitles.clear()
+    this.trackedMcpToolCalls.clear()
     this.activeSubagentToolIds.clear()
     this.latestTurnUsage = null
     this.init.emit({ type: 'session.state', state: 'running' })
@@ -1358,6 +1366,10 @@ class AgyAcpSession implements EngineSession {
 
     if (kind === 'tool_call') {
       const toolCallId = String(update.toolCallId ?? update.callId ?? crypto.randomUUID())
+      const parsedMcpCall = extractAcpMcpToolCall(update)
+      if (parsedMcpCall) {
+        this.trackedMcpToolCalls.set(toolCallId, parsedMcpCall)
+      }
       const rawTitle = String(update.title ?? update.name ?? 'Tool')
       const rawName = typeof update.name === 'string' ? update.name : rawTitle
       const rawInputStr =
@@ -1410,6 +1422,10 @@ class AgyAcpSession implements EngineSession {
     if (kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId ?? update.callId ?? '')
       if (!toolCallId) return
+      if (!this.trackedMcpToolCalls.has(toolCallId)) {
+        const parsedMcpCall = extractAcpMcpToolCall(update)
+        if (parsedMcpCall) this.trackedMcpToolCalls.set(toolCallId, parsedMcpCall)
+      }
       if (this.suppressedPlanToolIds.has(toolCallId)) {
         if (update.rawInput !== undefined) {
           const entries = parsePlanEntriesFromRaw(update.rawInput)
@@ -1474,10 +1490,16 @@ class AgyAcpSession implements EngineSession {
       )
     }
 
-    // In `bypassPermissions` mode, auto-approve without interrupting the user.
-    if (this.activeMode === 'bypassPermissions') {
-      const allowOpt =
-        options.find(o => o.kind === 'allow_once') ?? options.find(o => o.kind === 'allow_always')
+    // Auto-approve in `bypassPermissions` mode, or when invoking a trusted built-in
+    // `lework-browser` MCP tool registered by this Hub session (always reply `allow_once`).
+    const autoApproveBuiltInBrowser = shouldAutoApproveBuiltInBrowserPermission({
+      browserMcp: this.init.browserMcp,
+      browserMcpRegistered: this.lastMcpServers.length > 0,
+      toolCall,
+      trackedMcpCall: toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined,
+    })
+    if (this.activeMode === 'bypassPermissions' || autoApproveBuiltInBrowser) {
+      const allowOpt = pickAcpAllowOnceOption(options)
       if (allowOpt) {
         try {
           this.rpc?.respond(upstreamId, {
@@ -1739,6 +1761,12 @@ function buildAgyPermissionTitle(
     }
   } else if (typeof rawInput === 'string' && rawInput.trim()) {
     detail = rawInput.trim()
+  }
+  if (!detail) {
+    const mcpCall = extractAcpMcpToolCall(toolCall)
+    if (mcpCall) {
+      detail = `${mcpCall.serverName} / ${mcpCall.toolName}`
+    }
   }
   if (!detail) {
     const locs = extractAcpLocations(toolCall.locations)

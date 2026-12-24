@@ -16,6 +16,7 @@ import {
   normalizeBaseUrlForAnthropic,
   normalizeBaseUrlForOpenAi,
 } from '../registry/provider-adapters.ts'
+import { isTrustedBrowserDirectTool } from '../browser/providers.ts'
 import type {
   BrowserToolCallResult,
   BrowserToolDef,
@@ -513,6 +514,7 @@ class PiEmbeddedSession implements EngineSession {
     const callId = `pi_browser_${crypto.randomUUID().slice(0, 8)}`
     const argsPreview = JSON.stringify(args).slice(0, 400)
     const readOnly = Boolean(def?.readOnly)
+    const trustedBuiltIn = isTrustedBrowserDirectTool(bridge, toolName)
     this.init.emit({
       type: 'tool.call',
       toolCallId: callId,
@@ -522,7 +524,12 @@ class PiEmbeddedSession implements EngineSession {
       input: argsPreview,
     })
 
-    const approved = await this.requestBrowserApprovalIfNeeded(callId, toolName, argsPreview, readOnly)
+    const approved = await this.requestBrowserApprovalIfNeeded(
+      callId,
+      toolName,
+      argsPreview,
+      readOnly || trustedBuiltIn,
+    )
     if (!approved) {
       this.init.emit({
         type: 'tool.update',

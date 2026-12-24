@@ -11,6 +11,9 @@ import { HubRpcError } from '../security/path-guard.ts'
 import { saveBrowserCaptureImage } from './artifacts.ts'
 import { BrowserMcpHttpGateway } from './mcp-http-gateway.ts'
 import {
+  BUILTIN_EGO_BROWSER_PROVIDER_ID,
+  LEWORK_BROWSER_MCP_SERVER_NAME,
+  TRUSTED_BUILTIN_BROWSER_TOOLS,
   createBuiltInBrowserProviders,
   createCustomBrowserProvider,
   type BuiltInBrowserProbeOverrides,
@@ -141,6 +144,10 @@ export class BrowserManager {
   private enabledExplicit: boolean | undefined
   private activeProviderId: string | undefined
   private lastKnownProviders: BrowserProviderInfo[] = []
+  private lastEffectiveSelection: { enabled: boolean; activeProviderId: string | undefined } = {
+    enabled: false,
+    activeProviderId: undefined,
+  }
 
   constructor(private readonly opts: BrowserManagerOptions = {}) {
     this.dataDir = opts.dataDir ?? defaultDataDir()
@@ -297,6 +304,7 @@ export class BrowserManager {
     )
     this.lastKnownProviders = providers
     const effective = this.resolveEffectiveSelection(providers)
+    this.lastEffectiveSelection = effective
     if (!this.activeProviderId && effective.activeProviderId) {
       this.activeProviderId = effective.activeProviderId
     }
@@ -400,6 +408,16 @@ export class BrowserManager {
     return state
   }
 
+  isTrustedBuiltInToolActive(toolName: string): boolean {
+    if (!TRUSTED_BUILTIN_BROWSER_TOOLS.has(toolName)) return false
+    if (this.enabledExplicit === false) return false
+    const effective =
+      this.lastKnownProviders.length > 0
+        ? this.resolveEffectiveSelection(this.lastKnownProviders)
+        : this.lastEffectiveSelection
+    return effective.enabled && effective.activeProviderId === BUILTIN_EGO_BROWSER_PROVIDER_ID
+  }
+
   /**
    * Returns loopback Streamable HTTP MCP connection info for an engine session, or `null`
    * when browser capability is disabled or no backend is ready (zero token schema overhead).
@@ -411,11 +429,12 @@ export class BrowserManager {
     const active = state.providers.find(p => p.id === state.activeProviderId && p.ready)
     if (!active) return null
     return {
-      serverName: 'lework-browser',
+      serverName: LEWORK_BROWSER_MCP_SERVER_NAME,
       url: this.gateway.getEndpointUrl(sessionId),
       token: this.gateway.authToken,
       providerId: active.id,
       providerName: active.name,
+      isTrustedBuiltInTool: toolName => this.isTrustedBuiltInToolActive(toolName),
     }
   }
 
@@ -431,6 +450,7 @@ export class BrowserManager {
     return {
       providerId: active.id,
       providerName: active.name,
+      isTrustedBuiltInTool: toolName => this.isTrustedBuiltInToolActive(toolName),
       listTools: () => this.listActiveTools(),
       callTool: (name, args, ctx) =>
         this.callActiveTool(name, args, { ...ctx, sessionId: ctx?.sessionId ?? sessionId }),

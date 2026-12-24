@@ -24,15 +24,19 @@ import { HUB_VERSION } from '../version.ts'
 import {
   buildElicitationStepPermissionPayload,
   extractAcpLocations,
+  extractAcpMcpToolCall,
   extractAcpModelsFromPayload,
   extractAcpToolOutput,
   extractAcpTurnUsage,
   mapEffortToAcpOption,
   parseAcpConfigOptions,
   parseAcpElicitationQuestions,
+  pickAcpAllowOnceOption,
   resolveAcpElicitationStepAnswer,
+  shouldAutoApproveBuiltInBrowserPermission,
   type AcpTurnUsage,
   type ParsedAcpConfigOption,
+  type ParsedAcpMcpToolCall,
   type PendingAcpElicitation,
 } from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
@@ -174,6 +178,7 @@ class ClaudeAcpSession implements EngineSession {
   private lastMcpServers: Array<Record<string, unknown>> = []
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private readonly pendingInteractions = new Map<string, PendingClaudeInteraction>()
+  private readonly trackedMcpToolCalls = new Map<string, ParsedAcpMcpToolCall>()
   private readonly activeSubagentToolIds = new Set<string>()
   private readonly seenCompactions = new Set<string>()
   private latestTurnUsage: AcpTurnUsage | null = null
@@ -465,6 +470,7 @@ class ClaudeAcpSession implements EngineSession {
     this.activeTurn = true
     this.cancelled = false
     this.latestTurnUsage = null
+    this.trackedMcpToolCalls.clear()
     this.activeSubagentToolIds.clear()
     this.seenCompactions.clear()
     this.init.emit({ type: 'session.state', state: 'running' })
@@ -947,6 +953,10 @@ class ClaudeAcpSession implements EngineSession {
 
     if (kind === 'tool_call') {
       const toolCallId = String(update.toolCallId ?? update.callId ?? crypto.randomUUID())
+      const parsedMcpCall = extractAcpMcpToolCall(update)
+      if (parsedMcpCall) {
+        this.trackedMcpToolCalls.set(toolCallId, parsedMcpCall)
+      }
       const title = String(update.title ?? update.name ?? 'Tool')
       const rawKind = String(update.kind ?? 'other')
       const toolKind = normalizeToolKind(rawKind)
@@ -979,6 +989,10 @@ class ClaudeAcpSession implements EngineSession {
     if (kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId ?? update.callId ?? '')
       if (!toolCallId) return
+      if (!this.trackedMcpToolCalls.has(toolCallId)) {
+        const parsedMcpCall = extractAcpMcpToolCall(update)
+        if (parsedMcpCall) this.trackedMcpToolCalls.set(toolCallId, parsedMcpCall)
+      }
       const status = update.status ? normalizeToolStatus(String(update.status)) : undefined
       const title = typeof update.title === 'string' ? update.title : undefined
       const output = extractAcpToolOutput(update)
@@ -1047,6 +1061,27 @@ class ClaudeAcpSession implements EngineSession {
         { id: 'allow', name: 'Allow once', kind: 'allow_once' },
         { id: 'reject', name: 'Reject', kind: 'reject_once' },
       )
+    }
+
+    if (
+      shouldAutoApproveBuiltInBrowserPermission({
+        browserMcp: this.init.browserMcp,
+        browserMcpRegistered: this.lastMcpServers.length > 0,
+        toolCall,
+        trackedMcpCall: toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined,
+      })
+    ) {
+      const allowOpt = pickAcpAllowOnceOption(options)
+      if (allowOpt) {
+        try {
+          this.rpc?.respond(upstreamId, {
+            outcome: { outcome: 'selected', optionId: allowOpt.id },
+          })
+          return
+        } catch {
+          // fall through to manual prompt
+        }
+      }
     }
 
     const requestId = `perm_${crypto.randomUUID()}`

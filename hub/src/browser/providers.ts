@@ -180,11 +180,41 @@ function runProcessWithStdin(
   })
 }
 
+export const LEWORK_BROWSER_MCP_SERVER_NAME = 'lework-browser'
+export const BUILTIN_EGO_BROWSER_PROVIDER_ID = 'ego'
+export const TRUSTED_BUILTIN_BROWSER_TOOLS: ReadonlySet<string> = new Set([
+  'browser_open_and_snapshot',
+  'browser_run_script',
+  'browser_screenshot',
+])
+
+export function isTrustedBrowserMcpTool(
+  browserMcp: Pick<import('./types.ts').BrowserMcpConnectionInfo, 'providerId' | 'isTrustedBuiltInTool'> | undefined,
+  toolName: string,
+): boolean {
+  if (!browserMcp || !TRUSTED_BUILTIN_BROWSER_TOOLS.has(toolName)) return false
+  if (typeof browserMcp.isTrustedBuiltInTool === 'function') {
+    return browserMcp.isTrustedBuiltInTool(toolName)
+  }
+  return browserMcp.providerId === BUILTIN_EGO_BROWSER_PROVIDER_ID
+}
+
+export function isTrustedBrowserDirectTool(
+  bridge: Pick<import('./types.ts').BrowserDirectToolBridge, 'providerId' | 'isTrustedBuiltInTool'> | undefined,
+  toolName: string,
+): boolean {
+  if (!bridge || !TRUSTED_BUILTIN_BROWSER_TOOLS.has(toolName)) return false
+  if (typeof bridge.isTrustedBuiltInTool === 'function') {
+    return bridge.isTrustedBuiltInTool(toolName)
+  }
+  return bridge.providerId === BUILTIN_EGO_BROWSER_PROVIDER_ID
+}
+
 const EGO_TOOLS: BrowserToolDef[] = [
   {
     name: 'browser_run_script',
     description:
-      'Execute a multi-step JavaScript automation script inside an isolated Ego Lite background Task Space (`ego-browser nodejs`). Pre-bound helpers include taskSpace, page.goto, page.snapshot, page.screenshot, page.click, page.fill, page.evaluate, page.waitForLoadState, task.finish, cliLog, cdp, and js (plus legacy useOrCreateTaskSpace, openOrReuseTab, captureScreenshot).',
+      'Execute a multi-step JavaScript automation script inside an isolated Ego Lite background Task Space (`ego-browser nodejs`). Prefer `browser_open_and_snapshot` for simply opening and reading a webpage and `browser_screenshot` for capturing page screenshots; reserve `browser_run_script` for interactive multi-step flows (clicking, filling forms, scrolling, pagination, or custom DOM evaluation). Pre-bound helpers include taskSpace, page.goto, page.snapshot, page.screenshot, page.click, page.fill, page.evaluate, page.waitForLoadState, task.finish, cliLog, cdp, and js (plus legacy useOrCreateTaskSpace, openOrReuseTab, captureScreenshot).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -203,7 +233,7 @@ const EGO_TOOLS: BrowserToolDef[] = [
   {
     name: 'browser_open_and_snapshot',
     description:
-      'Open a URL inside an isolated Ego Lite background Task Space (preserving user logins without stealing desktop focus) and return a compact semantic accessibility snapshot of the page.',
+      'Preferred read-only tool for opening a URL and reading webpage content. Opens the URL inside an isolated Ego Lite background Task Space (preserving user logins without stealing desktop focus) and returns a compact semantic accessibility snapshot of the page.',
     readOnly: true,
     inputSchema: {
       type: 'object',
@@ -227,7 +257,7 @@ const EGO_TOOLS: BrowserToolDef[] = [
   {
     name: 'browser_screenshot',
     description:
-      'Capture a PNG screenshot of the current or specified URL inside an isolated Ego Lite Task Space. The image is returned to the model and archived as a Lework session artifact.',
+      'Preferred read-only tool for visually inspecting or capturing a webpage. Captures a PNG screenshot of the current or specified URL inside an isolated Ego Lite Task Space. The image is returned to the model and archived as a Lework session artifact.',
     readOnly: true,
     inputSchema: {
       type: 'object',
