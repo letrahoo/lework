@@ -2009,6 +2009,17 @@ export const Methods = {
       imageBase64: z.string().optional(),
     }),
   },
+  'fs.mkdir': {
+    params: z.object({
+      parentPath: z.string().min(1).max(4096),
+      name: z.string().min(1).max(120),
+    }),
+    result: z.object({
+      path: z.string(),
+      entry: FsEntry,
+      workspaces: z.array(Workspace).optional(),
+    }),
+  },
   'session.list': {
     params: z.object({ engineId: z.string().optional() }).optional(),
     result: z.object({ sessions: z.array(SessionMeta) }),

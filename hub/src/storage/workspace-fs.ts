@@ -187,6 +187,62 @@ export function listWorkspaceDirectory(dirPath: string, workspaceRoots: string[]
   return { path: realDir, entries }
 }
 
+const DISALLOWED_MKDIR_NAMES = new Set(['node_modules', '__pycache__'])
+
+/**
+ * Safely creates a single subdirectory directly inside `parentPath` (strictly jailed inside
+ * `allowedRoots`). Rejects traversal segments, hidden dotfiles, path separators, and sensitive names.
+ */
+export function createWorkspaceSubdirectory(
+  parentPath: string,
+  rawName: string,
+  allowedRoots: string[],
+): { path: string; entry: FsEntry } {
+  const realParent = resolveAllowedWorkspacePath(parentPath, allowedRoots)
+  const name = typeof rawName === 'string' ? rawName.trim() : ''
+  if (
+    !name ||
+    name.length > 120 ||
+    name === '.' ||
+    name === '..' ||
+    name.startsWith('.') ||
+    name.includes('/') ||
+    name.includes('\\') ||
+    name.includes('\0') ||
+    /[\r\n]/.test(name) ||
+    DISALLOWED_MKDIR_NAMES.has(name)
+  ) {
+    throw new HubRpcError(ErrorCode.InvalidParams, '文件夹名称不合法，不能包含路径分隔符、隐藏前缀或特殊字符。')
+  }
+  const target = path.join(realParent, name)
+  assertNotSensitive(target)
+  if (fs.existsSync(target)) {
+    throw new HubRpcError(ErrorCode.Conflict, `文件夹「${name}」已存在。`)
+  }
+  try {
+    fs.mkdirSync(target, { recursive: false })
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (code === 'EEXIST') {
+      throw new HubRpcError(ErrorCode.Conflict, `文件夹「${name}」已存在。`)
+    }
+    throw new HubRpcError(
+      ErrorCode.Internal,
+      `创建文件夹失败：${err instanceof Error ? err.message : String(err)}`,
+    )
+  }
+  const realTarget = resolveAllowedWorkspacePath(target, allowedRoots)
+  return {
+    path: realTarget,
+    entry: {
+      name,
+      path: realTarget,
+      isDirectory: true,
+      size: 0,
+    },
+  }
+}
+
 /**
  * Returns the read-only root allowlist for `fs.read`.
  * Includes all configured workspace roots plus safe user knowledge directories
@@ -758,13 +814,31 @@ function parseNumstatIntoMap(stdout: string, statsByPath: Map<string, { add: num
   }
 }
 
+function buildJailedGitEnv(jailRoots?: string[]): NodeJS.ProcessEnv | undefined {
+  if (!jailRoots || jailRoots.length === 0) return undefined
+  const ceilings = new Set<string>()
+  for (const root of jailRoots) {
+    try {
+      ceilings.add(path.dirname(fs.realpathSync(root)))
+    } catch {
+      // ignore missing root
+    }
+  }
+  if (ceilings.size === 0) return undefined
+  return { ...process.env, GIT_CEILING_DIRECTORIES: [...ceilings].join(path.delimiter) }
+}
+
 export function inspectWorkspaceGitStatus(
   dirPath: string,
   workspaceRoots: string[],
+  opts: { jailRoots?: string[] } = {},
 ): WorkspaceGitStatus {
   const realDir = resolveAllowedWorkspacePath(dirPath, workspaceRoots)
+  const gitEnv = buildJailedGitEnv(opts.jailRoots)
+  const isJailed = Boolean(opts.jailRoots && opts.jailRoots.length > 0)
   const inside = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
     cwd: realDir,
+    ...(gitEnv ? { env: gitEnv } : {}),
     encoding: 'utf8',
     timeout: 3_000,
   })
@@ -774,11 +848,13 @@ export function inspectWorkspaceGitStatus(
 
   const branchRes = spawnSync('git', ['branch', '--show-current'], {
     cwd: realDir,
+    ...(gitEnv ? { env: gitEnv } : {}),
     encoding: 'utf8',
     timeout: 3_000,
   })
   const headRes = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
     cwd: realDir,
+    ...(gitEnv ? { env: gitEnv } : {}),
     encoding: 'utf8',
     timeout: 3_000,
   })
@@ -793,6 +869,7 @@ export function inspectWorkspaceGitStatus(
   if (hasHead) {
     const revListRes = spawnSync('git', ['rev-list', '--left-right', '--count', '@{u}...HEAD'], {
       cwd: realDir,
+      ...(gitEnv ? { env: gitEnv } : {}),
       encoding: 'utf8',
       timeout: 2_500,
     })
@@ -811,6 +888,7 @@ export function inspectWorkspaceGitStatus(
   if (hasHead) {
     const numstatRes = spawnSync('git', ['diff', 'HEAD', '--numstat'], {
       cwd: realDir,
+      ...(gitEnv ? { env: gitEnv } : {}),
       encoding: 'utf8',
       timeout: 5_000,
       maxBuffer: 2 * 1024 * 1024,
@@ -822,6 +900,7 @@ export function inspectWorkspaceGitStatus(
     for (const args of [['diff', '--cached', '--numstat'], ['diff', '--numstat']]) {
       const numstatRes = spawnSync('git', args, {
         cwd: realDir,
+        ...(gitEnv ? { env: gitEnv } : {}),
         encoding: 'utf8',
         timeout: 5_000,
         maxBuffer: 2 * 1024 * 1024,
@@ -834,6 +913,7 @@ export function inspectWorkspaceGitStatus(
 
   const statusRes = spawnSync('git', ['status', '--porcelain=v1', '-uall'], {
     cwd: realDir,
+    ...(gitEnv ? { env: gitEnv } : {}),
     encoding: 'utf8',
     timeout: 5_000,
     maxBuffer: 2 * 1024 * 1024,
@@ -903,14 +983,14 @@ export function inspectWorkspaceGitStatus(
     ahead,
     behind,
     hasUpstream,
-    ghAvailable: checkGhAvailable(),
+    ghAvailable: isJailed ? false : checkGhAvailable(),
   }
 }
 
 export function readWorkspaceGitDiff(
   dirPath: string,
   workspaceRoots: string[],
-  opts: { filePath?: string; baseCommitSha?: string } = {},
+  opts: { filePath?: string; baseCommitSha?: string; jailRoots?: string[] } = {},
 ): {
   path: string
   filePath?: string
@@ -918,6 +998,7 @@ export function readWorkspaceGitDiff(
   truncated: boolean
 } {
   const realDir = resolveAllowedWorkspacePath(dirPath, workspaceRoots)
+  const gitEnv = buildJailedGitEnv(opts.jailRoots)
   const relFile = opts.filePath?.trim()
   if (relFile) {
     if (path.isAbsolute(relFile) || relFile.split(/[/\\]+/).includes('..')) {
@@ -946,6 +1027,7 @@ export function readWorkspaceGitDiff(
       : undefined
   const headCheck = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
     cwd: realDir,
+    ...(gitEnv ? { env: gitEnv } : {}),
     encoding: 'utf8',
     timeout: 3_000,
   })
@@ -957,6 +1039,7 @@ export function readWorkspaceGitDiff(
 
   const diffRes = spawnSync('git', diffArgs, {
     cwd: realDir,
+    ...(gitEnv ? { env: gitEnv } : {}),
     encoding: 'utf8',
     timeout: 6_000,
     maxBuffer: 4 * 1024 * 1024,

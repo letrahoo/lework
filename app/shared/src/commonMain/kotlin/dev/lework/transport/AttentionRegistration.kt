@@ -15,7 +15,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal fun HubHelloResult.supportsClientAttention() =
-    viewerRole == ViewerRole.OWNER && "client.attention.v1" in capabilities
+    "client.attention.v1" in capabilities &&
+        viewerRole != null &&
+        viewerRole != ViewerRole.VIEWER
 
 /** Owned by one authenticated socket. Closing a transient connection must not revoke APNs. */
 internal class AttentionRegistration(

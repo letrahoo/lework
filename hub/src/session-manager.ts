@@ -72,7 +72,7 @@ import { discoverEngineSlashCommands } from './engines/slash-commands.ts'
 import { defaultDataDir, SleepInhibitor } from './platform/index.ts'
 import type { ModelRegistry } from './registry/model-registry.ts'
 import { isExternalProviderId } from './registry/provider-adapters.ts'
-import { HubRpcError, isSensitivePath, resolveAllowedWorkspacePath } from './security/path-guard.ts'
+import { assertNotSensitive, HubRpcError, isSensitivePath, resolveAllowedWorkspacePath } from './security/path-guard.ts'
 import { IdleUpdateGate } from './updates/idle-gate.ts'
 import {
   listSessionArtifacts,
@@ -439,6 +439,16 @@ export class SessionManager {
     if (explicit && explicit.trim()) return explicit.trim()
     const role = this.resolveSessionOwnerRole(sessionId)
     return role === 'owner' ? OWNER_SUBJECT : `legacy:${role}`
+  }
+
+  getSessionOwner(sessionId: string): { role: ViewerRole; subject: string } {
+    if (sessionId.startsWith('host:')) {
+      return { role: 'owner', subject: OWNER_SUBJECT }
+    }
+    return {
+      role: this.resolveSessionOwnerRole(sessionId),
+      subject: this.resolveSessionOwnerSubject(sessionId),
+    }
   }
 
   canViewerAccessSession(sessionId: string, viewerInput: ViewerIdentity | ViewerRole = 'owner'): boolean {
@@ -3869,25 +3879,50 @@ export class SessionManager {
     return applySessionWorktreeToBase(worktree, this.getWorkspaceRoots(), mode)
   }
 
+  private resolvePluginArtifactDir(
+    engineId: string,
+    sessionId: string,
+    nativeId?: string,
+  ): string | undefined {
+    const adapter = this.adapters.get(engineId)
+    if (!adapter?.resolveArtifactDir) return undefined
+    try {
+      const raw = adapter.resolveArtifactDir({ sessionId, nativeId })
+      const trimmed = typeof raw === 'string' ? raw.trim() : ''
+      if (!trimmed || !path.isAbsolute(trimmed) || trimmed.includes('\0')) return undefined
+      const real = fs.realpathSync(trimmed)
+      if (!fs.statSync(real).isDirectory()) return undefined
+      assertNotSensitive(real)
+      return real
+    } catch {
+      return undefined
+    }
+  }
+
   private buildArtifactContext(sessionId: string): ArtifactSessionContext {
     const dataDirOpt = this.browserDataDir ? { dataDir: this.browserDataDir } : {}
     const allowHostFiles = this.resolveSessionOwnerRole(sessionId) === 'owner'
     const managed = this.sessions.get(sessionId)
     const saved = this.tasks.get(sessionId)
-    if (saved)
+    if (saved) {
+      const nativeId = managed?.nativeId ?? this.getSessionNativeId(sessionId)
+      const pluginArtifactDir = this.resolvePluginArtifactDir(saved.meta.engineId, sessionId, nativeId)
       return {
         sessionId,
         engineId: saved.meta.engineId,
-        nativeId: managed?.nativeId,
+        nativeId,
         homeDir: this.hostInspector.getHomeDir(),
         ...dataDirOpt,
         allowHostFiles,
+        ...(pluginArtifactDir ? { pluginArtifactDir } : {}),
         events: this.history.events(sessionId),
       }
+    }
     if (managed) {
       const nativeId =
         managed.nativeId ??
         (sessionId.startsWith('host:') ? sessionId.split(':').slice(2).join(':') : undefined)
+      const pluginArtifactDir = this.resolvePluginArtifactDir(managed.meta.engineId, sessionId, nativeId)
       return {
         sessionId,
         engineId: managed.meta.engineId,
@@ -3895,6 +3930,7 @@ export class SessionManager {
         homeDir: this.hostInspector.getHomeDir(),
         ...dataDirOpt,
         allowHostFiles,
+        ...(pluginArtifactDir ? { pluginArtifactDir } : {}),
         events: managed.events,
       }
     }

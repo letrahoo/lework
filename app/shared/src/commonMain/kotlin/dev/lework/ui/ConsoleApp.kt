@@ -1023,6 +1023,13 @@ private fun MobileConsoleApp(
                         showFilesSheet = false
                         showWorkspaceSheet = true
                     },
+                    onCreateDirectory = if (state.canCreateWorkspaceSubdirectory) {
+                        { parent, name, onDone ->
+                            store.createWorkspaceSubdirectory(parent, name, onDone)
+                        }
+                    } else {
+                        null
+                    },
                     onRetryFs = store::retryLastFsOperation,
                 )
             }
@@ -1777,49 +1784,49 @@ private fun MinimalTopBar(
             }
         }
 
-        if (state.selectedEngineRequiresWorkspace && (!state.isFamilyMemberRole || state.canBrowseActiveWorkspaceFiles)) {
+        if (state.canBrowseActiveWorkspaceFiles || state.canInspectScopedGitDiff || (!state.isFamilyMemberRole && state.selectedEngineRequiresWorkspace)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!state.isFamilyMemberRole) {
-                    if (state.githubPr.isGitHubReady) {
-                        val curPr = state.githubPr.currentBranchPr
-                        val dotColor = when {
-                            curPr == null -> null
-                            curPr.checks.failed > 0 || curPr.mergeable == GitHubMergeableState.CONFLICTING -> Everforest.Red
-                            curPr.checks.pending > 0 -> Everforest.BoldGold
-                            curPr.checks.total > 0 && curPr.checks.passed == curPr.checks.total -> Everforest.Green
-                            else -> Everforest.Aqua
+                if (!state.isFamilyMemberRole && state.selectedEngineRequiresWorkspace && state.githubPr.isGitHubReady) {
+                    val curPr = state.githubPr.currentBranchPr
+                    val dotColor = when {
+                        curPr == null -> null
+                        curPr.checks.failed > 0 || curPr.mergeable == GitHubMergeableState.CONFLICTING -> Everforest.Red
+                        curPr.checks.pending > 0 -> Everforest.BoldGold
+                        curPr.checks.total > 0 && curPr.checks.passed == curPr.checks.total -> Everforest.Green
+                        else -> Everforest.Aqua
+                    }
+                    Box {
+                        IconButton(
+                            onClick = onOpenGitHubPrSheet,
+                            modifier = Modifier.size(36.dp).testTag("topbar_btn_github_pr"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.MergeType,
+                                contentDescription = "GitHub 拉取请求",
+                                tint = if (curPr != null) Everforest.BoldGold else Everforest.Grey2,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                        Box {
-                            IconButton(
-                                onClick = onOpenGitHubPrSheet,
-                                modifier = Modifier.size(36.dp).testTag("topbar_btn_github_pr"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.MergeType,
-                                    contentDescription = "GitHub 拉取请求",
-                                    tint = if (curPr != null) Everforest.BoldGold else Everforest.Grey2,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            if (dotColor != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 6.dp, end = 6.dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor),
-                                )
-                            }
+                        if (dotColor != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 6.dp, end = 6.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
                         }
                     }
+                }
+                if (state.canInspectScopedGitDiff) {
                     IconButton(
                         onClick = onOpenDiffSheet,
                         modifier = Modifier.size(36.dp).testTag("topbar_btn_diff"),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
-                            contentDescription = "变更与快照",
+                            contentDescription = if (state.isFamilyMemberRole) "工作区变更" else "变更与快照",
                             tint = Everforest.Grey2,
                             modifier = Modifier.size(20.dp),
                         )

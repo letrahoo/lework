@@ -79,12 +79,13 @@ internal fun DiffAndCheckpointsSheet(
     var prCopyCount by remember { mutableIntStateOf(0) }
     var copiedPrUrl by remember { mutableStateOf(false) }
 
+    val readOnlyGit = state.isFamilyMemberRole
     val gitStatus = state.gitStatus
     val isNonGitRepo = gitStatus != null && !gitStatus.isGitRepo
     val activeWsList = state.activeWorkspaces
     val currentDiffPath = state.currentDiffWorkspacePath.ifBlank { activeWsList.firstOrNull().orEmpty() }
     val openedDiff = state.openedDiffContent
-    val activeWorktree = state.activeSession?.worktree?.takeIf { it.cleanedUp != true }
+    val activeWorktree = if (readOnlyGit) null else state.activeSession?.worktree?.takeIf { it.cleanedUp != true }
     val busy = state.gitLoading || state.gitActionBusy
 
     LaunchedEffect(diffCopyCount) {
@@ -104,8 +105,8 @@ internal fun DiffAndCheckpointsSheet(
     }
 
     // Automatically switch to diff tab when user clicks "对比改动" from a checkpoint row
-    LaunchedEffect(openedDiff, isNonGitRepo) {
-        if (openedDiff != null || isNonGitRepo) {
+    LaunchedEffect(openedDiff, isNonGitRepo, readOnlyGit) {
+        if (openedDiff != null || isNonGitRepo || readOnlyGit) {
             activeTab = 0
         }
     }
@@ -136,7 +137,7 @@ internal fun DiffAndCheckpointsSheet(
             Column(modifier = Modifier.weight(1f)) {
                 if (showHeaderTitle) {
                     Text(
-                        text = "变更与快照",
+                        text = if (readOnlyGit) "工作区变更" else "变更与快照",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Everforest.Fg,
@@ -202,8 +203,8 @@ internal fun DiffAndCheckpointsSheet(
             }
         }
 
-        // Top Segmented Tabs (hide when directory is not a Git repository)
-        if (!isNonGitRepo) {
+        // Top Segmented Tabs (hide when directory is not a Git repository or viewer is read-only)
+        if (!isNonGitRepo && !readOnlyGit) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -325,7 +326,7 @@ internal fun DiffAndCheckpointsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (absFileTarget.isNotBlank()) {
+                        if (!readOnlyGit && absFileTarget.isNotBlank()) {
                             ExternalAppOpenerButton(
                                 targetPath = absFileTarget,
                                 isLocalHost = isLocalHubHost(state),
@@ -459,7 +460,7 @@ internal fun DiffAndCheckpointsSheet(
                     val files = gitStatus?.files.orEmpty()
                     val stagedFiles = remember(files) { files.filter { it.staged == true } }
                     val unstagedFiles = remember(files) { files.filter { it.unstaged != false || it.staged != true } }
-                    val hasPublishableState = gitStatus != null && gitStatus.isGitRepo && (
+                    val hasPublishableState = !readOnlyGit && gitStatus != null && gitStatus.isGitRepo && (
                         files.isNotEmpty() ||
                             gitStatus.hasUpstream == false ||
                             (gitStatus.ahead ?: 0) > 0 ||
@@ -540,7 +541,7 @@ internal fun DiffAndCheckpointsSheet(
                                 item(key = "section_staged_header") {
                                     GitFileGroupHeader(
                                         title = "已暂存 (${stagedFiles.size})",
-                                        actionLabel = "全部取消暂存",
+                                        actionLabel = if (readOnlyGit) null else "全部取消暂存",
                                         actionTestTag = "btn_unstage_all",
                                         enabled = !busy,
                                         onAction = { onUnstageFiles(null, true) },
@@ -550,6 +551,7 @@ internal fun DiffAndCheckpointsSheet(
                                     ChangedFileRow(
                                         file = f,
                                         isStagedSection = true,
+                                        readOnly = readOnlyGit,
                                         busy = busy,
                                         isConfirmingDiscard = false,
                                         onClick = { onOpenFileDiff(f.path, null, f.path) },
@@ -566,7 +568,7 @@ internal fun DiffAndCheckpointsSheet(
                                 item(key = "section_unstaged_header") {
                                     GitFileGroupHeader(
                                         title = "未暂存 (${unstagedFiles.size})",
-                                        actionLabel = "全部暂存",
+                                        actionLabel = if (readOnlyGit) null else "全部暂存",
                                         actionTestTag = "btn_stage_all",
                                         enabled = !busy,
                                         onAction = { onStageFiles(null, true) },
@@ -576,8 +578,9 @@ internal fun DiffAndCheckpointsSheet(
                                     ChangedFileRow(
                                         file = f,
                                         isStagedSection = false,
+                                        readOnly = readOnlyGit,
                                         busy = busy,
-                                        isConfirmingDiscard = confirmingDiscardPath == f.path,
+                                        isConfirmingDiscard = !readOnlyGit && confirmingDiscardPath == f.path,
                                         onClick = { onOpenFileDiff(f.path, null, f.path) },
                                         onStage = { onStageFiles(f.path, false) },
                                         onUnstage = {},
@@ -790,7 +793,7 @@ internal fun DiffAndCheckpointsSheet(
 @Composable
 private fun GitFileGroupHeader(
     title: String,
-    actionLabel: String,
+    actionLabel: String?,
     actionTestTag: String,
     enabled: Boolean,
     onAction: () -> Unit,
@@ -808,16 +811,18 @@ private fun GitFileGroupHeader(
             fontWeight = FontWeight.SemiBold,
             color = Everforest.Grey2,
         )
-        Text(
-            text = actionLabel,
-            fontSize = 11.sp,
-            color = if (enabled) Everforest.Aqua else Everforest.Grey0,
-            modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
-                .clickable(enabled = enabled, onClick = onAction)
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .testTag(actionTestTag),
-        )
+        if (!actionLabel.isNullOrBlank()) {
+            Text(
+                text = actionLabel,
+                fontSize = 11.sp,
+                color = if (enabled) Everforest.Aqua else Everforest.Grey0,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable(enabled = enabled, onClick = onAction)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag(actionTestTag),
+            )
+        }
     }
 }
 
@@ -1232,6 +1237,7 @@ private fun GitCommitAndPublishCard(
 private fun ChangedFileRow(
     file: GitChangedFileEntry,
     isStagedSection: Boolean,
+    readOnly: Boolean = false,
     busy: Boolean,
     isConfirmingDiscard: Boolean,
     onClick: () -> Unit,
@@ -1315,32 +1321,34 @@ private fun ChangedFileRow(
                         )
                     }
 
-                    if (isStagedSection) {
-                        SmallFileActionChip(
-                            icon = Icons.Rounded.Remove,
-                            contentDescription = "取消暂存 ${file.path}",
-                            tint = Everforest.Grey2,
-                            enabled = !busy,
-                            testTag = "btn_unstage_${file.path}",
-                            onClick = onUnstage,
-                        )
-                    } else {
-                        SmallFileActionChip(
-                            icon = Icons.Rounded.Add,
-                            contentDescription = "暂存 ${file.path}",
-                            tint = Everforest.Green,
-                            enabled = !busy,
-                            testTag = "btn_stage_${file.path}",
-                            onClick = onStage,
-                        )
-                        SmallFileActionChip(
-                            icon = Icons.AutoMirrored.Rounded.Undo,
-                            contentDescription = "放弃 ${file.path} 的修改",
-                            tint = Everforest.SoftRed,
-                            enabled = !busy,
-                            testTag = "btn_discard_${file.path}",
-                            onClick = onAskDiscard,
-                        )
+                    if (!readOnly) {
+                        if (isStagedSection) {
+                            SmallFileActionChip(
+                                icon = Icons.Rounded.Remove,
+                                contentDescription = "取消暂存 ${file.path}",
+                                tint = Everforest.Grey2,
+                                enabled = !busy,
+                                testTag = "btn_unstage_${file.path}",
+                                onClick = onUnstage,
+                            )
+                        } else {
+                            SmallFileActionChip(
+                                icon = Icons.Rounded.Add,
+                                contentDescription = "暂存 ${file.path}",
+                                tint = Everforest.Green,
+                                enabled = !busy,
+                                testTag = "btn_stage_${file.path}",
+                                onClick = onStage,
+                            )
+                            SmallFileActionChip(
+                                icon = Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = "放弃 ${file.path} 的修改",
+                                tint = Everforest.SoftRed,
+                                enabled = !busy,
+                                testTag = "btn_discard_${file.path}",
+                                onClick = onAskDiscard,
+                            )
+                        }
                     }
 
                     Icon(

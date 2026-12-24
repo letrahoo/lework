@@ -195,6 +195,9 @@ interface HubTransport {
     suspend fun readFile(path: String): FsReadResult
     suspend fun readImageThumbnail(path: String): FsReadResult =
         FsReadResult(path = path, content = "", truncated = false)
+    suspend fun createDirectory(path: String, name: String): FsMkdirResult {
+        throw UnsupportedOperationException("fs.mkdir not implemented in this transport")
+    }
     suspend fun upsertProfile(profile: ProfileInfo): List<ProfileInfo>
     suspend fun listSessions(engineId: String? = null): List<SessionMeta>
 
@@ -1062,6 +1065,9 @@ class HubRpcClient(
 
     override suspend fun readImageThumbnail(path: String): FsReadResult =
         call("fs.read", encodeParams(FsReadParams(path = path, imageThumbnail = true)))
+
+    override suspend fun createDirectory(path: String, name: String): FsMkdirResult =
+        call("fs.mkdir", encodeParams(FsMkdirParams(parentPath = path, name = name)))
 
     override suspend fun upsertProfile(profile: ProfileInfo): List<ProfileInfo> =
         call<ProfileListResult>("profile.upsert", encodeParams(ProfileUpsertParams(profile))).profiles

@@ -1063,8 +1063,32 @@ data class ConsoleUiState(
         get() = viewerRole != ViewerRole.OWNER
 
     val canBrowseActiveWorkspaceFiles: Boolean
-        get() = selectedEngineRequiresWorkspace &&
-            (!isFamilyMemberRole || (workspaces.isNotEmpty() && "workspace.fs-readonly.v1" in hubCapabilities))
+        get() = (!isFamilyMemberRole && selectedEngineRequiresWorkspace) ||
+            (isFamilyMemberRole && workspaces.isNotEmpty() && "workspace.fs-readonly.v1" in hubCapabilities)
+
+    val canCreateWorkspaceSubdirectory: Boolean
+        get() = "workspace.fs-mkdir.v1" in hubCapabilities &&
+            (!isFamilyMemberRole || workspaces.isNotEmpty())
+
+    val canInspectScopedGitDiff: Boolean
+        get() = (!isFamilyMemberRole && selectedEngineRequiresWorkspace) ||
+            (isFamilyMemberRole && selectedEngineRequiresWorkspace && workspaces.isNotEmpty() && "workspace.git-readonly.v1" in hubCapabilities)
+
+    val canNavigateUpInFileBrowser: Boolean
+        get() {
+            val cur = currentBrowsePath.trimEnd('/')
+            if (cur.isEmpty()) return false
+            if (!isFamilyMemberRole) {
+                return activeWorkspaces.none { it.trimEnd('/') == cur }
+            }
+            val jailRoots = workspaces.map { it.path.trimEnd('/') }.filter { it.isNotEmpty() }
+            if (jailRoots.isEmpty()) return false
+            val shallowestContainingRoot = jailRoots
+                .filter { root -> cur == root || cur.startsWith("$root/") }
+                .minByOrNull { it.length }
+                ?: return false
+            return cur.length > shallowestContainingRoot.length
+        }
 
     val canMoveActiveSessionWorkspace: Boolean
         get() = !isFamilyMemberRole ||

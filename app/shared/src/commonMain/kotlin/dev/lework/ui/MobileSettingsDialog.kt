@@ -52,7 +52,11 @@ internal fun MobileDrawerActions(
         DrawerAction("设置", "drawer_btn_settings", Icons.Rounded.Settings, onSettings, dot = update)
         if (!state.isFamilyMemberRole) {
             DrawerAction("用量", "drawer_btn_usage", Icons.Rounded.QueryStats, onUsage)
+        }
+        if (!state.isFamilyMemberRole || "client.attention.v1" in state.hubCapabilities) {
             DrawerAction("通知", "drawer_btn_notifications", Icons.Rounded.Notifications, onNotifications)
+        }
+        if (!state.isFamilyMemberRole || state.automationSupported) {
             val badges = remember(state.connectedHosts, state.automations, state.automationInboxCount, state.automationRunningCount) {
                 resolveAggregatedAutomationBadges(state)
             }

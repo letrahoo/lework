@@ -79,7 +79,11 @@ import { DiagnosticEchoAdapter } from './engines/echo-adapter.ts'
 import { PiEngineAdapter } from './engines/pi-adapter.ts'
 import type { EngineAdapter } from './engines/types.ts'
 import { detectPlatform, defaultDataDir } from './platform/index.ts'
-import { PluginRegistry } from './plugins/plugin-loader.ts'
+import {
+  PluginRegistry,
+  translateVirtualWorkspacePath,
+  type ResolvedWorkspaceScope,
+} from './plugins/plugin-loader.ts'
 import type { LeworkHubPlugin } from './plugins/types.ts'
 import { ModelRegistry } from './registry/model-registry.ts'
 import { HubRpcError, resolveAllowedWorkspacePath } from './security/path-guard.ts'
@@ -100,6 +104,7 @@ import {
   browseHostDirectories,
   commitWorkspaceChanges,
   createWorkspacePullRequest,
+  createWorkspaceSubdirectory,
   discardWorkspaceFile,
   getManagedWorktreesRoot,
   getReadableFileRoots,
@@ -408,12 +413,26 @@ export class HubServer {
           this.automationManager?.shouldSuppressPermissionNotification(sid) ?? false,
         getConnectedClientCount: () => this.countNotificationClients(),
         getActiveWatchedHostSessionCount: () => this.hostWatchdog.activeCount,
-        routeClientAlert: async alert => Number(await this.attention.route(alert)),
+        routeClientAlert: async (alert, targetSubject) =>
+          Number(await this.attention.route(alert, targetSubject)),
         onConfigChanged: () => this.hostWatchdog.sync(),
       })
 
     this.automationManager = new AutomationManager({
       workspaceRoots: () => this.effectiveWorkspaceRoots(),
+      resolveScopedWorkspaceRoots: async viewer => this.resolveViewerScopedRoots(viewer),
+      canAccessEngine: async (viewer, engineId) => {
+        if (viewer.role === 'owner') return true
+        await this.ensurePluginsLoaded()
+        const isPluginEngine = this.pluginRegistry.getRegisteredEngines().some(e => e.id === engineId)
+        if (!isPluginEngine) return false
+        return this.pluginRegistry.canAccessEngine({
+          viewerRole: viewer.role,
+          viewerSubject: viewer.subject,
+          engineId,
+        })
+      },
+      listAllowedEnginesForViewer: async viewer => this.listAllowedEnginesForViewer(viewer),
       sessionBridge: this.sessionManager,
       getHubInfo: () => this.getHubInfo(),
       notifier: this.notificationService,
@@ -784,14 +803,39 @@ export class HubServer {
     return out.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
   }
 
-  private async resolveViewerScopedRoots(viewer: ViewerIdentity): Promise<string[]> {
-    if (viewer.role === 'owner') return []
+  private async resolveViewerScopedScope(viewer: ViewerIdentity): Promise<ResolvedWorkspaceScope> {
+    if (viewer.role === 'owner') return { roots: [], virtualMounts: [] }
     await this.ensurePluginsLoaded()
-    return this.pluginRegistry.resolveWorkspaceScope({
+    return this.pluginRegistry.resolveWorkspaceScopeDetails({
       viewerRole: viewer.role,
       viewerSubject: viewer.subject,
       viewerLabel: viewer.label,
     })
+  }
+
+  private async resolveViewerScopedRoots(viewer: ViewerIdentity): Promise<string[]> {
+    return (await this.resolveViewerScopedScope(viewer)).roots
+  }
+
+  private async listAllowedEnginesForViewer(viewer: ViewerIdentity) {
+    await this.ensurePluginsLoaded()
+    const allEngines = await this.sessionManager.listEngines({
+      grantSpecsResolver: engineId => this.pluginRegistry.getGrantSpecsForEngine(engineId, viewer.role),
+    })
+    if (viewer.role === 'owner') return allEngines
+    const pluginEngineIds = new Set(this.pluginRegistry.getRegisteredEngines().map(e => e.id))
+    const allowed: typeof allEngines = []
+    for (const eng of allEngines) {
+      if (!pluginEngineIds.has(eng.id)) continue
+      const ok = await this.pluginRegistry.canAccessEngine({
+        viewerRole: viewer.role,
+        viewerSubject: viewer.subject,
+        viewerLabel: viewer.label,
+        engineId: eng.id,
+      })
+      if (ok) allowed.push(eng)
+    }
+    return allowed
   }
 
   discoverScopedWorkspaces(scopedRoots: string[]): Workspace[] {
@@ -1727,7 +1771,14 @@ export class HubServer {
             'stream.seq-resume.v1',
             'approval.interactive.v1',
             ...(isOwnerConn || hasNonOwnerScopedRoots
-              ? ['workspace.fs-readonly.v1', 'session.moveWorkspace.v1']
+              ? [
+                  'workspace.fs-readonly.v1',
+                  'workspace.fs-mkdir.v1',
+                  'workspace.git-readonly.v1',
+                  'session.moveWorkspace.v1',
+                  'client.attention.v1',
+                  ...(this.apns ? [`client.apns.${this.apns.environment}`] : []),
+                ]
               : []),
             ...(isOwnerConn
               ? [
@@ -1755,8 +1806,6 @@ export class HubServer {
               ? [
                   BROWSER_CAPABILITY,
                   'notifications.v2',
-                  'client.attention.v1',
-                  ...(this.apns ? [`client.apns.${this.apns.environment}`] : []),
                 ]
               : []),
           ],
@@ -1764,22 +1813,33 @@ export class HubServer {
       }
       case 'client.registerAttention':
       case 'client.unregisterAttention': {
-        if (conn.viewerRole !== 'owner' || !conn.tokenKid) throw new HubRpcError(ErrorCode.Unauthorized, '只有主机所有者可以接收消息提醒')
+        if (!conn.tokenKid) throw new HubRpcError(ErrorCode.Unauthorized, '只有已授权的成员可以接收消息提醒')
+        if (conn.viewerRole !== 'owner') {
+          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
+          if (scopedRoots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '只有主机所有者或受控工作区成员可以接收消息提醒')
+          }
+        }
         if (method === 'client.unregisterAttention') {
           this.attention.unregister(conn.id, conn.tokenKid, (params as MethodParams<typeof method>).token)
           return { ok: true }
         }
         // An asynchronous access check may have outlived this socket's close handler.
         if (conn.ws.readyState !== WebSocket.OPEN || !this.clients.has(conn)) return { ok: false }
-        const ok = this.attention.register({
-          id: conn.id,
-          reachable: () => conn.ws.readyState === WebSocket.OPEN &&
-            Date.now() - conn.lastActiveAtMs < 40_000 &&
-            conn.ws.bufferedAmount < MOBILE_HEARTBEAT_MAX_BACKLOG,
-          send: alert => new Promise(resolve => {
-            conn.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'notification.push', params: { alert } }), err => resolve(!err))
-          }),
-        }, conn.tokenKid, params as MethodParams<typeof method>)
+        const ok = this.attention.register(
+          {
+            id: conn.id,
+            reachable: () => conn.ws.readyState === WebSocket.OPEN &&
+              Date.now() - conn.lastActiveAtMs < 40_000 &&
+              conn.ws.bufferedAmount < MOBILE_HEARTBEAT_MAX_BACKLOG,
+            send: alert => new Promise(resolve => {
+              conn.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'notification.push', params: { alert } }), err => resolve(!err))
+            }),
+          },
+          conn.tokenKid,
+          params as MethodParams<typeof method>,
+          conn.viewerSubject,
+        )
         return { ok }
       }
       case 'hub.status':
@@ -1957,11 +2017,12 @@ export class HubServer {
       case 'host.browseDirs': {
         const p = (params ?? {}) as { path?: string }
         if (conn.viewerRole !== 'owner') {
-          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
-          if (scopedRoots.length === 0) {
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          if (scoped.roots.length === 0) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权浏览目录')
           }
-          return browseHostDirectories(p.path, { jailRoots: scopedRoots })
+          const translated = translateVirtualWorkspacePath(p.path, scoped.virtualMounts)
+          return browseHostDirectories(translated, { jailRoots: scoped.roots })
         }
         return browseHostDirectories(p.path, {
           workspaceRoots: this.config.workspaceRoots,
@@ -1971,14 +2032,15 @@ export class HubServer {
       case 'workspace.files': {
         const p = params as { path: string; query?: string; limit?: number }
         if (conn.viewerRole !== 'owner') {
-          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
-          if (scopedRoots.length === 0) {
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          if (scoped.roots.length === 0) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权检索文件')
           }
-          return searchWorkspaceFiles(p.path, scopedRoots, {
+          const targetPath = translateVirtualWorkspacePath(p.path, scoped.virtualMounts) ?? p.path
+          return searchWorkspaceFiles(targetPath, scoped.roots, {
             query: p.query,
             limit: p.limit,
-            jailRoots: scopedRoots,
+            jailRoots: scoped.roots,
           })
         }
         return searchWorkspaceFiles(p.path, this.effectiveWorkspaceRoots(), {
@@ -1989,25 +2051,27 @@ export class HubServer {
       case 'fs.list': {
         const p = params as { path: string }
         if (conn.viewerRole !== 'owner') {
-          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
-          if (scopedRoots.length === 0) {
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          if (scoped.roots.length === 0) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权浏览目录')
           }
-          return listWorkspaceDirectory(p.path, scopedRoots)
+          const targetPath = translateVirtualWorkspacePath(p.path, scoped.virtualMounts) ?? p.path
+          return listWorkspaceDirectory(targetPath, scoped.roots)
         }
         return listWorkspaceDirectory(p.path, this.effectiveWorkspaceRoots())
       }
       case 'fs.read': {
         const p = params as { path: string; imagePreview?: boolean; imageThumbnail?: boolean }
         if (conn.viewerRole !== 'owner') {
-          const scopedRoots = await this.resolveViewerScopedRoots(this.viewerOf(conn))
-          if (scopedRoots.length === 0) {
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          if (scoped.roots.length === 0) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权读取文件')
           }
-          return readWorkspaceFile(p.path, scopedRoots, {
+          const targetPath = translateVirtualWorkspacePath(p.path, scoped.virtualMounts) ?? p.path
+          return readWorkspaceFile(targetPath, scoped.roots, {
             imagePreview: p.imagePreview,
             imageThumbnail: p.imageThumbnail,
-            allowedThumbnailRoots: scopedRoots,
+            allowedThumbnailRoots: scoped.roots,
             enforceRootJail: true,
           })
         }
@@ -2018,6 +2082,24 @@ export class HubServer {
           imagePreview: p.imagePreview,
           imageThumbnail: p.imageThumbnail,
         })
+      }
+      case 'fs.mkdir': {
+        const p = params as { parentPath: string; name: string }
+        if (conn.viewerRole !== 'owner') {
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          if (scoped.roots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权新建目录')
+          }
+          const parentPath = translateVirtualWorkspacePath(p.parentPath, scoped.virtualMounts) ?? p.parentPath
+          const created = createWorkspaceSubdirectory(parentPath, p.name, scoped.roots)
+          const workspaces = this.discoverScopedWorkspaces(scoped.roots)
+          this.broadcastScopedWorkspacesUpdated(conn.viewerSubject, workspaces)
+          return { ...created, workspaces }
+        }
+        const created = createWorkspaceSubdirectory(p.parentPath, p.name, this.effectiveWorkspaceRoots())
+        const workspaces = this.discoverWorkspaces()
+        this.broadcastWorkspacesUpdated(workspaces)
+        return { ...created, workspaces }
       }
       case 'session.list': {
         const p = (params ?? {}) as { engineId?: string }
@@ -2058,6 +2140,8 @@ export class HubServer {
           mode?: SessionMode
         }
         let scopedRootsForCreate: string[] | undefined
+        let createCwd = p.cwd
+        let createWorkspaces = p.workspaces
         if (conn.viewerRole !== 'owner') {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
@@ -2074,10 +2158,17 @@ export class HubServer {
           if (!canUseEngine) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前角色仅可使用受控隔离助理引擎')
           }
-          scopedRootsForCreate = await this.resolveViewerScopedRoots(this.viewerOf(conn))
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          scopedRootsForCreate = scoped.roots
+          createCwd = translateVirtualWorkspacePath(p.cwd, scoped.virtualMounts) ?? p.cwd
+          createWorkspaces = p.workspaces?.map(
+            w => translateVirtualWorkspacePath(w, scoped.virtualMounts) ?? w,
+          )
         }
         const session = await this.sessionManager.createSession({
           ...p,
+          cwd: createCwd,
+          ...(createWorkspaces ? { workspaces: createWorkspaces } : {}),
           viewerRole: conn.viewerRole,
           viewerSubject: conn.viewerSubject,
           tokenKid: conn.tokenKid ?? undefined,
@@ -2285,11 +2376,12 @@ export class HubServer {
           return { session }
         }
         if (conn.viewerRole !== 'owner') {
-          const scopedRoots = await this.resolveViewerScopedRoots(viewer)
-          if (scopedRoots.length === 0) {
+          const scoped = await this.resolveViewerScopedScope(viewer)
+          if (scoped.roots.length === 0) {
             throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权更改工作区目录')
           }
-          const realPath = resolveAllowedWorkspacePath(rawCwd, scopedRoots)
+          const translated = translateVirtualWorkspacePath(rawCwd, scoped.virtualMounts) ?? rawCwd
+          const realPath = resolveAllowedWorkspacePath(translated, scoped.roots)
           const session = this.sessionManager.setSessionWorkspace(p.sessionId, realPath)
           return { session }
         }
@@ -2447,10 +2539,30 @@ export class HubServer {
       }
       case 'git.status': {
         const p = params as { path: string }
+        if (conn.viewerRole !== 'owner') {
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          if (scoped.roots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权查看仓库状态')
+          }
+          const targetPath = translateVirtualWorkspacePath(p.path, scoped.virtualMounts) ?? p.path
+          return inspectWorkspaceGitStatus(targetPath, scoped.roots, { jailRoots: scoped.roots })
+        }
         return inspectWorkspaceGitStatus(p.path, this.effectiveWorkspaceRoots())
       }
       case 'git.diff': {
         const p = params as { path: string; filePath?: string; baseCommitSha?: string }
+        if (conn.viewerRole !== 'owner') {
+          const scoped = await this.resolveViewerScopedScope(this.viewerOf(conn))
+          if (scoped.roots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权查看代码差异')
+          }
+          const targetPath = translateVirtualWorkspacePath(p.path, scoped.virtualMounts) ?? p.path
+          return readWorkspaceGitDiff(targetPath, scoped.roots, {
+            filePath: p.filePath,
+            baseCommitSha: p.baseCommitSha,
+            jailRoots: scoped.roots,
+          })
+        }
         return readWorkspaceGitDiff(p.path, this.effectiveWorkspaceRoots(), {
           filePath: p.filePath,
           baseCommitSha: p.baseCommitSha,
@@ -2578,35 +2690,78 @@ export class HubServer {
         })
       }
       case 'automation.list': {
-        return this.automationManager.listState()
+        return this.automationManager.listState(this.viewerOf(conn))
       }
       case 'automation.upsert': {
         const p = params as { automation: AutomationInput }
-        return this.automationManager.upsert(p.automation)
+        const viewer = this.viewerOf(conn)
+        if (conn.viewerRole !== 'owner') {
+          const scoped = await this.resolveViewerScopedScope(viewer)
+          if (scoped.roots.length === 0) {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权创建定时任务')
+          }
+          if (p.automation.workspaceStrategy === 'worktree') {
+            throw new HubRpcError(ErrorCode.Unauthorized, '当前身份不支持开启独立分支工作区')
+          }
+          const requestedEngine = p.automation.engineId?.trim()
+          if (requestedEngine) {
+            const isPluginEngine = this.pluginRegistry
+              .getRegisteredEngines()
+              .some(e => e.id === requestedEngine)
+            const canUseEngine =
+              isPluginEngine &&
+              (await this.pluginRegistry.canAccessEngine({
+                viewerRole: conn.viewerRole,
+                viewerSubject: conn.viewerSubject,
+                viewerLabel: conn.viewerLabel ?? undefined,
+                tokenKid: conn.tokenKid ?? undefined,
+                engineId: requestedEngine,
+              }))
+            if (!canUseEngine) {
+              throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权在定时任务中使用该引擎')
+            }
+          }
+          const translated: AutomationInput = {
+            ...p.automation,
+            cwd: translateVirtualWorkspacePath(p.automation.cwd, scoped.virtualMounts) ?? p.automation.cwd,
+            ...(p.automation.workspaces
+              ? {
+                  workspaces: p.automation.workspaces.map(
+                    w => translateVirtualWorkspacePath(w, scoped.virtualMounts) ?? w,
+                  ),
+                }
+              : {}),
+            workspaceStrategy: 'direct',
+          }
+          return this.automationManager.upsert(translated, viewer, {
+            allowedWorkspaceRoots: scoped.roots,
+          })
+        }
+        return this.automationManager.upsert(p.automation, viewer)
       }
       case 'automation.delete': {
         const p = params as { automationId: string }
-        return this.automationManager.delete(p.automationId)
+        return this.automationManager.delete(p.automationId, this.viewerOf(conn))
       }
       case 'automation.toggle': {
         const p = params as { automationId: string; enabled: boolean }
-        return this.automationManager.toggle(p.automationId, p.enabled)
+        return this.automationManager.toggle(p.automationId, p.enabled, this.viewerOf(conn))
       }
       case 'automation.runNow': {
         const p = params as { automationId: string }
-        return await this.automationManager.runNow(p.automationId)
+        return await this.automationManager.runNow(p.automationId, this.viewerOf(conn))
       }
       case 'automation.cancelRun': {
         const p = params as { runId: string }
-        return await this.automationManager.cancelRun(p.runId)
+        return await this.automationManager.cancelRun(p.runId, this.viewerOf(conn))
       }
       case 'automation.runs': {
         const p = (params ?? {}) as { automationId?: string; onlyInbox?: boolean; limit?: number }
-        return this.automationManager.listRuns(p)
+        return this.automationManager.listRuns(p, this.viewerOf(conn))
       }
       case 'automation.markReviewed': {
         const p = (params ?? {}) as { runId?: string; all?: boolean }
-        return this.automationManager.markReviewed(p)
+        return this.automationManager.markReviewed(p, this.viewerOf(conn))
       }
       case 'terminal.open': {
         const p = (params ?? {}) as TerminalOpenParams
@@ -2716,8 +2871,11 @@ export class HubServer {
 
   private broadcastSessionEvent(event: AgentEvent): void {
     this.automationManager?.onAgentEvent(event)
-    if (this.sessionManager.canViewerAccessSession(event.sessionId, { role: 'owner', subject: OWNER_SUBJECT })) {
+    const owner = this.sessionManager.getSessionOwner(event.sessionId)
+    if (owner.role === 'owner') {
       this.notificationService.onEvent(event)
+    } else {
+      this.notificationService.onScopedEvent?.(event, owner.subject)
     }
     const msg = {
       jsonrpc: '2.0',
@@ -2780,6 +2938,7 @@ export class HubServer {
   }
 
   private broadcastAutomationUpdated(payload: {
+    ownerSubject: string
     automations: AutomationDefinition[]
     inboxCount: number
     runningCount: number
@@ -2787,16 +2946,21 @@ export class HubServer {
     const msg = {
       jsonrpc: '2.0',
       method: 'automation.updated',
-      params: payload,
+      params: {
+        automations: payload.automations,
+        inboxCount: payload.inboxCount,
+        runningCount: payload.runningCount,
+      },
     }
     for (const c of this.clients) {
-      if (c.authenticated && c.viewerRole === 'owner') {
+      if (c.authenticated && c.viewerSubject === payload.ownerSubject) {
         this.sendJson(c.ws, msg, c.enumFilter)
       }
     }
   }
 
   private broadcastAutomationRunUpdated(payload: {
+    ownerSubject: string
     run: AutomationRun
     inboxCount: number
     runningCount: number
@@ -2804,10 +2968,14 @@ export class HubServer {
     const msg = {
       jsonrpc: '2.0',
       method: 'automation.runUpdated',
-      params: payload,
+      params: {
+        run: payload.run,
+        inboxCount: payload.inboxCount,
+        runningCount: payload.runningCount,
+      },
     }
     for (const c of this.clients) {
-      if (c.authenticated && c.viewerRole === 'owner') {
+      if (c.authenticated && c.viewerSubject === payload.ownerSubject) {
         this.sendJson(c.ws, msg)
       }
     }
@@ -2834,6 +3002,19 @@ export class HubServer {
     }
     for (const c of this.clients) {
       if (c.authenticated && c.viewerRole === 'owner') {
+        this.sendJson(c.ws, msg)
+      }
+    }
+  }
+
+  private broadcastScopedWorkspacesUpdated(viewerSubject: string, workspaces: Workspace[]): void {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'workspaces.updated',
+      params: { workspaces },
+    }
+    for (const c of this.clients) {
+      if (c.authenticated && c.viewerSubject === viewerSubject) {
         this.sendJson(c.ws, msg)
       }
     }

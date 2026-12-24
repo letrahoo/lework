@@ -709,12 +709,14 @@ internal fun WorkspaceFileTreeSheet(
     onCloseFile: () -> Unit,
     onSelectActiveWorkspaceTab: (String) -> Unit,
     onSwitchWorkspace: () -> Unit,
+    onCreateDirectory: ((parentPath: String, name: String, onSuccess: () -> Unit) -> Unit)? = null,
     onRetryFs: (() -> Unit)? = null,
 ) {
     val activeWsList = state.activeWorkspaces
-    val normalizedCurPath = state.currentBrowsePath.trimEnd('/')
-    val atWorkspaceRoot = activeWsList.any { it.trimEnd('/') == normalizedCurPath }
-    val canGoBack = state.openedFilePath != null || (!atWorkspaceRoot && normalizedCurPath.isNotEmpty())
+    val canGoBack = state.openedFilePath != null || state.canNavigateUpInFileBrowser
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var newFolderValidationError by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -739,7 +741,9 @@ internal fun WorkspaceFileTreeSheet(
                         onClick = {
                             if (state.openedFilePath != null) onCloseFile() else onNavigateUp()
                         },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("files_btn_navigate_up"),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -824,8 +828,33 @@ internal fun WorkspaceFileTreeSheet(
                     }
                 }
             } else {
-                TextButton(onClick = onSwitchWorkspace) {
-                    Text("切换目录", fontSize = 12.sp, color = Everforest.CodeGreen)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (onCreateDirectory != null && state.currentBrowsePath.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                newFolderName = ""
+                                newFolderValidationError = null
+                                showNewFolderDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("files_btn_new_folder"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CreateNewFolder,
+                                contentDescription = "新建文件夹",
+                                tint = Everforest.Aqua,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("新建文件夹", fontSize = 12.sp, color = Everforest.Aqua)
+                        }
+                    }
+                    TextButton(onClick = onSwitchWorkspace) {
+                        Text("切换目录", fontSize = 12.sp, color = Everforest.CodeGreen)
+                    }
                 }
             }
         }
@@ -1085,6 +1114,95 @@ internal fun WorkspaceFileTreeSheet(
             }
             }
         }
+    }
+
+    if (showNewFolderDialog && onCreateDirectory != null) {
+        val targetParent = state.currentBrowsePath.ifBlank { state.selectedWorkspacePath }
+        ModalEscapeEffect(onDismiss = { showNewFolderDialog = false })
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            containerColor = Everforest.Bg1,
+            titleContentColor = Everforest.Fg,
+            textContentColor = Everforest.Grey2,
+            title = {
+                Text(
+                    text = "新建文件夹",
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("files_new_folder_dialog"),
+                ) {
+                    Text(
+                        text = "将在「${projectDirectoryShortLabel(targetParent, emptyFallback = targetParent)}」下创建新目录：",
+                        fontSize = 12.sp,
+                        color = Everforest.CommentGrey,
+                    )
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = {
+                            if (it.length <= 80) {
+                                newFolderName = it
+                                newFolderValidationError = null
+                            }
+                        },
+                        singleLine = true,
+                        placeholder = {
+                            Text("例如：健康记录、学习笔记", fontSize = 12.5.sp, color = Everforest.Grey0)
+                        },
+                        textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, color = Everforest.Fg),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Everforest.Aqua,
+                            unfocusedBorderColor = Everforest.Bg3,
+                            cursorColor = Everforest.Aqua,
+                            focusedContainerColor = Everforest.Bg0,
+                            unfocusedContainerColor = Everforest.Bg0,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("files_new_folder_input"),
+                    )
+                    val err = newFolderValidationError
+                    if (!err.isNullOrBlank()) {
+                        Text(
+                            text = err,
+                            fontSize = 11.5.sp,
+                            color = Everforest.SoftRed,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newFolderName.trim()
+                        if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed == "." || trimmed == "..") {
+                            newFolderValidationError = "请输入单个有效的文件夹名称（不含 / 或 ..）"
+                            return@Button
+                        }
+                        onCreateDirectory(targetParent, trimmed) {
+                            showNewFolderDialog = false
+                        }
+                    },
+                    enabled = newFolderName.isNotBlank() && !state.fsLoading,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Everforest.Green,
+                        contentColor = Everforest.BgDim,
+                    ),
+                    modifier = Modifier.testTag("files_new_folder_confirm"),
+                ) {
+                    Text("创建", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) {
+                    Text("取消", color = Everforest.Grey1)
+                }
+            },
+        )
     }
 }
 

@@ -834,6 +834,19 @@ data class FsReadResult(
 )
 
 @Serializable
+data class FsMkdirParams(
+    val parentPath: String,
+    val name: String,
+)
+
+@Serializable
+data class FsMkdirResult(
+    val path: String,
+    val entry: FsEntry,
+    val workspaces: List<Workspace>? = null,
+)
+
+@Serializable
 data class ProfileUpsertParams(
     val profile: ProfileInfo,
 )

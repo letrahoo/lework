@@ -1373,8 +1373,12 @@ private fun ColumnScope.AutomationEditorView(
                 },
         )
     }
-    var workspaceStrategy by remember(editing) {
-        mutableStateOf(editingDef?.workspaceStrategy ?: AutomationWorkspaceStrategy.WORKTREE)
+    val allowWorktree = !state.isFamilyMemberRole &&
+        (state.hubCapabilities.isEmpty() || "workspace.worktree.v1" in state.hubCapabilities)
+    var workspaceStrategy by remember(editing, allowWorktree) {
+        val raw = editingDef?.workspaceStrategy
+            ?: if (allowWorktree) AutomationWorkspaceStrategy.WORKTREE else AutomationWorkspaceStrategy.DIRECT
+        mutableStateOf(if (allowWorktree) raw else AutomationWorkspaceStrategy.DIRECT)
     }
     var autoCleanupCleanWorktree by remember(editing) {
         mutableStateOf(editingDef?.autoCleanupCleanWorktree ?: true)
@@ -1533,8 +1537,8 @@ private fun ColumnScope.AutomationEditorView(
                         providerId = selectedModelSpec?.providerId,
                         modelId = modelId.takeIf { it.isNotBlank() && engineId.isNotBlank() },
                         mode = mode,
-                        workspaceStrategy = workspaceStrategy,
-                        autoCleanupCleanWorktree = autoCleanupCleanWorktree,
+                        workspaceStrategy = if (allowWorktree) workspaceStrategy else AutomationWorkspaceStrategy.DIRECT,
+                        autoCleanupCleanWorktree = if (allowWorktree) autoCleanupCleanWorktree else false,
                         sessionStrategy = sessionStrategy,
                         permissionPolicy = permissionPolicy,
                         timeoutSec = timeoutMinutes * 60,
@@ -1732,7 +1736,7 @@ private fun ColumnScope.AutomationEditorView(
                                     name = tpl.title
                                     prompt = tpl.prompt
                                     mode = tpl.mode
-                                    workspaceStrategy = tpl.workspaceStrategy
+                                    workspaceStrategy = if (allowWorktree) tpl.workspaceStrategy else AutomationWorkspaceStrategy.DIRECT
                                     smartTriage = tpl.smartTriage
                                     scheduleTimezone = clientTimezone
                                     scheduleDraft = scheduleDraft.copy(
@@ -2091,26 +2095,30 @@ private fun ColumnScope.AutomationEditorView(
                 if (showAdvanced) {
                     HorizontalDivider(color = Everforest.Bg2)
 
-                    // Workspace isolation
-                    OptionGroupRow(label = "工作区隔离（Git 仓库生效）") {
-                        SelectablePill(
-                            label = "独立分支工作区（推荐）",
-                            selected = workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE,
-                            onClick = { workspaceStrategy = AutomationWorkspaceStrategy.WORKTREE },
-                        )
-                        SelectablePill(
-                            label = "当前目录直跑",
-                            selected = workspaceStrategy == AutomationWorkspaceStrategy.DIRECT,
-                            onClick = { workspaceStrategy = AutomationWorkspaceStrategy.DIRECT },
-                        )
-                    }
-                    if (workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE) {
-                        InlineToggleRow(
-                            title = "无代码改动时自动清理独立分支",
-                            subtitle = "仅巡检未改代码时自动回收临时目录，保持主机整洁",
-                            checked = autoCleanupCleanWorktree,
-                            onCheckedChange = { autoCleanupCleanWorktree = it },
-                        )
+                    if (allowWorktree) {
+                        // Workspace isolation
+                        OptionGroupRow(label = "工作区隔离（Git 仓库生效）") {
+                            SelectablePill(
+                                label = "独立分支工作区（推荐）",
+                                selected = workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE,
+                                testTag = "automation_strategy_worktree",
+                                onClick = { workspaceStrategy = AutomationWorkspaceStrategy.WORKTREE },
+                            )
+                            SelectablePill(
+                                label = "当前目录直跑",
+                                selected = workspaceStrategy == AutomationWorkspaceStrategy.DIRECT,
+                                testTag = "automation_strategy_direct",
+                                onClick = { workspaceStrategy = AutomationWorkspaceStrategy.DIRECT },
+                            )
+                        }
+                        if (workspaceStrategy == AutomationWorkspaceStrategy.WORKTREE) {
+                            InlineToggleRow(
+                                title = "无代码改动时自动清理独立分支",
+                                subtitle = "仅巡检未改代码时自动回收临时目录，保持主机整洁",
+                                checked = autoCleanupCleanWorktree,
+                                onCheckedChange = { autoCleanupCleanWorktree = it },
+                            )
+                        }
                     }
 
                     // Execution mode

@@ -36,9 +36,18 @@ export interface QuickActionHandler {
   }): Promise<QuickActionInvokeResult> | QuickActionInvokeResult
 }
 
+export interface WorkspaceVirtualMount {
+  /** Virtual absolute POSIX prefix inside an isolated runtime (e.g. "/workspace"). */
+  containerPrefix: string
+  /** Corresponding host directory inside `roots`. */
+  hostRoot: string
+}
+
 export interface WorkspaceScopeResult {
   /** Existing host directories forming this non-owner viewer's strict root jail. */
   roots: string[]
+  /** Optional virtual mount mappings translated by Hub before applying root-jail checks. */
+  virtualMounts?: WorkspaceVirtualMount[]
 }
 
 export interface WorkspaceScopeProvider {

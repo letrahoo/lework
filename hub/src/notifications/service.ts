@@ -36,8 +36,8 @@ export interface NotificationServiceOptions {
   isAutomationSession?: (sessionId: string) => boolean
   /** Return true when permission requests for this session are auto-rejected and should not notify. */
   shouldSuppressPermissionNotification?: (sessionId: string) => boolean
-  /** Selects a single owner device for the alert. */
-  routeClientAlert?: (alert: NotificationAlert) => number | Promise<number>
+  /** Selects a single device belonging to `targetSubject` (defaults to owner) for the alert. */
+  routeClientAlert?: (alert: NotificationAlert, targetSubject?: string) => number | Promise<number>
   /** Called whenever notification settings or channels change (used to sync host watchdog). */
   onConfigChanged?: () => void
   fetchImpl?: typeof fetch
@@ -366,6 +366,148 @@ export class NotificationService {
       ts: payload.ts,
     })
     const dispatchPromise = this.dispatchAlert(alert)
+    this.trackDispatch(dispatchPromise)
+    await dispatchPromise
+    return { ok: true }
+  }
+
+  /**
+   * Handles events for non-owner sessions with strict principal isolation:
+   * routes ONLY to client push targets registered by `targetSubject` (never triggers owner's
+   * external webhook channels or records private non-owner titles into owner's delivery history).
+   */
+  onScopedEvent(event: AgentEvent, targetSubject: string): void {
+    const cleanSubject = targetSubject.trim()
+    if (!cleanSubject || !this.opts.routeClientAlert) return
+    switch (event.type) {
+      case 'message.user': {
+        this.turnStartedAtBySession.set(event.sessionId, event.ts || Date.now())
+        return
+      }
+      case 'session.state': {
+        if (event.state === 'running' && !this.turnStartedAtBySession.has(event.sessionId)) {
+          this.turnStartedAtBySession.set(event.sessionId, event.ts || Date.now())
+        }
+        if (event.state === 'idle' || event.state === 'closed') {
+          this.clearSessionApprovalTimers(event.sessionId)
+        }
+        return
+      }
+      case 'permission.requested': {
+        if (this.opts.shouldSuppressPermissionNotification?.(event.sessionId)) return
+        if (this.notifiedRequestIds.has(event.requestId)) return
+        const timerKey = this.approvalTimerKey(event.sessionId, event.requestId)
+        this.clearApprovalTimerKey(timerKey)
+        const subscribers = this.opts.getActiveSubscriberCount(event.sessionId)
+        const cfg = this.store.getConfig()
+        const delayMs =
+          subscribers > 0
+            ? Math.max(0, cfg.settings.approvalDelayMs)
+            : Math.min(cfg.settings.approvalDelayMs, 1_500)
+        const timer = setTimeout(() => {
+          this.pendingApprovalTimers.delete(timerKey)
+          if (this.notifiedRequestIds.has(event.requestId)) return
+          this.rememberNotifiedRequest(event.requestId)
+          const meta = this.opts.getSessionMeta(event.sessionId)
+          const hub = this.opts.getHubInfo()
+          const sessionTitle = meta?.title?.trim() || event.sessionId
+          const cleanPermTitle = event.title.replace(/\s+/g, ' ').trim().slice(0, 140)
+          const alert = this.buildAlert({
+            kind: 'approval_needed',
+            urgency: 'high',
+            title: `等待确认 · ${sessionTitle}`,
+            body: `${cleanPermTitle}\n主机：${hub.name}`,
+            sessionId: event.sessionId,
+            sessionTitle,
+            engineId: meta?.engineId,
+            requestId: event.requestId,
+          })
+          this.trackDispatch(Promise.resolve(this.opts.routeClientAlert?.(alert, cleanSubject)).then(() => {}))
+        }, delayMs)
+        timer.unref?.()
+        this.pendingApprovalTimers.set(timerKey, timer)
+        return
+      }
+      case 'permission.resolved': {
+        this.clearApprovalTimerKey(this.approvalTimerKey(event.sessionId, event.requestId))
+        return
+      }
+      case 'turn.done': {
+        this.clearSessionApprovalTimers(event.sessionId)
+        const startedAt = this.turnStartedAtBySession.get(event.sessionId)
+        this.turnStartedAtBySession.delete(event.sessionId)
+        if (event.stopReason === 'cancelled') return
+        if (this.opts.isAutomationSession?.(event.sessionId)) return
+        const meta = this.opts.getSessionMeta(event.sessionId)
+        const hub = this.opts.getHubInfo()
+        const sessionTitle = meta?.title?.trim() || event.sessionId
+        const subscribers = this.opts.getActiveSubscriberCount(event.sessionId)
+        const durationMs = startedAt ? Math.max(0, (event.ts || Date.now()) - startedAt) : 0
+        const cfg = this.store.getConfig()
+        if (event.stopReason === 'error') {
+          const errText = (event.error || '任务执行中断').replace(/\s+/g, ' ').trim().slice(0, 160)
+          const alert = this.buildAlert({
+            kind: 'turn_failed',
+            urgency: 'high',
+            title: `执行异常 · ${sessionTitle}`,
+            body: `${errText}\n主机：${hub.name}`,
+            sessionId: event.sessionId,
+            sessionTitle,
+            engineId: meta?.engineId,
+          })
+          this.trackDispatch(Promise.resolve(this.opts.routeClientAlert?.(alert, cleanSubject)).then(() => {}))
+          return
+        }
+        if (subscribers === 0 || durationMs >= cfg.settings.minTurnDurationMs) {
+          const secLabel = durationMs >= 1000 ? `（耗时 ${Math.round(durationMs / 1000)}s）` : ''
+          const alert = this.buildAlert({
+            kind: 'turn_completed',
+            urgency: 'normal',
+            title: `任务已完成 · ${sessionTitle}`,
+            body: `当前轮次已执行完毕${secLabel}，点击查看结果。\n主机：${hub.name}`,
+            sessionId: event.sessionId,
+            sessionTitle,
+            engineId: meta?.engineId,
+          })
+          this.trackDispatch(Promise.resolve(this.opts.routeClientAlert?.(alert, cleanSubject)).then(() => {}))
+        }
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  async notifyScopedClient(
+    payload: {
+      kind: NotificationEventKind
+      title: string
+      body: string
+      deepLink?: string
+      sessionId?: string
+      sessionTitle?: string
+      engineId?: string
+      requestId?: string
+      urgency?: 'high' | 'normal'
+      ts?: number
+    },
+    targetSubject: string,
+  ): Promise<{ ok: boolean }> {
+    const cleanSubject = targetSubject.trim()
+    if (!cleanSubject || !this.opts.routeClientAlert) return { ok: false }
+    const alert = this.buildAlert({
+      kind: payload.kind,
+      urgency: payload.urgency ?? (payload.kind === 'turn_failed' ? 'high' : 'normal'),
+      title: payload.title,
+      body: payload.body,
+      sessionId: payload.sessionId,
+      sessionTitle: payload.sessionTitle,
+      engineId: payload.engineId,
+      requestId: payload.requestId,
+      deepLink: payload.deepLink,
+      ts: payload.ts,
+    })
+    const dispatchPromise = Promise.resolve(this.opts.routeClientAlert(alert, cleanSubject)).then(() => {})
     this.trackDispatch(dispatchPromise)
     await dispatchPromise
     return { ok: true }
