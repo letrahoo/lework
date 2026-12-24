@@ -1581,6 +1581,7 @@ export class SessionManager {
       },
       onModeChanged: mode => {
         if (next.closed) return
+        if (next.meta.mode === mode) return
         next.meta.mode = mode
         publishMeta()
       },
@@ -2395,21 +2396,23 @@ export class SessionManager {
       }
     }
 
-    this.metaStore.setSessionPrefs(
-      sessionId,
-      {
-        providerId: cleanProvider,
-        model: cleanModel,
-        reasoningEffort: opts?.reasoningEffort,
-        mode: opts?.mode,
-      },
-      {
-        hostAliasId,
-        filePath: hostEntry?.filePath,
-        nativeId: hostEntry?.nativeId ?? managed?.nativeId,
-        baseMeta: hostEntry?.meta ?? managed?.meta,
-      },
-    )
+    const persistPrefs = () => {
+      this.metaStore.setSessionPrefs(
+        sessionId,
+        {
+          providerId: cleanProvider,
+          model: cleanModel,
+          reasoningEffort: opts?.reasoningEffort,
+          mode: opts?.mode,
+        },
+        {
+          hostAliasId,
+          filePath: hostEntry?.filePath,
+          nativeId: hostEntry?.nativeId ?? managed?.nativeId,
+          baseMeta: hostEntry?.meta ?? managed?.meta,
+        },
+      )
+    }
 
     if (managed) {
       const providerChanged = Boolean(cleanProvider && cleanProvider !== managed.providerId)
@@ -2433,11 +2436,14 @@ export class SessionManager {
           throw new HubRpcError(ErrorCode.EngineError, 'Engine does not support changing models.')
         }
         const modelChanged = cleanModel !== managed.meta.model
-        if (opts?.reasoningEffort && !modelChanged) {
-          await managed.handle.setEffort?.(opts.reasoningEffort)
-          managed.meta.reasoningEffort = opts.reasoningEffort
+        const nextEffort = opts?.reasoningEffort
+        const effortChanged = Boolean(nextEffort && nextEffort !== managed.meta.reasoningEffort)
+        const modeChanged = Boolean(opts?.mode && opts.mode !== managed.meta.mode)
+        if (effortChanged && !modelChanged && nextEffort) {
+          await managed.handle.setEffort?.(nextEffort)
+          managed.meta.reasoningEffort = nextEffort
         }
-        if (modelChanged || (!opts?.reasoningEffort && !opts?.mode)) {
+        if (modelChanged || (!nextEffort && !opts?.mode)) {
           await managed.handle.setModel(cleanModel)
           managed.meta.model = cleanModel
         }
@@ -2445,15 +2451,16 @@ export class SessionManager {
           managed.providerId = cleanProvider
           managed.meta.providerId = cleanProvider
         }
-        if (opts?.reasoningEffort && modelChanged) {
-          await managed.handle.setEffort?.(opts.reasoningEffort)
-          managed.meta.reasoningEffort = opts.reasoningEffort
+        if (nextEffort && modelChanged) {
+          await managed.handle.setEffort?.(nextEffort)
+          managed.meta.reasoningEffort = nextEffort
         }
-        if (opts?.mode) {
+        if (opts?.mode && (modeChanged || this.getEngineFamily(engineId) === 'codex')) {
           await managed.handle.setMode?.(opts.mode)
           managed.meta.mode = opts.mode
         }
       }
+      persistPrefs()
       managed.meta.updatedAt = Date.now()
       managed.meta = this.decorateManagedMeta(managed)
       this.syncPersistedTaskMeta(managed)
@@ -2461,6 +2468,7 @@ export class SessionManager {
       return managed.meta
     }
 
+    persistPrefs()
     if (saved) {
       saved.meta = this.metaStore.applyToMeta({
         ...saved.meta,
@@ -2514,21 +2522,24 @@ export class SessionManager {
     const engineId = managed?.meta.engineId ?? saved?.meta.engineId ?? hostEntry!.meta.engineId
     checkModeForEngine(engineId, mode, this.getEngineFamily(engineId))
 
-    this.metaStore.setSessionPrefs(
-      sessionId,
-      { mode },
-      {
-        hostAliasId,
-        filePath: hostEntry?.filePath,
-        nativeId: hostEntry?.nativeId ?? managed?.nativeId,
-        baseMeta: hostEntry?.meta ?? managed?.meta,
-      },
-    )
+    const persistPrefs = () => {
+      this.metaStore.setSessionPrefs(
+        sessionId,
+        { mode },
+        {
+          hostAliasId,
+          filePath: hostEntry?.filePath,
+          nativeId: hostEntry?.nativeId ?? managed?.nativeId,
+          baseMeta: hostEntry?.meta ?? managed?.meta,
+        },
+      )
+    }
 
     if (managed) {
       if (managed.handle.setMode) {
         await managed.handle.setMode(mode)
       }
+      persistPrefs()
       managed.meta.mode = mode
       managed.meta.updatedAt = Date.now()
       managed.meta = this.decorateManagedMeta(managed)
@@ -2536,6 +2547,7 @@ export class SessionManager {
       this.callbacks.onSessionUpdated(managed.meta)
       return managed.meta
     }
+    persistPrefs()
     if (saved) {
       saved.meta = this.metaStore.applyToMeta({ ...saved.meta, mode })
       this.history.save(saved, [])
