@@ -91,7 +91,11 @@ Lework 经常由多个 AI 会话或 git worktree 并行迭代。**开工前**与
     8. **界面自己说明自己**（空态区分具体原因，用人话替代底层术语与个人硬编码示例）
 - **KMP `commonMain` 纯净性**：`app/shared/src/commonMain/` 中严禁使用 JVM 专属 API（如 `java.*`、`String.format`、`System.currentTimeMillis`），平台能力必须通过 `dev.lework.platform` 的 `expect`/`actual` 封装，避免破坏 Android / iOS CI。
 - **语义化中文 UI 文案**：面向用户的按钮、标签和提示使用直观业务词汇（如“Lework Hub 主机”、“会话产物”、“确认并开始执行”、“取消排队”），避免暴露底层实现黑话；视觉风格保持 **Everforest Dark** 一致。
-- **测试隔离**：涉及宿主目录或元数据持久化的 Hub 测试，必须通过临时目录隔离 `LEWORK_HOME` / `HOME`，禁止读写开发者真实 `~/.lework/` 数据。
+- **测试隔离**：涉及宿主目录或元数据持久化的 Hub 单元测试 / Mock 测试，必须通过临时目录隔离 `LEWORK_HOME` / `HOME`，禁止读写开发者真实 `~/.lework/` 或真实引擎历史目录。
+- **真实引擎联调与验证会话卫生（严禁乱建目录与残留）**：当必须调用本机真实引擎（如 `agy` / `claude` / `codex` / `dsh`，依赖真实登录态且会写入宿主机历史）做联调或端到端验证时：
+  1. **禁止乱建临时目录或使用 `$TMPDIR` / `/tmp` 作为 `cwd`**：否则宿主机历史会记录 `/var/folders/.../T` 或临时目录路径，导致 Lework 侧边栏凭空出现 `T` 或回退到用户主目录（`~`）等无关目录分组。
+  2. **必须在当前会话同目录执行**：直接复用当前会话所在的工作区目录发起测试，不额外新建测试目录。
+  3. **测试结束后立即消除或归档**：验证完毕后必须第一时间删除临时测试会话或在 Lework 中归档，不得遗留在用户侧边栏（注意：清理 AGY 会话时，`agy conversations clean --yes <convId>` 不会删除 `~/.gemini/antigravity-cli/brain/<convId>`，须同步删除该 `brain/<convId>` 目录，否则 Lework 仍会扫描展示）。
 
 ### 3.1 宿主与插件分层边界（禁止私有业务耦合）
 
@@ -130,6 +134,6 @@ Lework 是通用、面向多插件的宿主（`Apache-2.0`），不是某个个�
    ```
    若修改了 `commonMain` UI/平台桥接或 Gradle 配置，建议同步验证 `:androidApp:assembleDebug`（及 macOS 上的 `:shared:compileKotlinIosSimulatorArm64`）。
 5. **用户体验自查**：凡涉及 UI、交互流程、提示文案或 CLI 输出的改动，提 PR 前须按 [docs/UX_PRINCIPLES.md](docs/UX_PRINCIPLES.md) 第 4 节逐条完成 8 项 UX 自查。
-6. **本地 Dev/Beta 隔离真机验收**：凡涉及 UI 交互、历史回放或 Hub 运行时行为改动，提 PR 合入 `main` 发 Release 前，应优先通过 `pnpm dev:preview`（或 `./scripts/dev-preview.sh --package-app` 打包独立的 `/Applications/Lework Dev.app`）在隔离环境（`LEWORK_HOME=~/.lework-dev`、`127.0.0.1:64451`、`LEWORK_DESKTOP_DEV=1`）完成肉眼验收，避免污染日常主力生产环境（`~/.lework` / `:64450` / `/Applications/Lework.app`）。
+6. **本地 Dev/Beta 隔离真机验收**：凡涉及 UI 交互、历史回放或 Hub 运行时行为改动，提 PR 合入 `main` 发 Release 前，应优先通过 `pnpm dev:preview`（或 `./scripts/dev-preview.sh --package-app` 打包独立的 `/Applications/Lework Dev.app`）在隔离环境（`LEWORK_HOME=~/.lework-dev`、`127.0.0.1:64451`、`LEWORK_DESKTOP_DEV=1`）完成肉眼验收，避免污染日常主力生产环境（`~/.lework` / `:64450` / `/Applications/Lework.app`）。若需直连本机真实引擎做验证，务必遵守第 3 节「真实引擎联调与验证会话卫生」（在当前会话同目录执行，结束后立即清理或归档测试会话）。
 7. **分支纪律**：严禁直接推送 `main` 或覆盖他人分支；rebase 更新己方分支时使用 `git push --force-with-lease`。
 8. **双语 Changelog 同步**：常规功能/修复 PR **不要**各自去改 `CHANGELOG.md` / `CHANGELOG.zh-CN.md`（避免并行 PR 争抢 `Unreleased` 同一行且合入前无法预知最终 tag）。每次 `Release Android & Desktop` 发版后，`.github/workflows/changelog-sync.yml` 会自动运行 `node scripts/update-changelog.mjs --write` 并在独立的滚动分支 `docs/changelog-sync` 同步双语条目（带 `[skip release]`，不触发空发版）；本地亦可随时执行 `pnpm changelog:sync` / `pnpm changelog:check`。
