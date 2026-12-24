@@ -182,7 +182,7 @@ class ModeSwitchFeedbackTest {
                         throw RpcCallException(ErrorCode.INVALID_PARAMS, "stale failure")
                     }
                     2 -> null
-                    else -> throw IllegalStateException("offline socket")
+                    else -> error("offline socket")
                 }
             }
         }
