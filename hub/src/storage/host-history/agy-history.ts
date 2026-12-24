@@ -8,6 +8,7 @@ import {
   classifyRawToolCall,
   describeToolActivity,
   extractProjectRootFromToolInput,
+  isEphemeralOnlyWorkspaceList,
   mergeUniqueWorkspaces,
   mergeWorkspacesPreservingPrimary,
   parseAskQuestionArgs,
@@ -184,6 +185,7 @@ export function scanAgySessions(
   out: Map<string, HostTranscriptEntry>,
   agyCatalog?: EngineModelSpec[],
   subagentOut?: Map<string, HostTranscriptEntry>,
+  ephemeralTempRoots?: string[],
 ): void {
   const agyRoot = path.join(homeDir, '.gemini', 'antigravity-cli')
   const brainDir = path.join(agyRoot, 'brain')
@@ -256,8 +258,19 @@ export function scanAgySessions(
     }
   }
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
-  for (const c of candidates.slice(0, 20)) {
+  let visible = 0
+  for (const c of candidates.slice(0, 120)) {
     try {
+      const hist = agyHistoryMap.get(c.convId)
+      const summary = agySummaryMap.get(c.convId)
+      const rawExplicitWorkspaces = [
+        ...(summary?.workspaces ?? []),
+        ...(hist?.workspaces ?? []),
+      ]
+      if (isEphemeralOnlyWorkspaceList(rawExplicitWorkspaces, homeDir, ephemeralTempRoots)) {
+        continue
+      }
+
       const { first, last } = readFirstAndLastLines(c.path, 25, 12)
       let firstPromptTitle = ''
       let firstCreatedAt: number | undefined
@@ -308,8 +321,6 @@ export function scanAgySessions(
         }
       }
 
-      const hist = agyHistoryMap.get(c.convId)
-      const summary = agySummaryMap.get(c.convId)
       const title =
         hist?.customTitle ||
         summary?.title ||
@@ -317,11 +328,9 @@ export function scanAgySessions(
         `AGY Session ${c.convId.slice(0, 8)}`
       const nativeTitleKind = hist?.customTitle ? 'custom' : summary?.title ? 'ai' : 'prompt'
       const explicitWorkspaces = mergeUniqueWorkspaces(
-        [
-          ...(summary?.workspaces ?? []),
-          ...(hist?.workspaces ?? []),
-        ],
+        rawExplicitWorkspaces,
         homeDir,
+        ephemeralTempRoots,
       )
       const workspaces =
         explicitWorkspaces.length > 0
@@ -329,8 +338,9 @@ export function scanAgySessions(
               explicitWorkspaces[0],
               [...explicitWorkspaces.slice(1), ...inferredPaths],
               homeDir,
+              ephemeralTempRoots,
             )
-          : mergeUniqueWorkspaces(inferredPaths, homeDir)
+          : mergeUniqueWorkspaces(inferredPaths, homeDir, ephemeralTempRoots)
       const primaryCwd = workspaces[0] ?? homeDir
 
       const isRunning = Date.now() - c.mtimeMs < 75_000 && isAgyTailActivelyRunning(last)
@@ -402,6 +412,7 @@ export function scanAgySessions(
           ...(artifactCount > 0 ? { artifactCount } : {}),
         },
       })
+      if (++visible >= 20) break
     } catch {
       // ignore
     }

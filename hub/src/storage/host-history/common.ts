@@ -184,6 +184,171 @@ export function isFilesystemRoot(dirPath: string): boolean {
   return path.parse(resolved).root === resolved
 }
 
+const DARWIN_PER_USER_TEMP_RE = /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T(?:\/|$)/
+
+function stripTrailingSeparators(p: string): string {
+  const resolved = path.resolve(p)
+  const root = path.parse(resolved).root
+  if (resolved === root) return resolved
+  return resolved.replace(/[\\/]+$/, '')
+}
+
+function normalizePathWithExistingAncestor(rawPath: string): string[] {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return []
+  const resolved = stripTrailingSeparators(trimmed)
+  const out = [resolved]
+
+  // Walk up to the deepest existing ancestor so deleted subdirs under symlinked roots
+  // (e.g. `/tmp/...` -> `/private/tmp/...`, `/var/folders/.../T/...` -> `/private/var/folders/.../T/...`)
+  // still normalize to their canonical root prefix.
+  const trailingSegments: string[] = []
+  let probe = resolved
+  while (probe) {
+    try {
+      const realProbe = stripTrailingSeparators(fs.realpathSync(probe))
+      const canonical =
+        trailingSegments.length > 0
+          ? stripTrailingSeparators(path.join(realProbe, ...trailingSegments.toReversed()))
+          : realProbe
+      if (!out.includes(canonical)) out.push(canonical)
+      break
+    } catch {
+      const parent = path.dirname(probe)
+      if (parent === probe) break
+      trailingSegments.push(path.basename(probe))
+      probe = parent
+    }
+  }
+  return out
+}
+
+function isSameOrSubpath(candidate: string, root: string): boolean {
+  if (process.platform === 'win32') {
+    const c = candidate.toLowerCase()
+    const r = root.toLowerCase()
+    return c === r || c.startsWith(r + path.sep)
+  }
+  return candidate === root || candidate.startsWith(root + path.sep)
+}
+
+let cachedDefaultTempRootsKey = ''
+let cachedDefaultTempRoots: string[] = []
+
+function resolveDefaultEphemeralTempRoots(): string[] {
+  const key = `${process.platform}\0${os.tmpdir()}\0${process.env.TMPDIR ?? ''}\0${process.env.TEMP ?? ''}\0${process.env.TMP ?? ''}`
+  if (key === cachedDefaultTempRootsKey && cachedDefaultTempRoots.length > 0) {
+    return cachedDefaultTempRoots
+  }
+  const rawRoots: string[] = [os.tmpdir()]
+  if (process.env.TMPDIR) rawRoots.push(process.env.TMPDIR)
+  if (process.platform === 'win32') {
+    if (process.env.TEMP) rawRoots.push(process.env.TEMP)
+    if (process.env.TMP) rawRoots.push(process.env.TMP)
+  } else {
+    rawRoots.push('/tmp', '/private/tmp')
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of rawRoots) {
+    for (const variant of normalizePathWithExistingAncestor(raw)) {
+      if (!variant || isFilesystemRoot(variant) || seen.has(variant)) continue
+      seen.add(variant)
+      out.push(variant)
+    }
+  }
+  cachedDefaultTempRootsKey = key
+  cachedDefaultTempRoots = out
+  return out
+}
+
+/**
+ * Returns `true` when `rawPath` points to an OS temporary directory (`$TMPDIR`, `/tmp`,
+ * `/private/tmp`, macOS `/var/folders/.../T`, or any existing/deleted subdirectory beneath them).
+ *
+ * When `homeDir` itself lives under an implicitly detected temp root (such as isolated unit tests
+ * using `fakeHome = mkdtempSync(os.tmpdir())`), paths inside `homeDir` and sibling test dirs under
+ * that same root are preserved so sandboxed tests are unaffected. Explicit `tempRoots` overrides
+ * always apply to any path outside `homeDir`.
+ */
+export function isEphemeralTempWorkspacePath(
+  rawPath: string,
+  homeDir = os.homedir(),
+  tempRoots?: string[],
+): boolean {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return false
+  const candidateVariants = normalizePathWithExistingAncestor(trimmed)
+  if (candidateVariants.length === 0) return false
+
+  const homeVariants = new Set<string>()
+  for (const alias of resolveHomeAliases(homeDir)) {
+    for (const v of normalizePathWithExistingAncestor(alias)) {
+      homeVariants.add(v)
+    }
+  }
+  for (const c of candidateVariants) {
+    for (const h of homeVariants) {
+      if (isSameOrSubpath(c, h)) return false
+    }
+  }
+
+  const explicitRoots = tempRoots !== undefined
+  const roots = explicitRoots
+    ? [
+        ...new Set(
+          tempRoots
+            .flatMap(r => normalizePathWithExistingAncestor(r))
+            .filter(r => r && !isFilesystemRoot(r)),
+        ),
+      ]
+    : resolveDefaultEphemeralTempRoots()
+
+  const homeInsideAnyTempRoot =
+    !explicitRoots &&
+    [...homeVariants].some(
+      h =>
+        roots.some(root => isSameOrSubpath(h, root)) ||
+        (process.platform !== 'win32' && DARWIN_PER_USER_TEMP_RE.test(h)),
+    )
+
+  for (const root of roots) {
+    for (const c of candidateVariants) {
+      if (homeInsideAnyTempRoot) {
+        // Under isolated unit tests where fakeHome itself lives inside an OS temp root, only treat
+        // bare OS temp roots (e.g. exact `/var/folders/.../T` or `/tmp`) as ephemeral by default
+        // so fixture paths like `/tmp/demo` or sibling mkdtempSync project dirs stay intact.
+        if (c === root) return true
+      } else if (isSameOrSubpath(c, root)) {
+        return true
+      }
+    }
+  }
+
+  // Fallback for macOS per-user temp dirs when Hub (`launchd`) and a shell have different `$TMPDIR`.
+  if (!explicitRoots && !homeInsideAnyTempRoot && process.platform !== 'win32') {
+    for (const c of candidateVariants) {
+      if (DARWIN_PER_USER_TEMP_RE.test(c)) return true
+    }
+  }
+
+  return false
+}
+
+/**
+ * Returns `true` when `rawCandidates` has at least one explicit workspace path and every explicit
+ * path resolves to an ephemeral OS temp directory.
+ */
+export function isEphemeralOnlyWorkspaceList(
+  rawCandidates: string[],
+  homeDir = os.homedir(),
+  tempRoots?: string[],
+): boolean {
+  const explicit = rawCandidates.map(c => c.trim()).filter(Boolean)
+  if (explicit.length === 0) return false
+  return explicit.every(c => isEphemeralTempWorkspacePath(c, homeDir, tempRoots))
+}
+
 export function extractProjectRootFromToolInput(
   args: Record<string, unknown> | undefined,
   sink: string[],
@@ -223,7 +388,11 @@ export function extractProjectRootFromToolInput(
   }
 }
 
-export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir()): string[] {
+export function mergeUniqueWorkspaces(
+  candidates: string[],
+  homeDir = os.homedir(),
+  tempRoots?: string[],
+): string[] {
   const out: string[] = []
   const seenReal = new Set<string>()
   const homeDirs = new Set<string>()
@@ -238,6 +407,7 @@ export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir
 
   const specific: string[] = []
   const homeFallbacks: string[] = []
+  const ephemeralFallbacks: string[] = []
 
   for (const raw of candidates) {
     if (!raw) continue
@@ -249,6 +419,8 @@ export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir
       seenReal.add(real)
       if (homeDirs.has(real)) {
         homeFallbacks.push(real)
+      } else if (isEphemeralTempWorkspacePath(real, homeDir, tempRoots)) {
+        ephemeralFallbacks.push(real)
       } else {
         specific.push(real)
       }
@@ -259,6 +431,9 @@ export function mergeUniqueWorkspaces(candidates: string[], homeDir = os.homedir
   out.push(...specific)
   if (out.length === 0 && homeFallbacks.length > 0) {
     out.push(homeFallbacks[0]!)
+  }
+  if (out.length === 0 && ephemeralFallbacks.length > 0) {
+    out.push(ephemeralFallbacks[0]!)
   }
   return out
 }
@@ -275,8 +450,9 @@ export function mergeWorkspacesPreservingPrimary(
   primaryCwd: string | undefined,
   extraCandidates: string[],
   homeDir = os.homedir(),
+  tempRoots?: string[],
 ): string[] {
-  const extras = mergeUniqueWorkspaces(extraCandidates, homeDir)
+  const extras = mergeUniqueWorkspaces(extraCandidates, homeDir, tempRoots)
   const rawPrimary = primaryCwd?.trim()
   if (!rawPrimary || isFilesystemRoot(rawPrimary)) {
     return extras
@@ -291,6 +467,12 @@ export function mergeWorkspacesPreservingPrimary(
     // ignore missing or non-directory primaryCwd; fall back to extras
   }
   if (!realPrimary) {
+    return extras
+  }
+  if (
+    isEphemeralTempWorkspacePath(realPrimary, homeDir, tempRoots) &&
+    extras.some(candidate => !isEphemeralTempWorkspacePath(candidate, homeDir, tempRoots))
+  ) {
     return extras
   }
   const out = [realPrimary]
