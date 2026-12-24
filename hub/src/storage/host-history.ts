@@ -123,6 +123,7 @@ export interface HostTaskInspectorOptions {
   homeDir?: string
   terminalBridge?: TerminalBridge
   callbacks?: HostLiveCallbacks
+  ephemeralTempRoots?: string[]
 }
 
 export class HostTaskInspector {
@@ -139,6 +140,7 @@ export class HostTaskInspector {
   private metaStore?: SessionMetadataStore
   private readonly homeDir: string
   private readonly terminalBridge: TerminalBridge
+  private readonly ephemeralTempRoots?: string[]
   private claudeRuntimeMap = new Map<string, ClaudeLiveSessionMeta>()
   private lastTerminalModelKey = new Map<string, string>()
   private suppressedHostQueued = new Map<string, Set<string>>()
@@ -156,6 +158,7 @@ export class HostTaskInspector {
       this.liveCallbacks = opts.callbacks
       this.homeDir = opts.homeDir ?? os.homedir()
       this.terminalBridge = opts.terminalBridge ?? new TerminalBridge({ homeDir: this.homeDir })
+      this.ephemeralTempRoots = opts.ephemeralTempRoots
     }
   }
 
@@ -400,12 +403,19 @@ export class HostTaskInspector {
 
     const next = new Map<string, HostTranscriptEntry>()
     const nextSubagents = new Map<string, HostTranscriptEntry>()
-    scanCodexSessions(this.homeDir, next)
+    scanCodexSessions(this.homeDir, next, this.ephemeralTempRoots)
     this.claudeRuntimeMap = this.terminalBridge.readClaudeRuntimeMap()
-    scanClaudeSessions(this.homeDir, this.claudeRuntimeMap, next, nextSubagents)
-    scanAgySessions(this.homeDir, this.transcriptCache, next, this.agyModelsCache ?? undefined, nextSubagents)
-    scanDshSessions(this.homeDir, next)
-    scanPiSessions(this.homeDir, next)
+    scanClaudeSessions(this.homeDir, this.claudeRuntimeMap, next, nextSubagents, this.ephemeralTempRoots)
+    scanAgySessions(
+      this.homeDir,
+      this.transcriptCache,
+      next,
+      this.agyModelsCache ?? undefined,
+      nextSubagents,
+      this.ephemeralTempRoots,
+    )
+    scanDshSessions(this.homeDir, next, this.ephemeralTempRoots)
+    scanPiSessions(this.homeDir, next, this.ephemeralTempRoots)
 
     // Retain any archived or custom-renamed host sessions even if newer tasks pushed them
     // past the top-20 mtime scan window, without ever modifying or deleting host transcript files.
@@ -465,6 +475,7 @@ export class HostTaskInspector {
         entry.meta.cwd || prev.meta.cwd,
         [...(entry.meta.workspaces ?? []), ...(prev.meta.workspaces ?? [])],
         this.homeDir,
+        this.ephemeralTempRoots,
       )
       const activeWatch = this.watched.get(id)
       const hasCancelWm = this.cancelledWatermarks.has(id)

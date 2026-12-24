@@ -10,6 +10,7 @@ import {
 import {
   classifyRawToolCall,
   collectRecentFiles,
+  isEphemeralOnlyWorkspaceList,
   mergeUniqueWorkspaces,
   readFirstAndLastLines,
   readFullSessionLines,
@@ -62,6 +63,7 @@ export function shouldSkipCodexRollout(filePath: string, firstLine?: string): bo
 export function scanCodexSessions(
   homeDir: string,
   out: Map<string, HostTranscriptEntry>,
+  ephemeralTempRoots?: string[],
 ): void {
   const codexDir = path.join(homeDir, '.codex')
   const indexFile = path.join(codexDir, 'session_index.jsonl')
@@ -137,7 +139,8 @@ export function scanCodexSessions(
         }
       }
       if (validJsonLines === 0) continue
-      const workspaces = mergeUniqueWorkspaces(wsCandidates)
+      if (isEphemeralOnlyWorkspaceList(wsCandidates, homeDir, ephemeralTempRoots)) continue
+      const workspaces = mergeUniqueWorkspaces(wsCandidates, homeDir, ephemeralTempRoots)
       const cwd = workspaces[0] ?? homeDir
       let startedCount = 0
       let completedCount = 0

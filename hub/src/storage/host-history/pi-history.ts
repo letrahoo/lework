@@ -4,6 +4,7 @@ import type { AgentEvent, AgentEventBody, ReasoningEffort, SessionMeta } from '@
 import {
   classifyRawToolCall,
   collectRecentFiles,
+  isEphemeralTempWorkspacePath,
   type HostTranscriptEntry,
   type ParsedHostTranscript,
 } from './common.ts'
@@ -126,11 +127,16 @@ function resolveActiveBranch(entries: RawPiLine[]): RawPiLine[] {
   return branch
 }
 
-export function scanPiSessions(homeDir: string, out: Map<string, HostTranscriptEntry>): void {
+export function scanPiSessions(
+  homeDir: string,
+  out: Map<string, HostTranscriptEntry>,
+  ephemeralTempRoots?: string[],
+): void {
   const agentDir = process.env.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir, '.pi', 'agent')
   const root = path.join(agentDir, 'sessions')
-  const files = collectRecentFiles(root, p => p.endsWith('.jsonl'), 20)
+  const files = collectRecentFiles(root, p => p.endsWith('.jsonl'), 80)
   const seenPaths = new Set<string>()
+  let visible = 0
 
   for (const f of files) {
     seenPaths.add(f.path)
@@ -142,7 +148,10 @@ export function scanPiSessions(homeDir: string, out: Map<string, HostTranscriptE
     }
     const cached = piScanCache.get(f.path)
     if (cached && cached.mtimeMs === f.mtimeMs && cached.size === size) {
-      if (cached.entry) out.set(cached.entry.meta.id, cached.entry)
+      if (cached.entry) {
+        out.set(cached.entry.meta.id, cached.entry)
+        if (++visible >= 20) break
+      }
       continue
     }
 
@@ -157,7 +166,7 @@ export function scanPiSessions(homeDir: string, out: Map<string, HostTranscriptE
       (typeof header?.id === 'string' && header.id.trim()) ||
       path.basename(f.path, '.jsonl')
     const cwd = (typeof header?.cwd === 'string' && header.cwd.trim()) || ''
-    if (!cwd) {
+    if (!cwd || isEphemeralTempWorkspacePath(cwd, homeDir, ephemeralTempRoots)) {
       piScanCache.set(f.path, { mtimeMs: f.mtimeMs, size, entry: null })
       continue
     }
@@ -225,6 +234,7 @@ export function scanPiSessions(homeDir: string, out: Map<string, HostTranscriptE
     }
     piScanCache.set(f.path, { mtimeMs: f.mtimeMs, size, entry })
     out.set(sessionId, entry)
+    if (++visible >= 20) break
   }
 
   if (piScanCache.size > MAX_PI_SCAN_CACHE) {

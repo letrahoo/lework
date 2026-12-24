@@ -13,6 +13,7 @@ import {
   collectRecentFiles,
   describeToolActivity,
   extractProjectRootFromToolInput,
+  isEphemeralOnlyWorkspaceList,
   mergeUniqueWorkspaces,
   readFirstAndLastLines,
   readFullSessionLines,
@@ -36,6 +37,7 @@ export function scanClaudeSessions(
   claudeRuntimeMap: Map<string, ClaudeLiveSessionMeta>,
   out: Map<string, HostTranscriptEntry>,
   subagentOut?: Map<string, HostTranscriptEntry>,
+  ephemeralTempRoots?: string[],
 ): void {
   const projectsDir = path.join(homeDir, '.claude', 'projects')
   if (!fs.existsSync(projectsDir)) return
@@ -44,8 +46,9 @@ export function scanClaudeSessions(
   const files = collectRecentFiles(
     projectsDir,
     f => f.endsWith('.jsonl') && path.basename(path.dirname(f)) !== 'subagents',
-    24,
+    80,
   )
+  let visible = 0
   for (const f of files) {
     try {
       const nativeId = path.basename(f.path, '.jsonl')
@@ -120,9 +123,12 @@ export function scanClaudeSessions(
       const nativeTitleKind =
         rt?.name || customTitle ? 'custom' : aiTitle || summaryTitle ? 'ai' : 'prompt'
       if (rt?.cwd) cwds.unshift(rt.cwd)
+      const rawWorkspaces = cwds.length > 0 ? cwds : [decodeClaudeProjectSlug(slug)]
+      if (isEphemeralOnlyWorkspaceList(rawWorkspaces, homeDir, ephemeralTempRoots)) continue
       const workspaces = mergeUniqueWorkspaces(
-        cwds.length > 0 ? cwds : [decodeClaudeProjectSlug(slug)],
+        rawWorkspaces,
         homeDir,
+        ephemeralTempRoots,
       )
       const primaryCwd = workspaces[0] ?? decodeClaudeProjectSlug(slug)
 
@@ -169,6 +175,7 @@ export function scanClaudeSessions(
           ...(subagents.length > 0 ? { subagents } : {}),
         },
       })
+      if (++visible >= 24) break
     } catch {
       // ignore
     }

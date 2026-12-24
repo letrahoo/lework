@@ -6,6 +6,7 @@ import {
   classifyRawToolCall,
   collectRecentFiles,
   extractProjectRootFromToolInput,
+  isEphemeralOnlyWorkspaceList,
   mergeUniqueWorkspaces,
   type HostTranscriptEntry,
   type ParsedHostTranscript,
@@ -43,6 +44,7 @@ function resolveDshModeFromSettings(preset?: string, approvalPolicy?: string): S
 export function scanDshSessions(
   homeDir: string,
   out: Map<string, HostTranscriptEntry>,
+  ephemeralTempRoots?: string[],
 ): void {
   const sessionsDir = path.join(homeDir, '.dsh', 'sessions')
   if (!fs.existsSync(sessionsDir)) return
@@ -50,9 +52,10 @@ export function scanDshSessions(
   const files = collectRecentFiles(
     sessionsDir,
     f => path.basename(f) === 'session.v4.jsonl.zstd',
-    24,
+    80,
   )
   const activePaths = new Set<string>()
+  let visible = 0
   for (const f of files) {
     activePaths.add(f.path)
     try {
@@ -68,6 +71,7 @@ export function scanDshSessions(
                 : ('idle' as const),
           }
           out.set(cached.entry.meta.id, { ...cached.entry, meta: clonedMeta })
+          if (++visible >= 24) break
         }
         continue
       }
@@ -80,6 +84,7 @@ export function scanDshSessions(
 
       let nativeId = path.basename(path.dirname(f.path))
       let cwd = path.join(homeDir, 'work')
+      let explicitCwd: string | undefined
       let createdAt = Math.floor(f.birthtimeMs || f.mtimeMs)
       let delegationDepth = 0
       let isSeeded = false
@@ -114,7 +119,10 @@ export function scanDshSessions(
           }
           if (o.type === 'session') {
             if (typeof o.id === 'string') nativeId = o.id
-            if (typeof o.cwd === 'string' && o.cwd.trim()) cwd = o.cwd.trim()
+            if (typeof o.cwd === 'string' && o.cwd.trim()) {
+              cwd = o.cwd.trim()
+              explicitCwd = cwd
+            }
             if (typeof o.createdAt === 'number') createdAt = Math.floor(o.createdAt)
             if (typeof o.delegationDepth === 'number') delegationDepth = o.delegationDepth
             if (o.isSeeded === true) isSeeded = true
@@ -160,8 +168,12 @@ export function scanDshSessions(
         dshScanCache.set(f.path, { mtimeMs: f.mtimeMs, size: fileSize, entry: null })
         continue
       }
+      if (explicitCwd && isEphemeralOnlyWorkspaceList([explicitCwd], homeDir, ephemeralTempRoots)) {
+        dshScanCache.set(f.path, { mtimeMs: f.mtimeMs, size: fileSize, entry: null })
+        continue
+      }
 
-      const workspaces = mergeUniqueWorkspaces([cwd])
+      const workspaces = mergeUniqueWorkspaces([cwd], homeDir, ephemeralTempRoots)
       const primaryCwd = workspaces[0] ?? cwd
       const isRunning = Date.now() - f.mtimeMs < 90_000 && turnOpen
       const sessionId = `host:dsh:${nativeId}`
@@ -189,6 +201,7 @@ export function scanDshSessions(
       }
       dshScanCache.set(f.path, { mtimeMs: f.mtimeMs, size: fileSize, entry })
       out.set(sessionId, entry)
+      if (++visible >= 24) break
     } catch {
       // ignore
     }
