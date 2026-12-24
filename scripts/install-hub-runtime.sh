@@ -193,22 +193,41 @@ if [[ -f "${TARGET_DIR}/bin/lework-hub-launcher.mjs" ]]; then
   mv "${BIN_DIR}/lework-hub-launcher.mjs.tmp" "${BIN_DIR}/lework-hub-launcher.mjs"
 fi
 
+atomic_symlink() {
+  local target="$1"
+  local link_path="$2"
+  "$NODE_BIN" -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const crypto = require("node:crypto");
+    const [target, linkPath] = process.argv.slice(1);
+    const dir = path.dirname(linkPath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+    const tmp = path.join(dir, `.${path.basename(linkPath)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+    try {
+      fs.symlinkSync(target, tmp);
+      fs.renameSync(tmp, linkPath);
+    } catch (err) {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+      throw err;
+    }
+  ' "$target" "$link_path"
+}
+
 if [[ -L "${RUNTIME_DIR}/current" ]]; then
   PREV_TARGET="$("$NODE_BIN" -e 'const fs=require("node:fs");try{console.log(fs.realpathSync(process.argv[1]))}catch{}' "${RUNTIME_DIR}/current")"
   if [[ -n "$PREV_TARGET" && -d "$PREV_TARGET" && "$PREV_TARGET" != "$TARGET_DIR" ]]; then
-    ln -sfn "$PREV_TARGET" "${RUNTIME_DIR}/previous.tmp"
-    mv -f "${RUNTIME_DIR}/previous.tmp" "${RUNTIME_DIR}/previous"
+    atomic_symlink "$PREV_TARGET" "${RUNTIME_DIR}/previous"
   fi
 fi
 
-ln -sfn "$TARGET_DIR" "${RUNTIME_DIR}/current.tmp"
-mv -f "${RUNTIME_DIR}/current.tmp" "${RUNTIME_DIR}/current"
+atomic_symlink "$TARGET_DIR" "${RUNTIME_DIR}/current"
 
 # 6. Link ~/.local/bin/lework & hub -> managed runtime current
 if [[ "$NO_CLI_LINK" != "true" ]]; then
   mkdir -p "$HOME/.local/bin"
-  ln -sfn "${RUNTIME_DIR}/current/hub/bin/hub.js" "$HOME/.local/bin/lework"
-  ln -sfn "${RUNTIME_DIR}/current/hub/bin/hub.js" "$HOME/.local/bin/hub"
+  atomic_symlink "${RUNTIME_DIR}/current/hub/bin/hub.js" "$HOME/.local/bin/lework"
+  atomic_symlink "${RUNTIME_DIR}/current/hub/bin/hub.js" "$HOME/.local/bin/hub"
 fi
 
 echo "==> Installed Lework Managed Hub Runtime v${BUNDLE_VER}"
