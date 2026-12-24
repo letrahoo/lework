@@ -474,7 +474,10 @@ fun main(args: Array<String>) {
 
             CompositionLocalProvider(
                 LocalModalEscapeDispatcher provides modalEscapeDispatcher,
-                LocalWindowChromeLeadingInset provides if (MacGlobalHotkeyBridge.isMacOs) 68.dp else 0.dp,
+                LocalWindowChromeLeadingInset provides windowChromeLeadingInset(
+                    isMacOs = MacGlobalHotkeyBridge.isMacOs,
+                    placement = windowState.placement,
+                ),
                 LocalMacDesktop provides MacGlobalHotkeyBridge.isMacOs,
                 LocalWindowDragArea provides { mod, content ->
                     val titleBar = mod.titleBarDoubleClick(::toggleFullscreen)

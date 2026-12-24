@@ -5,7 +5,14 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.WindowPlacement
 import java.awt.event.MouseEvent
+
+// Maximized macOS windows still show the traffic lights. Fullscreen hides them.
+internal fun windowChromeLeadingInset(isMacOs: Boolean, placement: WindowPlacement): Dp =
+    if (isMacOs && placement != WindowPlacement.Fullscreen) 68.dp else 0.dp
 
 // Observe unconsumed clicks after the title-bar buttons. WindowDraggableArea moves the
 // window along with the cursor, so local pointer coordinates cannot distinguish a drag.
