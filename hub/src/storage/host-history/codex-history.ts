@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AgentEvent } from '@lework/protocol'
+import type { AgentEvent, SubagentSummary } from '@lework/protocol'
 import { codexMessagePhase, codexQuestions, questionText } from '../../engines/codex-messages.ts'
 import {
   downscaleInlineImageBase64,
@@ -15,6 +15,8 @@ import {
   readFirstAndLastLines,
   readFullSessionLines,
   resolveStableFileCreatedAt,
+  sortAndCapSubagents,
+  subagentActivity,
   type HostTranscriptEntry,
   type ParsedHostTranscript,
 } from './common.ts'
@@ -34,36 +36,86 @@ function readTurnSettings(payload: { model?: unknown; effort?: unknown }): Codex
   }
 }
 
-// Guardian uses normal user/assistant messages in a private approval thread.
-// Only its session metadata distinguishes it from a conversation about Guardian.
-export function shouldSkipCodexRollout(filePath: string, firstLine?: string): boolean {
+type CodexRollout =
+  | { kind: 'hidden' | 'session' }
+  | {
+      kind: 'subagent'
+      parentId?: string
+      cwd?: string
+      title: string
+      role?: string
+      depth: number
+      historyStart: number
+    }
+
+function cleanString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim() || undefined : undefined
+}
+
+// Only the first session_meta describes this thread. A spawned agent may also
+// contain the original thread's header and messages, just like a user fork.
+export function readCodexRollout(filePath: string, firstLine?: string): CodexRollout {
   try {
     const line = firstLine ?? readFirstAndLastLines(filePath, 1, 0).first[0]
-    if (!line) return true
-    if (!line.includes('"session_meta"')) return false
+    if (!line) return { kind: 'hidden' }
+    if (!line.includes('"session_meta"')) return { kind: 'session' }
     let header
     try {
       header = JSON.parse(line)
     } catch {
       // Long base instructions can push session_meta past the 48 KiB sample.
       const extended = readFirstAndLastLines(filePath, 1, 0, 1024 * 1024).first[0]
-      if (!extended || extended === line) return true
+      if (!extended || extended === line) return { kind: 'hidden' }
       header = JSON.parse(extended)
     }
-    return header?.type === 'session_meta' && (
-      header.payload?.thread_source === 'guardian_review' ||
-      header.payload?.source?.subagent?.other === 'guardian'
-    )
+    const meta = header?.type === 'session_meta' ? header.payload : undefined
+    const agent = meta?.source?.subagent
+    if (meta?.thread_source === 'guardian_review' || agent?.other === 'guardian') return { kind: 'hidden' }
+    const spawn = agent?.thread_spawn
+    if (meta?.thread_source !== 'subagent' && !spawn) return { kind: 'session' }
+    const parent = cleanString(meta.parent_thread_id) ?? cleanString(spawn?.parent_thread_id)
+    const agentPath = cleanString(meta.agent_path) ?? cleanString(spawn?.agent_path)
+    const nickname = cleanString(meta.agent_nickname) ?? cleanString(spawn?.agent_nickname)
+    const start = meta.subagent_history_start_ordinal
+    return {
+      kind: 'subagent',
+      parentId: parent ? `host:codex:${parent}` : undefined,
+      cwd: cleanString(meta.cwd),
+      title: agentPath?.split('/').pop() || nickname || 'Codex 子任务',
+      role: cleanString(meta.agent_role) ?? cleanString(spawn?.agent_role),
+      depth: Number.isSafeInteger(spawn?.depth) && spawn.depth > 0 ? spawn.depth : 1,
+      historyStart: Number.isSafeInteger(start) && start > 0 ? start : 0,
+    }
   } catch {
     // A rollout can disappear or still be writing its header. Retry on the next scan.
-    return true
+    return { kind: 'hidden' }
   }
+}
+
+export function inferCodexSubagentActivity(lines: string[], mtimeMs: number) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const { type, payload } = JSON.parse(lines[i]!)
+      if (type === 'response_item') return subagentActivity('active', mtimeMs)
+      if (type !== 'event_msg') continue
+      switch (payload?.type) {
+        case 'task_complete': return subagentActivity('done', mtimeMs)
+        case 'turn_aborted': return subagentActivity(payload.reason === 'error' ? 'error' : 'cancelled', mtimeMs)
+        case 'error': return subagentActivity('error', mtimeMs)
+        case 'task_started': return subagentActivity('active', mtimeMs)
+      }
+    } catch {
+      // A partial line can be in flight.
+    }
+  }
+  return subagentActivity('unknown', mtimeMs)
 }
 
 export function scanCodexSessions(
   homeDir: string,
   out: Map<string, HostTranscriptEntry>,
   ephemeralTempRoots?: string[],
+  subagentOut?: Map<string, HostTranscriptEntry>,
 ): void {
   const codexDir = path.join(homeDir, '.codex')
   const indexFile = path.join(codexDir, 'session_index.jsonl')
@@ -98,6 +150,7 @@ export function scanCodexSessions(
 
   const rolloutFiles = collectRecentFiles(sessionsDir, isNonEmptyJsonl)
   const codexDefaults = readCodexLocalSettings(homeDir)
+  const children = new Map<string, SubagentSummary>()
   let visible = 0
   for (const f of rolloutFiles) {
     try {
@@ -105,8 +158,10 @@ export function scanCodexSessions(
       const nativeId = idMatch?.[1] ?? path.basename(f.path, '.jsonl')
       const sessionId = `host:codex:${nativeId}`
       const headAndTail = readFirstAndLastLines(f.path, 10, 10)
-      if (shouldSkipCodexRollout(f.path, headAndTail.first[0])) continue
-      const wsCandidates: string[] = []
+      const rollout = readCodexRollout(f.path, headAndTail.first[0])
+      if (rollout.kind === 'hidden') continue
+      // A long header can be the only complete record, or the only one with a cwd.
+      const wsCandidates: string[] = rollout.kind === 'subagent' && rollout.cwd ? [rollout.cwd] : []
       let firstCreatedAt: number | undefined
       let validJsonLines = 0
       let turn: CodexTurnSettings = {}
@@ -138,7 +193,7 @@ export function scanCodexSessions(
           // ignore
         }
       }
-      if (validJsonLines === 0) continue
+      if (validJsonLines === 0 && rollout.kind !== 'subagent') continue
       if (isEphemeralOnlyWorkspaceList(wsCandidates, homeDir, ephemeralTempRoots)) continue
       const workspaces = mergeUniqueWorkspaces(wsCandidates, homeDir, ephemeralTempRoots)
       const cwd = workspaces[0] ?? homeDir
@@ -151,8 +206,11 @@ export function scanCodexSessions(
       const recentlyModified = Date.now() - f.mtimeMs < 90_000
       const isRunning = recentlyModified && startedCount > completedCount
 
-      const title = titlesById.get(nativeId) ?? `Codex · ${path.basename(cwd)}`
-      out.set(sessionId, {
+      const activity = rollout.kind === 'subagent' ? inferCodexSubagentActivity(headAndTail.last, f.mtimeMs) : undefined
+      const title = rollout.kind === 'subagent'
+        ? rollout.title
+        : titlesById.get(nativeId) ?? `Codex · ${path.basename(cwd)}`
+      const entry: HostTranscriptEntry = {
         nativeId,
         filePath: f.path,
         meta: {
@@ -161,7 +219,8 @@ export function scanCodexSessions(
           cwd,
           workspaces: workspaces.length > 0 ? workspaces : [cwd],
           title,
-          state: isRunning ? 'running' : 'idle',
+          state: activity?.state ?? (isRunning ? 'running' : 'idle'),
+          liveStatusText: activity?.state === 'running' ? activity.statusText : undefined,
           createdAt: resolveStableFileCreatedAt(f.birthtimeMs, f.mtimeMs, firstCreatedAt),
           updatedAt: Math.floor(f.mtimeMs),
           lastSeq: 0,
@@ -170,12 +229,39 @@ export function scanCodexSessions(
           mode: codexDefaults.defaultMode,
           source: 'host',
         },
-      })
+      }
+      if (rollout.kind === 'subagent') {
+        subagentOut?.set(sessionId, entry)
+        children.set(sessionId, {
+          id: sessionId, title, role: rollout.role, parentId: rollout.parentId, depth: rollout.depth,
+          state: entry.meta.state, statusText: activity?.statusText, workspace: cwd,
+          createdAt: entry.meta.createdAt, updatedAt: entry.meta.updatedAt,
+        })
+        continue
+      }
+      out.set(sessionId, entry)
       if (++visible === 20) break
     } catch {
       // ignore
     }
   }
+
+  // Children often have a newer mtime than their parent. Resolve the whole
+  // chain after scanning so nested agents share the root's inspector.
+  const byRoot = new Map<string, SubagentSummary[]>()
+  for (const child of children.values()) {
+    let root = child.parentId
+    const seen = new Set<string>()
+    while (root && children.has(root) && !seen.has(root)) {
+      seen.add(root)
+      root = children.get(root)?.parentId
+    }
+    if (!root || !out.has(root)) continue
+    const list = byRoot.get(root) ?? []
+    list.push(child)
+    byRoot.set(root, list)
+  }
+  for (const [root, list] of byRoot) out.get(root)!.meta.subagents = sortAndCapSubagents(list)
 }
 
 interface CodexContentPart {
@@ -252,7 +338,8 @@ export function parseCodexTranscript(
   sessionId: string,
   filePath: string,
 ): ParsedHostTranscript {
-  if (shouldSkipCodexRollout(filePath)) return { events: [], workspaces: [], isRunning: false }
+  const rollout = readCodexRollout(filePath)
+  if (rollout.kind === 'hidden') return { events: [], workspaces: [], isRunning: false }
   const events: AgentEvent[] = []
   const workspaces: string[] = []
   const openTools = new Set<string>()
@@ -265,6 +352,11 @@ export function parseCodexTranscript(
   let turnStartedAt: number | undefined
   let turn: CodexTurnSettings = {}
   const lines = readFullSessionLines(filePath)
+  // V2 copies the parent's context into the child. Skip it only when the
+  // bounded transcript read still starts at the child's own header.
+  if (rollout.kind === 'subagent' && rollout.historyStart && lines[0]?.includes('"session_meta"')) {
+    lines.splice(0, rollout.historyStart)
+  }
   let seq = 0
   const emitPlanCleared = (ts: number) => {
     events.push({

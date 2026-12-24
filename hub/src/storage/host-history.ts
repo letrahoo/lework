@@ -28,7 +28,12 @@ import {
   resolveClaudeSubagentEntry,
   scanClaudeSessions,
 } from './host-history/claude-history.ts'
-import { parseCodexTranscript, scanCodexSessions, shouldSkipCodexRollout } from './host-history/codex-history.ts'
+import {
+  inferCodexSubagentActivity,
+  parseCodexTranscript,
+  readCodexRollout,
+  scanCodexSessions,
+} from './host-history/codex-history.ts'
 import {
   classifyRawToolCall,
   isFilesystemRoot,
@@ -403,7 +408,7 @@ export class HostTaskInspector {
 
     const next = new Map<string, HostTranscriptEntry>()
     const nextSubagents = new Map<string, HostTranscriptEntry>()
-    scanCodexSessions(this.homeDir, next, this.ephemeralTempRoots)
+    scanCodexSessions(this.homeDir, next, this.ephemeralTempRoots, nextSubagents)
     this.claudeRuntimeMap = this.terminalBridge.readClaudeRuntimeMap()
     scanClaudeSessions(this.homeDir, this.claudeRuntimeMap, next, nextSubagents, this.ephemeralTempRoots)
     scanAgySessions(
@@ -423,7 +428,7 @@ export class HostTaskInspector {
       for (const { sessionId, record } of this.metaStore.pinnedHostEntries()) {
         if (next.has(sessionId)) continue
         if (record.filePath && record.snapshotMeta && fs.existsSync(record.filePath)) {
-          if (record.snapshotMeta.engineId === 'codex' && shouldSkipCodexRollout(record.filePath)) continue
+          if (record.snapshotMeta.engineId === 'codex' && readCodexRollout(record.filePath).kind !== 'session') continue
           const fallbackNativeId =
             record.nativeId ?? sessionId.split(':').slice(2).join(':')
           next.set(sessionId, {
@@ -812,7 +817,9 @@ export class HostTaskInspector {
       if (entry.meta.updatedAt !== Math.floor(st.mtimeMs) || (cached && cached.size !== st.size)) {
         const claude = entry.meta.engineId === 'claude'
         const { last } = readFirstAndLastLines(entry.filePath, 0, claude ? 20 : 12)
-        const activity = (claude ? inferClaudeSubagentActivity : inferAgySubagentActivity)(last, st.mtimeMs)
+        const inferActivity = claude ? inferClaudeSubagentActivity
+          : entry.meta.engineId === 'codex' ? inferCodexSubagentActivity : inferAgySubagentActivity
+        const activity = inferActivity(last, st.mtimeMs)
         liveState = activity.state
         entry.meta.liveStatusText = liveState === 'running' ? activity.statusText : undefined
       } else {

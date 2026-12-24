@@ -29,6 +29,7 @@ import type {
 } from './types.ts'
 
 export const CODEX_BROWSER_MCP_TOKEN_ENV = 'LEWORK_BROWSER_MCP_TOKEN'
+export const CODEX_SUBAGENT_READ_ONLY = '这个 Codex 子任务只能查看，请回到主会话继续。'
 
 export function buildCodexLaunchArgs(
   baseArgs: string[],
@@ -316,6 +317,11 @@ class CodexAppServerSession implements EngineSession {
           20_000,
         )) as Record<string, unknown> | null
       } catch (error) {
+        // A stale host alias may predate subagent discovery. Starting a blank
+        // thread here would silently discard the user's conversation context.
+        if (error instanceof Error && /cannot resume an unloaded multi-agent v2 sub-agent/i.test(error.message)) {
+          throw new Error(CODEX_SUBAGENT_READ_ONLY, { cause: error })
+        }
         // A rejected reviewer override must not silently fork a fresh conversation.
         if (mode === 'autoReview' || mode === 'fullAccess') throw error
         threadRes = null
