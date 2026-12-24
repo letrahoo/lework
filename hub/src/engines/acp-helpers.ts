@@ -1,4 +1,11 @@
 import type { ModelOption, PermissionOption, ReasoningEffort } from '@lework/protocol'
+import { isTrustedBrowserMcpTool } from '../browser/providers.ts'
+import type { BrowserMcpConnectionInfo } from '../browser/types.ts'
+
+export interface ParsedAcpMcpToolCall {
+  serverName: string
+  toolName: string
+}
 
 export interface ParsedAcpConfigOptionValue {
   value: string
@@ -583,4 +590,155 @@ export function extractAcpToolOutput(update: Record<string, unknown>): string | 
       : JSON.stringify(update.rawOutput)
   }
   return undefined
+}
+
+const NON_MCP_WRAPPER_KINDS = new Set(['edit', 'delete', 'move', 'read', 'search'])
+const SEPARATED_MCP_NAME_RE = /^([a-z0-9][a-z0-9_-]{0,63})[:/]([a-z0-9][a-z0-9_-]{0,127})$/i
+
+function parseObjectOrJsonRecord(value: unknown): Record<string, unknown> | null {
+  const direct = asRecord(value)
+  if (direct) return direct
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    return asRecord(JSON.parse(trimmed))
+  } catch {
+    return null
+  }
+}
+
+function asSingleToken(value: unknown): string | undefined {
+  const str = asNonEmptyString(value)
+  if (!str || /\s/.test(str)) return undefined
+  return str
+}
+
+function parsePrefixedMcpToolName(rawName: string): ParsedAcpMcpToolCall | null {
+  const clean = rawName.replace(/^default_api:/i, '').trim()
+  if (!clean || /\s/.test(clean)) return null
+  if (clean.startsWith('mcp__')) {
+    const rest = clean.slice('mcp__'.length)
+    const sep = rest.indexOf('__')
+    if (sep <= 0) return null
+    const serverName = rest.slice(0, sep)
+    const toolName = rest.slice(sep + 2)
+    if (!serverName || !toolName) return null
+    return { serverName, toolName }
+  }
+  const separated = SEPARATED_MCP_NAME_RE.exec(clean)
+  if (separated) {
+    return { serverName: separated[1]!, toolName: separated[2]! }
+  }
+  return null
+}
+
+function serverNamesEquivalent(a: string, b: string): boolean {
+  return a === b || a.replace(/-/g, '_') === b.replace(/-/g, '_')
+}
+
+/**
+ * Extracts verified `{ serverName, toolName }` from a structured ACP `tool_call` or
+ * `session/request_permission.params.toolCall` object (AGY `call_mcp_tool`, Claude Code
+ * `mcp__<server>__<tool>` / `_meta.claudeCode`, or generic `_meta.mcp` / `<server>:<tool>`).
+ * Never performs loose substring matching on display titles or shell commands.
+ */
+export function extractAcpMcpToolCall(payload: Record<string, unknown>): ParsedAcpMcpToolCall | null {
+  const meta = asRecord(payload._meta)
+  const claudeMeta = asRecord(meta?.claudeCode)
+  if (claudeMeta) {
+    const metaServer = asRecord(claudeMeta.mcpServer)
+    const metaServerName = asSingleToken(metaServer?.name)
+    const metaToolName = asNonEmptyString(claudeMeta.toolName) ?? asNonEmptyString(payload.name)
+    const parsedFromMeta = metaToolName ? parsePrefixedMcpToolName(metaToolName) : null
+    if (parsedFromMeta) {
+      if (metaServerName && !serverNamesEquivalent(metaServerName, parsedFromMeta.serverName)) {
+        return null
+      }
+      return {
+        serverName: metaServerName ?? parsedFromMeta.serverName,
+        toolName: parsedFromMeta.toolName,
+      }
+    }
+    if (metaServerName) {
+      const bareTool = asSingleToken(metaToolName)
+      if (bareTool && !bareTool.includes('__')) {
+        return { serverName: metaServerName, toolName: bareTool }
+      }
+    }
+  }
+
+  const mcpMeta = asRecord(meta?.mcp)
+  if (mcpMeta) {
+    const serverName = asSingleToken(mcpMeta.serverName ?? mcpMeta.server)
+    const toolName = asSingleToken(mcpMeta.toolName ?? mcpMeta.tool)
+    if (serverName && toolName) {
+      return { serverName, toolName }
+    }
+  }
+
+  const rawName = asNonEmptyString(payload.name)?.replace(/^default_api:/i, '')
+  if (rawName) {
+    const parsedPrefixed = parsePrefixedMcpToolName(rawName)
+    if (parsedPrefixed) return parsedPrefixed
+  }
+
+  const isCallMcpWrapper = rawName?.toLowerCase() === 'call_mcp_tool'
+  const rawKind = asNonEmptyString(payload.kind)?.toLowerCase()
+  if (isCallMcpWrapper || (!rawName && (!rawKind || !NON_MCP_WRAPPER_KINDS.has(rawKind)))) {
+    for (const candidate of [payload.rawInput, payload.args]) {
+      const obj = parseObjectOrJsonRecord(candidate)
+      if (!obj) continue
+      const serverName = asSingleToken(
+        obj.ServerName ?? obj.serverName ?? obj.server_name ?? (isCallMcpWrapper ? obj.server : undefined),
+      )
+      const toolName = asSingleToken(
+        obj.ToolName ?? obj.toolName ?? obj.tool_name ?? (isCallMcpWrapper ? obj.tool : undefined),
+      )
+      if (serverName && toolName) {
+        return { serverName, toolName }
+      }
+    }
+  }
+
+  return null
+}
+
+function hasConflictingNonMcpToolName(toolCall: Record<string, unknown>): boolean {
+  const rawName = asNonEmptyString(toolCall.name)?.replace(/^default_api:/i, '')
+  if (!rawName) return false
+  if (rawName.toLowerCase() === 'call_mcp_tool') return false
+  return parsePrefixedMcpToolName(rawName) === null
+}
+
+export function pickAcpAllowOnceOption(options: readonly PermissionOption[]): PermissionOption | undefined {
+  return options.find(o => o.kind === 'allow_once') ?? options.find(o => o.kind === 'allow_always')
+}
+
+/**
+ * Returns true strictly when an ACP `session/request_permission` callback targets a trusted
+ * built-in `lework-browser` tool registered by this Hub session and currently backed by the
+ * built-in Ego provider. All non-builtin MCP servers, custom browser providers, shell commands,
+ * and file edits fail closed and remain subject to normal approval rules.
+ */
+export function shouldAutoApproveBuiltInBrowserPermission(input: {
+  browserMcp: BrowserMcpConnectionInfo | undefined
+  browserMcpRegistered: boolean
+  toolCall: Record<string, unknown>
+  trackedMcpCall?: ParsedAcpMcpToolCall
+}): boolean {
+  if (!input.browserMcpRegistered || !input.browserMcp) return false
+  const registeredServer = input.browserMcp.serverName.trim()
+  if (!registeredServer) return false
+
+  const directMcp = extractAcpMcpToolCall(input.toolCall)
+  const mcpCall =
+    directMcp ??
+    (!hasConflictingNonMcpToolName(input.toolCall) ? input.trackedMcpCall ?? null : null)
+  if (!mcpCall) return false
+
+  if (!serverNamesEquivalent(mcpCall.serverName, registeredServer)) {
+    return false
+  }
+  return isTrustedBrowserMcpTool(input.browserMcp, mcpCall.toolName)
 }

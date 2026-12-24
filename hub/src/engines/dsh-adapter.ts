@@ -24,16 +24,20 @@ import { HUB_VERSION } from '../version.ts'
 import {
   buildElicitationStepPermissionPayload,
   extractAcpLocations,
+  extractAcpMcpToolCall,
   extractAcpModelsFromPayload,
   extractAcpToolOutput,
   extractAcpTurnUsage,
   mapEffortToAcpOption,
   parseAcpConfigOptions,
   parseAcpElicitationQuestions,
+  pickAcpAllowOnceOption,
   resolveAcpElicitationStepAnswer,
+  shouldAutoApproveBuiltInBrowserPermission,
   type AcpTurnUsage,
   type ParsedAcpConfigOption,
   type ParsedAcpConfigOptionValue,
+  type ParsedAcpMcpToolCall,
   type PendingAcpElicitation,
 } from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
@@ -196,8 +200,10 @@ class DshAcpSession implements EngineSession {
   private supportsLoadSession = false
   private supportsClose = false
   private supportsImages = false
+  private browserMcpRegistered = false
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private readonly pendingInteractions = new Map<string, PendingDshInteraction>()
+  private readonly trackedMcpToolCalls = new Map<string, ParsedAcpMcpToolCall>()
   private readonly activeSubagentToolIds = new Set<string>()
   private latestTurnUsage: AcpTurnUsage | null = null
   private lastSubagentsHintAt = 0
@@ -301,6 +307,7 @@ class DshAcpSession implements EngineSession {
             },
           ]
         : []
+    this.browserMcpRegistered = mcpServers.length > 0
 
     let created: Record<string, unknown> | null = null
     let upstreamId: string | null = null
@@ -442,6 +449,7 @@ class DshAcpSession implements EngineSession {
     this.activeTurn = true
     this.cancelled = false
     this.latestTurnUsage = null
+    this.trackedMcpToolCalls.clear()
     this.activeSubagentToolIds.clear()
     this.init.emit({ type: 'session.state', state: 'running' })
 
@@ -820,6 +828,10 @@ class DshAcpSession implements EngineSession {
 
     if (kind === 'tool_call') {
       const toolCallId = String(update.toolCallId ?? update.callId ?? crypto.randomUUID())
+      const parsedMcpCall = extractAcpMcpToolCall(update)
+      if (parsedMcpCall) {
+        this.trackedMcpToolCalls.set(toolCallId, parsedMcpCall)
+      }
       const title = String(update.title ?? update.name ?? 'Tool')
       const rawKind = String(update.kind ?? 'other')
       const toolKind = normalizeToolKind(rawKind)
@@ -852,6 +864,10 @@ class DshAcpSession implements EngineSession {
     if (kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId ?? update.callId ?? '')
       if (!toolCallId) return
+      if (!this.trackedMcpToolCalls.has(toolCallId)) {
+        const parsedMcpCall = extractAcpMcpToolCall(update)
+        if (parsedMcpCall) this.trackedMcpToolCalls.set(toolCallId, parsedMcpCall)
+      }
       const status = update.status ? normalizeToolStatus(String(update.status)) : undefined
       const title = typeof update.title === 'string' ? update.title : undefined
       const output = extractAcpToolOutput(update)
@@ -914,9 +930,14 @@ class DshAcpSession implements EngineSession {
       )
     }
 
-    if (this.activeMode === 'bypassPermissions') {
-      const allowOpt =
-        options.find(o => o.kind === 'allow_once') ?? options.find(o => o.kind === 'allow_always')
+    const autoApproveBuiltInBrowser = shouldAutoApproveBuiltInBrowserPermission({
+      browserMcp: this.init.browserMcp,
+      browserMcpRegistered: this.browserMcpRegistered,
+      toolCall,
+      trackedMcpCall: toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined,
+    })
+    if (this.activeMode === 'bypassPermissions' || autoApproveBuiltInBrowser) {
+      const allowOpt = pickAcpAllowOnceOption(options)
       if (allowOpt) {
         try {
           this.rpc?.respond(upstreamId, {

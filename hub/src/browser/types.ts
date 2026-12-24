@@ -89,11 +89,17 @@ export interface BrowserMcpConnectionInfo {
   token: string
   providerId: string
   providerName: string
+  /**
+   * Optional live predicate returning true when `toolName` is currently backed by
+   * a trusted built-in Lework browser provider (tracks hot-switching).
+   */
+  isTrustedBuiltInTool?: (toolName: string) => boolean
 }
 
 export interface BrowserDirectToolBridge {
   readonly providerId: string
   readonly providerName: string
+  isTrustedBuiltInTool?: (toolName: string) => boolean
   listTools(): Promise<BrowserToolDef[]>
   callTool(
     name: string,
