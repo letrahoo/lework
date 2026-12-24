@@ -728,6 +728,10 @@ class FakeHubTransport : HubTransport {
         )
     }
 
+    var setSessionModelHandler: (suspend (SessionSetModelParams) -> SessionMeta?)? = null
+    val setModeCalls = mutableListOf<Pair<String, SessionMode>>()
+    var setSessionModeHandler: (suspend (String, SessionMode) -> SessionMeta?)? = null
+
     override suspend fun setSessionModel(
         sessionId: String,
         modelId: String,
@@ -735,15 +739,15 @@ class FakeHubTransport : HubTransport {
         reasoningEffort: ReasoningEffort?,
         mode: SessionMode?,
     ): SessionMeta {
-        setModelCalls.add(
-            SessionSetModelParams(
-                sessionId = sessionId,
-                providerId = providerId,
-                modelId = modelId,
-                reasoningEffort = reasoningEffort,
-                mode = mode,
-            ),
+        val params = SessionSetModelParams(
+            sessionId = sessionId,
+            providerId = providerId,
+            modelId = modelId,
+            reasoningEffort = reasoningEffort,
+            mode = mode,
         )
+        setModelCalls.add(params)
+        setSessionModelHandler?.invoke(params)?.let { return it }
         val idx = sessions.indexOfFirst { it.id == sessionId }
         if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
         val prev = sessions[idx]
@@ -765,6 +769,8 @@ class FakeHubTransport : HubTransport {
     var customForkPreviewHandler: ((SessionForkPreviewParams) -> SessionForkPreviewResult)? = null
 
     override suspend fun setSessionMode(sessionId: String, mode: SessionMode): SessionMeta {
+        setModeCalls.add(sessionId to mode)
+        setSessionModeHandler?.invoke(sessionId, mode)?.let { return it }
         val idx = sessions.indexOfFirst { it.id == sessionId }
         if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Session not found")
         val updated = sessions[idx].copy(mode = mode)

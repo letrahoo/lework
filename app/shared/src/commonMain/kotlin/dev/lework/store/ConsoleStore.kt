@@ -204,9 +204,15 @@ class ConsoleStore(
     private var userManuallyPickedModel: Boolean = false
     private var userManuallyPickedEffort: Boolean = false
     private var userManuallyPickedMode: Boolean = false
+    private enum class SessionSwitchKind {
+        MODEL,
+        EFFORT,
+        MODE,
+    }
+
     private data class PendingModelSwitch(
         val providerId: String?,
-        val modelId: String,
+        val modelId: String?,
         val effort: ReasoningEffort,
         val mode: SessionMode,
     )
@@ -1576,7 +1582,7 @@ class ConsoleStore(
             val mergedUpdated = if (pendingOverride != null) {
                 updated.copy(
                     providerId = pendingOverride.providerId ?: updated.providerId,
-                    model = pendingOverride.modelId,
+                    model = pendingOverride.modelId ?: updated.model,
                     reasoningEffort = pendingOverride.effort,
                     mode = pendingOverride.mode,
                 )
@@ -6448,12 +6454,69 @@ class ConsoleStore(
         }
     }
 
+    private fun formatSessionSwitchFailure(kind: SessionSwitchKind, rawMessage: String): String {
+        val clean = rawMessage.trim()
+        val lower = clean.lowercase()
+        if (kind == SessionSwitchKind.MODE &&
+            (lower.contains("auto mode is not available") || lower.contains("terminal sandbox"))
+        ) {
+            return "无法切换执行模式：当前环境的 AGY 暂不支持自动模式（需要系统终端沙盒）"
+        }
+        val prefix = when (kind) {
+            SessionSwitchKind.MODEL -> "切换模型失败"
+            SessionSwitchKind.EFFORT -> "切换思考深度失败"
+            SessionSwitchKind.MODE -> "切换执行模式失败"
+        }
+        return if (clean.isEmpty()) "$prefix，请稍后重试" else "$prefix：${clean.take(120)}"
+    }
+
+    private fun handleSessionSwitchRpcFailure(
+        sessionId: String,
+        ver: Long,
+        kind: SessionSwitchKind,
+        rollback: PendingModelSwitch?,
+        err: RpcCallException,
+    ) {
+        if (err.code == ErrorCode.METHOD_NOT_FOUND || err.code == ErrorCode.NOT_FOUND) {
+            // Backward compatibility for older Hubs or unmaterialized sessions; next prompt sends overrides.
+            return
+        }
+        if (pendingModelSwitchBySession[sessionId]?.first != ver) return
+        if (rollback != null) {
+            _state.update { st ->
+                val activeMatches = st.activeSessionId == sessionId
+                st.copy(
+                    sessions = st.sessions.map { item ->
+                        if (item.id == sessionId) {
+                            item.copy(
+                                providerId = rollback.providerId,
+                                model = rollback.modelId ?: item.model,
+                                reasoningEffort = rollback.effort,
+                                mode = rollback.mode,
+                            )
+                        } else {
+                            item
+                        }
+                    },
+                    selectedProviderId = if (activeMatches) rollback.providerId else st.selectedProviderId,
+                    selectedModelId = if (activeMatches) rollback.modelId else st.selectedModelId,
+                    selectedEffort = if (activeMatches) rollback.effort else st.selectedEffort,
+                    selectedMode = if (activeMatches) rollback.mode else st.selectedMode,
+                )
+            }
+            persistCurrentPrefs()
+        }
+        showPromptNotice(formatSessionSwitchFailure(kind, err.message))
+    }
+
     private fun syncSessionModelToHub(
         sessionId: String,
         providerId: String?,
         modelId: String,
         effort: ReasoningEffort,
         mode: SessionMode,
+        kind: SessionSwitchKind = SessionSwitchKind.MODEL,
+        rollback: PendingModelSwitch? = null,
     ) {
         val ver = ++modelSwitchVersion
         pendingModelSwitchBySession[sessionId] = ver to PendingModelSwitch(providerId, modelId, effort, mode)
@@ -6475,8 +6538,41 @@ class ConsoleStore(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (rpcErr: RpcCallException) {
+                handleSessionSwitchRpcFailure(sessionId, ver, kind, rollback, rpcErr)
             } catch (_: Throwable) {
-                // Keep optimistic UI selection; next `session.prompt` also sends explicit overrides.
+                // Keep optimistic UI selection for transient transport errors; next `session.prompt` sends overrides.
+            } finally {
+                if (pendingModelSwitchBySession[sessionId]?.first == ver) {
+                    pendingModelSwitchBySession.remove(sessionId)
+                }
+            }
+        }
+    }
+
+    private fun syncSessionModeToHub(
+        sessionId: String,
+        mode: SessionMode,
+        rollback: PendingModelSwitch,
+    ) {
+        val ver = ++modelSwitchVersion
+        pendingModelSwitchBySession[sessionId] = ver to rollback.copy(mode = mode)
+        scope.launch {
+            try {
+                val updated = rpc.setSessionMode(sessionId = sessionId, mode = mode)
+                if (pendingModelSwitchBySession[sessionId]?.first == ver) {
+                    _state.update { st ->
+                        st.copy(
+                            sessions = st.sessions.map { item -> if (item.id == updated.id) updated else item },
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (rpcErr: RpcCallException) {
+                handleSessionSwitchRpcFailure(sessionId, ver, SessionSwitchKind.MODE, rollback, rpcErr)
+            } catch (_: Throwable) {
+                // Keep optimistic UI selection for transient transport errors; next `session.prompt` sends overrides.
             } finally {
                 if (pendingModelSwitchBySession[sessionId]?.first == ver) {
                     pendingModelSwitchBySession.remove(sessionId)
@@ -6566,12 +6662,27 @@ class ConsoleStore(
         val active = cur.activeSession
         val modelId = cur.selectedModelId
         if (!switchedDifferentEngine && active != null && active.engineId == engineId && modelId != null) {
-            syncSessionModelToHub(active.id, cur.selectedProviderId, modelId, cur.selectedEffort, cur.selectedMode)
+            val rollback = PendingModelSwitch(
+                providerId = snapshot.selectedProviderId,
+                modelId = snapshot.selectedModelId ?: prevActive?.model,
+                effort = snapshot.selectedEffort,
+                mode = snapshot.selectedMode,
+            )
+            syncSessionModelToHub(
+                active.id,
+                cur.selectedProviderId,
+                modelId,
+                cur.selectedEffort,
+                cur.selectedMode,
+                kind = SessionSwitchKind.MODEL,
+                rollback = rollback,
+            )
         }
     }
 
     fun selectEffort(effort: ReasoningEffort) {
-        if (effort !in _state.value.availableEfforts) return
+        val prevState = _state.value
+        if (effort !in prevState.availableEfforts) return
         userManuallyPickedEffort = true
         _state.update { s ->
             val activeId = s.activeSessionId.takeIf { s.activeSession?.engineId == s.selectedEngineId }
@@ -6592,7 +6703,21 @@ class ConsoleStore(
         val active = cur.activeSession
         val modelId = cur.selectedModelId ?: active?.model
         if (active != null && active.engineId == cur.selectedEngineId && modelId != null) {
-            syncSessionModelToHub(active.id, cur.selectedProviderId, modelId, effort, cur.selectedMode)
+            val rollback = PendingModelSwitch(
+                providerId = prevState.selectedProviderId,
+                modelId = prevState.selectedModelId ?: prevState.activeSession?.model,
+                effort = prevState.selectedEffort,
+                mode = prevState.selectedMode,
+            )
+            syncSessionModelToHub(
+                active.id,
+                cur.selectedProviderId,
+                modelId,
+                effort,
+                cur.selectedMode,
+                kind = SessionSwitchKind.EFFORT,
+                rollback = rollback,
+            )
         }
     }
 
@@ -6656,13 +6781,32 @@ class ConsoleStore(
     }
 
     fun selectMode(mode: SessionMode) {
-        if (mode.codexOnly && mode !in _state.value.availableModes) return
+        val prevState = _state.value
+        if (mode.codexOnly && mode !in prevState.availableModes) return
         updateModeSelection(mode)
         val cur = _state.value
         val active = cur.activeSession
-        val modelId = cur.selectedModelId ?: active?.model
-        if (active != null && active.engineId == cur.selectedEngineId && modelId != null) {
-            syncSessionModelToHub(active.id, cur.selectedProviderId, modelId, cur.selectedEffort, mode)
+        if (active != null && active.engineId == cur.selectedEngineId) {
+            val rollback = PendingModelSwitch(
+                providerId = prevState.selectedProviderId,
+                modelId = prevState.selectedModelId ?: prevState.activeSession?.model,
+                effort = prevState.selectedEffort,
+                mode = prevState.selectedMode,
+            )
+            val modelId = cur.selectedModelId ?: active.model
+            if (modelId != null) {
+                syncSessionModelToHub(
+                    active.id,
+                    cur.selectedProviderId,
+                    modelId,
+                    cur.selectedEffort,
+                    mode,
+                    kind = SessionSwitchKind.MODE,
+                    rollback = rollback,
+                )
+            } else {
+                syncSessionModeToHub(active.id, mode, rollback = rollback)
+            }
         }
     }
 
@@ -10497,7 +10641,7 @@ class ConsoleStore(
                 val effectiveSession = if (pendingOverride != null) {
                     incoming.copy(
                         providerId = pendingOverride.providerId ?: incoming.providerId,
-                        model = pendingOverride.modelId,
+                        model = pendingOverride.modelId ?: incoming.model,
                         reasoningEffort = pendingOverride.effort,
                         mode = pendingOverride.mode,
                     )

@@ -4,17 +4,19 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type {
-  EngineCapabilities,
-  EngineStatus,
-  ModelOption,
-  PermissionOption,
-  ReasoningEffort,
-  SessionMode,
-  SlashCommandInfo,
+import {
+  ErrorCode,
+  type EngineCapabilities,
+  type EngineStatus,
+  type ModelOption,
+  type PermissionOption,
+  type ReasoningEffort,
+  type SessionMode,
+  type SlashCommandInfo,
 } from '@lework/protocol'
 import { augmentedPathEnv, findExecutable, isExecutableFile, probeCommandVersion } from '../platform/index.ts'
 import { isExternalProviderId } from '../registry/provider-adapters.ts'
+import { HubRpcError } from '../security/path-guard.ts'
 import { classifyRawToolCall } from '../storage/host-history.ts'
 import {
   normalizeHostEffort,
@@ -393,6 +395,17 @@ function fromAgyAcpModeId(raw: string): SessionMode | undefined {
   }
 }
 
+function isAgyAutoModeUnavailableError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase()
+  return (
+    msg.includes('auto mode is not available') ||
+    msg.includes('terminal sandbox') ||
+    msg.includes('unknown mode') ||
+    msg.includes('unsupported mode') ||
+    msg.includes('invalid mode')
+  )
+}
+
 function mapEffortForAgyAcp(
   effort: ReasoningEffort,
   availableEfforts: string[],
@@ -413,6 +426,9 @@ class AgyAcpSession implements EngineSession {
   private modelFlag: string | undefined
   private effortFlag: ReasoningEffort | undefined
   private activeMode: SessionMode | undefined
+  private availableAcpModes = new Set<string>()
+  private acpSupportsAuto: boolean | undefined
+  private settingMode = false
   private availableThoughtLevels: string[] = ['low', 'medium', 'high', 'xhigh']
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private turnSeq = 0
@@ -678,6 +694,74 @@ class AgyAcpSession implements EngineSession {
     }
   }
 
+  private recordAvailableAcpModes(rawIds: Iterable<string>): void {
+    let added = false
+    for (const raw of rawIds) {
+      const clean = raw.trim().toLowerCase()
+      if (!clean) continue
+      this.availableAcpModes.add(clean)
+      added = true
+    }
+    if (added) {
+      this.acpSupportsAuto = this.availableAcpModes.has('auto')
+    }
+  }
+
+  private resolveAcpWireModeId(mode: SessionMode): string {
+    if (mode === 'bypassPermissions' && this.acpSupportsAuto === false) {
+      return this.availableAcpModes.size === 0 || this.availableAcpModes.has('accept-edits')
+        ? 'accept-edits'
+        : 'default'
+    }
+    return toAgyAcpModeId(mode)
+  }
+
+  private isBackingBypassModeEcho(mapped: SessionMode): boolean {
+    return (
+      this.activeMode === 'bypassPermissions' &&
+      (mapped === 'auto' || mapped === 'acceptEdits' || mapped === 'default')
+    )
+  }
+
+  private async applyAcpMode(
+    rpc: StdioJsonRpcProcess,
+    sessionId: string,
+    mode: SessionMode,
+    timeoutMs: number,
+  ): Promise<void> {
+    const wireMode = this.resolveAcpWireModeId(mode)
+    try {
+      await rpc.request('session/set_mode', { sessionId, modeId: wireMode }, timeoutMs)
+      return
+    } catch (err) {
+      if (mode === 'bypassPermissions' && wireMode === 'auto' && isAgyAutoModeUnavailableError(err)) {
+        this.acpSupportsAuto = false
+        const fallbackWireMode =
+          this.availableAcpModes.size === 0 || this.availableAcpModes.has('accept-edits')
+            ? 'accept-edits'
+            : 'default'
+        try {
+          await rpc.request('session/set_mode', { sessionId, modeId: fallbackWireMode }, timeoutMs)
+          return
+        } catch (fallbackErr) {
+          if (fallbackWireMode !== 'default') {
+            await rpc.request('session/set_mode', { sessionId, modeId: 'default' }, timeoutMs)
+            return
+          }
+          throw fallbackErr
+        }
+      }
+      if (mode === 'auto' && isAgyAutoModeUnavailableError(err)) {
+        this.acpSupportsAuto = false
+        throw new HubRpcError(
+          ErrorCode.InvalidParams,
+          '当前环境的 AGY 暂不支持自动模式（需要系统终端沙盒支持），可改用「请求确认」或「Turbo 免审批」。',
+        )
+      }
+      throw err
+    }
+  }
+
   private async syncInitialConfig(
     rpc: StdioJsonRpcProcess,
     sessionId: string,
@@ -720,11 +804,7 @@ class AgyAcpSession implements EngineSession {
     }
     if (this.activeMode) {
       try {
-        await rpc.request(
-          'session/set_mode',
-          { sessionId, modeId: toAgyAcpModeId(this.activeMode) },
-          5_000,
-        )
+        await this.applyAcpMode(rpc, sessionId, this.activeMode, 5_000)
       } catch (err) {
         if (this.activeMode === 'plan' || this.activeMode === 'default') {
           throw new Error(
@@ -1167,19 +1247,18 @@ class AgyAcpSession implements EngineSession {
       this.activeMode = mode
       return
     }
-    // Set activeMode before awaiting so an in-flight `current_mode_update: "auto"` emitted while
-    // switching into `bypassPermissions` (Turbo) does not clobber the mode back to `auto`.
+    // Set activeMode before awaiting so an in-flight `current_mode_update` emitted while
+    // switching into `bypassPermissions` (Turbo) does not clobber the mode back to a backing mode.
     const prevMode = this.activeMode
     this.activeMode = mode
+    this.settingMode = true
     try {
-      await this.rpc.request(
-        'session/set_mode',
-        { sessionId: this.acpSessionId, modeId: toAgyAcpModeId(mode) },
-        10_000,
-      )
+      await this.applyAcpMode(this.rpc, this.acpSessionId, mode, 10_000)
     } catch (err) {
       this.activeMode = prevMode
       throw err
+    } finally {
+      this.settingMode = false
     }
   }
 
@@ -1277,9 +1356,10 @@ class AgyAcpSession implements EngineSession {
     }
 
     if (kind === 'current_mode_update') {
+      if (this.settingMode) return
       const modeId = typeof update.currentModeId === 'string' ? update.currentModeId : ''
       const mapped = fromAgyAcpModeId(modeId)
-      if (mapped && !(this.activeMode === 'bypassPermissions' && mapped === 'auto')) {
+      if (mapped && !this.isBackingBypassModeEcho(mapped)) {
         this.activeMode = mapped
         if (!this.syncingInitialConfig) {
           this.init.onModeChanged?.(mapped)
@@ -1579,6 +1659,18 @@ class AgyAcpSession implements EngineSession {
   }
 
   private extractSessionMetadata(payload: Record<string, unknown>): string | undefined {
+    const modesObj =
+      payload.modes && typeof payload.modes === 'object'
+        ? (payload.modes as Record<string, unknown>)
+        : null
+    if (Array.isArray(modesObj?.availableModes)) {
+      const modeIds = modesObj.availableModes
+        .map(item => (item && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string'
+          ? String((item as Record<string, unknown>).id)
+          : ''))
+        .filter(Boolean)
+      this.recordAvailableAcpModes(modeIds)
+    }
     this.parseConfigOptions(payload.configOptions)
     const modelsObj =
       payload.models && typeof payload.models === 'object'
@@ -1620,11 +1712,21 @@ class AgyAcpSession implements EngineSession {
         if (applyCurrentValues && typeof opt.currentValue === 'string') {
           this.effortFlag = normalizeHostEffort(opt.currentValue, this.effortFlag ?? 'high')
         }
-      } else if (id === 'mode' && applyCurrentValues && typeof opt.currentValue === 'string') {
-        const mapped = fromAgyAcpModeId(opt.currentValue)
-        if (mapped && !(this.activeMode === 'bypassPermissions' && mapped === 'auto')) {
-          this.activeMode = mapped
-          this.init.onModeChanged?.(mapped)
+      } else if (id === 'mode') {
+        if (Array.isArray(opt.options)) {
+          const modeIds = opt.options
+            .map(o => (o && typeof o === 'object' && typeof (o as Record<string, unknown>).value === 'string'
+              ? String((o as Record<string, unknown>).value)
+              : ''))
+            .filter(Boolean)
+          this.recordAvailableAcpModes(modeIds)
+        }
+        if (applyCurrentValues && !this.settingMode && typeof opt.currentValue === 'string') {
+          const mapped = fromAgyAcpModeId(opt.currentValue)
+          if (mapped && !this.isBackingBypassModeEcho(mapped)) {
+            this.activeMode = mapped
+            this.init.onModeChanged?.(mapped)
+          }
         }
       }
     }
