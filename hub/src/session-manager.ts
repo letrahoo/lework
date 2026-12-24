@@ -67,6 +67,7 @@ export function normalizeViewerIdentity(viewer?: ViewerIdentity | ViewerRole): V
   }
 }
 import type { BrowserManager } from './browser/manager.ts'
+import { CODEX_SUBAGENT_READ_ONLY } from './engines/codex-adapter.ts'
 import { formatEngineTurnError } from './engines/network-error.ts'
 import { discoverEngineSlashCommands } from './engines/slash-commands.ts'
 import { defaultDataDir, SleepInhibitor } from './platform/index.ts'
@@ -647,11 +648,18 @@ export class SessionManager {
     return count
   }
 
+  private decorateRestoredMeta(record: TaskRecord): SessionMeta {
+    const meta = this.metaStore.applyToMeta(record.meta)
+    if (meta.engineId !== 'codex') return meta
+    const nativeId = this.resolveTaskResumeNativeId(meta.id, meta.engineId, record)
+    if (!nativeId) return meta
+    const subagents = this.hostInspector.getDiscoveredSubagents(`host:codex:${nativeId}`)
+    return { ...meta, subagents }
+  }
+
   listSessions(engineId?: string, viewerInput: ViewerIdentity | ViewerRole = 'owner'): SessionMeta[] {
     const viewer = normalizeViewerIdentity(viewerInput)
-    const hubSessions = [...this.sessions.values()]
-      .filter(s => this.canViewerAccessSession(s.meta.id, viewer))
-      .map(s => this.decorateManagedMeta(s))
+    // Scan first so managed and restored forks see their children on the first list.
     const hostSessions =
       viewer.role === 'owner'
         ? this.hostInspector
@@ -660,9 +668,12 @@ export class SessionManager {
             .map(s => this.metaStore.applyToMeta(s))
         : []
 
+    const hubSessions = [...this.sessions.values()]
+      .filter(s => this.canViewerAccessSession(s.meta.id, viewer))
+      .map(s => this.decorateManagedMeta(s))
     const restored = [...this.tasks.values()]
       .filter(r => !this.sessions.has(r.meta.id) && this.canViewerAccessSession(r.meta.id, viewer))
-      .map(r => this.metaStore.applyToMeta(r.meta))
+      .map(r => this.decorateRestoredMeta(r))
     const merged = [...hubSessions, ...restored, ...hostSessions]
     const filtered = engineId ? merged.filter(s => s.engineId === engineId) : merged
 
@@ -974,6 +985,14 @@ export class SessionManager {
     }
   }
 
+  private assertCodexThreadWritable(sessionId: string): void {
+    if (!sessionId.startsWith('host:codex:') || this.sessions.has(sessionId) || this.tasks.has(sessionId)) return
+    // A stale sidebar can send before the first session.list after a Hub restart.
+    if (this.hostInspector.getHostSession(sessionId) && this.hostInspector.isSubagentSession(sessionId)) {
+      throw new HubRpcError(ErrorCode.Conflict, CODEX_SUBAGENT_READ_ONLY)
+    }
+  }
+
   async prompt(
     sessionId: string,
     text: string,
@@ -990,6 +1009,7 @@ export class SessionManager {
       allowedWorkspaceRoots?: string[]
     },
   ): Promise<{ turnId: string }> {
+    this.assertCodexThreadWritable(sessionId)
     if (this.dispatching.has(sessionId)) {
       throw new HubRpcError(ErrorCode.Conflict, '上一条消息正在发送，请稍后重试。')
     }
@@ -1939,7 +1959,7 @@ export class SessionManager {
     const managed = this.sessions.get(sessionId)
     if (managed) return this.decorateManagedMeta(managed)
     const saved = this.tasks.get(sessionId)
-    if (saved) return this.metaStore.applyToMeta(saved.meta)
+    if (saved) return this.decorateRestoredMeta(saved)
     if (sessionId.startsWith('host:')) {
       const hostMeta = this.hostInspector.getHostSession(sessionId)?.meta
       return hostMeta ? this.metaStore.applyToMeta(hostMeta) : undefined
@@ -2586,6 +2606,7 @@ export class SessionManager {
     sessionId: string,
     opts?: { allowedWorkspaceRoots?: string[] },
   ): Promise<ManagedSession> {
+    this.assertCodexThreadWritable(sessionId)
     const existing = this.sessions.get(sessionId)
     if (existing) return existing
     const saved = this.tasks.get(sessionId)
@@ -3707,6 +3728,7 @@ export class SessionManager {
     sessionId: string,
     opts: { releaseIdleHandle: boolean },
   ): Promise<PreparedSessionTerminalContext> {
+    if (opts.releaseIdleHandle) this.assertCodexThreadWritable(sessionId)
     const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
     const managed = this.sessions.get(sessionId)
 
@@ -4031,7 +4053,7 @@ export class SessionManager {
       const events = this.history.events(sessionId)
       const meta = managed
         ? this.decorateManagedMeta(managed)
-        : this.metaStore.applyToMeta({ ...task.meta, lastSeq: events.at(-1)?.seq ?? -1 })
+        : { ...this.decorateRestoredMeta(task), lastSeq: events.at(-1)?.seq ?? -1 }
       return sliceSessionWindow(meta, events, afterSeq, events[0]?.seq ?? 0, opts)
     }
     if (managed && sessionId.startsWith('host:')) {
