@@ -88,6 +88,38 @@ internal fun DesktopConsoleApp(
     var movingSessionId by remember { mutableStateOf<String?>(null) }
     var movingSessionHostId by remember { mutableStateOf<String?>(null) }
     var focusComposerNonce by remember { mutableIntStateOf(0) }
+    var waitingTriageOrigin by remember { mutableStateOf<WaitingTriageOrigin?>(null) }
+    val waitingAttentionSnapshot = remember(state, waitingTriageOrigin) {
+        resolveWaitingAttentionSnapshot(state, waitingTriageOrigin)
+    }
+    LaunchedEffect(waitingAttentionSnapshot.returnOrigin) {
+        if (waitingTriageOrigin != null && waitingAttentionSnapshot.returnOrigin == null) {
+            waitingTriageOrigin = null
+        }
+    }
+    fun openWaitingAttentionItem(item: WaitingAttentionItem) {
+        val targetHostId = item.hostId.takeIf { it.isNotBlank() }
+        if (!item.sessionId.isNullOrBlank()) {
+            waitingTriageOrigin = captureWaitingTriageOrigin(state, waitingTriageOrigin)
+            store.selectSession(item.sessionId, targetHostId)
+        } else {
+            if (state.orderedConnectedHosts.size > 1) {
+                store.selectAutomationHostScope(targetHostId)
+            }
+            store.refreshAutomations(hostId = targetHostId)
+            showAutomationsDialog = true
+        }
+    }
+    fun returnToWaitingTriageOrigin() {
+        val origin = waitingAttentionSnapshot.returnOrigin ?: return
+        waitingTriageOrigin = null
+        if (!origin.sessionId.isNullOrBlank()) {
+            store.selectSession(origin.sessionId, origin.hostId)
+        } else {
+            store.startNewDraftSession(hostId = origin.hostId)
+        }
+        focusComposerNonce++
+    }
     val composerFocusRequester = remember { FocusRequester() }
     val promptText = state.activeDraftText
     val escapeDispatcher = LocalModalEscapeDispatcher.current ?: remember { ModalEscapeDispatcher() }
@@ -535,6 +567,18 @@ internal fun DesktopConsoleApp(
                             }
                             true
                         }
+                        ev.key == Key.I && ev.isShiftPressed && !anyModalBlockingComposerFocus -> {
+                            val top = waitingAttentionSnapshot.topItem
+                            if (top != null) {
+                                openWaitingAttentionItem(top)
+                                true
+                            } else if (waitingAttentionSnapshot.returnOrigin != null) {
+                                returnToWaitingTriageOrigin()
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         else -> false
                     }
                 },
@@ -856,6 +900,17 @@ internal fun DesktopConsoleApp(
                                 }
                             }
                         }
+
+                        WaitingAttentionStrip(
+                            snapshot = waitingAttentionSnapshot,
+                            onOpenItem = { openWaitingAttentionItem(it) },
+                            onMarkAutomationReviewed = { hostId, runId ->
+                                store.markAutomationRunReviewed(runId = runId, hostId = hostId)
+                            },
+                            onReturnToOrigin = { returnToWaitingTriageOrigin() },
+                            onDismissReturnOrigin = { waitingTriageOrigin = null },
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                        )
 
                         ArtifactsQuickBar(
                             state = state,
