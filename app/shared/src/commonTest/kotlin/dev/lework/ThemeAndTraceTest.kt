@@ -14,6 +14,8 @@ import dev.lework.ui.condenseTraceSteps
 import dev.lework.ui.connectionChannelLabel
 import dev.lework.ui.highlightEverforestCode
 import dev.lework.ui.isLoopbackEndpoint
+import dev.lework.ui.isPrivateLanEndpoint
+import dev.lework.ui.isTailscaleEndpoint
 import dev.lework.ui.parseCliTool
 import dev.lework.ui.parseEverforestInline
 import dev.lework.ui.parseMarkdownBlocks
@@ -333,10 +335,29 @@ class ThemeAndTraceTest {
         assertFalse(isLoopbackEndpoint("https://127.0.0.1:54321", tsnet))
         assertEquals("Tailscale 内网", connectionChannelLabel("https://127.0.0.1:54321", tsnet))
         assertEquals("Tailscale 内网", connectionChannelLabel("https://100.88.10.20:64450", tsnet))
+        assertEquals("Tailscale 内网", connectionChannelLabel("https://mac-mini.tail1234.ts.net:64450", tsnet))
+        assertEquals("Tailscale 内网", connectionChannelLabel("https://[fd7a:115c:a1e0::1234]:64450", tsnet))
+        assertTrue(isTailscaleEndpoint("https://mac-mini.tail1234.ts.net:64450", tsnet))
 
-        // LAN IP & blank fallback
+        // Private LAN IPs / mDNS -> 局域网直连
         assertFalse(isLoopbackEndpoint("https://192.168.10.20:64450", tsnet))
+        assertTrue(isPrivateLanEndpoint("https://192.168.10.20:64450"))
+        assertTrue(isPrivateLanEndpoint("https://10.0.0.8:64450"))
+        assertTrue(isPrivateLanEndpoint("https://172.20.10.2:64450"))
+        assertTrue(isPrivateLanEndpoint("https://mac-mini.local:64450"))
+        assertTrue(isPrivateLanEndpoint("https://[fe80::1]:64450"))
         assertEquals("局域网直连", connectionChannelLabel("https://192.168.10.20:64450", tsnet))
+        assertEquals("局域网直连", connectionChannelLabel("https://10.0.0.8:64450", tsnet))
+        assertEquals("局域网直连", connectionChannelLabel("https://172.20.10.2:64450", tsnet))
+        assertEquals("局域网直连", connectionChannelLabel("https://mac-mini.local:64450", tsnet))
+
+        // External / public hosts -> 远程连接 (never invented jargon like 远程中继)
+        assertFalse(isPrivateLanEndpoint("https://hub.example.com:64450"))
+        assertFalse(isPrivateLanEndpoint("https://172.32.0.1:64450"))
+        assertEquals("远程连接", connectionChannelLabel("https://hub.example.com:64450", tsnet))
+        assertEquals("远程连接", connectionChannelLabel("https://203.0.113.10:64450", tsnet))
+
+        // Blank fallback
         assertEquals("已连接", connectionChannelLabel("", tsnet))
     }
 
