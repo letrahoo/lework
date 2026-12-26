@@ -31,43 +31,84 @@ import dev.lework.platform.MobileTsnetStatus
 import dev.lework.platform.decodeImageBytes
 import dev.lework.platform.dismissNativeKeyboard
 import dev.lework.platform.epochMillis
-import dev.lework.platform.loadSavedRelayUrls
 import dev.lework.platform.localDateTimeParts
 import dev.lework.protocol.*
 import dev.lework.store.*
 import kotlin.io.encoding.Base64
 
-internal fun isTailscaleEndpoint(baseUrl: String, tsnetStatus: MobileTsnetStatus? = null): Boolean {
-    if (baseUrl.isBlank()) return false
-    if (tsnetStatus?.peers?.any { !it.localProxyUrl.isNullOrBlank() && baseUrl.startsWith(it.localProxyUrl) } == true) {
-        return true
+private fun extractEndpointHost(baseUrl: String): String {
+    val trimmed = baseUrl.trim()
+    if (trimmed.isEmpty()) return ""
+    val authority = trimmed
+        .substringAfter("://", trimmed)
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringAfterLast('@')
+    val rawHost = when {
+        authority.startsWith("[") -> {
+            val closeIdx = authority.indexOf(']')
+            if (closeIdx > 1) authority.substring(1, closeIdx) else authority.removePrefix("[")
+        }
+        authority.count { it == ':' } == 1 -> authority.substringBefore(':')
+        else -> authority
     }
-    val host = baseUrl.substringAfter("://").substringBefore('/').substringBefore(':')
+    return rawHost.substringBefore('%').trim().trimEnd('.').lowercase()
+}
+
+private fun parseIpv4Octets(host: String): IntArray? {
     val parts = host.split('.')
-    if (parts.size == 4) {
-        val o0 = parts[0].toIntOrNull()
-        val o1 = parts[1].toIntOrNull()
-        if (o0 == 100 && o1 != null && o1 in 64..127) return true
+    if (parts.size != 4) return null
+    val octets = IntArray(4)
+    for (i in 0 until 4) {
+        val value = parts[i].toIntOrNull() ?: return null
+        if (value !in 0..255) return null
+        octets[i] = value
     }
-    return false
+    return octets
+}
+
+internal fun isTailscaleEndpoint(baseUrl: String, tsnetStatus: MobileTsnetStatus? = null): Boolean {
+    val trimmed = baseUrl.trim()
+    if (trimmed.isEmpty()) return false
+    val normalizedBase = trimmed.trimEnd('/').lowercase()
+    val matchesTsnetProxy = tsnetStatus?.peers?.any { peer ->
+        val proxy = peer.localProxyUrl?.trim()?.trimEnd('/')?.lowercase().orEmpty()
+        proxy.isNotEmpty() && (normalizedBase == proxy || normalizedBase.startsWith("$proxy/"))
+    } == true
+    if (matchesTsnetProxy) return true
+    val host = extractEndpointHost(trimmed)
+    if (host.endsWith(".ts.net") || host.startsWith("fd7a:115c:a1e0:")) return true
+    val octets = parseIpv4Octets(host)
+    return octets != null && octets[0] == 100 && octets[1] in 64..127
 }
 
 internal fun isLoopbackEndpoint(baseUrl: String, tsnetStatus: MobileTsnetStatus? = null): Boolean {
     val trimmed = baseUrl.trim()
     if (trimmed.isEmpty()) return false
     if (isTailscaleEndpoint(trimmed, tsnetStatus)) return false
-    val authority = trimmed
-        .substringAfter("://", trimmed)
-        .substringBefore('/')
-        .substringBefore('?')
-        .substringBefore('#')
-    val host = if (authority.startsWith("[")) {
-        val closeIdx = authority.indexOf(']')
-        if (closeIdx > 0) authority.substring(0, closeIdx + 1) else authority
-    } else {
-        authority.substringBefore(':')
-    }.lowercase()
-    return host == "127.0.0.1" || host == "localhost" || host == "[::1]"
+    val host = extractEndpointHost(trimmed)
+    if (host == "localhost" || host == "::1") return true
+    val octets = parseIpv4Octets(host)
+    return octets != null && octets[0] == 127
+}
+
+internal fun isPrivateLanEndpoint(baseUrl: String): Boolean {
+    val host = extractEndpointHost(baseUrl)
+    if (host.isEmpty()) return false
+    if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home.arpa")) return true
+    val octets = parseIpv4Octets(host)
+    if (octets != null) {
+        return octets[0] == 10 ||
+            (octets[0] == 172 && octets[1] in 16..31) ||
+            (octets[0] == 192 && octets[1] == 168) ||
+            (octets[0] == 169 && octets[1] == 254)
+    }
+    if (host.contains(':') && !host.startsWith("fd7a:115c:a1e0:")) {
+        val firstHextet = host.substringBefore(':').toIntOrNull(16) ?: return false
+        return (firstHextet and 0xFFC0) == 0xFE80 || (firstHextet and 0xFE00) == 0xFC00
+    }
+    return false
 }
 
 internal fun connectionChannelLabel(
@@ -76,8 +117,8 @@ internal fun connectionChannelLabel(
 ): String = when {
     isTailscaleEndpoint(baseUrl, tsnetStatus) -> "Tailscale 内网"
     isLoopbackEndpoint(baseUrl, tsnetStatus) -> "本机直连"
-    loadSavedRelayUrls().any { it.isNotBlank() && baseUrl.startsWith(it) } -> "远程中继"
-    baseUrl.isNotBlank() -> "局域网直连"
+    isPrivateLanEndpoint(baseUrl) -> "局域网直连"
+    baseUrl.isNotBlank() -> "远程连接"
     else -> "已连接"
 }
 
