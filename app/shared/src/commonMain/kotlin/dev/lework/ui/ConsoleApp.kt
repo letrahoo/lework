@@ -119,6 +119,39 @@ private fun MobileConsoleApp(
     var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
     var movingSessionId by remember { mutableStateOf<String?>(null) }
     var movingSessionHostId by remember { mutableStateOf<String?>(null) }
+    var waitingTriageOrigin by remember { mutableStateOf<WaitingTriageOrigin?>(null) }
+    val waitingAttentionSnapshot = remember(state, waitingTriageOrigin) {
+        resolveWaitingAttentionSnapshot(state, waitingTriageOrigin)
+    }
+    LaunchedEffect(waitingAttentionSnapshot.returnOrigin) {
+        if (waitingTriageOrigin != null && waitingAttentionSnapshot.returnOrigin == null) {
+            waitingTriageOrigin = null
+        }
+    }
+    fun openWaitingAttentionItem(item: WaitingAttentionItem) {
+        dismissKeyboard()
+        val targetHostId = item.hostId.takeIf { it.isNotBlank() }
+        if (!item.sessionId.isNullOrBlank()) {
+            waitingTriageOrigin = captureWaitingTriageOrigin(state, waitingTriageOrigin)
+            store.selectSession(item.sessionId, targetHostId)
+        } else {
+            if (state.orderedConnectedHosts.size > 1) {
+                store.selectAutomationHostScope(targetHostId)
+            }
+            store.refreshAutomations(hostId = targetHostId)
+            showAutomationsSheet = true
+        }
+    }
+    fun returnToWaitingTriageOrigin() {
+        val origin = waitingAttentionSnapshot.returnOrigin ?: return
+        dismissKeyboard()
+        waitingTriageOrigin = null
+        if (!origin.sessionId.isNullOrBlank()) {
+            store.selectSession(origin.sessionId, origin.hostId)
+        } else {
+            store.startNewDraftSession(hostId = origin.hostId)
+        }
+    }
     val activeDraftKey = state.activeDraftKey
     val activeDraftText = state.activeDraftText
     var promptField by remember(activeDraftKey) {
@@ -433,6 +466,18 @@ private fun MobileConsoleApp(
                         store.browseDirectory()
                         showFilesSheet = true
                     },
+                )
+
+                WaitingAttentionStrip(
+                    snapshot = waitingAttentionSnapshot,
+                    onOpenItem = { openWaitingAttentionItem(it) },
+                    onMarkAutomationReviewed = { hostId, runId ->
+                        store.markAutomationRunReviewed(runId = runId, hostId = hostId)
+                    },
+                    onReturnToOrigin = { returnToWaitingTriageOrigin() },
+                    onDismissReturnOrigin = { waitingTriageOrigin = null },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                    desktopShortcutHint = null,
                 )
 
                 val topActiveSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
