@@ -546,7 +546,7 @@ data class ConsoleUiState(
     val oauthChallenge: OAuthStartResult? = null,
     val oauthStarting: Boolean = false,
     val oauthLoginHosts: List<OAuthLoginHost> = emptyList(),
-    val authStatusText: String = "正在发现可用的 Lework Hub 主机…",
+    val authStatusText: String = "正在自动发现可用主机…",
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCOVERING,
     /** Short SHA-256 of the pinned Hub certificate, for out-of-band comparison with `lework pair`. */
     val hubFingerprint: String? = null,

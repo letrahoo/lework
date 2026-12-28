@@ -27,11 +27,19 @@ import dev.lework.platform.canConnectViaSsh
 import dev.lework.platform.loadSavedTsnetControlUrl
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
+import dev.lework.ui.AuthErrorCallout
+import dev.lework.ui.AuthSplashLayout
 import dev.lework.ui.Everforest
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.OAuthLoginActions
+import dev.lework.ui.SplashHeroBrandBadge
+import dev.lework.ui.SplashStatusPill
 import dev.lework.ui.TsnetDiscoveredHubList
 import dev.lework.ui.dialogEscapeDismiss
+import dev.lework.ui.isAuthSplashMode
+import dev.lework.ui.rememberSplashAnimationPhase
+import dev.lework.ui.splashAmbientBackdrop
+import dev.lework.ui.splashDiscoveryChannels
 
 @Composable
 internal fun DesktopAuthScreen(
@@ -52,7 +60,7 @@ internal fun DesktopAuthScreen(
     onSelectPairedHost: (String) -> Unit,
     onCancelPairAnotherHost: () -> Unit = {},
 ) {
-    var showManualForm by remember(state.oauthEnabled, state.connectionStatus) { mutableStateOf(false) }
+    var showManualForm by remember(state.oauthEnabled) { mutableStateOf(false) }
     var showCustomControlUrl by remember { mutableStateOf(!loadSavedTsnetControlUrl().isNullOrBlank()) }
     var customControlUrl by remember { mutableStateOf(loadSavedTsnetControlUrl().orEmpty()) }
     var manualHost by remember(state.discoveredBaseUrl) { mutableStateOf(state.discoveredBaseUrl) }
@@ -73,11 +81,17 @@ internal fun DesktopAuthScreen(
 
     val leadingInset = LocalWindowChromeLeadingInset.current
     val dragArea = LocalWindowDragArea.current
+    val isSplashMode = isAuthSplashMode(state, showManualForm)
+    val isBusy = state.connectionStatus == ConnectionStatus.DISCOVERING ||
+        state.connectionStatus == ConnectionStatus.CONNECTING ||
+        state.connectionStatus == ConnectionStatus.RECONNECTING
+    val cardAnim = rememberSplashAnimationPhase(active = !isSplashMode && isBusy)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Everforest.Bg0)
+            .splashAmbientBackdrop(centerYFraction = if (isSplashMode) 0.40f else 0.24f)
             .let { mod ->
                 if (state.canReturnToWorkspace && !confirmResetCredentials && !confirmLogoutTsnet) {
                     mod.dialogEscapeDismiss(onDismiss = onCancelPairAnotherHost)
@@ -92,6 +106,19 @@ internal fun DesktopAuthScreen(
                 .height(DesktopHeaderHeight)
                 .align(Alignment.TopCenter),
         ) {}
+        if (isSplashMode) {
+            AuthSplashLayout(
+                title = "Lework Desktop",
+                subtitle = "多引擎 Agent 控制台",
+                statusText = state.authStatusText,
+                discoveryChannels = splashDiscoveryChannels(state, isDesktop = true),
+                manualActionLabel = "手动填写主机地址",
+                versionLabel = appVersionLabel(),
+                isMobile = false,
+                onOpenManualForm = { showManualForm = true },
+                modifier = Modifier.padding(top = if (leadingInset > 0.dp) DesktopHeaderHeight else 0.dp),
+            )
+        } else {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -103,8 +130,14 @@ internal fun DesktopAuthScreen(
                 ),
             contentAlignment = Alignment.Center,
         ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             color = Everforest.Bg1,
             border = BorderStroke(1.dp, Everforest.Bg3),
             modifier = Modifier
@@ -112,9 +145,7 @@ internal fun DesktopAuthScreen(
                 .fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -159,18 +190,22 @@ internal fun DesktopAuthScreen(
                             text = "Esc 返回",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Everforest.Grey0,
+                            color = Everforest.Grey2,
                         )
                     }
                 }
 
-                dev.lework.ui.LeworkBrandMark(size = 54.dp)
+                SplashHeroBrandBadge(
+                    markSize = 56.dp,
+                    active = isBusy,
+                    pulseProgress = if (isBusy) cardAnim.pulseProgress else null,
+                )
 
                 Text(
                     text = if (state.canReturnToWorkspace) "连接其他 Lework Hub 主机" else "Lework Desktop",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Everforest.Fg,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Everforest.BoldFg,
                 )
 
                 Text(
@@ -184,16 +219,10 @@ internal fun DesktopAuthScreen(
                     ConnectionStatus.DISCOVERING,
                     ConnectionStatus.CONNECTING,
                     ConnectionStatus.RECONNECTING -> {
-                        CircularProgressIndicator(
-                            color = Everforest.Green,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(26.dp),
-                        )
-                        Text(
-                            text = state.authStatusText,
-                            fontSize = 12.sp,
-                            color = Everforest.Grey1,
-                            textAlign = TextAlign.Center,
+                        SplashStatusPill(
+                            statusText = state.authStatusText,
+                            angleDeg = cardAnim.spinnerAngleDeg,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     ConnectionStatus.NEEDS_AUTH -> {
@@ -201,27 +230,18 @@ internal fun DesktopAuthScreen(
                             OAuthLoginActions(state, onLaunchOAuth, onOpenBrowser)
                         }
                         if (!state.connectionError.isNullOrBlank()) {
-                            Text(
-                                text = state.connectionError,
-                                fontSize = 12.5.sp,
-                                color = Everforest.Red,
-                                textAlign = TextAlign.Center,
-                            )
+                            AuthErrorCallout(message = state.connectionError)
                         }
                         Text(
                             text = state.authStatusText,
-                            fontSize = 12.sp,
-                            color = Everforest.Grey1,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = Everforest.Grey2,
                             textAlign = TextAlign.Center,
                         )
                     }
                     ConnectionStatus.ERROR -> {
-                        Text(
-                            text = state.connectionError ?: "连接失败",
-                            fontSize = 12.5.sp,
-                            color = Everforest.Red,
-                            textAlign = TextAlign.Center,
-                        )
+                        AuthErrorCallout(message = state.connectionError ?: "连接失败")
                         Button(
                             onClick = onRetry,
                             colors = ButtonDefaults.buttonColors(
@@ -229,7 +249,9 @@ internal fun DesktopAuthScreen(
                                 contentColor = Everforest.BgDim,
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 42.dp),
                         ) {
                             Text("重试自动发现", fontWeight = FontWeight.SemiBold)
                         }
@@ -510,7 +532,7 @@ internal fun DesktopAuthScreen(
                                             onClick = { confirmLogoutTsnet = true },
                                             modifier = Modifier.testTag("auth_btn_logout_tsnet"),
                                         ) {
-                                            Text("退出账号", fontSize = 12.sp, color = Everforest.Grey1)
+                                            Text("退出账号", fontSize = 12.sp, color = Everforest.Grey2)
                                         }
                                     }
                                 } else {
@@ -542,8 +564,8 @@ internal fun DesktopAuthScreen(
                                         TextButton(onClick = { showCustomControlUrl = !showCustomControlUrl }) {
                                             Text(
                                                 text = if (showCustomControlUrl) "使用官方服务" else "使用自建服务器",
-                                                fontSize = 11.sp,
-                                                color = Everforest.CommentGrey,
+                                                fontSize = 11.5.sp,
+                                                color = Everforest.Grey2,
                                             )
                                         }
                                     }
@@ -557,7 +579,12 @@ internal fun DesktopAuthScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text("已配对的 Lework Hub 主机", fontSize = 11.5.sp, color = Everforest.Grey1)
+                            Text(
+                                text = "已配对的 Lework Hub 主机",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.Grey2,
+                            )
                             for (host in state.pairedHosts.take(4)) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -591,7 +618,7 @@ internal fun DesktopAuthScreen(
                                                     text = ep,
                                                     fontSize = 11.sp,
                                                     lineHeight = 14.sp,
-                                                    color = Everforest.Grey0,
+                                                    color = Everforest.Grey2,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -600,7 +627,7 @@ internal fun DesktopAuthScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Everforest.Grey1,
+                                            tint = Everforest.Grey2,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
@@ -620,8 +647,9 @@ internal fun DesktopAuthScreen(
                     ) {
                         Text(
                             text = if (showManualForm) "收起手动连接" else "手动填写主机地址",
-                            fontSize = 12.sp,
-                            color = Everforest.CommentGrey,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Grey2,
                         )
                     }
                     if (state.connectionStatus == ConnectionStatus.ERROR) {
@@ -629,7 +657,12 @@ internal fun DesktopAuthScreen(
                             onClick = { confirmResetCredentials = true },
                             modifier = Modifier.testTag("auth_btn_reset_credentials"),
                         ) {
-                            Text("清除旧凭证", fontSize = 12.sp, color = Everforest.Grey1)
+                            Text(
+                                text = "清除旧凭证",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.SoftRed,
+                            )
                         }
                     }
                 }
@@ -677,13 +710,21 @@ internal fun DesktopAuthScreen(
                         }
                     }
                 }
-
-                Text(
-                    text = appVersionLabel(),
-                    fontSize = 11.sp,
-                    color = Everforest.Grey0,
-                )
             }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Text(
+            text = appVersionLabel(),
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 0.25.sp,
+            color = Everforest.Grey2.copy(alpha = 0.85f),
+            modifier = Modifier.testTag("auth_version_label"),
+        )
+        }
         }
         }
     }
