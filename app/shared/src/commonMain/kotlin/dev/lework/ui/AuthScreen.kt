@@ -51,7 +51,7 @@ internal fun AuthEntryView(
     onSelectPairedHost: (String) -> Unit = {},
     onCancelPairAnotherHost: () -> Unit = {},
 ) {
-    var showManualForm by remember(state.oauthEnabled, state.connectionStatus) {
+    var showManualForm by remember(state.oauthEnabled) {
         mutableStateOf(false)
     }
     var showCustomControlUrl by remember {
@@ -78,28 +78,53 @@ internal fun AuthEntryView(
         onDismiss = onCancelPairAnotherHost,
     )
 
+    val isSplashMode = isAuthSplashMode(state, showManualForm)
+    val isBusy = state.connectionStatus == ConnectionStatus.DISCOVERING ||
+        state.connectionStatus == ConnectionStatus.CONNECTING ||
+        state.connectionStatus == ConnectionStatus.RECONNECTING
+    val cardAnim = rememberSplashAnimationPhase(active = !isSplashMode && isBusy)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Everforest.Bg0)
+            .splashAmbientBackdrop(centerYFraction = if (isSplashMode) 0.36f else 0.22f)
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
             ) { dismissKeyboard() }
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.Center,
     ) {
+        if (isSplashMode) {
+            AuthSplashLayout(
+                title = "Lework",
+                subtitle = "多引擎 Agent 控制台",
+                statusText = state.authStatusText,
+                discoveryChannels = splashDiscoveryChannels(state, isDesktop = false),
+                manualActionLabel = "手动填写地址 / 粘贴配对链接",
+                versionLabel = appVersionLabel(),
+                isMobile = true,
+                onOpenManualForm = { showManualForm = true },
+            )
+        } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = Everforest.Bg1,
             border = BorderStroke(1.dp, Everforest.Bg3),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -146,20 +171,28 @@ internal fun AuthEntryView(
                     }
                 }
 
-                LeworkBrandMark(size = 54.dp)
+                SplashHeroBrandBadge(
+                    markSize = 56.dp,
+                    active = isBusy,
+                    pulseProgress = if (isBusy) cardAnim.pulseProgress else null,
+                )
 
                 Text(
                     text = if (state.canReturnToWorkspace) "连接其他 Lework Hub 主机" else "Lework",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Everforest.Fg,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Everforest.BoldFg,
                 )
 
                 val showLoginHosts = state.canReturnToWorkspace && !state.oauthEnabled &&
                     !state.tsnetLoggingIn && state.oauthLoginHosts.isNotEmpty()
                 if (!showLoginHosts && !state.oauthEnabled) {
                     Text(
-                        text = "同一 Wi‑Fi 自动直连 · Tailscale 组网 · 扫码配对",
+                        text = if (qrSupported) {
+                            "局域网直连 · Tailscale 组网 · 扫码配对"
+                        } else {
+                            "局域网直连 · Tailscale 组网"
+                        },
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         color = Everforest.Grey2,
@@ -171,16 +204,10 @@ internal fun AuthEntryView(
                     ConnectionStatus.DISCOVERING,
                     ConnectionStatus.CONNECTING,
                     ConnectionStatus.RECONNECTING -> {
-                        CircularProgressIndicator(
-                            color = Everforest.Green,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Text(
-                            text = state.authStatusText,
-                            fontSize = 12.sp,
-                            color = Everforest.Grey1,
-                            textAlign = TextAlign.Center,
+                        SplashStatusPill(
+                            statusText = state.authStatusText,
+                            angleDeg = cardAnim.spinnerAngleDeg,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     ConnectionStatus.NEEDS_AUTH -> {
@@ -203,29 +230,20 @@ internal fun AuthEntryView(
                             }
                         }
                         if (!state.connectionError.isNullOrBlank()) {
-                            Text(
-                                text = state.connectionError,
-                                fontSize = 12.5.sp,
-                                color = Everforest.Red,
-                                textAlign = TextAlign.Center,
-                            )
+                            AuthErrorCallout(message = state.connectionError)
                         }
                         if (!showLoginHosts || state.discoveredTsnetHubs.isNotEmpty()) {
                             Text(
                                 text = state.authStatusText,
-                                fontSize = 12.sp,
-                                color = Everforest.Grey1,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = Everforest.Grey2,
                                 textAlign = TextAlign.Center,
                             )
                         }
                     }
                     ConnectionStatus.ERROR -> {
-                        Text(
-                            text = state.connectionError ?: "连接失败",
-                            fontSize = 12.5.sp,
-                            color = Everforest.Red,
-                            textAlign = TextAlign.Center,
-                        )
+                        AuthErrorCallout(message = state.connectionError ?: "连接失败")
                         Button(
                             onClick = onRetry,
                             colors = ButtonDefaults.buttonColors(
@@ -233,9 +251,11 @@ internal fun AuthEntryView(
                                 contentColor = Everforest.BgDim,
                             ),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp),
                         ) {
-                            Text("重试自动发现", fontWeight = FontWeight.SemiBold)
+                            Text("重试自动发现", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     ConnectionStatus.CONNECTED -> Unit
@@ -352,15 +372,15 @@ internal fun AuthEntryView(
                                             onClick = { confirmLogoutTsnet = true },
                                             modifier = Modifier.testTag("auth_btn_logout_tsnet"),
                                         ) {
-                                            Text("退出账号", fontSize = 12.sp, color = Everforest.Grey1)
+                                            Text("退出账号", fontSize = 12.sp, color = Everforest.Grey2)
                                         }
                                     }
                                 } else {
                                     Text(
                                         text = "手机与电脑登录同一 Tailscale 账号即可跨网段免配握手（无需开启系统 VPN）",
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 16.sp,
-                                        color = Everforest.Grey1,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        color = Everforest.Grey2,
                                     )
                                     if (showCustomControlUrl) {
                                         OutlinedTextField(
@@ -397,11 +417,16 @@ internal fun AuthEntryView(
                                                 Text("登录 Tailscale 自动建联", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                         }
-                                        TextButton(onClick = { showCustomControlUrl = !showCustomControlUrl }) {
+                                        TextButton(
+                                            onClick = { showCustomControlUrl = !showCustomControlUrl },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
                                             Text(
-                                                text = if (showCustomControlUrl) "使用官方服务" else "使用自建服务器",
-                                                fontSize = 11.sp,
-                                                color = Everforest.CommentGrey,
+                                                text = if (showCustomControlUrl) "官方服务" else "自建服务器",
+                                                fontSize = 11.5.sp,
+                                                color = Everforest.Grey2,
+                                                maxLines = 1,
+                                                softWrap = false,
                                             )
                                         }
                                     }
@@ -417,8 +442,9 @@ internal fun AuthEntryView(
                         ) {
                             Text(
                                 text = "已配对的 Lework Hub 主机",
-                                fontSize = 11.5.sp,
-                                color = Everforest.Grey1,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.Grey2,
                             )
                             for (host in state.pairedHosts.take(4)) {
                                 Surface(
@@ -454,7 +480,7 @@ internal fun AuthEntryView(
                                                     text = epSample,
                                                     fontSize = 11.sp,
                                                     lineHeight = 14.sp,
-                                                    color = Everforest.Grey0,
+                                                    color = Everforest.Grey2,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -463,7 +489,7 @@ internal fun AuthEntryView(
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Everforest.Grey1,
+                                            tint = Everforest.Grey2,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
@@ -483,8 +509,9 @@ internal fun AuthEntryView(
                     ) {
                         Text(
                             text = if (showManualForm) "收起手动连接配置" else "手动填写地址 / 粘贴配对链接",
-                            fontSize = 12.sp,
-                            color = Everforest.CommentGrey,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Everforest.Grey2,
                         )
                     }
                     if (state.connectionStatus == ConnectionStatus.ERROR) {
@@ -492,7 +519,12 @@ internal fun AuthEntryView(
                             onClick = { confirmResetCredentials = true },
                             modifier = Modifier.testTag("auth_btn_reset_credentials"),
                         ) {
-                            Text("清除旧凭证", fontSize = 12.sp, color = Everforest.Grey1)
+                            Text(
+                                text = "清除旧凭证",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.SoftRed,
+                            )
                         }
                     }
                 }
@@ -543,13 +575,21 @@ internal fun AuthEntryView(
                         }
                     }
                 }
-
-                Text(
-                    text = appVersionLabel(),
-                    fontSize = 11.sp,
-                    color = Everforest.Grey0,
-                )
             }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        Text(
+            text = appVersionLabel(),
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 0.25.sp,
+            color = Everforest.Grey2.copy(alpha = 0.85f),
+            modifier = Modifier.testTag("auth_version_label"),
+        )
+        }
         }
     }
 

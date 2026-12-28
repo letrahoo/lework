@@ -2953,16 +2953,25 @@ class ConsoleStore(
             "CONNECT",
             "bootstrapOrConnectToHost trigger=$trigger preferredHubId=${preferredHubId ?: "any"} tsnetActive=$tsnetActive",
         )
+        val pairedHosts = loadPairedHosts()
+        val preferredHostName = preferredHubId
+            ?.let { id -> pairedHosts.firstOrNull { it.hubId == id }?.displayName?.trim() }
+            ?.takeIf { it.isNotEmpty() }
+        val initialStatusText = if (preferredHostName != null) {
+            "正在连接「$preferredHostName」…"
+        } else {
+            "正在自动发现可用主机…"
+        }
         _state.update {
             it.copy(
                 connectionStatus = ConnectionStatus.DISCOVERING,
                 connectionError = null,
                 discoveredTsnetHubs = emptyList(),
                 connectingTsnetHubId = null,
-                pairedHosts = loadPairedHosts(),
+                pairedHosts = pairedHosts,
                 activeHostId = preferredHubId,
                 tsnetStatus = it.tsnetStatus.copy(available = isMobileTsnetAvailable()),
-                authStatusText = "正在自动发现同 Wi‑Fi 局域网、Tailscale 内网或已配对主机…",
+                authStatusText = initialStatusText,
             )
         }
         discoverJob = scope.launch {
