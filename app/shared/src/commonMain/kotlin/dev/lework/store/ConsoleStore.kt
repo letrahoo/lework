@@ -140,6 +140,12 @@ class ConsoleStore(
     internal val mobileAccounts = MobileAccounts(_state, ::transportForHost)
     internal val hostServices = HostServices(scope, _state, hostPool)
     internal val sharing = ConversationSharing(scope, state, hostPool::transportFor)
+    internal val topicController = TopicController(
+        scope = scope,
+        state = _state,
+        transportForHost = ::transportForHost,
+        startCleanDraftInWorkspace = { path, hostId -> startNewDraftInWorkspace(path, hostId) },
+    )
     internal val sessionFork = SessionForkController(
         scope = scope,
         workspace = state,
@@ -1050,6 +1056,10 @@ class ConsoleStore(
                     handleHostWorkspacesUpdated(hubId, workspaces)
                 }
 
+                override fun onHostTopicsUpdated(hubId: String, topics: List<TopicSummary>) {
+                    topicController.onHostTopicsUpdated(hubId, topics)
+                }
+
                 override fun onHostHubUpdateChanged(hubId: String, status: HubUpdateStatus) {
                     handleHostHubUpdateChanged(hubId, status)
                 }
@@ -1947,6 +1957,7 @@ class ConsoleStore(
             providers = state.providers,
             workspaces = state.workspaces,
             sessions = state.sessions,
+            topics = state.topics,
             automations = state.automations,
             automationRuns = state.automationRuns,
             automationInboxCount = state.automationInboxCount,
@@ -2056,6 +2067,7 @@ class ConsoleStore(
                 browserState = freshTarget.browserState,
                 workspaces = freshTarget.workspaces,
                 sessions = freshTarget.sessions,
+                topics = freshTarget.topics,
                 activeSessionId = targetSessionId,
                 loadingSessionId = if (targetSessionId != null && !alreadyCached) targetSessionId else null,
                 transcripts = projectedTranscripts,
@@ -2285,6 +2297,17 @@ class ConsoleStore(
             val sessions = transport.listSessions()
             val resolvedBrand = status.brand ?: hello.brand
             val resolvedViewerRole = status.viewerRole ?: hello.viewerRole ?: ViewerRole.OWNER
+            val fetchedTopics = if (supportsTopicsForHost(resolvedViewerRole, hello.capabilities)) {
+                try {
+                    transport.listTopics(includeArchived = true)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
             var autoSupported = supportsAutomationsForHost(
                 resolvedViewerRole,
                 workspaces,
@@ -2365,6 +2388,7 @@ class ConsoleStore(
                 providers = status.providers,
                 workspaces = workspaces,
                 sessions = sessions,
+                topics = fetchedTopics,
                 automations = fetchedAutomations,
                 automationRuns = fetchedAutomationRuns,
                 automationInboxCount = fetchedInboxCount,
@@ -5132,6 +5156,17 @@ class ConsoleStore(
                 ?: pinnedFp?.let { HubAttestation.shortFingerprint(it) }
             val resolvedBrand = status.brand ?: hello.brand
             val resolvedViewerRole = status.viewerRole ?: hello.viewerRole ?: ViewerRole.OWNER
+            val fetchedTopics = if (supportsTopicsForHost(resolvedViewerRole, hello.capabilities)) {
+                try {
+                    activeTransport.listTopics(includeArchived = true)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    _state.value.connectedHosts[status.hub.id]?.topics.orEmpty()
+                }
+            } else {
+                emptyList()
+            }
             val latestPaired = loadPairedHosts().firstOrNull { it.hubId == status.hub.id }
             val hostDisplayName = latestPaired?.customName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: resolvedBrand?.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -5153,6 +5188,7 @@ class ConsoleStore(
                 providers = status.providers,
                 workspaces = workspaces,
                 sessions = sessions,
+                topics = fetchedTopics,
                 automations = existingHostSnapshot?.automations.orEmpty(),
                 automationRuns = existingHostSnapshot?.automationRuns.orEmpty(),
                 automationInboxCount = existingHostSnapshot?.automationInboxCount ?: 0,
@@ -5251,6 +5287,7 @@ class ConsoleStore(
                     selectedWorkspacePath = validWs,
                     currentBrowsePath = validWs,
                     sessions = sessions,
+                    topics = fetchedTopics,
                     activeSessionId = resolvedActiveId,
                     canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, nextConnected, status.hub.id, resolvedActiveId) != null,
                     canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, nextConnected, status.hub.id, resolvedActiveId) != null,
@@ -6431,6 +6468,7 @@ class ConsoleStore(
                 activeSessionId = null,
                 draftForkOrigin = null,
                 draftForkingInProgress = false,
+                topicsUi = s.topicsUi.copy(draftBinding = null),
                 canNavigateSessionHistoryBack = findNavigableSessionHistoryIndex(-1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
                 canNavigateSessionHistoryForward = findNavigableSessionHistoryIndex(+1, s.connectedHosts, s.effectiveActiveHostId, null) != null,
                 loadingSessionId = null,
@@ -8501,6 +8539,7 @@ class ConsoleStore(
         val grantSelections: Map<String, List<String>>?,
         val targetSessionMeta: SessionMeta?,
         val draftForkOrigin: DraftForkOrigin? = null,
+        val draftTopicBinding: DraftTopicBinding? = null,
     )
 
     private fun capturePromptDispatchSnapshot(
@@ -8562,6 +8601,7 @@ class ConsoleStore(
             grantSelections = resolvedGrantSelections,
             targetSessionMeta = meta,
             draftForkOrigin = if (targetSessionId == null) state.draftForkOrigin else null,
+            draftTopicBinding = if (targetSessionId == null) state.activeDraftTopicBinding else null,
         )
     }
 
@@ -8617,17 +8657,37 @@ class ConsoleStore(
                 } else {
                     (listOf(cwd) + snapshot.extraWorkspaces).filter { it.isNotBlank() }.distinct()
                 }
-                targetTransport.createSession(
-                    engineId = snapshot.engineId,
-                    cwd = cwd,
-                    workspaces = allWs,
-                    useWorktree = snapshot.useWorktree.takeIf { it },
-                    worktreeBranch = snapshot.worktreeBranch.trim().takeIf { snapshot.useWorktree && it.isNotEmpty() },
-                    providerId = snapshot.providerId,
-                    modelId = snapshot.modelId,
-                    reasoningEffort = snapshot.effort,
-                    mode = snapshot.mode,
-                )
+                val topicBinding = snapshot.draftTopicBinding?.takeIf {
+                    it.hostId == null || targetHostId == null || it.hostId == targetHostId
+                }
+                if (topicBinding != null) {
+                    targetTransport.createSessionInTopic(
+                        engineId = snapshot.engineId,
+                        cwd = cwd,
+                        topicId = topicBinding.topicId,
+                        topicRole = topicBinding.role,
+                        topicIntent = if (topicBinding.includeContext) topicBinding.intent else null,
+                        workspaces = allWs,
+                        useWorktree = snapshot.useWorktree.takeIf { it },
+                        worktreeBranch = snapshot.worktreeBranch.trim().takeIf { snapshot.useWorktree && it.isNotEmpty() },
+                        providerId = snapshot.providerId,
+                        modelId = snapshot.modelId,
+                        reasoningEffort = snapshot.effort,
+                        mode = snapshot.mode,
+                    )
+                } else {
+                    targetTransport.createSession(
+                        engineId = snapshot.engineId,
+                        cwd = cwd,
+                        workspaces = allWs,
+                        useWorktree = snapshot.useWorktree.takeIf { it },
+                        worktreeBranch = snapshot.worktreeBranch.trim().takeIf { snapshot.useWorktree && it.isNotEmpty() },
+                        providerId = snapshot.providerId,
+                        modelId = snapshot.modelId,
+                        reasoningEffort = snapshot.effort,
+                        mode = snapshot.mode,
+                    )
+                }
             }
             val stillOnSameHostDraft = _state.value.activeSessionId == null &&
                 (targetHostId == null || _state.value.effectiveActiveHostId == targetHostId)
@@ -8662,6 +8722,11 @@ class ConsoleStore(
                     draftWorktreeBranch = if (sameHost) "" else st.draftWorktreeBranch,
                     draftForkOrigin = if (forkOrigin != null && sameHost) null else st.draftForkOrigin,
                     draftForkingInProgress = if (forkOrigin != null) false else st.draftForkingInProgress,
+                    topicsUi = if (snapshot.draftTopicBinding != null && sameHost) {
+                        st.topicsUi.copy(draftBinding = null)
+                    } else {
+                        st.topicsUi
+                    },
                 )
             }
             if (forkOrigin != null && stillOnSameHostDraft) {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -231,14 +232,60 @@ internal fun resolveMobileDrawerActiveItemTarget(
                 // item(key = "grp_${group.key}")
                 index++
                 if (!collapsed) {
-                    for (sess in group.sessions) {
-                        if (state.isActiveSession(sess.id, groupHostId)) {
-                            return MobileDrawerScrollTarget(
-                                key = hostScopedKey(group.hostId, sess.id),
-                                lazyIndex = index,
-                            )
+                    val breakdown = group.topicBreakdown
+                    if (breakdown != null && breakdown.hasTopics) {
+                        for (entry in breakdown.entries) {
+                            when (entry) {
+                                is ProjectSidebarEntry.TopicEntry -> {
+                                    index++
+                                    if (!state.isTopicCollapsed(groupHostId, entry.group.topic.id)) {
+                                        for (sess in entry.group.sessions) {
+                                            if (state.isActiveSession(sess.id, groupHostId)) {
+                                                return MobileDrawerScrollTarget(
+                                                    key = hostScopedKey(group.hostId, sess.id),
+                                                    lazyIndex = index,
+                                                )
+                                            }
+                                            index++
+                                        }
+                                    }
+                                }
+                                is ProjectSidebarEntry.SessionEntry -> {
+                                    val sess = entry.session
+                                    if (state.isActiveSession(sess.id, groupHostId)) {
+                                        return MobileDrawerScrollTarget(
+                                            key = hostScopedKey(group.hostId, sess.id),
+                                            lazyIndex = index,
+                                        )
+                                    }
+                                    index++
+                                }
+                            }
                         }
-                        index++
+                        if (breakdown.collapsibleNoiseSessions.isNotEmpty()) {
+                            index++
+                            if (state.isNoiseProjectExpanded(group.key)) {
+                                for (sess in breakdown.collapsibleNoiseSessions) {
+                                    if (state.isActiveSession(sess.id, groupHostId)) {
+                                        return MobileDrawerScrollTarget(
+                                            key = hostScopedKey(group.hostId, sess.id),
+                                            lazyIndex = index,
+                                        )
+                                    }
+                                    index++
+                                }
+                            }
+                        }
+                    } else {
+                        for (sess in group.sessions) {
+                            if (state.isActiveSession(sess.id, groupHostId)) {
+                                return MobileDrawerScrollTarget(
+                                    key = hostScopedKey(group.hostId, sess.id),
+                                    lazyIndex = index,
+                                )
+                            }
+                            index++
+                        }
                     }
                 }
             }
@@ -250,14 +297,60 @@ internal fun resolveMobileDrawerActiveItemTarget(
             // item(key = "grp_${group.key}")
             index++
             if (!collapsed) {
-                for (sess in group.sessions) {
-                    if (state.isActiveSession(sess.id, groupHostId)) {
-                        return MobileDrawerScrollTarget(
-                            key = hostScopedKey(group.hostId, sess.id),
-                            lazyIndex = index,
-                        )
+                val breakdown = group.topicBreakdown
+                if (breakdown != null && breakdown.hasTopics) {
+                    for (entry in breakdown.entries) {
+                        when (entry) {
+                            is ProjectSidebarEntry.TopicEntry -> {
+                                index++
+                                if (!state.isTopicCollapsed(groupHostId, entry.group.topic.id)) {
+                                    for (sess in entry.group.sessions) {
+                                        if (state.isActiveSession(sess.id, groupHostId)) {
+                                            return MobileDrawerScrollTarget(
+                                                key = hostScopedKey(group.hostId, sess.id),
+                                                lazyIndex = index,
+                                            )
+                                        }
+                                        index++
+                                    }
+                                }
+                            }
+                            is ProjectSidebarEntry.SessionEntry -> {
+                                val sess = entry.session
+                                if (state.isActiveSession(sess.id, groupHostId)) {
+                                    return MobileDrawerScrollTarget(
+                                        key = hostScopedKey(group.hostId, sess.id),
+                                        lazyIndex = index,
+                                    )
+                                }
+                                index++
+                            }
+                        }
                     }
-                    index++
+                    if (breakdown.collapsibleNoiseSessions.isNotEmpty()) {
+                        index++
+                        if (state.isNoiseProjectExpanded(group.key)) {
+                            for (sess in breakdown.collapsibleNoiseSessions) {
+                                if (state.isActiveSession(sess.id, groupHostId)) {
+                                    return MobileDrawerScrollTarget(
+                                        key = hostScopedKey(group.hostId, sess.id),
+                                        lazyIndex = index,
+                                    )
+                                }
+                                index++
+                            }
+                        }
+                    }
+                } else {
+                    for (sess in group.sessions) {
+                        if (state.isActiveSession(sess.id, groupHostId)) {
+                            return MobileDrawerScrollTarget(
+                                key = hostScopedKey(group.hostId, sess.id),
+                                lazyIndex = index,
+                            )
+                        }
+                        index++
+                    }
                 }
             }
         }
@@ -330,6 +423,18 @@ internal fun TasksSidebarContent(
     onToggleArchiveSessionOnHost: (sessionId: String, archived: Boolean, hostId: String?) -> Unit = { sid, archived, _ ->
         onToggleArchiveSession(sid, archived)
     },
+    onToggleTopicCollapsed: (topicId: String, hostId: String?) -> Unit = { _, _ -> },
+    onInspectTopic: (topicId: String, hostId: String?) -> Unit = { _, _ -> },
+    onNewSessionInTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onRequestCreateTopicInWorkspace: (workspacePath: String, hostId: String?) -> Unit = { _, _ -> },
+    onRequestPromoteSessionToTopic: (session: SessionMeta, hostId: String?) -> Unit = { _, _ -> },
+    onRequestAssignSessionTopic: (session: SessionMeta, hostId: String?) -> Unit = { _, _ -> },
+    onRequestDistillSessionToTopic: (session: SessionMeta, hostId: String?) -> Unit = { _, _ -> },
+    onTogglePinTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onRequestEditTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onToggleArchiveTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onRequestDeleteTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onToggleNoiseExpanded: (projectKey: String) -> Unit = {},
     onOpenAppUpdate: () -> Unit = {},
     onCheckAppUpdate: () -> Unit = {},
     onCheckHubUpdate: () -> Unit = {},
@@ -1897,6 +2002,7 @@ internal fun TasksSidebarContent(
                                         group = group,
                                         collapsed = collapsed,
                                         showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
+                                        showNewTopicAction = !group.isFallback && group.fullPath.isNotEmpty() && state.hostSupportsTopics(groupHostId),
                                         showRemoveButton = group.isPinnedProject &&
                                             group.fullPath.isNotEmpty() &&
                                             (groupHostId == null || groupHostId == state.effectiveActiveHostId),
@@ -1904,7 +2010,7 @@ internal fun TasksSidebarContent(
                                         nestedInHostSection = true,
                                         reserveNewSessionSlot = anyGroupShowsNewButton,
                                         onToggleCollapse = {
-                                            if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
+                                            if (group.sessions.isEmpty() && group.topicBreakdown?.hasTopics != true && group.fullPath.isNotEmpty()) {
                                                 showHostSwitcher = false
                                                 dismissKeyboard()
                                                 onNewSessionInHostWorkspace(group.fullPath, groupHostId)
@@ -1917,65 +2023,46 @@ internal fun TasksSidebarContent(
                                             dismissKeyboard()
                                             onNewSessionInHostWorkspace(group.fullPath, groupHostId)
                                         },
+                                        onNewTopicInProject = {
+                                            showHostSwitcher = false
+                                            dismissKeyboard()
+                                            onRequestCreateTopicInWorkspace(group.fullPath, groupHostId)
+                                        },
                                         onRemoveProject = { removingProjectGroup = group },
                                     )
                                 }
                                 if (!collapsed) {
-                                    items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
-                                        val isUnread = !sess.archived &&
-                                            sess.state != SessionState.RUNNING &&
-                                            sess.state != SessionState.WAITING_PERMISSION &&
-                                            state.isSessionUnread(sess.id, groupHostId)
-                                        SessionDrawerRow(
-                                            session = sess,
-                                            selected = state.isActiveSession(sess.id, groupHostId),
-                                            isPinned = false,
-                                            allowPin = true,
-                                            isUnread = isUnread,
-                                            groupedProjectDisplayName = group.displayName,
-                                            nestedInHostSection = true,
-                                            draftPreview = state.draftPreviewFor(sess.id, groupHostId),
-                                            onClick = {
-                                                showHostSwitcher = false
-                                                dismissKeyboard()
-                                                onSelectSessionOnHost(sess.id, groupHostId)
-                                            },
-                                            onTogglePin = { handleTogglePin(sess.id, groupHostId, false) },
-                                            onRename = {
-                                                dismissKeyboard()
-                                                onRequestRenameSessionOnHost(sess, groupHostId)
-                                            },
-                                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
-                                            onMoveWorkspace = {
-                                                dismissKeyboard()
-                                                onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
-                                            },
-                                            onFork = if (state.canForkSession(sess, groupHostId)) {
-                                                {
-                                                    dismissKeyboard()
-                                                    onRequestForkSessionOnHost(sess, groupHostId)
-                                                }
-                                            } else {
-                                                null
-                                            },
-                                            onRegenerateTitle = {
-                                                dismissKeyboard()
-                                                onRegenerateSessionTitleOnHost(sess.id, groupHostId)
-                                            },
-                                            onToggleArchive = {
-                                                dismissKeyboard()
-                                                onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId)
-                                            },
-                                            onMarkRead = {
-                                                dismissKeyboard()
-                                                onMarkSessionReadOnHost(sess.id, groupHostId)
-                                            },
-                                            onMarkUnread = {
-                                                dismissKeyboard()
-                                                onMarkSessionUnreadOnHost(sess.id, groupHostId)
-                                            },
-                                        )
-                                    }
+                                    mobileProjectGroupEntries(
+                                        state = state,
+                                        group = group,
+                                        groupHostId = groupHostId,
+                                        nestedInHostSection = true,
+                                        onDismissChrome = {
+                                            showHostSwitcher = false
+                                            dismissKeyboard()
+                                        },
+                                        onDismissKeyboard = dismissKeyboard,
+                                        onSelectSessionOnHost = onSelectSessionOnHost,
+                                        onTogglePin = { sid, hid -> handleTogglePin(sid, hid, false) },
+                                        onRequestRenameSessionOnHost = onRequestRenameSessionOnHost,
+                                        onRequestMoveSessionWorkspaceOnHost = onRequestMoveSessionWorkspaceOnHost,
+                                        onRequestForkSessionOnHost = onRequestForkSessionOnHost,
+                                        onRegenerateSessionTitleOnHost = onRegenerateSessionTitleOnHost,
+                                        onToggleArchiveSessionOnHost = onToggleArchiveSessionOnHost,
+                                        onMarkSessionReadOnHost = onMarkSessionReadOnHost,
+                                        onMarkSessionUnreadOnHost = onMarkSessionUnreadOnHost,
+                                        onToggleTopicCollapsed = onToggleTopicCollapsed,
+                                        onInspectTopic = onInspectTopic,
+                                        onNewSessionInTopic = onNewSessionInTopic,
+                                        onRequestPromoteSessionToTopic = onRequestPromoteSessionToTopic,
+                                        onRequestAssignSessionTopic = onRequestAssignSessionTopic,
+                                        onRequestDistillSessionToTopic = onRequestDistillSessionToTopic,
+                                        onTogglePinTopic = onTogglePinTopic,
+                                        onRequestEditTopic = onRequestEditTopic,
+                                        onToggleArchiveTopic = onToggleArchiveTopic,
+                                        onRequestDeleteTopic = onRequestDeleteTopic,
+                                        onToggleNoiseExpanded = onToggleNoiseExpanded,
+                                    )
                                 }
                             }
                         }
@@ -1990,13 +2077,14 @@ internal fun TasksSidebarContent(
                                 group = group,
                                 collapsed = collapsed,
                                 showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
+                                showNewTopicAction = !group.isFallback && group.fullPath.isNotEmpty() && state.hostSupportsTopics(groupHostId),
                                 showRemoveButton = group.isPinnedProject &&
                                     group.fullPath.isNotEmpty() &&
                                     (groupHostId == null || groupHostId == state.effectiveActiveHostId),
                                 showHostBadge = false,
                                 reserveNewSessionSlot = anyGroupShowsNewButton,
                                 onToggleCollapse = {
-                                    if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
+                                    if (group.sessions.isEmpty() && group.topicBreakdown?.hasTopics != true && group.fullPath.isNotEmpty()) {
                                         showHostSwitcher = false
                                         dismissKeyboard()
                                         onNewSessionInHostWorkspace(group.fullPath, groupHostId)
@@ -2009,64 +2097,46 @@ internal fun TasksSidebarContent(
                                     dismissKeyboard()
                                     onNewSessionInHostWorkspace(group.fullPath, groupHostId)
                                 },
+                                onNewTopicInProject = {
+                                    showHostSwitcher = false
+                                    dismissKeyboard()
+                                    onRequestCreateTopicInWorkspace(group.fullPath, groupHostId)
+                                },
                                 onRemoveProject = { removingProjectGroup = group },
                             )
                         }
                         if (!collapsed) {
-                            items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
-                                val isUnread = !sess.archived &&
-                                    sess.state != SessionState.RUNNING &&
-                                    sess.state != SessionState.WAITING_PERMISSION &&
-                                    state.isSessionUnread(sess.id, groupHostId)
-                                SessionDrawerRow(
-                                    session = sess,
-                                    selected = state.isActiveSession(sess.id, groupHostId),
-                                    isPinned = false,
-                                    allowPin = true,
-                                    isUnread = isUnread,
-                                    groupedProjectDisplayName = group.displayName,
-                                    draftPreview = state.draftPreviewFor(sess.id, groupHostId),
-                                    onClick = {
-                                        showHostSwitcher = false
-                                        dismissKeyboard()
-                                        onSelectSessionOnHost(sess.id, groupHostId)
-                                    },
-                                    onTogglePin = { handleTogglePin(sess.id, groupHostId, false) },
-                                    onRename = {
-                                        dismissKeyboard()
-                                        onRequestRenameSessionOnHost(sess, groupHostId)
-                                    },
-                                    allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
-                                    onMoveWorkspace = {
-                                        dismissKeyboard()
-                                        onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
-                                    },
-                                    onFork = if (state.canForkSession(sess, groupHostId)) {
-                                        {
-                                            dismissKeyboard()
-                                            onRequestForkSessionOnHost(sess, groupHostId)
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onRegenerateTitle = {
-                                        dismissKeyboard()
-                                        onRegenerateSessionTitleOnHost(sess.id, groupHostId)
-                                    },
-                                    onToggleArchive = {
-                                        dismissKeyboard()
-                                        onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId)
-                                    },
-                                    onMarkRead = {
-                                        dismissKeyboard()
-                                        onMarkSessionReadOnHost(sess.id, groupHostId)
-                                    },
-                                    onMarkUnread = {
-                                        dismissKeyboard()
-                                        onMarkSessionUnreadOnHost(sess.id, groupHostId)
-                                    },
-                                )
-                            }
+                            mobileProjectGroupEntries(
+                                state = state,
+                                group = group,
+                                groupHostId = groupHostId,
+                                nestedInHostSection = false,
+                                onDismissChrome = {
+                                    showHostSwitcher = false
+                                    dismissKeyboard()
+                                },
+                                onDismissKeyboard = dismissKeyboard,
+                                onSelectSessionOnHost = onSelectSessionOnHost,
+                                onTogglePin = { sid, hid -> handleTogglePin(sid, hid, false) },
+                                onRequestRenameSessionOnHost = onRequestRenameSessionOnHost,
+                                onRequestMoveSessionWorkspaceOnHost = onRequestMoveSessionWorkspaceOnHost,
+                                onRequestForkSessionOnHost = onRequestForkSessionOnHost,
+                                onRegenerateSessionTitleOnHost = onRegenerateSessionTitleOnHost,
+                                onToggleArchiveSessionOnHost = onToggleArchiveSessionOnHost,
+                                onMarkSessionReadOnHost = onMarkSessionReadOnHost,
+                                onMarkSessionUnreadOnHost = onMarkSessionUnreadOnHost,
+                                onToggleTopicCollapsed = onToggleTopicCollapsed,
+                                onInspectTopic = onInspectTopic,
+                                onNewSessionInTopic = onNewSessionInTopic,
+                                onRequestPromoteSessionToTopic = onRequestPromoteSessionToTopic,
+                                onRequestAssignSessionTopic = onRequestAssignSessionTopic,
+                                onRequestDistillSessionToTopic = onRequestDistillSessionToTopic,
+                                onTogglePinTopic = onTogglePinTopic,
+                                onRequestEditTopic = onRequestEditTopic,
+                                onToggleArchiveTopic = onToggleArchiveTopic,
+                                onRequestDeleteTopic = onRequestDeleteTopic,
+                                onToggleNoiseExpanded = onToggleNoiseExpanded,
+                            )
                         }
                     }
                 } else {
@@ -2584,20 +2654,370 @@ private fun MobileHostSectionHeader(
     }
 }
 
+private fun LazyListScope.mobileProjectGroupEntries(
+    state: ConsoleUiState,
+    group: SessionProjectGroup,
+    groupHostId: String?,
+    nestedInHostSection: Boolean,
+    onDismissChrome: () -> Unit,
+    onDismissKeyboard: () -> Unit,
+    onSelectSessionOnHost: (String, String?) -> Unit,
+    onTogglePin: (String, String?) -> Unit,
+    onRequestRenameSessionOnHost: (SessionMeta, String?) -> Unit,
+    onRequestMoveSessionWorkspaceOnHost: (SessionMeta, String?) -> Unit,
+    onRequestForkSessionOnHost: (SessionMeta, String?) -> Unit,
+    onRegenerateSessionTitleOnHost: (String, String?) -> Unit,
+    onToggleArchiveSessionOnHost: (String, Boolean, String?) -> Unit,
+    onMarkSessionReadOnHost: (String, String?) -> Unit,
+    onMarkSessionUnreadOnHost: (String, String?) -> Unit,
+    onToggleTopicCollapsed: (String, String?) -> Unit,
+    onInspectTopic: (String, String?) -> Unit,
+    onNewSessionInTopic: (TopicSummary, String?) -> Unit,
+    onRequestPromoteSessionToTopic: (SessionMeta, String?) -> Unit,
+    onRequestAssignSessionTopic: (SessionMeta, String?) -> Unit,
+    onRequestDistillSessionToTopic: (SessionMeta, String?) -> Unit,
+    onTogglePinTopic: (TopicSummary, String?) -> Unit,
+    onRequestEditTopic: (TopicSummary, String?) -> Unit,
+    onToggleArchiveTopic: (TopicSummary, String?) -> Unit,
+    onRequestDeleteTopic: (TopicSummary, String?) -> Unit,
+    onToggleNoiseExpanded: (String) -> Unit,
+) {
+    val supportsTopics = state.hostSupportsTopics(groupHostId)
+    val breakdown = group.topicBreakdown
+    if (breakdown != null && breakdown.hasTopics) {
+        for (entry in breakdown.entries) {
+            when (entry) {
+                is ProjectSidebarEntry.TopicEntry -> {
+                    val topicGroup = entry.group
+                    val topic = topicGroup.topic
+                    val topicCollapsed = state.isTopicCollapsed(groupHostId, topic.id)
+                    item(key = "topic_${group.hostId}_${topic.id}") {
+                        MobileTopicSidebarRow(
+                            group = topicGroup,
+                            collapsed = topicCollapsed,
+                            inspected = state.topicsUi.inspectedTopicId == topic.id &&
+                                (state.topicsUi.inspectedTopicHostId == null || state.topicsUi.inspectedTopicHostId == groupHostId),
+                            nestedInHostSection = nestedInHostSection,
+                            onToggleCollapse = { onToggleTopicCollapsed(topic.id, groupHostId) },
+                            onInspectTopic = {
+                                onDismissChrome()
+                                onInspectTopic(topic.id, groupHostId)
+                            },
+                            onNewSessionInTopic = {
+                                onDismissChrome()
+                                onNewSessionInTopic(topic, groupHostId)
+                            },
+                            onTogglePin = { onTogglePinTopic(topic, groupHostId) },
+                            onEditTopic = {
+                                onDismissKeyboard()
+                                onRequestEditTopic(topic, groupHostId)
+                            },
+                            onToggleArchive = { onToggleArchiveTopic(topic, groupHostId) },
+                            onDeleteTopic = {
+                                onDismissKeyboard()
+                                onRequestDeleteTopic(topic, groupHostId)
+                            },
+                        )
+                    }
+                    if (!topicCollapsed) {
+                        items(topicGroup.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+                            val isUnread = !sess.archived &&
+                                sess.state != SessionState.RUNNING &&
+                                sess.state != SessionState.WAITING_PERMISSION &&
+                                state.isSessionUnread(sess.id, groupHostId)
+                            SessionDrawerRow(
+                                session = sess,
+                                selected = state.isActiveSession(sess.id, groupHostId),
+                                isPinned = false,
+                                allowPin = true,
+                                isUnread = isUnread,
+                                groupedProjectDisplayName = group.displayName,
+                                nestedInHostSection = nestedInHostSection,
+                                nestedInTopic = true,
+                                draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                                onClick = {
+                                    onDismissChrome()
+                                    onSelectSessionOnHost(sess.id, groupHostId)
+                                },
+                                onTogglePin = { onTogglePin(sess.id, groupHostId) },
+                                onRename = {
+                                    onDismissKeyboard()
+                                    onRequestRenameSessionOnHost(sess, groupHostId)
+                                },
+                                allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                                onMoveWorkspace = {
+                                    onDismissKeyboard()
+                                    onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
+                                },
+                                onFork = if (state.canForkSession(sess, groupHostId)) {
+                                    {
+                                        onDismissKeyboard()
+                                        onRequestForkSessionOnHost(sess, groupHostId)
+                                    }
+                                } else {
+                                    null
+                                },
+                                showTopicActions = supportsTopics,
+                                onInspectSessionTopic = {
+                                    onDismissChrome()
+                                    onInspectTopic(topic.id, groupHostId)
+                                },
+                                onAssignToTopic = {
+                                    onDismissKeyboard()
+                                    onRequestAssignSessionTopic(sess, groupHostId)
+                                },
+                                onDistillToTopic = {
+                                    onDismissKeyboard()
+                                    onRequestDistillSessionToTopic(sess, groupHostId)
+                                },
+                                onRegenerateTitle = {
+                                    onDismissKeyboard()
+                                    onRegenerateSessionTitleOnHost(sess.id, groupHostId)
+                                },
+                                onToggleArchive = {
+                                    onDismissKeyboard()
+                                    onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId)
+                                },
+                                onMarkRead = {
+                                    onDismissKeyboard()
+                                    onMarkSessionReadOnHost(sess.id, groupHostId)
+                                },
+                                onMarkUnread = {
+                                    onDismissKeyboard()
+                                    onMarkSessionUnreadOnHost(sess.id, groupHostId)
+                                },
+                            )
+                        }
+                    }
+                }
+                is ProjectSidebarEntry.SessionEntry -> {
+                    val sess = entry.session
+                    item(key = hostScopedKey(group.hostId, sess.id)) {
+                        val isUnread = !sess.archived &&
+                            sess.state != SessionState.RUNNING &&
+                            sess.state != SessionState.WAITING_PERMISSION &&
+                            state.isSessionUnread(sess.id, groupHostId)
+                        SessionDrawerRow(
+                            session = sess,
+                            selected = state.isActiveSession(sess.id, groupHostId),
+                            isPinned = false,
+                            allowPin = true,
+                            isUnread = isUnread,
+                            groupedProjectDisplayName = group.displayName,
+                            nestedInHostSection = nestedInHostSection,
+                            draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                            onClick = {
+                                onDismissChrome()
+                                onSelectSessionOnHost(sess.id, groupHostId)
+                            },
+                            onTogglePin = { onTogglePin(sess.id, groupHostId) },
+                            onRename = {
+                                onDismissKeyboard()
+                                onRequestRenameSessionOnHost(sess, groupHostId)
+                            },
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                            onMoveWorkspace = {
+                                onDismissKeyboard()
+                                onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
+                            },
+                            onFork = if (state.canForkSession(sess, groupHostId)) {
+                                {
+                                    onDismissKeyboard()
+                                    onRequestForkSessionOnHost(sess, groupHostId)
+                                }
+                            } else {
+                                null
+                            },
+                            showTopicActions = supportsTopics,
+                            onPromoteToTopic = {
+                                onDismissKeyboard()
+                                onRequestPromoteSessionToTopic(sess, groupHostId)
+                            },
+                            onAssignToTopic = {
+                                onDismissKeyboard()
+                                onRequestAssignSessionTopic(sess, groupHostId)
+                            },
+                            onDistillToTopic = {
+                                onDismissKeyboard()
+                                onRequestDistillSessionToTopic(sess, groupHostId)
+                            },
+                            onRegenerateTitle = {
+                                onDismissKeyboard()
+                                onRegenerateSessionTitleOnHost(sess.id, groupHostId)
+                            },
+                            onToggleArchive = {
+                                onDismissKeyboard()
+                                onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId)
+                            },
+                            onMarkRead = {
+                                onDismissKeyboard()
+                                onMarkSessionReadOnHost(sess.id, groupHostId)
+                            },
+                            onMarkUnread = {
+                                onDismissKeyboard()
+                                onMarkSessionUnreadOnHost(sess.id, groupHostId)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (breakdown.collapsibleNoiseSessions.isNotEmpty()) {
+            val noiseExpanded = state.isNoiseProjectExpanded(group.key)
+            item(key = "noise_${group.key}") {
+                SidebarNoiseBucketRow(
+                    projectKey = group.key,
+                    count = breakdown.collapsibleNoiseSessions.size,
+                    expanded = noiseExpanded,
+                    nestedInHostSection = nestedInHostSection,
+                    onToggle = { onToggleNoiseExpanded(group.key) },
+                )
+            }
+            if (noiseExpanded) {
+                items(breakdown.collapsibleNoiseSessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+                    SessionDrawerRow(
+                        session = sess,
+                        selected = state.isActiveSession(sess.id, groupHostId),
+                        isPinned = false,
+                        allowPin = true,
+                        isUnread = false,
+                        groupedProjectDisplayName = group.displayName,
+                        nestedInHostSection = nestedInHostSection,
+                        draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                        onClick = {
+                            onDismissChrome()
+                            onSelectSessionOnHost(sess.id, groupHostId)
+                        },
+                        onTogglePin = { onTogglePin(sess.id, groupHostId) },
+                        onRename = {
+                            onDismissKeyboard()
+                            onRequestRenameSessionOnHost(sess, groupHostId)
+                        },
+                        allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                        onMoveWorkspace = {
+                            onDismissKeyboard()
+                            onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
+                        },
+                        onFork = null,
+                        showTopicActions = supportsTopics,
+                        onAssignToTopic = {
+                            onDismissKeyboard()
+                            onRequestAssignSessionTopic(sess, groupHostId)
+                        },
+                        onRegenerateTitle = {
+                            onDismissKeyboard()
+                            onRegenerateSessionTitleOnHost(sess.id, groupHostId)
+                        },
+                        onToggleArchive = {
+                            onDismissKeyboard()
+                            onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId)
+                        },
+                        onMarkRead = {
+                            onDismissKeyboard()
+                            onMarkSessionReadOnHost(sess.id, groupHostId)
+                        },
+                        onMarkUnread = {
+                            onDismissKeyboard()
+                            onMarkSessionUnreadOnHost(sess.id, groupHostId)
+                        },
+                    )
+                }
+            }
+        }
+    } else {
+        items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+            val isUnread = !sess.archived &&
+                sess.state != SessionState.RUNNING &&
+                sess.state != SessionState.WAITING_PERMISSION &&
+                state.isSessionUnread(sess.id, groupHostId)
+            SessionDrawerRow(
+                session = sess,
+                selected = state.isActiveSession(sess.id, groupHostId),
+                isPinned = false,
+                allowPin = true,
+                isUnread = isUnread,
+                groupedProjectDisplayName = group.displayName,
+                nestedInHostSection = nestedInHostSection,
+                draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                onClick = {
+                    onDismissChrome()
+                    onSelectSessionOnHost(sess.id, groupHostId)
+                },
+                onTogglePin = { onTogglePin(sess.id, groupHostId) },
+                onRename = {
+                    onDismissKeyboard()
+                    onRequestRenameSessionOnHost(sess, groupHostId)
+                },
+                allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                onMoveWorkspace = {
+                    onDismissKeyboard()
+                    onRequestMoveSessionWorkspaceOnHost(sess, groupHostId)
+                },
+                onFork = if (state.canForkSession(sess, groupHostId)) {
+                    {
+                        onDismissKeyboard()
+                        onRequestForkSessionOnHost(sess, groupHostId)
+                    }
+                } else {
+                    null
+                },
+                showTopicActions = supportsTopics,
+                onPromoteToTopic = {
+                    onDismissKeyboard()
+                    onRequestPromoteSessionToTopic(sess, groupHostId)
+                },
+                onAssignToTopic = {
+                    onDismissKeyboard()
+                    onRequestAssignSessionTopic(sess, groupHostId)
+                },
+                onDistillToTopic = if (state.topicsForHost(groupHostId).isNotEmpty()) {
+                    {
+                        onDismissKeyboard()
+                        onRequestDistillSessionToTopic(sess, groupHostId)
+                    }
+                } else {
+                    null
+                },
+                onRegenerateTitle = {
+                    onDismissKeyboard()
+                    onRegenerateSessionTitleOnHost(sess.id, groupHostId)
+                },
+                onToggleArchive = {
+                    onDismissKeyboard()
+                    onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId)
+                },
+                onMarkRead = {
+                    onDismissKeyboard()
+                    onMarkSessionReadOnHost(sess.id, groupHostId)
+                },
+                onMarkUnread = {
+                    onDismissKeyboard()
+                    onMarkSessionUnreadOnHost(sess.id, groupHostId)
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MobileProjectGroupHeader(
     group: SessionProjectGroup,
     collapsed: Boolean,
     showNewSessionButton: Boolean,
+    showNewTopicAction: Boolean = false,
     showRemoveButton: Boolean = false,
     showHostBadge: Boolean = false,
     nestedInHostSection: Boolean = false,
     reserveNewSessionSlot: Boolean = false,
     onToggleCollapse: () -> Unit,
     onNewSessionInProject: () -> Unit,
+    onNewTopicInProject: () -> Unit = {},
     onRemoveProject: () -> Unit = {},
 ) {
-    val hasSessions = group.sessions.isNotEmpty()
+    val hasSessions = group.sessions.isNotEmpty() || group.topicBreakdown?.hasTopics == true
+    var projectMenuOpen by remember(group.key) { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2605,7 +3025,14 @@ private fun MobileProjectGroupHeader(
             .padding(top = 4.dp, bottom = 1.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(Everforest.Bg1.copy(alpha = 0.45f))
-            .clickable(onClick = onToggleCollapse)
+            .combinedClickable(
+                onClick = onToggleCollapse,
+                onLongClick = if (showNewTopicAction) {
+                    { projectMenuOpen = true }
+                } else {
+                    null
+                },
+            )
             .heightIn(min = 36.dp)
             .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
             .testTag("project_group_header_${group.key}"),
@@ -2724,6 +3151,31 @@ private fun MobileProjectGroupHeader(
             Spacer(Modifier.size(28.dp))
         }
     }
+    if (showNewTopicAction) {
+        DropdownMenu(
+            expanded = projectMenuOpen,
+            onDismissRequest = { projectMenuOpen = false },
+            containerColor = Everforest.Bg1,
+        ) {
+            DropdownMenuItem(
+                text = { Text("在 ${group.displayName} 中新建会话", fontSize = 13.sp, color = Everforest.Fg) },
+                leadingIcon = { Icon(Icons.Rounded.Add, null, tint = Everforest.Green, modifier = Modifier.size(16.dp)) },
+                onClick = {
+                    projectMenuOpen = false
+                    onNewSessionInProject()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("新建专题…", fontSize = 13.sp, color = Everforest.Aqua) },
+                leadingIcon = { Icon(LeworkTopicIcon, null, tint = Everforest.Aqua, modifier = Modifier.size(16.dp)) },
+                onClick = {
+                    projectMenuOpen = false
+                    onNewTopicInProject()
+                },
+            )
+        }
+    }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2737,6 +3189,7 @@ private fun SessionDrawerRow(
     showQuickUnarchive: Boolean = false,
     groupedProjectDisplayName: String? = null,
     nestedInHostSection: Boolean = false,
+    nestedInTopic: Boolean = false,
     hostDisplayName: String? = null,
     draftPreview: String? = null,
     onClick: () -> Unit,
@@ -2745,6 +3198,11 @@ private fun SessionDrawerRow(
     allowMoveWorkspace: Boolean = true,
     onMoveWorkspace: () -> Unit = {},
     onFork: (() -> Unit)? = null,
+    showTopicActions: Boolean = false,
+    onInspectSessionTopic: (() -> Unit)? = null,
+    onPromoteToTopic: (() -> Unit)? = null,
+    onAssignToTopic: (() -> Unit)? = null,
+    onDistillToTopic: (() -> Unit)? = null,
     onRegenerateTitle: () -> Unit = {},
     onToggleArchive: () -> Unit = {},
     onMarkRead: () -> Unit = {},
@@ -2797,7 +3255,11 @@ private fun SessionDrawerRow(
         ) {
             Row(
                 modifier = Modifier.padding(
-                    start = if (groupedProjectDisplayName != null) 18.dp else 9.dp,
+                    start = when {
+                        nestedInTopic -> 28.dp
+                        groupedProjectDisplayName != null -> 18.dp
+                        else -> 9.dp
+                    },
                     end = 6.dp,
                     top = 7.5.dp,
                     bottom = 7.5.dp,
@@ -2807,14 +3269,23 @@ private fun SessionDrawerRow(
             ) {
                 SidebarSessionLeadingIndicator(session = session)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = session.title,
-                        fontSize = 13.sp,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (selected || effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (nestedInTopic && session.topicRole != null) {
+                            TopicRoleBadgePill(role = session.topicRole)
+                        }
+                        Text(
+                            text = session.title,
+                            fontSize = 13.sp,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (selected || effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     Text(
                         text = subtitleAnnotated,
                         fontSize = 11.sp,
@@ -3002,6 +3473,48 @@ private fun SessionDrawerRow(
                         onFork()
                     },
                 )
+            }
+            if (showTopicActions && !session.archived) {
+                if (onInspectSessionTopic != null) {
+                    DropdownMenuItem(
+                        text = { Text("查看所属专题", fontSize = 13.sp, color = Everforest.Aqua) },
+                        leadingIcon = { Icon(LeworkTopicIcon, null, tint = Everforest.Aqua, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onInspectSessionTopic()
+                        },
+                    )
+                }
+                if (onPromoteToTopic != null && session.topicId.isNullOrBlank()) {
+                    DropdownMenuItem(
+                        text = { Text("升级为专题…", fontSize = 13.sp, color = Everforest.Aqua) },
+                        leadingIcon = { Icon(LeworkTopicIcon, null, tint = Everforest.Aqua, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onPromoteToTopic()
+                        },
+                    )
+                }
+                if (onAssignToTopic != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (session.topicId.isNullOrBlank()) "归入专题…" else "更换或移出专题…", fontSize = 13.sp, color = Everforest.Fg) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null, tint = Everforest.Aqua, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onAssignToTopic()
+                        },
+                    )
+                }
+                if (onDistillToTopic != null) {
+                    DropdownMenuItem(
+                        text = { Text("沉淀要点到专题…", fontSize = 13.sp, color = Everforest.Fg) },
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = Everforest.BoldGold, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onDistillToTopic()
+                        },
+                    )
+                }
             }
             DropdownMenuItem(
                 text = { Text("智能生成标题", fontSize = 13.sp, color = Everforest.Fg) },

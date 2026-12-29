@@ -44,10 +44,13 @@ import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
 import dev.lework.ui.ExternalAppOpenerButton
 import dev.lework.ui.GitHubPrStatusPill
+import dev.lework.ui.LeworkTopicIcon
 import dev.lework.ui.SidebarUnreadDot
+import dev.lework.ui.TopicHeaderStatusPill
 import dev.lework.ui.isLocalHubHost
 
 internal enum class DesktopInspectorTab {
+    TOPIC,
     DIFF,
     PULL_REQUESTS,
     FILES,
@@ -169,6 +172,7 @@ internal fun DesktopWorkspaceHeader(
     onToggleTerminal: () -> Unit = {},
     onToggleInspector: () -> Unit,
     onOpenPullRequests: () -> Unit = {},
+    onOpenActiveTopic: () -> Unit = {},
     onSelectSession: (String) -> Unit,
     onSelectSessionOnHost: (sessionId: String, hostId: String?) -> Unit = { sid, _ -> onSelectSession(sid) },
     onNewSession: () -> Unit,
@@ -177,6 +181,8 @@ internal fun DesktopWorkspaceHeader(
     onForkSession: (() -> Unit)? = null,
     onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
+    onAssignSessionTopic: (() -> Unit)? = null,
+    onDistillSessionToTopic: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     val primaryPath = activeSession?.worktree?.baseRepoPath
@@ -280,6 +286,8 @@ internal fun DesktopWorkspaceHeader(
                 state.canInspectScopedGitDiff ||
                 (state.isFamilyMemberRole && state.activeSession != null && state.workspaces.isNotEmpty())
             val showRightTools = showOwnerWorkspaceTools || (showScopedInspector && showInspectorToggle)
+            val activeTopic = if (state.activeHubSupportsTopics) state.activeSessionTopic else null
+            val showTopicPill = showOwnerWorkspaceTools && activeTopic != null
             val showPrPill = showOwnerWorkspaceTools &&
                 state.githubPr.isGitHubReady &&
                 (state.githubPr.currentBranchPr != null || state.githubPr.prs.any { it.state == dev.lework.protocol.GitHubPrState.OPEN })
@@ -294,6 +302,7 @@ internal fun DesktopWorkspaceHeader(
                     (DesktopControlSize + 6.dp) +
                     (if (externalOpenPath.isNotBlank() && isLocalHost) DesktopControlSize + 6.dp else 0.dp) +
                     (if (showPrPill) 128.dp else 0.dp) +
+                    (if (showTopicPill) 144.dp else 0.dp) +
                     4.dp
             }
             val useSymmetricCenter = maxWidth >= 560.dp
@@ -319,17 +328,32 @@ internal fun DesktopWorkspaceHeader(
                     onForkSession = onForkSession,
                     onShareSession = onShareSession,
                     onMoveSessionWorkspace = onMoveSessionWorkspace,
+                    onAssignSessionTopic = onAssignSessionTopic,
+                    onDistillSessionToTopic = onDistillSessionToTopic,
                     onToggleArchiveSession = onToggleArchiveSession,
                 )
             }
 
-            // Right: GitHub PR status pill + external app opener (local hosts only) + right inspector drawer toggle
+            // Right: Topic status pill + GitHub PR status pill + external app opener (local hosts only) + right inspector drawer toggle
             if (showRightTools) {
                 Row(
                     modifier = Modifier.align(Alignment.CenterEnd),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (showOwnerWorkspaceTools && activeTopic != null) {
+                        LeworkTooltip(
+                            label = "专题「${activeTopic.title}」",
+                            subtitle = "点击查看专题简报、决策与待跟进事项",
+                        ) {
+                            TopicHeaderStatusPill(
+                                topic = activeTopic,
+                                active = activeInspectorTab == DesktopInspectorTab.TOPIC &&
+                                    state.topicsUi.inspectedTopicId == activeTopic.id,
+                                onClick = onOpenActiveTopic,
+                            )
+                        }
+                    }
                     if (showPrPill) {
                         val curPr = state.githubPr.currentBranchPr
                         LeworkTooltip(
@@ -401,6 +425,8 @@ private fun SessionSwitcherTrigger(
     onForkSession: (() -> Unit)? = null,
     onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
+    onAssignSessionTopic: (() -> Unit)? = null,
+    onDistillSessionToTopic: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     var switcherOpen by remember { mutableStateOf(false) }
@@ -573,6 +599,8 @@ private fun SessionSwitcherTrigger(
             onForkSession = onForkSession,
             onShareSession = onShareSession,
             onMoveSessionWorkspace = onMoveSessionWorkspace,
+            onAssignSessionTopic = onAssignSessionTopic,
+            onDistillSessionToTopic = onDistillSessionToTopic,
             onToggleArchiveSession = onToggleArchiveSession,
         )
     }
@@ -593,6 +621,8 @@ private fun SessionSwitcherDropdown(
     onForkSession: (() -> Unit)? = null,
     onShareSession: (() -> Unit)? = null,
     onMoveSessionWorkspace: (() -> Unit)? = null,
+    onAssignSessionTopic: (() -> Unit)? = null,
+    onDistillSessionToTopic: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     DropdownMenu(
@@ -763,6 +793,34 @@ private fun SessionSwitcherDropdown(
                     leadingIcon = { Icon(Icons.Rounded.Share, null, tint = Everforest.Aqua, modifier = Modifier.size(15.dp)) },
                     onClick = { onDismiss(); onShareSession() },
                     modifier = Modifier.testTag("active_session_share"),
+                )
+            }
+            if (onAssignSessionTopic != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (state.activeSessionTopic != null) "更换或移出专题…" else "归入专题…",
+                            fontSize = 12.5.sp,
+                            color = Everforest.Fg,
+                        )
+                    },
+                    leadingIcon = { Icon(LeworkTopicIcon, null, tint = Everforest.Aqua, modifier = Modifier.size(15.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onAssignSessionTopic()
+                    },
+                    modifier = Modifier.testTag("active_session_assign_topic"),
+                )
+            }
+            if (onDistillSessionToTopic != null) {
+                DropdownMenuItem(
+                    text = { Text("沉淀要点到专题…", fontSize = 12.5.sp, color = Everforest.Fg) },
+                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = Everforest.BoldGold, modifier = Modifier.size(15.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onDistillSessionToTopic()
+                    },
+                    modifier = Modifier.testTag("active_session_distill_topic"),
                 )
             }
             if (state.canMoveActiveSessionWorkspace && activeSession.worktree == null && onMoveSessionWorkspace != null) {

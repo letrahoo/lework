@@ -119,6 +119,9 @@ private fun MobileConsoleApp(
     var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
     var movingSessionId by remember { mutableStateOf<String?>(null) }
     var movingSessionHostId by remember { mutableStateOf<String?>(null) }
+    var topicEditorRequest by remember { mutableStateOf<TopicEditorRequest?>(null) }
+    var assigningTopicTarget by remember { mutableStateOf<Pair<SessionMeta, String?>?>(null) }
+    var deletingTopicTarget by remember { mutableStateOf<Pair<TopicSummary, String?>?>(null) }
     var waitingTriageOrigin by remember { mutableStateOf<WaitingTriageOrigin?>(null) }
     val waitingAttentionSnapshot = remember(state, waitingTriageOrigin) {
         resolveWaitingAttentionSnapshot(state, waitingTriageOrigin)
@@ -204,7 +207,9 @@ private fun MobileConsoleApp(
             showNotificationsSheet || showDiffSheet || showGitHubPrSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
             state.inspectedSubagent != null || state.activeFilePreview != null ||
             state.appUpdate.showUpdateDialog || state.activeQuickAction != null ||
-                state.pluginPanel.homeOpen || state.pluginPanel.receipt != null || movingSessionId != null
+                state.pluginPanel.homeOpen || state.pluginPanel.receipt != null || movingSessionId != null ||
+                state.topicsUi.inspectedTopicId != null || topicEditorRequest != null ||
+                assigningTopicTarget != null || deletingTopicTarget != null || state.topicsUi.isDistillOpen
     LaunchedEffect(anyOverlaySheetOpen) {
         if (anyOverlaySheetOpen) {
             dismissKeyboard()
@@ -401,6 +406,92 @@ private fun MobileConsoleApp(
                             onRegenerateSessionTitleOnHost = store::regenerateSessionTitle,
                             onToggleArchiveSession = store::archiveSession,
                             onToggleArchiveSessionOnHost = store::archiveSession,
+                            onToggleTopicCollapsed = { tid, hid ->
+                                store.topicController.toggleTopicCollapsed(tid, hid)
+                            },
+                            onInspectTopic = { tid, hid ->
+                                scope.launch { drawerState.close() }
+                                store.topicController.expandTopic(tid, hid)
+                                store.topicController.openTopicInspector(tid, hid)
+                            },
+                            onNewSessionInTopic = { topic, hid ->
+                                scope.launch { drawerState.close() }
+                                store.topicController.startNewDraftInTopic(topic, hostId = hid)
+                            },
+                            onRequestCreateTopicInWorkspace = { wsPath, hid ->
+                                scope.launch { drawerState.close() }
+                                topicEditorRequest = TopicEditorRequest(
+                                    hostId = hid,
+                                    initialPrimaryWorkspace = wsPath,
+                                )
+                            },
+                            onRequestPromoteSessionToTopic = { sess, hid ->
+                                scope.launch { drawerState.close() }
+                                topicEditorRequest = TopicEditorRequest(
+                                    hostId = hid,
+                                    initialPrimaryWorkspace = sess.worktree?.baseRepoPath
+                                        ?: sess.workspaces?.firstOrNull()
+                                        ?: sess.cwd,
+                                    initialTitle = sess.title,
+                                    promoteSessionId = sess.id,
+                                )
+                            },
+                            onRequestAssignSessionTopic = { sess, hid ->
+                                scope.launch { drawerState.close() }
+                                assigningTopicTarget = sess to hid
+                            },
+                            onRequestDistillSessionToTopic = { sess, hid ->
+                                scope.launch { drawerState.close() }
+                                val effectiveTopic = resolveEffectiveTopicForSession(sess, state.topicsForHost(hid))
+                                store.topicController.openDistillDialog(
+                                    sessionId = sess.id,
+                                    hostId = hid,
+                                    targetTopicId = effectiveTopic?.id,
+                                )
+                            },
+                            onTogglePinTopic = { topic, hid ->
+                                store.topicController.updateTopic(
+                                    topicId = topic.id,
+                                    pinned = !topic.pinned,
+                                    hostId = hid,
+                                )
+                            },
+                            onRequestEditTopic = { topic, hid ->
+                                scope.launch { drawerState.close() }
+                                val cached = state.topicsUi.inspectedTopic?.takeIf { it.id == topic.id }
+                                topicEditorRequest = TopicEditorRequest(
+                                    hostId = hid,
+                                    editingTopic = cached ?: TopicDetail(
+                                        id = topic.id,
+                                        title = topic.title,
+                                        goal = topic.goal,
+                                        primaryWorkspace = topic.primaryWorkspace,
+                                        linkedWorkspaces = topic.linkedWorkspaces,
+                                        briefPath = topic.briefPath,
+                                        status = topic.status,
+                                        pinned = topic.pinned,
+                                        createdAt = topic.createdAt,
+                                        updatedAt = topic.updatedAt,
+                                    ),
+                                )
+                            },
+                            onToggleArchiveTopic = { topic, hid ->
+                                val nextStatus = if (topic.status == TopicStatus.ARCHIVED) {
+                                    TopicStatus.ACTIVE
+                                } else {
+                                    TopicStatus.ARCHIVED
+                                }
+                                store.topicController.updateTopic(
+                                    topicId = topic.id,
+                                    status = nextStatus,
+                                    hostId = hid,
+                                )
+                            },
+                            onRequestDeleteTopic = { topic, hid ->
+                                scope.launch { drawerState.close() }
+                                deletingTopicTarget = topic to hid
+                            },
+                            onToggleNoiseExpanded = store.topicController::toggleNoiseProjectExpanded,
                             onOpenAppUpdate = {
                                 store.openAppUpdateDialog()
                             },
@@ -516,6 +607,24 @@ private fun MobileConsoleApp(
                             store.archiveSession(topActiveSess.id, !topActiveSess.archived)
                         },
                     )
+                    val activeTopic = if (state.activeHubSupportsTopics) state.activeSessionTopic else null
+                    if (activeTopic != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TopicHeaderStatusPill(
+                                topic = activeTopic,
+                                active = state.topicsUi.inspectedTopicId == activeTopic.id,
+                                onClick = {
+                                    dismissKeyboard()
+                                    store.topicController.openTopicInspector(activeTopic.id, state.effectiveActiveHostId)
+                                },
+                            )
+                        }
+                    }
                     ArtifactsQuickBar(
                         state = state,
                         onOpenArtifacts = { artId ->
@@ -878,6 +987,15 @@ private fun MobileConsoleApp(
                         dismissKeyboard()
                         store.openDraftForkMemoryPreview()
                     },
+                    onSelectDraftTopicIntent = store.topicController::setDraftTopicIntent,
+                    onToggleDraftTopicIncludeContext = store.topicController::setDraftTopicIncludeContext,
+                    onOpenDraftTopicInspector = {
+                        dismissKeyboard()
+                        state.activeDraftTopicBinding?.let { b ->
+                            store.topicController.openTopicInspector(b.topicId, b.hostId)
+                        }
+                    },
+                    onClearDraftTopicBinding = store.topicController::clearDraftTopicBinding,
                     onSelectMentionFile = { relPath ->
                         val (nextText, nextCursor) = replaceMentionAtCursor(
                             text = promptField.text,
@@ -1297,6 +1415,213 @@ private fun MobileConsoleApp(
                     },
                 )
             }
+        }
+
+        if (state.topicsUi.inspectedTopicId != null) {
+            ModalBottomSheet(
+                onDismissRequest = store.topicController::closeTopicInspector,
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                TopicInspectorSheet(
+                    topicsUi = state.topicsUi,
+                    activeSession = state.activeSession,
+                    onRefresh = { store.topicController.refreshInspectedTopic() },
+                    onNewSessionInTopic = { topic, intent ->
+                        store.topicController.closeTopicInspector()
+                        store.topicController.startNewDraftInTopic(
+                            topic = topic,
+                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                            intent = intent,
+                        )
+                    },
+                    onOpenSession = { sid ->
+                        store.topicController.closeTopicInspector()
+                        store.selectSession(sid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                    },
+                    onUnbindSession = { sid ->
+                        store.topicController.bindSessionToTopic(
+                            sessionId = sid,
+                            topicId = null,
+                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                        )
+                    },
+                    onOpenDistillSession = { sid, tid ->
+                        store.topicController.openDistillDialog(
+                            sessionId = sid,
+                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                            targetTopicId = tid,
+                        )
+                    },
+                    onOpenBriefFile = { path ->
+                        store.openLinkedFilePreview(rawTarget = path, baseDirectory = null)
+                    },
+                    onEditTopic = { detail ->
+                        topicEditorRequest = TopicEditorRequest(
+                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                            editingTopic = detail,
+                        )
+                    },
+                    onTogglePin = { detail ->
+                        store.topicController.updateTopic(
+                            topicId = detail.id,
+                            pinned = !detail.pinned,
+                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                        )
+                    },
+                    onToggleArchive = { detail ->
+                        store.topicController.updateTopic(
+                            topicId = detail.id,
+                            status = if (detail.status == TopicStatus.ARCHIVED) TopicStatus.ACTIVE else TopicStatus.ARCHIVED,
+                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                        )
+                    },
+                    onRequestDeleteTopic = { detail ->
+                        deletingTopicTarget = detail.toTopicSummary() to (state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                    },
+                    onUpsertItem = { tid, input ->
+                        store.topicController.upsertItem(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                    },
+                    onDeleteItem = { tid, iid ->
+                        store.topicController.deleteItem(tid, iid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                    },
+                    onUpsertDecision = { tid, input ->
+                        store.topicController.upsertDecision(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                    },
+                    onDeleteDecision = { tid, did ->
+                        store.topicController.deleteDecision(tid, did, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                    },
+                    onDismissFeedback = store.topicController::clearFeedback,
+                    showHeaderTitle = true,
+                    modifier = Modifier.heightIn(max = 620.dp),
+                )
+            }
+        }
+
+        val mobileTopicEditor = topicEditorRequest
+        if (mobileTopicEditor != null) {
+            ModalBottomSheet(
+                onDismissRequest = { topicEditorRequest = null },
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                TopicEditorDialogContent(
+                    request = mobileTopicEditor,
+                    discoveredBriefs = state.topicsUi.discoveredBriefs,
+                    discoveringBriefs = state.topicsUi.discoveringBriefs,
+                    busy = state.topicsUi.busy,
+                    onDiscoverBriefs = { ws -> store.topicController.discoverBriefs(ws, mobileTopicEditor.hostId) },
+                    onConfirmCreate = { title, ws, goal, brief, linked ->
+                        store.topicController.createTopic(
+                            title = title,
+                            primaryWorkspace = ws,
+                            goal = goal,
+                            briefPath = brief,
+                            linkedWorkspaces = linked.takeIf { it.isNotEmpty() },
+                            bindSessionId = mobileTopicEditor.promoteSessionId,
+                            hostId = mobileTopicEditor.hostId,
+                            onCreated = { topicEditorRequest = null },
+                        )
+                    },
+                    onConfirmUpdate = { tid, title, goal, brief, clearBrief, linked ->
+                        store.topicController.updateTopic(
+                            topicId = tid,
+                            title = title,
+                            goal = goal,
+                            briefPath = brief,
+                            clearBriefPath = clearBrief.takeIf { it },
+                            linkedWorkspaces = linked,
+                            hostId = mobileTopicEditor.hostId,
+                            onUpdated = { topicEditorRequest = null },
+                        )
+                    },
+                    onDismiss = { topicEditorRequest = null },
+                )
+            }
+        }
+
+        val mobileAssignTarget = assigningTopicTarget
+        if (mobileAssignTarget != null) {
+            val (sess, hostId) = mobileAssignTarget
+            ModalBottomSheet(
+                onDismissRequest = { assigningTopicTarget = null },
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                AssignSessionTopicDialogContent(
+                    session = sess,
+                    topics = state.topicsForHost(hostId),
+                    busy = state.topicsUi.busy,
+                    onBind = { tid, role ->
+                        store.topicController.bindSessionToTopic(
+                            sessionId = sess.id,
+                            topicId = tid,
+                            role = role,
+                            hostId = hostId,
+                            onDone = { assigningTopicTarget = null },
+                        )
+                    },
+                    onCreateNewFromSession = {
+                        assigningTopicTarget = null
+                        topicEditorRequest = TopicEditorRequest(
+                            hostId = hostId,
+                            initialPrimaryWorkspace = sess.worktree?.baseRepoPath
+                                ?: sess.workspaces?.firstOrNull()
+                                ?: sess.cwd,
+                            initialTitle = sess.title,
+                            promoteSessionId = sess.id,
+                        )
+                    },
+                    onDismiss = { assigningTopicTarget = null },
+                )
+            }
+        }
+
+        if (state.topicsUi.isDistillOpen) {
+            val distillHostId = state.topicsUi.distillHostId ?: state.effectiveActiveHostId
+            val distillSid = state.topicsUi.distillSessionId
+            val distillSess = distillSid?.let { sid ->
+                distillHostId?.let { hid -> state.connectedHosts[hid]?.sessions?.firstOrNull { it.id == sid } }
+                    ?: state.sessions.firstOrNull { it.id == sid }
+            }
+            val alreadyBound = distillSess?.topicId != null && distillSess.topicId == state.topicsUi.distillTargetTopicId
+            ModalBottomSheet(
+                onDismissRequest = store.topicController::closeDistillDialog,
+                containerColor = Everforest.Bg1,
+                contentColor = Everforest.Fg,
+            ) {
+                DistillToTopicDialogContent(
+                    topicsUi = state.topicsUi,
+                    topics = state.topicsForHost(distillHostId),
+                    sessionIsBoundToTarget = alreadyBound,
+                    onSelectTopic = store.topicController::selectDistillTargetTopic,
+                    onApply = { tid, decs, items, alsoBind ->
+                        store.topicController.applyDistilledUpdates(
+                            topicId = tid,
+                            decisions = decs,
+                            items = items,
+                            alsoBindSession = alsoBind,
+                            onApplied = {
+                                store.topicController.openTopicInspector(tid, distillHostId)
+                            },
+                        )
+                    },
+                    onDismiss = store.topicController::closeDistillDialog,
+                )
+            }
+        }
+
+        val mobileDeleteTarget = deletingTopicTarget
+        if (mobileDeleteTarget != null) {
+            val (topic, hostId) = mobileDeleteTarget
+            DeleteTopicConfirmDialog(
+                topicTitle = topic.title,
+                onConfirm = {
+                    deletingTopicTarget = null
+                    store.topicController.deleteTopic(topic.id, hostId)
+                },
+                onDismiss = { deletingTopicTarget = null },
+            )
         }
 
         val inspectedSub = state.inspectedSubagent

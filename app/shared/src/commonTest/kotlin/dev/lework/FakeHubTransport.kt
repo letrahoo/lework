@@ -45,6 +45,45 @@ class FakeHubTransport : HubTransport {
     )
     override val alerts: SharedFlow<NotificationAlert> = _alerts.asSharedFlow()
 
+    private val _topicUpdates = MutableSharedFlow<List<TopicSummary>>(
+        replay = 0,
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val topicUpdates: SharedFlow<List<TopicSummary>> = _topicUpdates.asSharedFlow()
+
+    val fakeTopics: MutableList<TopicDetail> = mutableListOf()
+    val createSessionInTopicCalls = mutableListOf<Triple<String, TopicRole?, TopicIntent?>>()
+    val composeTopicContextCalls = mutableListOf<Pair<String, TopicIntent?>>()
+    var fakeDiscoveredBriefs: List<DiscoveredTopicBrief> = emptyList()
+    var fakeDistillUpdates: TopicExtractedUpdates? = null
+    var fakeUnlockedItemIdsOnUpsert: List<String> = emptyList()
+
+    fun emitTopicsUpdate(summaries: List<TopicSummary> = fakeTopics.map { it.toSummary() }) {
+        _topicUpdates.tryEmit(summaries)
+    }
+
+    private fun TopicDetail.toSummary(): TopicSummary = TopicSummary(
+        id = id,
+        title = title,
+        goal = goal,
+        primaryWorkspace = primaryWorkspace,
+        linkedWorkspaces = linkedWorkspaces,
+        briefPath = briefPath,
+        status = status,
+        pinned = pinned,
+        activeWriterSessionId = activeWriterSessionId,
+        sessionCount = sessions.size,
+        openItemCount = items.count { it.status != TopicItemStatus.DONE },
+        needsConfirmationCount = items.count { it.status == TopicItemStatus.NEEDS_CONFIRMATION } +
+            decisions.count { it.status == TopicDecisionStatus.NEEDS_CONFIRMATION },
+        p0Count = items.count { it.status != TopicItemStatus.DONE && it.priority == TopicItemPriority.P0 },
+        waitingCount = items.count { it.status == TopicItemStatus.WAITING },
+        decisionCount = decisions.size,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+
     var notificationSupported: Boolean = true
     var notificationSettings: NotificationSettings = NotificationSettings()
     val notificationChannels: MutableList<NotificationChannelSummary> = mutableListOf()
@@ -1950,6 +1989,257 @@ class FakeHubTransport : HubTransport {
             snapshot = buildNotificationSnapshot(),
         )
     }
+
+    override suspend fun createSessionInTopic(
+        engineId: String,
+        cwd: String,
+        topicId: String,
+        topicRole: TopicRole?,
+        topicIntent: TopicIntent?,
+        workspaces: List<String>?,
+        useWorktree: Boolean?,
+        worktreeBranch: String?,
+        title: String?,
+        providerId: String?,
+        modelId: String?,
+        reasoningEffort: ReasoningEffort?,
+        mode: SessionMode?,
+    ): SessionMeta {
+        createSessionInTopicCalls.add(Triple(topicId, topicRole, topicIntent))
+        val base = createSession(
+            engineId = engineId,
+            cwd = cwd,
+            workspaces = workspaces,
+            useWorktree = useWorktree,
+            worktreeBranch = worktreeBranch,
+            title = title,
+            providerId = providerId,
+            modelId = modelId,
+            reasoningEffort = reasoningEffort,
+            mode = mode,
+        )
+        val bound = base.copy(topicId = topicId, topicRole = topicRole)
+        val idx = sessions.indexOfFirst { it.id == bound.id }
+        if (idx >= 0) sessions[idx] = bound
+        return bound
+    }
+
+    override suspend fun listTopics(
+        workspace: String?,
+        includeArchived: Boolean,
+    ): List<TopicSummary> = fakeTopics
+        .filter { includeArchived || it.status == TopicStatus.ACTIVE }
+        .filter { workspace.isNullOrBlank() || it.primaryWorkspace == workspace }
+        .map { it.toSummary() }
+
+    override suspend fun getTopic(topicId: String): TopicDetail {
+        val t = fakeTopics.firstOrNull { it.id == topicId }
+            ?: throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Topic not found: $topicId")
+        val boundSessions = sessions.filter { it.topicId == topicId }
+        return t.copy(sessions = boundSessions, sessionCount = boundSessions.size)
+    }
+
+    override suspend fun createTopic(params: TopicCreateParams): TopicMutationResult {
+        val detail = TopicDetail(
+            id = "topic_fake_${fakeTopics.size + 1}",
+            title = params.title,
+            goal = params.goal,
+            primaryWorkspace = params.primaryWorkspace,
+            linkedWorkspaces = params.linkedWorkspaces.orEmpty(),
+            briefPath = params.briefPath,
+            status = TopicStatus.ACTIVE,
+            pinned = params.pinned == true,
+            createdAt = 1_700_000_000_000L,
+            updatedAt = 1_700_000_000_000L,
+        )
+        fakeTopics.add(detail)
+        val summaries = fakeTopics.map { it.toSummary() }
+        _topicUpdates.tryEmit(summaries)
+        return TopicMutationResult(topic = detail, topics = summaries)
+    }
+
+    override suspend fun updateTopic(params: TopicUpdateParams): TopicMutationResult {
+        val idx = fakeTopics.indexOfFirst { it.id == params.topicId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Topic not found")
+        val prev = fakeTopics[idx]
+        val updated = prev.copy(
+            title = params.title ?: prev.title,
+            goal = params.goal ?: prev.goal,
+            primaryWorkspace = params.primaryWorkspace ?: prev.primaryWorkspace,
+            linkedWorkspaces = params.linkedWorkspaces ?: prev.linkedWorkspaces,
+            briefPath = if (params.clearBriefPath == true) null else (params.briefPath ?: prev.briefPath),
+            status = params.status ?: prev.status,
+            pinned = params.pinned ?: prev.pinned,
+            updatedAt = prev.updatedAt + 100L,
+        )
+        fakeTopics[idx] = updated
+        val summaries = fakeTopics.map { it.toSummary() }
+        _topicUpdates.tryEmit(summaries)
+        return TopicMutationResult(topic = updated, topics = summaries)
+    }
+
+    override suspend fun deleteTopic(topicId: String): TopicDeleteResult {
+        fakeTopics.removeAll { it.id == topicId }
+        for (i in sessions.indices) {
+            if (sessions[i].topicId == topicId) {
+                sessions[i] = sessions[i].copy(topicId = null, topicRole = null)
+            }
+        }
+        val summaries = fakeTopics.map { it.toSummary() }
+        _topicUpdates.tryEmit(summaries)
+        return TopicDeleteResult(ok = true, topics = summaries)
+    }
+
+    override suspend fun bindSessionToTopic(
+        sessionId: String,
+        topicId: String?,
+        role: TopicRole?,
+    ): TopicBindSessionResult {
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        val prev = if (idx >= 0) sessions[idx] else SessionMeta(
+            id = sessionId,
+            engineId = "claude",
+            cwd = "/workspace/lework",
+            title = "Session",
+            state = SessionState.IDLE,
+            createdAt = 1L,
+            updatedAt = 2L,
+            lastSeq = 0,
+        )
+        val next = prev.copy(topicId = topicId, topicRole = if (topicId == null) null else role)
+        if (idx >= 0) sessions[idx] = next else sessions.add(next)
+        val summaries = fakeTopics.map { it.toSummary() }
+        _topicUpdates.tryEmit(summaries)
+        return TopicBindSessionResult(session = next, topics = summaries)
+    }
+
+    override suspend fun upsertTopicDecision(
+        topicId: String,
+        decision: TopicDecisionInput,
+    ): TopicUpsertDecisionResult {
+        val idx = fakeTopics.indexOfFirst { it.id == topicId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Topic not found")
+        val prev = fakeTopics[idx]
+        val d = TopicDecision(
+            id = decision.id ?: "dec_fake_${prev.decisions.size + 1}",
+            title = decision.title,
+            summary = decision.summary,
+            status = decision.status ?: TopicDecisionStatus.ACTIVE,
+            rationale = decision.rationale,
+            evidence = decision.evidence.orEmpty(),
+            createdAt = 1_700_000_000_000L,
+            updatedAt = 1_700_000_001_000L,
+        )
+        val nextDecs = prev.decisions.filterNot { it.id == d.id } + d
+        val updated = prev.copy(decisions = nextDecs, decisionCount = nextDecs.size, updatedAt = prev.updatedAt + 100L)
+        fakeTopics[idx] = updated
+        val summaries = fakeTopics.map { it.toSummary() }
+        _topicUpdates.tryEmit(summaries)
+        return TopicUpsertDecisionResult(decision = d, topic = updated, topics = summaries)
+    }
+
+    override suspend fun deleteTopicDecision(topicId: String, decisionId: String): TopicDeleteChildResult {
+        val idx = fakeTopics.indexOfFirst { it.id == topicId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Topic not found")
+        val prev = fakeTopics[idx]
+        val nextDecs = prev.decisions.filterNot { it.id == decisionId }
+        val updated = prev.copy(decisions = nextDecs, decisionCount = nextDecs.size)
+        fakeTopics[idx] = updated
+        val summaries = fakeTopics.map { it.toSummary() }
+        return TopicDeleteChildResult(ok = true, topic = updated, topics = summaries)
+    }
+
+    override suspend fun upsertTopicItem(
+        topicId: String,
+        item: TopicItemInput,
+    ): TopicUpsertItemResult {
+        val idx = fakeTopics.indexOfFirst { it.id == topicId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Topic not found")
+        val prev = fakeTopics[idx]
+        val created = TopicItem(
+            id = item.id ?: "item_fake_${prev.items.size + 1}",
+            title = item.title,
+            summary = item.summary,
+            kind = item.kind ?: TopicItemKind.FOLLOWUP,
+            priority = item.priority ?: TopicItemPriority.P1,
+            status = item.status ?: TopicItemStatus.IN_PROGRESS,
+            waitingFor = item.waitingFor,
+            blockedByIds = item.blockedByIds.orEmpty(),
+            acceptanceCriteria = item.acceptanceCriteria,
+            evidence = item.evidence.orEmpty(),
+            createdAt = 1_700_000_000_000L,
+            updatedAt = 1_700_000_001_000L,
+        )
+        val nextItems = prev.items.filterNot { it.id == created.id } + created
+        val updated = prev.copy(
+            items = nextItems,
+            openItemCount = nextItems.count { it.status != TopicItemStatus.DONE },
+            updatedAt = prev.updatedAt + 100L,
+        )
+        fakeTopics[idx] = updated
+        val summaries = fakeTopics.map { it.toSummary() }
+        _topicUpdates.tryEmit(summaries)
+        return TopicUpsertItemResult(
+            item = created,
+            unlockedItemIds = fakeUnlockedItemIdsOnUpsert,
+            topic = updated,
+            topics = summaries,
+        )
+    }
+
+    override suspend fun deleteTopicItem(topicId: String, itemId: String): TopicDeleteChildResult {
+        val idx = fakeTopics.indexOfFirst { it.id == topicId }
+        if (idx < 0) throw dev.lework.transport.RpcCallException(ErrorCode.NOT_FOUND, "Topic not found")
+        val prev = fakeTopics[idx]
+        val nextItems = prev.items.filterNot { it.id == itemId }
+        val updated = prev.copy(items = nextItems, openItemCount = nextItems.count { it.status != TopicItemStatus.DONE })
+        fakeTopics[idx] = updated
+        val summaries = fakeTopics.map { it.toSummary() }
+        return TopicDeleteChildResult(ok = true, topic = updated, topics = summaries)
+    }
+
+    override suspend fun composeTopicContext(
+        topicId: String,
+        intent: TopicIntent?,
+        includeBrief: Boolean?,
+        focus: String?,
+    ): TopicContextPreview {
+        composeTopicContextCalls.add(topicId to intent)
+        val t = fakeTopics.firstOrNull { it.id == topicId }
+        val effIntent = intent ?: TopicIntent.CODING
+        return TopicContextPreview(
+            topicId = topicId,
+            topicTitle = t?.title ?: "Topic",
+            intent = effIntent,
+            promptPrefix = "<topic_context intent=\"${effIntent.name.lowercase()}\">\n# ${t?.title ?: "Topic"}\n</topic_context>",
+            decisionCount = t?.decisions?.size ?: 0,
+            itemCount = t?.items?.count { it.status != TopicItemStatus.DONE } ?: 0,
+            briefPath = t?.briefPath,
+        )
+    }
+
+    override suspend fun extractTopicUpdates(topicId: String, sessionId: String): TopicExtractedUpdates =
+        fakeDistillUpdates ?: TopicExtractedUpdates(
+            topicId = topicId,
+            sessionId = sessionId,
+            sessionTitle = sessions.firstOrNull { it.id == sessionId }?.title ?: "Session",
+            decisions = listOf(
+                TopicExtractedDecisionDraft(
+                    title = "统一采用渐进式专题模型",
+                    summary = "目录内专题与独立会话按最近活跃时间平权并列",
+                    status = TopicDecisionStatus.ACTIVE,
+                ),
+            ),
+            items = listOf(
+                TopicExtractedItemDraft(
+                    title = "补充移动端专题抽屉回归测试",
+                    priority = TopicItemPriority.P1,
+                    status = TopicItemStatus.IN_PROGRESS,
+                ),
+            ),
+        )
+
+    override suspend fun discoverTopicBriefs(workspace: String?): List<DiscoveredTopicBrief> = fakeDiscoveredBriefs
 
     override suspend fun disconnect() {
         disconnectCallCount++
