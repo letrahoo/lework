@@ -1,0 +1,197 @@
+package dev.lework
+
+import dev.lework.protocol.IncomingRpcFrame
+import dev.lework.protocol.ProtocolJson
+import dev.lework.protocol.SessionForkOrigin
+import dev.lework.protocol.SessionForkStrategy
+import dev.lework.protocol.SessionMeta
+import dev.lework.protocol.SessionState
+import dev.lework.protocol.TopicRole
+import dev.lework.protocol.TopicStatus
+import dev.lework.protocol.TopicSummary
+import dev.lework.protocol.WORK_TOPICS_CAPABILITY
+import dev.lework.protocol.decodeIncomingRpcFrame
+import dev.lework.store.buildProjectTopicBreakdowns
+import dev.lework.store.isCollapsibleNoiseSession
+import dev.lework.store.topicRoleLabel
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class TopicGroupingTest {
+
+    private fun session(
+        id: String,
+        cwd: String,
+        title: String,
+        engineId: String = "agy",
+        state: SessionState = SessionState.IDLE,
+        topicId: String? = null,
+        topicRole: TopicRole? = null,
+        model: String? = "gemini-neon",
+        lastSeq: Int = 10,
+        updatedAt: Long = 1000L,
+        forkedFrom: SessionForkOrigin? = null,
+        artifactCount: Int? = null,
+    ) = SessionMeta(
+        id = id,
+        engineId = engineId,
+        cwd = cwd,
+        title = title,
+        state = state,
+        createdAt = updatedAt - 100L,
+        updatedAt = updatedAt,
+        lastSeq = lastSeq,
+        topicId = topicId,
+        topicRole = topicRole,
+        model = model,
+        forkedFrom = forkedFrom,
+        artifactCount = artifactCount,
+    )
+
+    @Test
+    fun `folds cross-directory worktree sessions and multi-engine sessions into parent topic`() {
+        val topic = TopicSummary(
+            id = "topic_ugc",
+            title = "AI UGC 私有预览与发布",
+            primaryWorkspace = "/work/gecko",
+            linkedWorkspaces = listOf("/work/gecko/home-repo/workspaces/online-private-preview"),
+            status = TopicStatus.ACTIVE,
+            pinned = true,
+            sessionCount = 3,
+            openItemCount = 4,
+            needsConfirmationCount = 1,
+            p0Count = 2,
+            waitingCount = 1,
+            decisionCount = 3,
+            createdAt = 1000L,
+            updatedAt = 5000L,
+        )
+
+        val mainSess = session(
+            id = "s_main",
+            cwd = "/work/gecko",
+            title = "AI UGC 需求主线",
+            engineId = "agy",
+            state = SessionState.RUNNING,
+            topicId = "topic_ugc",
+            topicRole = TopicRole.MAIN,
+            updatedAt = 5000L,
+        )
+        val designSess = session(
+            id = "s_design",
+            cwd = "/work/gecko",
+            title = "AI UGC 技术方案",
+            engineId = "codex",
+            state = SessionState.RUNNING,
+            topicId = "topic_ugc",
+            topicRole = TopicRole.DESIGN,
+            updatedAt = 4800L,
+        )
+        // Resides in a linked sub-worktree directory WITHOUT an explicit topicId
+        val reviewSess = session(
+            id = "s_review",
+            cwd = "/work/gecko/home-repo/workspaces/online-private-preview",
+            title = "上线前代码与设计深度评审",
+            engineId = "claude",
+            updatedAt = 4900L,
+        )
+        val adHocSess = session(
+            id = "s_adhoc",
+            cwd = "/work/gecko",
+            title = "节前封网规定",
+            updatedAt = 4000L,
+        )
+        val noiseSess = session(
+            id = "s_probe",
+            cwd = "/work/gecko",
+            title = "Simple Connectivity Test",
+            engineId = "claude",
+            lastSeq = 2,
+            updatedAt = 4500L,
+        )
+
+        val breakdowns = buildProjectTopicBreakdowns(
+            sessions = listOf(mainSess, designSess, reviewSess, adHocSess, noiseSess),
+            topics = listOf(topic),
+        )
+
+        // Sub-worktree review session folded into `/work/gecko` instead of spawning a split project node!
+        assertEquals(1, breakdowns.size)
+        val gecko = breakdowns.single()
+        assertEquals("/work/gecko", gecko.projectGroup.fullPath)
+        assertTrue(gecko.hasTopics)
+        assertEquals(1, gecko.topics.size)
+
+        val topicBucket = gecko.topics.single()
+        assertEquals("topic_ugc", topicBucket.topic.id)
+        assertEquals(setOf("s_main", "s_design", "s_review"), topicBucket.sessions.map { it.id }.toSet())
+        assertEquals(2, topicBucket.runningCount)
+        assertTrue(topicBucket.hasConcurrentWriters)
+
+        assertEquals(listOf("s_adhoc"), gecko.otherSessions.map { it.id })
+        assertEquals(listOf("s_probe"), gecko.collapsibleNoiseSessions.map { it.id })
+        assertEquals("主线", topicRoleLabel(TopicRole.MAIN))
+        assertEquals("评审", topicRoleLabel(TopicRole.REVIEW))
+    }
+
+    @Test
+    fun `never collapses active, draft, artifact-bearing, or topic-bound sessions as noise`() {
+        val syntheticErr = session(id = "s1", cwd = "/w", title = "Query", model = "<synthetic>", lastSeq = 2)
+        assertTrue(isCollapsibleNoiseSession(syntheticErr))
+
+        val emptyFork = session(
+            id = "s2",
+            cwd = "/w",
+            title = "空分支",
+            lastSeq = 1,
+            forkedFrom = SessionForkOrigin(parentSessionId = "s0", strategy = SessionForkStrategy.MEMORY),
+        )
+        assertTrue(isCollapsibleNoiseSession(emptyFork))
+
+        // Protected cases
+        assertFalse(isCollapsibleNoiseSession(syntheticErr, hasDraft = true))
+        assertFalse(isCollapsibleNoiseSession(syntheticErr.copy(topicId = "topic_1")))
+        assertFalse(isCollapsibleNoiseSession(syntheticErr.copy(state = SessionState.RUNNING)))
+        assertFalse(isCollapsibleNoiseSession(syntheticErr.copy(artifactCount = 1)))
+    }
+
+    @Test
+    fun `decodes topics updated notification frame and preserves capability constant`() {
+        assertEquals("feature.work-topics.v1", WORK_TOPICS_CAPABILITY)
+        val raw = """
+            {
+              "jsonrpc": "2.0",
+              "method": "topics.updated",
+              "params": {
+                "topics": [
+                  {
+                    "id": "topic_1",
+                    "title": "AI UGC 私有预览",
+                    "primaryWorkspace": "/work/gecko",
+                    "linkedWorkspaces": [],
+                    "status": "active",
+                    "pinned": true,
+                    "sessionCount": 4,
+                    "openItemCount": 3,
+                    "needsConfirmationCount": 1,
+                    "p0Count": 2,
+                    "waitingCount": 1,
+                    "decisionCount": 2,
+                    "createdAt": 1700000000000,
+                    "updatedAt": 1700000002000
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val frame = decodeIncomingRpcFrame(raw)
+        assertIs<IncomingRpcFrame.TopicsUpdated>(frame)
+        assertEquals(1, frame.topics.size)
+        assertEquals("AI UGC 私有预览", frame.topics.single().title)
+        assertEquals(2, frame.topics.single().p0Count)
+        assertTrue(ProtocolJson.encodeToString(TopicSummary.serializer(), frame.topics.single()).contains("topic_1"))
+    }
+}

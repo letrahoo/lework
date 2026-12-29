@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 
 const val PROTOCOL_VERSION: Int = 1
 const val SESSION_MEMORY_FORK_CAPABILITY: String = "feature.session-memory-fork.v1"
+const val WORK_TOPICS_CAPABILITY: String = "feature.work-topics.v1"
 
 object ErrorCode {
     const val PARSE_ERROR = -32700
@@ -418,6 +419,8 @@ data class SessionMeta(
     val worktree: SessionWorktreeInfo? = null,
     val automation: AutomationSessionRef? = null,
     val forkedFrom: SessionForkOrigin? = null,
+    val topicId: String? = null,
+    val topicRole: TopicRole? = null,
     val title: String,
     val autoTitle: String? = null,
     val customTitle: String? = null,
@@ -878,6 +881,9 @@ data class SessionCreateParams(
     val modelId: String? = null,
     val reasoningEffort: ReasoningEffort? = null,
     val mode: SessionMode? = null,
+    val topicId: String? = null,
+    val topicRole: TopicRole? = null,
+    val topicIntent: TopicIntent? = null,
 )
 
 @Serializable
@@ -2657,4 +2663,398 @@ data class NotificationTestResult(
     val deliveredCount: Int,
     val results: List<NotificationDeliveryRecord> = emptyList(),
     val snapshot: NotificationConfigSnapshot,
+)
+
+@Serializable
+enum class TopicStatus {
+    @SerialName("active") ACTIVE,
+    @SerialName("archived") ARCHIVED,
+}
+
+@Serializable
+enum class TopicRole {
+    @SerialName("main") MAIN,
+    @SerialName("design") DESIGN,
+    @SerialName("research") RESEARCH,
+    @SerialName("review") REVIEW,
+    @SerialName("debug") DEBUG,
+    @SerialName("ops") OPS,
+}
+
+@Serializable
+enum class TopicIntent {
+    @SerialName("design") DESIGN,
+    @SerialName("coding") CODING,
+    @SerialName("review") REVIEW,
+    @SerialName("debug") DEBUG,
+    @SerialName("verify") VERIFY,
+    @SerialName("general") GENERAL,
+}
+
+@Serializable
+enum class TopicDecisionStatus {
+    @SerialName("active") ACTIVE,
+    @SerialName("needs_confirmation") NEEDS_CONFIRMATION,
+    @SerialName("superseded") SUPERSEDED,
+}
+
+@Serializable
+enum class TopicItemStatus {
+    @SerialName("needs_confirmation") NEEDS_CONFIRMATION,
+    @SerialName("in_progress") IN_PROGRESS,
+    @SerialName("waiting") WAITING,
+    @SerialName("pending_verify") PENDING_VERIFY,
+    @SerialName("done") DONE,
+}
+
+@Serializable
+enum class TopicItemPriority {
+    @SerialName("p0") P0,
+    @SerialName("p1") P1,
+    @SerialName("p2") P2,
+}
+
+@Serializable
+enum class TopicItemKind {
+    @SerialName("risk") RISK,
+    @SerialName("requirement") REQUIREMENT,
+    @SerialName("decision") DECISION,
+    @SerialName("followup") FOLLOWUP,
+    @SerialName("cleanup") CLEANUP,
+    @SerialName("verification") VERIFICATION,
+}
+
+@Serializable
+data class TopicEvidenceRef(
+    val sessionId: String,
+    val sessionTitle: String? = null,
+    val messageSeq: Int? = null,
+    val ts: Long? = null,
+    val note: String? = null,
+)
+
+@Serializable
+data class TopicExternalLink(
+    val label: String,
+    val url: String,
+    val kind: String? = null,
+)
+
+@Serializable
+data class TopicDecision(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val status: TopicDecisionStatus,
+    val rationale: String? = null,
+    val supersededById: String? = null,
+    val evidence: List<TopicEvidenceRef> = emptyList(),
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Serializable
+data class TopicDecisionInput(
+    val id: String? = null,
+    val title: String,
+    val summary: String,
+    val status: TopicDecisionStatus? = null,
+    val rationale: String? = null,
+    val supersededById: String? = null,
+    val evidence: List<TopicEvidenceRef>? = null,
+)
+
+@Serializable
+data class TopicItem(
+    val id: String,
+    val title: String,
+    val summary: String? = null,
+    val kind: TopicItemKind,
+    val priority: TopicItemPriority,
+    val status: TopicItemStatus,
+    val waitingFor: String? = null,
+    val blockedByIds: List<String> = emptyList(),
+    val acceptanceCriteria: String? = null,
+    val evidence: List<TopicEvidenceRef> = emptyList(),
+    val createdAt: Long,
+    val updatedAt: Long,
+    val completedAt: Long? = null,
+)
+
+@Serializable
+data class TopicItemInput(
+    val id: String? = null,
+    val title: String,
+    val summary: String? = null,
+    val kind: TopicItemKind? = null,
+    val priority: TopicItemPriority? = null,
+    val status: TopicItemStatus? = null,
+    val waitingFor: String? = null,
+    val blockedByIds: List<String>? = null,
+    val acceptanceCriteria: String? = null,
+    val evidence: List<TopicEvidenceRef>? = null,
+)
+
+@Serializable
+data class TopicSummary(
+    val id: String,
+    val title: String,
+    val goal: String? = null,
+    val primaryWorkspace: String,
+    val linkedWorkspaces: List<String> = emptyList(),
+    val briefPath: String? = null,
+    val status: TopicStatus = TopicStatus.ACTIVE,
+    val pinned: Boolean = false,
+    val activeWriterSessionId: String? = null,
+    val sessionCount: Int = 0,
+    val openItemCount: Int = 0,
+    val needsConfirmationCount: Int = 0,
+    val p0Count: Int = 0,
+    val waitingCount: Int = 0,
+    val decisionCount: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Serializable
+data class TopicDetail(
+    val id: String,
+    val title: String,
+    val goal: String? = null,
+    val primaryWorkspace: String,
+    val linkedWorkspaces: List<String> = emptyList(),
+    val briefPath: String? = null,
+    val status: TopicStatus = TopicStatus.ACTIVE,
+    val pinned: Boolean = false,
+    val activeWriterSessionId: String? = null,
+    val sessionCount: Int = 0,
+    val openItemCount: Int = 0,
+    val needsConfirmationCount: Int = 0,
+    val p0Count: Int = 0,
+    val waitingCount: Int = 0,
+    val decisionCount: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val decisions: List<TopicDecision> = emptyList(),
+    val items: List<TopicItem> = emptyList(),
+    val links: List<TopicExternalLink> = emptyList(),
+    val briefContent: String? = null,
+    val briefTruncated: Boolean? = null,
+    val sessions: List<SessionMeta> = emptyList(),
+    val artifacts: List<ArtifactInfo> = emptyList(),
+    val concurrentWriterWarning: String? = null,
+)
+
+@Serializable
+data class TopicContextPreview(
+    val topicId: String,
+    val topicTitle: String,
+    val intent: TopicIntent,
+    val promptPrefix: String,
+    val decisionCount: Int = 0,
+    val itemCount: Int = 0,
+    val sources: List<String> = emptyList(),
+    val briefPath: String? = null,
+)
+
+@Serializable
+data class TopicExtractedDecisionDraft(
+    val title: String,
+    val summary: String,
+    val status: TopicDecisionStatus = TopicDecisionStatus.NEEDS_CONFIRMATION,
+    val rationale: String? = null,
+    val evidence: List<TopicEvidenceRef> = emptyList(),
+)
+
+@Serializable
+data class TopicExtractedItemDraft(
+    val title: String,
+    val summary: String? = null,
+    val kind: TopicItemKind = TopicItemKind.FOLLOWUP,
+    val priority: TopicItemPriority = TopicItemPriority.P1,
+    val status: TopicItemStatus = TopicItemStatus.NEEDS_CONFIRMATION,
+    val waitingFor: String? = null,
+    val acceptanceCriteria: String? = null,
+    val evidence: List<TopicEvidenceRef> = emptyList(),
+)
+
+@Serializable
+data class TopicExtractedUpdates(
+    val topicId: String,
+    val sessionId: String,
+    val sessionTitle: String,
+    val decisions: List<TopicExtractedDecisionDraft> = emptyList(),
+    val items: List<TopicExtractedItemDraft> = emptyList(),
+    val links: List<TopicExternalLink> = emptyList(),
+    val source: SessionForkMemorySource = SessionForkMemorySource.STRUCTURED,
+)
+
+@Serializable
+enum class DiscoveredTopicBriefKind {
+    @SerialName("brief") BRIEF,
+    @SerialName("task") TASK,
+    @SerialName("topic") TOPIC,
+}
+
+@Serializable
+data class DiscoveredTopicBrief(
+    val path: String,
+    val workspace: String,
+    val title: String,
+    val kind: DiscoveredTopicBriefKind,
+    val existingTopicId: String? = null,
+)
+
+@Serializable
+data class TopicListParams(
+    val workspace: String? = null,
+    val includeArchived: Boolean? = null,
+)
+
+@Serializable
+data class TopicListResult(
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicsUpdatedNotification(
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicGetParams(
+    val topicId: String,
+)
+
+@Serializable
+data class TopicGetResult(
+    val topic: TopicDetail,
+)
+
+@Serializable
+data class TopicCreateParams(
+    val title: String,
+    val goal: String? = null,
+    val primaryWorkspace: String,
+    val linkedWorkspaces: List<String>? = null,
+    val briefPath: String? = null,
+    val pinned: Boolean? = null,
+    val links: List<TopicExternalLink>? = null,
+    val sessionIds: List<String>? = null,
+)
+
+@Serializable
+data class TopicMutationResult(
+    val topic: TopicDetail,
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicUpdateParams(
+    val topicId: String,
+    val title: String? = null,
+    val goal: String? = null,
+    val primaryWorkspace: String? = null,
+    val linkedWorkspaces: List<String>? = null,
+    val briefPath: String? = null,
+    val clearBriefPath: Boolean? = null,
+    val status: TopicStatus? = null,
+    val pinned: Boolean? = null,
+    val activeWriterSessionId: String? = null,
+    val clearActiveWriter: Boolean? = null,
+    val links: List<TopicExternalLink>? = null,
+)
+
+@Serializable
+data class TopicDeleteParams(
+    val topicId: String,
+)
+
+@Serializable
+data class TopicDeleteResult(
+    val ok: Boolean = true,
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicBindSessionParams(
+    val sessionId: String,
+    val topicId: String? = null,
+    val role: TopicRole? = null,
+)
+
+@Serializable
+data class TopicBindSessionResult(
+    val session: SessionMeta,
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicUpsertDecisionParams(
+    val topicId: String,
+    val decision: TopicDecisionInput,
+)
+
+@Serializable
+data class TopicUpsertDecisionResult(
+    val decision: TopicDecision,
+    val topic: TopicDetail,
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicDeleteDecisionParams(
+    val topicId: String,
+    val decisionId: String,
+)
+
+@Serializable
+data class TopicDeleteChildResult(
+    val ok: Boolean = true,
+    val topic: TopicDetail,
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicUpsertItemParams(
+    val topicId: String,
+    val item: TopicItemInput,
+)
+
+@Serializable
+data class TopicUpsertItemResult(
+    val item: TopicItem,
+    val unlockedItemIds: List<String> = emptyList(),
+    val topic: TopicDetail,
+    val topics: List<TopicSummary> = emptyList(),
+)
+
+@Serializable
+data class TopicDeleteItemParams(
+    val topicId: String,
+    val itemId: String,
+)
+
+@Serializable
+data class TopicComposeContextParams(
+    val topicId: String,
+    val intent: TopicIntent? = null,
+    val includeBrief: Boolean? = null,
+    val focus: String? = null,
+)
+
+@Serializable
+data class TopicExtractUpdatesParams(
+    val topicId: String,
+    val sessionId: String,
+)
+
+@Serializable
+data class TopicDiscoverBriefsParams(
+    val workspace: String? = null,
+)
+
+@Serializable
+data class TopicDiscoverBriefsResult(
+    val briefs: List<DiscoveredTopicBrief> = emptyList(),
 )

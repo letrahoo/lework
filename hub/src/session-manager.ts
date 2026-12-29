@@ -32,6 +32,7 @@ import {
   type SessionSearchResult,
   type SessionSendQueuedNowResult,
   type SessionWorktreeInfo,
+  type TopicRole,
   type ViewerRole,
 } from '@lework/protocol'
 import { OWNER_SUBJECT } from './config.ts'
@@ -742,6 +743,9 @@ export class SessionManager {
     mode?: SessionMode
     automation?: AutomationSessionRef
     forkedFrom?: SessionForkOrigin
+    topicId?: string
+    topicRole?: TopicRole
+    initialContextPrefix?: string
     fixedSessionId?: string
     resumeNativeId?: string
     seedEvents?: AgentEvent[]
@@ -826,6 +830,8 @@ export class SessionManager {
       ...(worktreeInfo ? { worktree: worktreeInfo } : {}),
       ...(params.automation ? { automation: params.automation } : {}),
       ...(params.forkedFrom ? { forkedFrom: params.forkedFrom } : {}),
+      ...(params.topicId ? { topicId: params.topicId } : {}),
+      ...(params.topicId && params.topicRole ? { topicRole: params.topicRole } : {}),
       title: initialAutoTitle,
       state: 'idle',
       createdAt: now,
@@ -847,6 +853,9 @@ export class SessionManager {
     if (params.forkedFrom) {
       this.metaStore.setForkedFrom(sessionId, params.forkedFrom, { baseMeta: meta })
     }
+    if (params.topicId) {
+      this.metaStore.setTopic(sessionId, params.topicId, params.topicRole, { baseMeta: meta })
+    }
     const ownerRole: ViewerRole = params.viewerRole ?? 'owner'
     const ownerSubject =
       params.viewerSubject?.trim() || (ownerRole === 'owner' ? OWNER_SUBJECT : `legacy:${ownerRole}`)
@@ -859,6 +868,7 @@ export class SessionManager {
       autoTitle: initialAutoTitle,
       originalCwd: meta.cwd,
       originalWorkspaces: resolvedWorkspaces.length > 0 ? [...resolvedWorkspaces] : undefined,
+      ...(params.initialContextPrefix ? { handoffPrefix: params.initialContextPrefix } : {}),
       handle: null as unknown as EngineSession,
       events: [...seed],
       baseSeq: seed[0]?.seq ?? 0,
@@ -950,11 +960,16 @@ export class SessionManager {
 
     managed.meta = this.decorateManagedMeta(managed)
     if (!params.deferPersistAndBroadcast) {
-      if (!sessionId.startsWith('host:') && this.shouldPersistManagedSession(adapter.id, ownerRole)) {
+      const hasPendingTopicContext = Boolean(params.initialContextPrefix?.trim())
+      if (
+        !sessionId.startsWith('host:') &&
+        (hasPendingTopicContext || this.shouldPersistManagedSession(adapter.id, ownerRole))
+      ) {
         const aliases = managed.nativeId ? [`host:${adapter.id}:${managed.nativeId}`] : []
         const record: TaskRecord = {
           meta: managed.meta,
           aliases,
+          ...(hasPendingTopicContext ? { pendingMemoryPrefix: params.initialContextPrefix } : {}),
           ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, params.tokenKid),
         }
         this.tasks.set(sessionId, record)
@@ -2908,6 +2923,8 @@ export class SessionManager {
               reasoningEffort: params.reasoningEffort ?? managed.meta.reasoningEffort,
               mode: params.mode ?? managed.meta.mode,
               forkedFrom,
+              ...(managed.meta.topicId ? { topicId: managed.meta.topicId } : {}),
+              ...(managed.meta.topicId && managed.meta.topicRole ? { topicRole: managed.meta.topicRole } : {}),
               fixedSessionId: forkedSessionId,
               resumeNativeId: forkedNativeId,
               seedEvents,
@@ -3021,6 +3038,8 @@ export class SessionManager {
       reasoningEffort: targetEffort,
       mode: targetMode,
       forkedFrom,
+      ...(source.meta.topicId ? { topicId: source.meta.topicId } : {}),
+      ...(source.meta.topicId && source.meta.topicRole ? { topicRole: source.meta.topicRole } : {}),
       fixedSessionId: forkedSessionId,
       viewerRole: source.ownerRole,
       viewerSubject: source.ownerSubject,
@@ -3154,6 +3173,110 @@ export class SessionManager {
       this.scheduleAutoTitleRefresh(sessionId)
     }
     return updated
+  }
+
+  bindSessionToTopic(sessionId: string, topicId: string | undefined, role?: TopicRole): SessionMeta {
+    const managed = this.sessions.get(sessionId)
+    const hostAliasId =
+      managed?.nativeId && !sessionId.startsWith('host:')
+        ? `host:${managed.meta.engineId}:${managed.nativeId}`
+        : undefined
+    const hostEntry =
+      sessionId.startsWith('host:') && !this.tasks.has(sessionId)
+        ? this.hostInspector.getHostSession(sessionId)
+        : hostAliasId
+          ? this.hostInspector.getHostSession(hostAliasId)
+          : undefined
+
+    const savedRecord = this.tasks.get(sessionId)
+    const saved = savedRecord?.meta
+    if (!managed && !hostEntry && !saved) {
+      throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+    }
+
+    const cleanTopicId = topicId?.trim() || undefined
+    const baseMeta = hostEntry?.meta ?? (managed ? { ...managed.meta, title: managed.autoTitle } : saved)
+    this.metaStore.setTopic(sessionId, cleanTopicId, cleanTopicId ? role : undefined, {
+      hostAliasId,
+      filePath: hostEntry?.filePath,
+      nativeId: hostEntry?.nativeId ?? managed?.nativeId,
+      baseMeta,
+    })
+
+    if (managed) {
+      if (cleanTopicId) {
+        managed.meta.topicId = cleanTopicId
+        managed.meta.topicRole = role
+      } else {
+        delete managed.meta.topicId
+        delete managed.meta.topicRole
+      }
+      managed.meta = this.decorateManagedMeta(managed)
+      this.syncPersistedTaskMeta(managed)
+      this.callbacks.onSessionUpdated(managed.meta)
+      return managed.meta
+    }
+
+    const updated = this.metaStore.applyToMeta(saved ?? hostEntry!.meta)
+    if (savedRecord) {
+      savedRecord.meta = updated
+      this.history.save(savedRecord, [])
+    }
+    this.callbacks.onSessionUpdated(updated)
+    return updated
+  }
+
+  unbindSessionsFromTopic(topicId: string): void {
+    const clean = topicId.trim()
+    if (!clean) return
+    const affectedIds = new Set(this.metaStore.clearTopicReferences(clean))
+    for (const [id, managed] of this.sessions.entries()) {
+      if (managed.meta.topicId === clean || affectedIds.has(id)) {
+        delete managed.meta.topicId
+        delete managed.meta.topicRole
+        managed.meta = this.decorateManagedMeta(managed)
+        this.syncPersistedTaskMeta(managed)
+        this.callbacks.onSessionUpdated(managed.meta)
+        affectedIds.delete(id)
+      }
+    }
+    for (const [id, saved] of this.tasks.entries()) {
+      if (saved.meta.topicId === clean || affectedIds.has(id)) {
+        const nextMeta: SessionMeta = { ...saved.meta }
+        delete nextMeta.topicId
+        delete nextMeta.topicRole
+        saved.meta = this.metaStore.applyToMeta(nextMeta)
+        this.history.save(saved, [])
+        this.callbacks.onSessionUpdated(saved.meta)
+        affectedIds.delete(id)
+      }
+    }
+    for (const id of affectedIds) {
+      if (!id.startsWith('host:')) continue
+      const hostEntry = this.hostInspector.getHostSession(id)
+      if (!hostEntry) continue
+      const updated = this.metaStore.applyToMeta(hostEntry.meta)
+      this.callbacks.onSessionUpdated(updated)
+    }
+  }
+
+  getSessionContextForTopic(sessionId: string): {
+    meta: SessionMeta
+    events: AgentEvent[]
+    artifacts: ArtifactInfo[]
+  } {
+    const source = this.loadSessionSourceForFork(sessionId)
+    let artifacts: ArtifactInfo[] = []
+    try {
+      artifacts = this.listArtifacts(sessionId)
+    } catch {
+      artifacts = []
+    }
+    return {
+      meta: source.meta,
+      events: source.events,
+      artifacts,
+    }
   }
 
   setSessionWorkspace(sessionId: string, cwd: string): SessionMeta {

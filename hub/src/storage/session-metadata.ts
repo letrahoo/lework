@@ -7,6 +7,7 @@ import type {
   SessionMeta,
   SessionMode,
   SessionWorktreeInfo,
+  TopicRole,
   ViewerRole,
 } from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
@@ -46,6 +47,8 @@ export interface SessionMetadataRecord {
   worktree?: SessionWorktreeInfo
   automation?: AutomationSessionRef
   forkedFrom?: SessionForkOrigin
+  topicId?: string
+  topicRole?: TopicRole
   preferredProviderId?: string
   preferredModel?: string
   preferredEffort?: ReasoningEffort
@@ -128,6 +131,8 @@ export class SessionMetadataStore {
     const persistedWorktree = rec?.worktree ?? meta.worktree
     const persistedAutomation = rec?.automation ?? meta.automation
     const persistedForkedFrom = rec?.forkedFrom ?? meta.forkedFrom
+    const persistedTopicId = rec?.topicId?.trim() || meta.topicId
+    const persistedTopicRole = persistedTopicId ? (rec?.topicRole ?? meta.topicRole) : undefined
     const diskModelChangedSinceOverride =
       Boolean(rec?.preferredModel) &&
       Boolean(meta.model) &&
@@ -155,6 +160,8 @@ export class SessionMetadataStore {
       !persistedWorktree &&
       !persistedAutomation &&
       !persistedForkedFrom &&
+      !persistedTopicId &&
+      !persistedTopicRole &&
       effectiveProviderId === meta.providerId &&
       effectiveModel === meta.model &&
       effectiveEffort === meta.reasoningEffort &&
@@ -168,7 +175,9 @@ export class SessionMetadataStore {
         meta.archivedAt === undefined &&
         !meta.worktree &&
         !meta.automation &&
-        !meta.forkedFrom
+        !meta.forkedFrom &&
+        !meta.topicId &&
+        !meta.topicRole
       ) {
         return meta
       }
@@ -181,6 +190,8 @@ export class SessionMetadataStore {
       delete copy.worktree
       delete copy.automation
       delete copy.forkedFrom
+      delete copy.topicId
+      delete copy.topicRole
       return copy
     }
     const copy: SessionMeta = {
@@ -233,6 +244,14 @@ export class SessionMetadataStore {
     } else {
       delete copy.forkedFrom
     }
+    if (persistedTopicId) {
+      copy.topicId = persistedTopicId
+      if (persistedTopicRole) copy.topicRole = persistedTopicRole
+      else delete copy.topicRole
+    } else {
+      delete copy.topicId
+      delete copy.topicRole
+    }
     return copy
   }
 
@@ -245,6 +264,7 @@ export class SessionMetadataStore {
         rec.worktree ||
         rec.automation ||
         rec.forkedFrom ||
+        rec.topicId ||
         rec.preferredProviderId ||
         rec.preferredModel ||
         rec.preferredEffort ||
@@ -424,6 +444,70 @@ export class SessionMetadataStore {
       }
     }
     this.persist()
+  }
+
+  setTopic(
+    sessionId: string,
+    topicId: string | undefined,
+    role: TopicRole | undefined,
+    ctx?: {
+      hostAliasId?: string
+      filePath?: string
+      nativeId?: string
+      baseMeta?: SessionMeta
+    },
+  ): void {
+    this.ensureLoaded()
+    const cleanTopicId = topicId?.trim() || undefined
+    const now = Date.now()
+    const ids = [sessionId, ctx?.hostAliasId].filter((v): v is string => Boolean(v && v.trim()))
+    for (const id of new Set(ids)) {
+      const prev = this.records.get(id)
+      const next: SessionMetadataRecord = {
+        ...prev,
+        updatedAt: now,
+        ...(ctx?.filePath ? { filePath: ctx.filePath } : {}),
+        ...(ctx?.nativeId ? { nativeId: ctx.nativeId } : {}),
+        ...(ctx?.baseMeta ? { snapshotMeta: stripOverrides(ctx.baseMeta, id) } : {}),
+      }
+      if (cleanTopicId) {
+        next.topicId = cleanTopicId
+        if (role) next.topicRole = role
+        else delete next.topicRole
+      } else {
+        delete next.topicId
+        delete next.topicRole
+      }
+      if (!this.hasPersistedFields(next)) {
+        this.records.delete(id)
+      } else {
+        this.records.set(id, next)
+      }
+    }
+    this.persist()
+  }
+
+  clearTopicReferences(topicId: string): string[] {
+    this.ensureLoaded()
+    const clean = topicId.trim()
+    if (!clean) return []
+    const affected: string[] = []
+    for (const [id, rec] of this.records.entries()) {
+      if (rec.topicId !== clean) continue
+      affected.push(id)
+      const next: SessionMetadataRecord = { ...rec, updatedAt: Date.now() }
+      delete next.topicId
+      delete next.topicRole
+      if (!this.hasPersistedFields(next)) {
+        this.records.delete(id)
+      } else {
+        this.records.set(id, next)
+      }
+    }
+    if (affected.length > 0) {
+      this.persist()
+    }
+    return affected
   }
 
   setWorktree(
@@ -667,6 +751,8 @@ export class SessionMetadataStore {
       worktree: hubRec?.worktree ?? hostRec?.worktree,
       automation: hubRec?.automation ?? hostRec?.automation,
       forkedFrom: hubRec?.forkedFrom ?? hostRec?.forkedFrom,
+      topicId: hubRec?.topicId ?? hostRec?.topicId,
+      topicRole: hubRec?.topicRole ?? hostRec?.topicRole,
       preferredProviderId: hubRec?.preferredProviderId ?? hostRec?.preferredProviderId,
       preferredModel: hubRec?.preferredModel ?? hostRec?.preferredModel,
       preferredEffort: hubRec?.preferredEffort ?? hostRec?.preferredEffort,
@@ -684,7 +770,7 @@ export class SessionMetadataStore {
     this.ensureLoaded()
     const out: Array<{ sessionId: string; record: SessionMetadataRecord }> = []
     for (const [sessionId, record] of this.records.entries()) {
-      if (sessionId.startsWith('host:') && (record.archived || record.customTitle || record.customCwd)) {
+      if (sessionId.startsWith('host:') && (record.archived || record.customTitle || record.customCwd || record.topicId)) {
         out.push({ sessionId, record })
       }
     }
@@ -759,5 +845,7 @@ function stripOverrides(meta: SessionMeta, overrideId: string): SessionMeta {
   delete copy.autoTitle
   delete copy.archived
   delete copy.archivedAt
+  delete copy.topicId
+  delete copy.topicRole
   return copy
 }
