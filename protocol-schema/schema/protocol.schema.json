@@ -18893,6 +18893,9 @@
                 "verify",
                 "general"
               ]
+            },
+            "skipTopicContext": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -35466,6 +35469,9 @@
                 "debug",
                 "ops"
               ]
+            },
+            "clearRole": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -40561,6 +40567,118 @@
           },
           "required": [
             "briefs"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "topic.syncToSession": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "topicId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "intent": {
+              "type": "string",
+              "enum": [
+                "design",
+                "coding",
+                "review",
+                "debug",
+                "verify",
+                "general"
+              ]
+            },
+            "focus": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "clear": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "topicId",
+            "sessionId"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean",
+              "const": true
+            },
+            "cleared": {
+              "type": "boolean"
+            },
+            "preview": {
+              "type": "object",
+              "properties": {
+                "topicId": {
+                  "type": "string"
+                },
+                "topicTitle": {
+                  "type": "string"
+                },
+                "intent": {
+                  "type": "string",
+                  "enum": [
+                    "design",
+                    "coding",
+                    "review",
+                    "debug",
+                    "verify",
+                    "general"
+                  ]
+                },
+                "promptPrefix": {
+                  "type": "string"
+                },
+                "decisionCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "itemCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "briefPath": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "topicId",
+                "topicTitle",
+                "intent",
+                "promptPrefix",
+                "decisionCount",
+                "itemCount",
+                "sources"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "ok"
           ],
           "additionalProperties": false
         }

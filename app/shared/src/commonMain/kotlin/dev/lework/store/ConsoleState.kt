@@ -1012,6 +1012,13 @@ data class ConsoleUiState(
     val activeDraftTopicBinding: DraftTopicBinding?
         get() = if (activeSessionId == null) topicsUi.draftBinding else null
 
+    val activePendingTopicSync: PendingTopicSyncState?
+        get() {
+            val sid = activeSessionId ?: return null
+            val scoped = hostScopedKey(effectiveActiveHostId, sid)
+            return topicsUi.pendingSyncBySessionKey[scoped] ?: topicsUi.pendingSyncBySessionKey[sid]
+        }
+
     fun isTopicCollapsed(hostId: String?, topicId: String): Boolean =
         topicCollapseKey(hostId ?: effectiveActiveHostId, topicId) in topicsUi.collapsedTopicKeys
 

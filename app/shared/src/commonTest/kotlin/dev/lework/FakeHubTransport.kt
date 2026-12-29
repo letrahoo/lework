@@ -54,6 +54,8 @@ class FakeHubTransport : HubTransport {
 
     val fakeTopics: MutableList<TopicDetail> = mutableListOf()
     val createSessionInTopicCalls = mutableListOf<Triple<String, TopicRole?, TopicIntent?>>()
+    val createSessionSkipContextCalls = mutableListOf<Boolean?>()
+    val syncTopicToSessionCalls = mutableListOf<Triple<String, String, Boolean?>>()
     val composeTopicContextCalls = mutableListOf<Pair<String, TopicIntent?>>()
     var fakeDiscoveredBriefs: List<DiscoveredTopicBrief> = emptyList()
     var fakeDistillUpdates: TopicExtractedUpdates? = null
@@ -1996,6 +1998,7 @@ class FakeHubTransport : HubTransport {
         topicId: String,
         topicRole: TopicRole?,
         topicIntent: TopicIntent?,
+        skipTopicContext: Boolean?,
         workspaces: List<String>?,
         useWorktree: Boolean?,
         worktreeBranch: String?,
@@ -2006,6 +2009,7 @@ class FakeHubTransport : HubTransport {
         mode: SessionMode?,
     ): SessionMeta {
         createSessionInTopicCalls.add(Triple(topicId, topicRole, topicIntent))
+        createSessionSkipContextCalls.add(skipTopicContext)
         val base = createSession(
             engineId = engineId,
             cwd = cwd,
@@ -2094,6 +2098,7 @@ class FakeHubTransport : HubTransport {
         sessionId: String,
         topicId: String?,
         role: TopicRole?,
+        clearRole: Boolean?,
     ): TopicBindSessionResult {
         val idx = sessions.indexOfFirst { it.id == sessionId }
         val prev = if (idx >= 0) sessions[idx] else SessionMeta(
@@ -2106,7 +2111,12 @@ class FakeHubTransport : HubTransport {
             updatedAt = 2L,
             lastSeq = 0,
         )
-        val next = prev.copy(topicId = topicId, topicRole = if (topicId == null) null else role)
+        val effectiveRole = when {
+            topicId == null -> null
+            clearRole == true -> null
+            else -> role
+        }
+        val next = prev.copy(topicId = topicId, topicRole = effectiveRole)
         if (idx >= 0) sessions[idx] = next else sessions.add(next)
         val summaries = fakeTopics.map { it.toSummary() }
         _topicUpdates.tryEmit(summaries)
@@ -2240,6 +2250,21 @@ class FakeHubTransport : HubTransport {
         )
 
     override suspend fun discoverTopicBriefs(workspace: String?): List<DiscoveredTopicBrief> = fakeDiscoveredBriefs
+
+    override suspend fun syncTopicContextToSession(
+        topicId: String,
+        sessionId: String,
+        intent: TopicIntent?,
+        focus: String?,
+        clear: Boolean?,
+    ): TopicSyncToSessionResult {
+        syncTopicToSessionCalls.add(Triple(topicId, sessionId, clear))
+        if (clear == true) {
+            return TopicSyncToSessionResult(ok = true, cleared = true, preview = null)
+        }
+        val preview = composeTopicContext(topicId = topicId, intent = intent, includeBrief = true, focus = focus)
+        return TopicSyncToSessionResult(ok = true, cleared = false, preview = preview)
+    }
 
     override suspend fun disconnect() {
         disconnectCallCount++

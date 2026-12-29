@@ -446,4 +446,69 @@ class WorkTopicsUiAndStoreTest {
         onNodeWithTag("mobile_topic_row_topic_mob").performClick()
         assertEquals("topic_mob", inspectedId)
     }
+
+    @Test
+    fun skipTopicContextMidSessionSyncAndRoleHintWorkEndToEnd() = runTest {
+        assertEquals(TopicRole.REVIEW, inferTopicRoleFromTitleHint("上线前代码与设计深度评审"))
+        assertEquals(TopicRole.DEBUG, inferTopicRoleFromTitleHint("排查创建 Channel 403 权限问题"))
+        assertEquals(TopicRole.DESIGN, inferTopicRoleFromTitleHint("AI UGC 需求技术方案"))
+        assertEquals(TopicRole.MAIN, inferTopicRoleFromTitleHint("AI UGC 需求主线"))
+        assertNull(inferTopicRoleFromTitleHint("今天吃什么"))
+
+        val transport = FakeHubTransport().apply {
+            customCapabilities = listOf("stream", "approvals", WORK_TOPICS_CAPABILITY)
+            fakeTopics.add(sampleTopicDetail())
+            sessions.add(
+                SessionMeta(
+                    id = "sess_existing",
+                    engineId = "claude",
+                    cwd = "/workspace/lework",
+                    title = "已有老会话",
+                    state = SessionState.IDLE,
+                    topicId = "topic_alpha",
+                    createdAt = 100L,
+                    updatedAt = 2000L,
+                    lastSeq = 5,
+                ),
+            )
+        }
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        try {
+            val store = ConsoleStore(scope, transport)
+            store.bootstrapOrConnect()
+            runCurrent()
+
+            // 1. Disabling includeContext sends skipTopicContext = true
+            val summary = store.state.value.topics.single()
+            store.topicController.startNewDraftInTopic(summary, intent = TopicIntent.CODING)
+            runCurrent()
+            store.topicController.setDraftTopicIncludeContext(false)
+            runCurrent()
+            store.sendPrompt("跳过上下文注入")
+            runCurrent()
+            assertEquals(true, transport.createSessionSkipContextCalls.lastOrNull())
+
+            // 2. Mid-session sync queues banner, clears on cancel, and auto-consumes on sendPrompt
+            store.selectSession("sess_existing")
+            runCurrent()
+            store.topicController.syncTopicToSession("topic_alpha", "sess_existing")
+            runCurrent()
+            assertNotNull(store.state.value.activePendingTopicSync)
+            assertEquals("topic_alpha", store.state.value.activePendingTopicSync?.topicId)
+
+            store.topicController.clearPendingTopicSync("topic_alpha", "sess_existing")
+            runCurrent()
+            assertNull(store.state.value.activePendingTopicSync)
+            assertEquals(true, transport.syncTopicToSessionCalls.lastOrNull()?.third)
+
+            store.topicController.syncTopicToSession("topic_alpha", "sess_existing")
+            runCurrent()
+            assertNotNull(store.state.value.activePendingTopicSync)
+            store.sendPrompt("按最新专题状态继续")
+            runCurrent()
+            assertNull(store.state.value.activePendingTopicSync)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

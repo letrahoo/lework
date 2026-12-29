@@ -36,6 +36,7 @@ import {
   type ViewerRole,
 } from '@lework/protocol'
 import { OWNER_SUBJECT } from './config.ts'
+import { inferTopicRoleFromText } from './storage/topic-context.ts'
 import type {
   EngineAdapter,
   EngineSession,
@@ -213,6 +214,8 @@ export class SessionManager {
   private readonly sleepInhibitor = new SleepInhibitor()
   private readonly checkpoints = new CheckpointManager()
   private readonly metaStore = new SessionMetadataStore()
+  private readonly pendingTopicSyncBySession = new Map<string, string>()
+  private readonly explicitlyClearedTopicRoleIds = new Set<string>()
   private readonly hostInspector: HostTaskInspector
   private readonly searchIndex = new ConversationSearchIndex()
   private archivedAttachmentSweepTimer: ReturnType<typeof setInterval> | null = null
@@ -1611,6 +1614,12 @@ export class SessionManager {
     } else {
       next.handoffPrefix = undefined
     }
+    const pendingTopicSync = this.pendingTopicSyncBySession.get(id)
+    if (pendingTopicSync) {
+      next.handoffPrefix = next.handoffPrefix
+        ? `${pendingTopicSync}\n\n${next.handoffPrefix}`
+        : pendingTopicSync
+    }
     try {
       if (signal.aborted || this.closedAll || previous?.closed || this.sessions.get(id) !== previous ||
           previous?.turnGeneration !== generation || source.lastSeq !== lastSeq || this.tasks.get(id) !== record) {
@@ -1924,6 +1933,7 @@ export class SessionManager {
         }
         if (!turnHadError) {
           managed.handoffPrefix = undefined
+          this.pendingTopicSyncBySession.delete(sessionId)
           const task = this.tasks.get(sessionId)
           if (task?.pendingMemoryPrefix) {
             task.pendingMemoryPrefix = undefined
@@ -3175,7 +3185,12 @@ export class SessionManager {
     return updated
   }
 
-  bindSessionToTopic(sessionId: string, topicId: string | undefined, role?: TopicRole): SessionMeta {
+  bindSessionToTopic(
+    sessionId: string,
+    topicId: string | undefined,
+    role?: TopicRole,
+    opts?: { clearRole?: boolean },
+  ): SessionMeta {
     const managed = this.sessions.get(sessionId)
     const hostAliasId =
       managed?.nativeId && !sessionId.startsWith('host:')
@@ -3196,7 +3211,23 @@ export class SessionManager {
 
     const cleanTopicId = topicId?.trim() || undefined
     const baseMeta = hostEntry?.meta ?? (managed ? { ...managed.meta, title: managed.autoTitle } : saved)
-    this.metaStore.setTopic(sessionId, cleanTopicId, cleanTopicId ? role : undefined, {
+    let resolvedRole: TopicRole | undefined
+    if (!cleanTopicId) {
+      resolvedRole = undefined
+      this.explicitlyClearedTopicRoleIds.delete(sessionId)
+    } else if (opts?.clearRole) {
+      resolvedRole = undefined
+      this.explicitlyClearedTopicRoleIds.add(sessionId)
+    } else if (role) {
+      resolvedRole = role
+      this.explicitlyClearedTopicRoleIds.delete(sessionId)
+    } else {
+      const firstUserEvent = managed?.events.find(e => e.type === 'message.user')
+      const firstUserText = firstUserEvent?.type === 'message.user' ? firstUserEvent.text : undefined
+      resolvedRole = inferTopicRoleFromText(baseMeta?.customTitle || baseMeta?.title, firstUserText)
+    }
+
+    this.metaStore.setTopic(sessionId, cleanTopicId, resolvedRole, {
       hostAliasId,
       filePath: hostEntry?.filePath,
       nativeId: hostEntry?.nativeId ?? managed?.nativeId,
@@ -3206,7 +3237,11 @@ export class SessionManager {
     if (managed) {
       if (cleanTopicId) {
         managed.meta.topicId = cleanTopicId
-        managed.meta.topicRole = role
+        if (resolvedRole) {
+          managed.meta.topicRole = resolvedRole
+        } else {
+          delete managed.meta.topicRole
+        }
       } else {
         delete managed.meta.topicId
         delete managed.meta.topicRole
@@ -3224,6 +3259,32 @@ export class SessionManager {
     }
     this.callbacks.onSessionUpdated(updated)
     return updated
+  }
+
+  queueTopicSyncPrefix(sessionId: string, prefix: string | undefined): void {
+    const managed = this.sessions.get(sessionId)
+    const savedRecord = this.tasks.get(sessionId)
+    const hostEntry =
+      sessionId.startsWith('host:') && !savedRecord ? this.hostInspector.getHostSession(sessionId) : undefined
+    if (!managed && !savedRecord && !hostEntry) {
+      throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+    }
+    const clean = prefix?.trim() || undefined
+    if (!clean) {
+      this.pendingTopicSyncBySession.delete(sessionId)
+      if (managed?.handoffPrefix?.startsWith('<topic_context')) {
+        managed.handoffPrefix = undefined
+      }
+      return
+    }
+    this.pendingTopicSyncBySession.set(sessionId, clean)
+    if (managed) {
+      if (managed.handoffPrefix && !managed.handoffPrefix.startsWith('<topic_context')) {
+        managed.handoffPrefix = `${clean}\n\n${managed.handoffPrefix}`
+      } else {
+        managed.handoffPrefix = clean
+      }
+    }
   }
 
   unbindSessionsFromTopic(topicId: string): void {
@@ -3434,6 +3495,25 @@ export class SessionManager {
         baseMeta,
       },
     )
+
+    // Conservatively backfill topicRole once a Topic-bound session gets its real title,
+    // unless the user explicitly cleared or chose a role already.
+    const currentTopicId = managed?.meta.topicId ?? existing?.topicId ?? savedRecord?.meta.topicId
+    const currentTopicRole = managed?.meta.topicRole ?? existing?.topicRole ?? savedRecord?.meta.topicRole
+    if (currentTopicId && !currentTopicRole && !this.explicitlyClearedTopicRoleIds.has(sessionId)) {
+      const inferredRole = inferTopicRoleFromText(nextTitle)
+      if (inferredRole) {
+        this.metaStore.setTopic(sessionId, currentTopicId, inferredRole, {
+          hostAliasId,
+          filePath: hostEntry?.filePath,
+          nativeId: hostEntry?.nativeId ?? managed?.nativeId,
+          baseMeta,
+        })
+        if (managed) {
+          managed.meta.topicRole = inferredRole
+        }
+      }
+    }
 
     if (managed) {
       managed.autoTitle = nextTitle

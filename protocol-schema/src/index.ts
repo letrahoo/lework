@@ -2232,6 +2232,7 @@ export const Methods = {
       topicId: z.string().min(1).max(64).optional(),
       topicRole: TopicRole.optional(),
       topicIntent: TopicIntent.optional(),
+      skipTopicContext: z.boolean().optional(),
     }),
     result: z.object({ session: SessionMeta }),
   },
@@ -2741,6 +2742,7 @@ export const Methods = {
       sessionId: z.string().min(1).max(256),
       topicId: z.string().max(64).optional(),
       role: TopicRole.optional(),
+      clearRole: z.boolean().optional(),
     }),
     result: z.object({
       session: SessionMeta,
@@ -2815,6 +2817,20 @@ export const Methods = {
       })
       .optional(),
     result: z.object({ briefs: z.array(DiscoveredTopicBrief) }),
+  },
+  'topic.syncToSession': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      sessionId: z.string().min(1).max(256),
+      intent: TopicIntent.optional(),
+      focus: z.string().max(1000).optional(),
+      clear: z.boolean().optional(),
+    }),
+    result: z.object({
+      ok: z.literal(true),
+      cleared: z.boolean().optional(),
+      preview: TopicContextPreview.optional(),
+    }),
   },
 } as const
 

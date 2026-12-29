@@ -183,6 +183,7 @@ internal fun DesktopWorkspaceHeader(
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onAssignSessionTopic: (() -> Unit)? = null,
     onDistillSessionToTopic: (() -> Unit)? = null,
+    onSyncActiveTopicToSession: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     val primaryPath = activeSession?.worktree?.baseRepoPath
@@ -330,6 +331,7 @@ internal fun DesktopWorkspaceHeader(
                     onMoveSessionWorkspace = onMoveSessionWorkspace,
                     onAssignSessionTopic = onAssignSessionTopic,
                     onDistillSessionToTopic = onDistillSessionToTopic,
+                    onSyncActiveTopicToSession = onSyncActiveTopicToSession,
                     onToggleArchiveSession = onToggleArchiveSession,
                 )
             }
@@ -427,6 +429,7 @@ private fun SessionSwitcherTrigger(
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onAssignSessionTopic: (() -> Unit)? = null,
     onDistillSessionToTopic: (() -> Unit)? = null,
+    onSyncActiveTopicToSession: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     var switcherOpen by remember { mutableStateOf(false) }
@@ -601,6 +604,7 @@ private fun SessionSwitcherTrigger(
             onMoveSessionWorkspace = onMoveSessionWorkspace,
             onAssignSessionTopic = onAssignSessionTopic,
             onDistillSessionToTopic = onDistillSessionToTopic,
+            onSyncActiveTopicToSession = onSyncActiveTopicToSession,
             onToggleArchiveSession = onToggleArchiveSession,
         )
     }
@@ -623,6 +627,7 @@ private fun SessionSwitcherDropdown(
     onMoveSessionWorkspace: (() -> Unit)? = null,
     onAssignSessionTopic: (() -> Unit)? = null,
     onDistillSessionToTopic: (() -> Unit)? = null,
+    onSyncActiveTopicToSession: (() -> Unit)? = null,
     onToggleArchiveSession: () -> Unit,
 ) {
     DropdownMenu(
@@ -810,6 +815,17 @@ private fun SessionSwitcherDropdown(
                         onAssignSessionTopic()
                     },
                     modifier = Modifier.testTag("active_session_assign_topic"),
+                )
+            }
+            if (onSyncActiveTopicToSession != null) {
+                DropdownMenuItem(
+                    text = { Text("同步专题最新上下文到本会话", fontSize = 12.5.sp, color = Everforest.Aqua) },
+                    leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = Everforest.Aqua, modifier = Modifier.size(15.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onSyncActiveTopicToSession()
+                    },
+                    modifier = Modifier.testTag("active_session_sync_topic"),
                 )
             }
             if (onDistillSessionToTopic != null) {

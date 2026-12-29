@@ -996,6 +996,21 @@ private fun MobileConsoleApp(
                         }
                     },
                     onClearDraftTopicBinding = store.topicController::clearDraftTopicBinding,
+                    onOpenPendingTopicSyncInspector = {
+                        dismissKeyboard()
+                        state.activePendingTopicSync?.let { sync ->
+                            store.topicController.openTopicInspector(sync.topicId, sync.hostId)
+                        }
+                    },
+                    onClearPendingTopicSync = {
+                        state.activePendingTopicSync?.let { sync ->
+                            store.topicController.clearPendingTopicSync(
+                                topicId = sync.topicId,
+                                sessionId = sync.sessionId,
+                                hostId = sync.hostId,
+                            )
+                        }
+                    },
                     onSelectMentionFile = { relPath ->
                         val (nextText, nextCursor) = replaceMentionAtCursor(
                             text = promptField.text,
@@ -1453,6 +1468,14 @@ private fun MobileConsoleApp(
                             targetTopicId = tid,
                         )
                     },
+                    onSyncToActiveSession = { tid, sid ->
+                        store.topicController.syncTopicToSession(
+                            topicId = tid,
+                            sessionId = sid,
+                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                        )
+                        store.topicController.closeTopicInspector()
+                    },
                     onOpenBriefFile = { path ->
                         store.openLinkedFilePreview(rawTarget = path, baseDirectory = null)
                     },
@@ -1552,11 +1575,12 @@ private fun MobileConsoleApp(
                     session = sess,
                     topics = state.topicsForHost(hostId),
                     busy = state.topicsUi.busy,
-                    onBind = { tid, role ->
+                    onBind = { tid, role, clearRole ->
                         store.topicController.bindSessionToTopic(
                             sessionId = sess.id,
                             topicId = tid,
                             role = role,
+                            clearRole = clearRole,
                             hostId = hostId,
                             onDone = { assigningTopicTarget = null },
                         )

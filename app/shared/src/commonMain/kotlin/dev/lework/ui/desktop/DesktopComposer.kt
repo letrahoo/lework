@@ -109,6 +109,8 @@ internal fun DesktopComposer(
     onToggleDraftTopicIncludeContext: (Boolean) -> Unit = {},
     onOpenDraftTopicInspector: () -> Unit = {},
     onClearDraftTopicBinding: () -> Unit = {},
+    onOpenPendingTopicSyncInspector: () -> Unit = {},
+    onClearPendingTopicSync: () -> Unit = {},
 ) {
     val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
     val isSessionRunning = activeSess != null &&
@@ -342,6 +344,13 @@ internal fun DesktopComposer(
                         onToggleIncludeContext = onToggleDraftTopicIncludeContext,
                         onOpenTopicInspector = onOpenDraftTopicInspector,
                         onClear = onClearDraftTopicBinding,
+                    )
+                }
+                state.activePendingTopicSync?.let { syncState ->
+                    TopicSyncComposerStrip(
+                        syncState = syncState,
+                        onOpenTopicInspector = onOpenPendingTopicSyncInspector,
+                        onClear = onClearPendingTopicSync,
                     )
                 }
                 if (queuedCount > 0) {
