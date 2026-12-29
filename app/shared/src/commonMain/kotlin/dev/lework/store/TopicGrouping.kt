@@ -132,7 +132,7 @@ internal fun buildProjectTopicBreakdowns(
         val normPrimary = normalizeProjectPath(topic.primaryWorkspace)
         val projectKey = if (isHomeOrRootProjectPath(normPrimary)) FALLBACK_PROJECT_GROUP_KEY else normPrimary
         topicsByProjectKey.getOrPut(projectKey) { mutableListOf() }.add(topic)
-        sessionsByProjectKey.putIfAbsent(projectKey, mutableListOf())
+        sessionsByProjectKey.getOrPut(projectKey) { mutableListOf() }
     }
 
     if (sessionsByProjectKey.isEmpty()) return emptyList()
