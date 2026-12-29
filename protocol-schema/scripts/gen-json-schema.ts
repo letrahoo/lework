@@ -30,6 +30,7 @@ import {
   AutomationSessionRef,
   SESSION_MEMORY_FORK_CAPABILITY,
   WORK_TOPICS_CAPABILITY,
+  TOPIC_CHANGES_CAPABILITY,
   TopicStatus,
   TopicRole,
   TopicIntent,
@@ -447,6 +448,7 @@ import kotlinx.serialization.json.JsonElement
 
 const val PROTOCOL_VERSION: Int = ${PROTOCOL_VERSION}
 const val SESSION_MEMORY_FORK_CAPABILITY: String = "${SESSION_MEMORY_FORK_CAPABILITY}"
+const val TOPIC_CHANGES_CAPABILITY: String = "${TOPIC_CHANGES_CAPABILITY}"
 const val WORK_TOPICS_CAPABILITY: String = "${WORK_TOPICS_CAPABILITY}"
 
 object ErrorCode {
@@ -853,6 +855,7 @@ data class SessionMeta(
     val forkedFrom: SessionForkOrigin? = null,
     val topicId: String? = null,
     val topicRole: TopicRole? = null,
+    val topicExcluded: Boolean? = null,
     val title: String,
     val autoTitle: String? = null,
     val customTitle: String? = null,
@@ -1325,6 +1328,13 @@ data class SessionCreateResult(
 )
 
 @Serializable
+data class TopicSyncSelection(
+    val topicId: String,
+    val intent: TopicIntent,
+    val revision: String,
+)
+
+@Serializable
 data class SessionPromptParams(
     val sessionId: String,
     val text: String,
@@ -1338,6 +1348,7 @@ data class SessionPromptParams(
     val grants: List<String>? = null,
     val grantSelections: Map<String, List<String>>? = null,
     val answerTo: String? = null,
+    val topicSync: TopicSyncSelection? = null,
 )
 
 @Serializable
@@ -3288,6 +3299,9 @@ data class TopicContextPreview(
     val itemCount: Int = 0,
     val sources: List<String> = emptyList(),
     val briefPath: String? = null,
+    val hasChanges: Boolean? = null,
+    val incremental: Boolean? = null,
+    val revision: String? = null,
 )
 
 @Serializable
@@ -3472,6 +3486,7 @@ data class TopicDeleteItemParams(
 @Serializable
 data class TopicComposeContextParams(
     val topicId: String,
+    val sessionId: String? = null,
     val intent: TopicIntent? = null,
     val includeBrief: Boolean? = null,
     val focus: String? = null,

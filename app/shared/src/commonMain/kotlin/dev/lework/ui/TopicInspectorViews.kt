@@ -24,14 +24,82 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lework.platform.isDesktopPlatform
 import dev.lework.protocol.*
 import dev.lework.store.*
 import dev.lework.ui.desktop.LeworkPinIcon
+import dev.lework.ui.desktop.LeworkTooltip
 
 private enum class TopicInspectorSection(val label: String) {
     ITEMS("待跟进"),
     DECISIONS("决策"),
     SESSIONS("会话与产物"),
+}
+
+/** All entry points route by the inspected topic, even when another host has the active chat. */
+@Composable
+internal fun TopicInspectorPanel(
+    state: ConsoleUiState,
+    store: ConsoleStore,
+    onNewSessionInTopic: (TopicSummary, TopicIntent) -> Unit,
+    onEditTopic: (TopicDetail) -> Unit,
+    onRequestDeleteTopic: (TopicDetail) -> Unit,
+    onNavigate: () -> Unit = {},
+    onSync: () -> Unit = {},
+    showHeaderTitle: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val host = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId
+    val controller = store.topicController
+    key(host, state.topicsUi.inspectedTopicId) {
+        TopicInspectorSheet(
+            topicsUi = state.topicsUi,
+            activeSession = state.activeSession.takeIf { host == state.effectiveActiveHostId },
+            otherHostName = if (host != state.effectiveActiveHostId) state.hostDisplayNameFor(host) else null,
+            onRefresh = { controller.refreshInspectedTopic() },
+            onNewSessionInTopic = onNewSessionInTopic,
+            onOpenSession = { sid ->
+                onNavigate()
+                store.selectSession(sid, host)
+            },
+            onOpenEvidence = { source ->
+                onNavigate()
+                val seq = source.messageSeq
+                if (seq == null) {
+                    store.selectSession(source.sessionId, host)
+                } else {
+                    store.jumpToSearchHit(source.sessionId, seq, hostId = host, highlightQuery = "")
+                }
+            },
+            onUnbindSession = { sid -> controller.bindSessionToTopic(sid, topicId = null, hostId = host) },
+            onOpenDistillSession = { sid, tid -> controller.openDistillDialog(sid, hostId = host, targetTopicId = tid) },
+            onSyncToActiveSession = { tid, sid ->
+                controller.syncTopicToSession(topicId = tid, sessionId = sid, hostId = host)
+                onSync()
+            },
+            onOpenBriefFile = { path ->
+                store.openLinkedFilePreview(
+                    rawTarget = path,
+                    baseDirectory = state.topicsUi.inspectedTopic?.primaryWorkspace,
+                    hostId = host,
+                )
+            },
+            onEditTopic = onEditTopic,
+            onTogglePin = { controller.updateTopic(it.id, pinned = !it.pinned, hostId = host) },
+            onToggleArchive = {
+                val status = if (it.status == TopicStatus.ARCHIVED) TopicStatus.ACTIVE else TopicStatus.ARCHIVED
+                controller.updateTopic(it.id, status = status, hostId = host)
+            },
+            onRequestDeleteTopic = onRequestDeleteTopic,
+            onUpsertItem = { tid, input -> controller.upsertItem(tid, input, host) },
+            onDeleteItem = { tid, iid -> controller.deleteItem(tid, iid, host) },
+            onUpsertDecision = { tid, input -> controller.upsertDecision(tid, input, host) },
+            onDeleteDecision = { tid, did -> controller.deleteDecision(tid, did, host) },
+            onDismissFeedback = controller::clearFeedback,
+            showHeaderTitle = showHeaderTitle,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
@@ -42,9 +110,11 @@ private enum class TopicInspectorSection(val label: String) {
 internal fun TopicInspectorSheet(
     topicsUi: TopicsUiState,
     activeSession: SessionMeta?,
+    otherHostName: String? = null,
     onRefresh: () -> Unit,
     onNewSessionInTopic: (TopicSummary, TopicIntent) -> Unit,
     onOpenSession: (String) -> Unit,
+    onOpenEvidence: (TopicEvidenceRef) -> Unit = { onOpenSession(it.sessionId) },
     onUnbindSession: (String) -> Unit,
     onOpenDistillSession: (String, String) -> Unit,
     onSyncToActiveSession: ((topicId: String, sessionId: String) -> Unit)? = null,
@@ -66,12 +136,14 @@ internal fun TopicInspectorSheet(
     var showAddItemForm by remember(topicsUi.inspectedTopicId) { mutableStateOf(false) }
     var showAddDecisionForm by remember(topicsUi.inspectedTopicId) { mutableStateOf(false) }
     var showDoneItems by remember(topicsUi.inspectedTopicId) { mutableStateOf(false) }
+    var targetId by remember(topicsUi.inspectedTopicId) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 8.dp)
-            .testTag("topic_inspector_sheet"),
+            .testTag("topic_inspector_sheet")
+            .then(if (detail == null) Modifier else Modifier.verticalScroll(rememberScrollState())),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (showHeaderTitle) {
@@ -81,6 +153,7 @@ internal fun TopicInspectorSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -91,7 +164,7 @@ internal fun TopicInspectorSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = detail?.title ?: "专题概览",
+                        text = "专题概览",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Everforest.HeadingWarm,
@@ -233,7 +306,8 @@ internal fun TopicInspectorSheet(
                         ) {
                             Icon(Icons.Rounded.FolderOpen, null, tint = Everforest.Aqua, modifier = Modifier.size(12.dp))
                             Text(
-                                text = projectDirectoryShortLabel(detail.primaryWorkspace),
+                                text = listOfNotNull(otherHostName, projectDirectoryShortLabel(detail.primaryWorkspace))
+                                    .joinToString(" · "),
                                 fontSize = 11.sp,
                                 color = Everforest.Fg,
                             )
@@ -300,17 +374,31 @@ internal fun TopicInspectorSheet(
                     }
                 }
 
-                // Primary Actions: New Session in Topic + Distill active session
-                Row(
+                TopicProgressRows(
+                    detail = detail,
+                    activeSessionId = activeSession?.id,
+                    onOpenSession = onOpenSession,
+                    onShowItem = { item ->
+                        selectedSection = TopicInspectorSection.ITEMS
+                        if (item.status == TopicItemStatus.DONE) showDoneItems = true
+                        targetId = item.id
+                    },
+                    onShowDecision = { decision ->
+                        selectedSection = TopicInspectorSection.DECISIONS
+                        targetId = decision.id
+                    },
+                )
+
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = Everforest.Green.copy(alpha = 0.16f),
                         border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.45f)),
                         modifier = Modifier
-                            .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onNewSessionInTopic(summary, TopicIntent.CODING) }
                             .testTag("topic_inspector_new_session"),
@@ -323,14 +411,14 @@ internal fun TopicInspectorSheet(
                             Icon(Icons.Rounded.Add, null, tint = Everforest.CodeGreen, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "在专题下新建会话",
+                                text = "新建会话",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Everforest.CodeGreen,
                             )
                         }
                     }
-                    if (activeSession != null && onSyncToActiveSession != null) {
+                    if (activeSession != null && detail.sessions.any { it.id == activeSession.id } && onSyncToActiveSession != null) {
                         val isSyncing = topicsUi.syncingSessionId == activeSession.id
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -413,23 +501,23 @@ internal fun TopicInspectorSheet(
 
         // Body
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when (selectedSection) {
                 TopicInspectorSection.ITEMS -> {
                     TopicItemsSection(
                         detail = detail,
+                        targetId = targetId,
+                        onReached = { targetId = null },
+                        onOpenEvidence = onOpenEvidence,
                         showAddForm = showAddItemForm,
                         showDoneItems = showDoneItems,
                         onToggleAddForm = { showAddItemForm = !showAddItemForm },
                         onToggleShowDone = { showDoneItems = !showDoneItems },
                         onUpsertItem = { input ->
                             onUpsertItem(detail.id, input)
-                            showAddItemForm = false
+                            if (input.id == null) showAddItemForm = false
                         },
                         onDeleteItem = { itemId -> onDeleteItem(detail.id, itemId) },
                     )
@@ -437,11 +525,14 @@ internal fun TopicInspectorSheet(
                 TopicInspectorSection.DECISIONS -> {
                     TopicDecisionsSection(
                         detail = detail,
+                        targetId = targetId,
+                        onReached = { targetId = null },
+                        onOpenEvidence = onOpenEvidence,
                         showAddForm = showAddDecisionForm,
                         onToggleAddForm = { showAddDecisionForm = !showAddDecisionForm },
                         onUpsertDecision = { input ->
                             onUpsertDecision(detail.id, input)
-                            showAddDecisionForm = false
+                            if (input.id == null) showAddDecisionForm = false
                         },
                         onDeleteDecision = { decId -> onDeleteDecision(detail.id, decId) },
                     )
@@ -464,6 +555,9 @@ internal fun TopicInspectorSheet(
 @Composable
 private fun TopicItemsSection(
     detail: TopicDetail,
+    targetId: String?,
+    onReached: () -> Unit,
+    onOpenEvidence: (TopicEvidenceRef) -> Unit,
     showAddForm: Boolean,
     showDoneItems: Boolean,
     onToggleAddForm: () -> Unit,
@@ -516,29 +610,23 @@ private fun TopicItemsSection(
         )
     }
 
-    for (item in activeItems) {
-        TopicItemCard(
-            item = item,
-            itemsById = itemsById,
-            onChangeStatus = { nextStatus ->
-                onUpsertItem(
-                    TopicItemInput(
-                        id = item.id,
-                        title = item.title,
-                        summary = item.summary,
-                        kind = item.kind,
-                        priority = item.priority,
-                        status = nextStatus,
-                        waitingFor = item.waitingFor,
-                        blockedByIds = item.blockedByIds,
-                        acceptanceCriteria = item.acceptanceCriteria,
-                        evidence = item.evidence,
-                    ),
-                )
-            },
-            onDelete = { onDeleteItem(item.id) },
-        )
+    @Composable
+    fun ItemRow(item: TopicItem) {
+        key(item.id) {
+            TopicItemCard(
+                item = item,
+                itemsById = itemsById,
+                onOpenEvidence = onOpenEvidence,
+                modifier = topicRecordAnchor(targetId == item.id, onReached),
+                onChangeStatus = { next ->
+                    onUpsertItem(TopicItemInput(id = item.id, title = item.title, status = next))
+                },
+                onDelete = { onDeleteItem(item.id) },
+            )
+        }
     }
+
+    for (item in activeItems) ItemRow(item)
 
     if (doneItems.isNotEmpty()) {
         Row(
@@ -563,29 +651,7 @@ private fun TopicItemsSection(
             )
         }
         if (showDoneItems) {
-            for (item in doneItems) {
-                TopicItemCard(
-                    item = item,
-                    itemsById = itemsById,
-                    onChangeStatus = { nextStatus ->
-                        onUpsertItem(
-                            TopicItemInput(
-                                id = item.id,
-                                title = item.title,
-                                summary = item.summary,
-                                kind = item.kind,
-                                priority = item.priority,
-                                status = nextStatus,
-                                waitingFor = item.waitingFor,
-                                blockedByIds = item.blockedByIds,
-                                acceptanceCriteria = item.acceptanceCriteria,
-                                evidence = item.evidence,
-                            ),
-                        )
-                    },
-                    onDelete = { onDeleteItem(item.id) },
-                )
-            }
+            for (item in doneItems) ItemRow(item)
         }
     }
 }
@@ -594,10 +660,18 @@ private fun TopicItemsSection(
 private fun TopicItemCard(
     item: TopicItem,
     itemsById: Map<String, TopicItem>,
+    onOpenEvidence: (TopicEvidenceRef) -> Unit,
+    modifier: Modifier,
     onChangeStatus: (TopicItemStatus) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var statusMenuOpen by remember(item.id) { mutableStateOf(false) }
+    var confirmDelete by remember(item.id) { mutableStateOf(false) }
+    if (confirmDelete) {
+        ConfirmDeleteTopicRecord("待跟进", item.title, onConfirm = {
+            confirmDelete = false
+            onDelete()
+        }, onCancel = { confirmDelete = false })
+    }
     val isDone = item.status == TopicItemStatus.DONE
     val (prioBg, prioFg) = when (item.priority) {
         TopicItemPriority.P0 -> Everforest.BgRed to Everforest.SoftRed
@@ -616,7 +690,7 @@ private fun TopicItemCard(
                 Everforest.Bg3
             },
         ),
-        modifier = Modifier.fillMaxWidth().testTag("topic_item_${item.id}"),
+        modifier = modifier.fillMaxWidth().testTag("topic_item_${item.id}"),
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -643,44 +717,19 @@ private fun TopicItemCard(
                     color = Everforest.CommentGrey,
                 )
                 Spacer(Modifier.weight(1f))
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = statusPillColor(item.status).first,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .clickable { statusMenuOpen = true }
-                            .testTag("topic_item_status_${item.id}"),
-                    ) {
-                        Text(
-                            text = topicItemStatusLabel(item.status),
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = statusPillColor(item.status).second,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = statusMenuOpen,
-                        onDismissRequest = { statusMenuOpen = false },
-                        containerColor = Everforest.Bg1,
-                    ) {
-                        for (st in TopicItemStatus.entries) {
-                            DropdownMenuItem(
-                                text = { Text(topicItemStatusLabel(st), fontSize = 12.sp, color = Everforest.Fg) },
-                                onClick = {
-                                    statusMenuOpen = false
-                                    if (st != item.status) onChangeStatus(st)
-                                },
-                            )
-                        }
-                    }
-                }
+                TopicStatusMenu(
+                    status = item.status,
+                    options = TopicItemStatus.entries,
+                    label = ::topicItemStatusLabel,
+                    colors = statusPillColor(item.status),
+                    tag = "topic_item_status_${item.id}",
+                    onChange = onChangeStatus,
+                )
                 TopicSmallIconBtn(
-                    icon = Icons.Rounded.Close,
+                    icon = Icons.Rounded.DeleteOutline,
                     tint = Everforest.Grey0,
                     contentDescription = "删除待跟进",
-                    onClick = onDelete,
+                    onClick = { confirmDelete = true },
                 )
             }
 
@@ -700,9 +749,14 @@ private fun TopicItemCard(
                 )
             }
 
+            if (!item.acceptanceCriteria.isNullOrBlank()) {
+                Text("验收条件 · ${item.acceptanceCriteria}", fontSize = 11.5.sp, color = Everforest.Grey2)
+            }
+            TopicEvidenceLinks(item.evidence, onOpenEvidence)
+
             if (item.blockedByIds.isNotEmpty()) {
                 val blockerTitles = item.blockedByIds.map { id ->
-                    itemsById[id]?.title ?: id
+                    itemsById[id]?.title ?: "前置事项待核实"
                 }
                 Text(
                     text = "依赖前置：${blockerTitles.joinToString("、")}",
@@ -730,7 +784,6 @@ private fun AddTopicItemCard(
     var summary by remember { mutableStateOf("") }
     var priority by remember { mutableStateOf(TopicItemPriority.P1) }
     var kind by remember { mutableStateOf(TopicItemKind.FOLLOWUP) }
-    var status by remember { mutableStateOf(TopicItemStatus.IN_PROGRESS) }
     var selectedBlockerIds by remember { mutableStateOf(emptySet<String>()) }
 
     Surface(
@@ -793,9 +846,6 @@ private fun AddTopicItemCard(
                                 } else {
                                     selectedBlockerIds + dep.id
                                 }
-                                if (selectedBlockerIds.isNotEmpty()) {
-                                    status = TopicItemStatus.WAITING
-                                }
                             },
                         )
                     }
@@ -816,7 +866,7 @@ private fun AddTopicItemCard(
                                 summary = summary.trim().takeIf { it.isNotEmpty() },
                                 kind = kind,
                                 priority = priority,
-                                status = if (selectedBlockerIds.isNotEmpty()) TopicItemStatus.WAITING else status,
+                                status = if (selectedBlockerIds.isNotEmpty()) TopicItemStatus.WAITING else TopicItemStatus.IN_PROGRESS,
                                 blockedByIds = selectedBlockerIds.toList().takeIf { it.isNotEmpty() },
                             ),
                         )
@@ -833,6 +883,9 @@ private fun AddTopicItemCard(
 @Composable
 private fun TopicDecisionsSection(
     detail: TopicDetail,
+    targetId: String?,
+    onReached: () -> Unit,
+    onOpenEvidence: (TopicEvidenceRef) -> Unit,
     showAddForm: Boolean,
     onToggleAddForm: () -> Unit,
     onUpsertDecision: (TopicDecisionInput) -> Unit,
@@ -874,7 +927,14 @@ private fun TopicDecisionsSection(
     }
 
     for (dec in detail.decisions) {
-        val (stBg, stFg) = when (dec.status) {
+        var confirmDelete by remember(dec.id) { mutableStateOf(false) }
+        if (confirmDelete) {
+            ConfirmDeleteTopicRecord("决策", dec.title, onConfirm = {
+                confirmDelete = false
+                onDeleteDecision(dec.id)
+            }, onCancel = { confirmDelete = false })
+        }
+        val colors = when (dec.status) {
             TopicDecisionStatus.ACTIVE -> Everforest.BgGreen to Everforest.CodeGreen
             TopicDecisionStatus.NEEDS_CONFIRMATION -> Everforest.BgYellow to Everforest.BoldGold
             TopicDecisionStatus.SUPERSEDED -> Everforest.Bg2 to Everforest.Grey0
@@ -883,7 +943,8 @@ private fun TopicDecisionsSection(
             shape = RoundedCornerShape(10.dp),
             color = Everforest.Bg1,
             border = BorderStroke(0.8.dp, Everforest.Bg3),
-            modifier = Modifier.fillMaxWidth().testTag("topic_decision_${dec.id}"),
+            modifier = topicRecordAnchor(targetId == dec.id, onReached)
+                .fillMaxWidth().testTag("topic_decision_${dec.id}"),
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
@@ -891,37 +952,23 @@ private fun TopicDecisionsSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = stBg,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .clickable {
-                                val next = when (dec.status) {
-                                    TopicDecisionStatus.NEEDS_CONFIRMATION -> TopicDecisionStatus.ACTIVE
-                                    TopicDecisionStatus.ACTIVE -> TopicDecisionStatus.SUPERSEDED
-                                    TopicDecisionStatus.SUPERSEDED -> TopicDecisionStatus.ACTIVE
-                                }
-                                onUpsertDecision(
-                                    TopicDecisionInput(
-                                        id = dec.id,
-                                        title = dec.title,
-                                        summary = dec.summary,
-                                        status = next,
-                                        rationale = dec.rationale,
-                                        evidence = dec.evidence,
-                                    ),
-                                )
-                            },
-                    ) {
-                        Text(
-                            text = topicDecisionStatusLabel(dec.status),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = stFg,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                    TopicStatusMenu(
+                        status = dec.status,
+                        options = TopicDecisionStatus.entries,
+                        label = ::topicDecisionStatusLabel,
+                        colors = colors,
+                        tag = "topic_decision_status_${dec.id}",
+                        onChange = { next ->
+                            onUpsertDecision(
+                                TopicDecisionInput(
+                                    id = dec.id,
+                                    title = dec.title,
+                                    summary = dec.summary,
+                                    status = next,
+                                ),
+                            )
+                        },
+                    )
                     Text(
                         text = dec.title,
                         fontSize = 12.5.sp,
@@ -932,16 +979,17 @@ private fun TopicDecisionsSection(
                         modifier = Modifier.weight(1f),
                     )
                     TopicSmallIconBtn(
-                        icon = Icons.Rounded.Close,
+                        icon = Icons.Rounded.DeleteOutline,
                         tint = Everforest.Grey0,
                         contentDescription = "删除决策",
-                        onClick = { onDeleteDecision(dec.id) },
+                        onClick = { confirmDelete = true },
                     )
                 }
                 Text(text = dec.summary, fontSize = 12.sp, color = Everforest.Grey2)
                 if (!dec.rationale.isNullOrBlank()) {
-                    Text(text = "依据：${dec.rationale}", fontSize = 11.sp, color = Everforest.CommentGrey)
+                    Text(text = "依据 · ${dec.rationale}", fontSize = 11.sp, color = Everforest.CommentGrey)
                 }
+                TopicEvidenceLinks(dec.evidence, onOpenEvidence)
             }
         }
     }
@@ -1022,7 +1070,7 @@ private fun TopicSessionsAndArtifactsSection(
     Text("关联会话 (${detail.sessions.size})", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Everforest.Grey1)
     if (detail.sessions.isEmpty()) {
         Text(
-            text = "还没有关联会话，点击上方「在专题下新建会话」，或从侧边栏右键任意会话「归入专题」。",
+            text = "还没有关联会话。可以在上方新建会话，或在已有会话的菜单里选择「归入专题」。",
             fontSize = 12.sp,
             color = Everforest.CommentGrey,
         )
@@ -1216,19 +1264,57 @@ private fun TopicSmallIconBtn(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(14.5.dp),
-        )
+    LeworkTooltip(label = contentDescription, enabled = isDesktopPlatform()) {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(14.5.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun <T> TopicStatusMenu(
+    status: T,
+    options: List<T>,
+    label: (T) -> String,
+    colors: Pair<Color, Color>,
+    tag: String,
+    onChange: (T) -> Unit,
+) {
+    var expanded by remember(tag) { mutableStateOf(false) }
+    Box {
+        Surface(
+            shape = RoundedCornerShape(5.dp),
+            color = colors.first,
+            modifier = Modifier.clip(RoundedCornerShape(5.dp)).clickable { expanded = true }.testTag(tag),
+        ) {
+            Row(Modifier.padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(label(status), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = colors.second)
+                Icon(Icons.Rounded.KeyboardArrowDown, "更改状态", tint = colors.second, modifier = Modifier.size(13.dp))
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = Everforest.Bg1) {
+            for (candidate in options) {
+                if (candidate == status) continue
+                DropdownMenuItem(
+                    text = { Text("设为${label(candidate)}", fontSize = 12.sp, color = Everforest.Fg) },
+                    onClick = {
+                        expanded = false
+                        onChange(candidate)
+                    },
+                )
+            }
+        }
     }
 }
 

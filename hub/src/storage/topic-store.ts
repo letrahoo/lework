@@ -1,21 +1,22 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { z } from 'zod'
 import {
   ErrorCode,
   type ArtifactInfo,
   type DiscoveredTopicBrief,
   type DiscoveredTopicBriefKind,
   type SessionMeta,
-  type TopicDecision,
+  TopicDecision,
   type TopicDecisionInput,
   type TopicDetail,
   type TopicEvidenceRef,
-  type TopicExternalLink,
-  type TopicItem,
+  TopicExternalLink,
+  TopicItem,
   type TopicItemInput,
   type TopicStatus,
-  type TopicSummary,
+  TopicSummary,
 } from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
 import { assertNotSensitive, HubRpcError, resolveAllowedWorkspacePath } from '../security/path-guard.ts'
@@ -43,27 +44,21 @@ const DISCOVER_SKIP_DIRS = new Set([
   '.pnpm-store',
 ])
 
-export interface PersistedTopicRecord {
-  id: string
-  title: string
-  goal?: string
-  primaryWorkspace: string
-  linkedWorkspaces: string[]
-  briefPath?: string
-  status: TopicStatus
-  pinned: boolean
-  activeWriterSessionId?: string
-  decisions: TopicDecision[]
-  items: TopicItem[]
-  links: TopicExternalLink[]
-  createdAt: number
-  updatedAt: number
-}
+const topicRecord = TopicSummary.omit({
+  sessionCount: true,
+  openItemCount: true,
+  needsConfirmationCount: true,
+  p0Count: true,
+  waitingCount: true,
+  decisionCount: true,
+}).extend({
+  decisions: z.array(TopicDecision),
+  items: z.array(TopicItem),
+  links: z.array(TopicExternalLink),
+})
+export type PersistedTopicRecord = z.infer<typeof topicRecord>
 
-interface PersistedTopicsFile {
-  version: 1
-  topics: PersistedTopicRecord[]
-}
+const topicsFile = z.object({ version: z.literal(1), topics: z.array(topicRecord) })
 
 export function normalizeTopicWorkspacePath(raw: string): string {
   const trimmed = raw.trim()
@@ -71,6 +66,15 @@ export function normalizeTopicWorkspacePath(raw: string): string {
   const unified = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/')
   if (unified === '/') return '/'
   return unified.replace(/\/+$/, '')
+}
+
+// Mirror SessionGrouping.isHomeOrRootProjectPath. A home directory is never an implicit topic.
+function isHomeOrRoot(norm: string): boolean {
+  if (!norm || norm === '/' || norm === '~') return true
+  const parts = norm.toLowerCase().split('/').filter(Boolean)
+  if (parts.length === 1 && parts[0] === 'root') return true
+  const marker = parts.slice(0, 3).findIndex(part => part === 'users' || part === 'home')
+  return marker >= 0 && parts.length <= marker + 2
 }
 
 function dedupeWorkspaces(primary: string, linked?: string[]): string[] {
@@ -216,9 +220,45 @@ function extractBriefHeading(filePath: string, fallback: string): string {
   return fallback
 }
 
+function checkForDependencyCycle(id: string, blockers: string[], items: TopicItem[]): void {
+  if (!blockers.length) return
+  const dependencies = new Map(items.map(it => [it.id, it.blockedByIds]))
+  const pending = [...blockers]
+  const seen = new Set<string>()
+  while (pending.length) {
+    const current = pending.pop()!
+    if (current === id) {
+      throw new HubRpcError(ErrorCode.InvalidParams, '待跟进事项不能直接或间接依赖自己。')
+    }
+    if (seen.has(current)) continue
+    seen.add(current)
+    pending.push(...(dependencies.get(current) ?? []))
+  }
+}
+
+/** Only completion satisfies a dependency. A deleted or stale reference needs a human decision. */
+function reconcileDependencies(items: TopicItem[], now: number, unlocked?: string[]): TopicItem[] {
+  const statuses = new Map(items.map(it => [it.id, it.status]))
+  return items.map(it => {
+    if (!it.blockedByIds.length) return it // manual wait, e.g. an external review
+    const blockedByIds = it.blockedByIds.filter(id => statuses.has(id))
+    if (blockedByIds.length !== it.blockedByIds.length) {
+      const status = it.status === 'waiting' ? 'needs_confirmation' : it.status
+      return { ...it, blockedByIds, status, updatedAt: now }
+    }
+    if (it.status === 'waiting' && blockedByIds.every(id => statuses.get(id) === 'done')) {
+      unlocked?.push(it.id)
+      return { ...it, status: 'in_progress', updatedAt: now }
+    }
+    return it
+  })
+}
+
 export class TopicStore {
   private loadedFromPath: string | null = null
   private topics = new Map<string, PersistedTopicRecord>()
+  // A null entry marks a workspace claimed by more than one active topic.
+  private readonly linkedTopics = new Map<string, string | null>()
 
   constructor(private readonly explicitFilePath?: string) {}
 
@@ -226,50 +266,66 @@ export class TopicStore {
     return this.explicitFilePath ?? path.join(defaultDataDir(), 'topics.json')
   }
 
-  private ensureLoaded(): void {
-    const target = this.resolveFilePath()
-    if (this.loadedFromPath === target) return
-    this.loadedFromPath = target
-    this.topics.clear()
-    try {
-      if (!fs.existsSync(target)) return
-      const raw = JSON.parse(fs.readFileSync(target, 'utf8')) as Partial<PersistedTopicsFile>
-      if (Array.isArray(raw?.topics)) {
-        for (const rec of raw.topics) {
-          if (rec && typeof rec === 'object' && typeof rec.id === 'string' && rec.id.trim()) {
-            this.topics.set(rec.id, {
-              ...rec,
-              primaryWorkspace: normalizeTopicWorkspacePath(rec.primaryWorkspace ?? ''),
-              linkedWorkspaces: dedupeWorkspaces(rec.primaryWorkspace ?? '', rec.linkedWorkspaces),
-              status: rec.status === 'archived' ? 'archived' : 'active',
-              pinned: Boolean(rec.pinned),
-              decisions: Array.isArray(rec.decisions) ? rec.decisions : [],
-              items: Array.isArray(rec.items) ? rec.items : [],
-              links: Array.isArray(rec.links) ? rec.links : [],
-            })
-          }
-        }
+  private publish(topics: Map<string, PersistedTopicRecord>): void {
+    this.topics = topics
+    this.linkedTopics.clear()
+    for (const rec of topics.values()) {
+      if (rec.status !== 'active') continue
+      for (const ws of rec.linkedWorkspaces) {
+        if (ws === rec.primaryWorkspace || isHomeOrRoot(ws)) continue
+        this.linkedTopics.set(ws, this.linkedTopics.has(ws) ? null : rec.id)
       }
-    } catch {
-      // Corrupted or empty file: start clean without crashing
     }
   }
 
-  private persist(): void {
+  private ensureLoaded(): void {
     const target = this.resolveFilePath()
-    const dir = path.dirname(target)
+    if (this.loadedFromPath === target) return
+    const records = new Map<string, PersistedTopicRecord>()
     try {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-      const payload: PersistedTopicsFile = {
-        version: 1,
-        topics: [...this.topics.values()],
+      const file = topicsFile.parse(JSON.parse(fs.readFileSync(target, 'utf8')))
+      for (const rec of file.topics) {
+        if (!rec.id.trim() || !rec.primaryWorkspace.trim() || records.has(rec.id)) {
+          throw new Error('Invalid topic record')
+        }
+        records.set(rec.id, {
+          ...rec,
+          primaryWorkspace: normalizeTopicWorkspacePath(rec.primaryWorkspace),
+          linkedWorkspaces: dedupeWorkspaces(rec.primaryWorkspace, rec.linkedWorkspaces),
+          items: reconcileDependencies(rec.items, rec.updatedAt),
+        })
       }
-      const tmp = `${target}.tmp.${process.pid}.${crypto.randomBytes(3).toString('hex')}`
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600 })
+    } catch (error) {
+      // Only a missing file is an empty store. Retry other failures on the next request.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new HubRpcError(ErrorCode.Internal, '无法读取专题记录，请检查主机上的文件内容和读取权限后重试。')
+      }
+    }
+    this.publish(records)
+    this.loadedFromPath = target
+  }
+
+  private save(record: PersistedTopicRecord): void {
+    this.persist(new Map(this.topics).set(record.id, record))
+  }
+
+  private persist(next: Map<string, PersistedTopicRecord>): void {
+    const target = this.resolveFilePath()
+    const tmp = `${target}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
+      const payload = { version: 1, topics: [...next.values()] } satisfies z.infer<typeof topicsFile>
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600, flush: true })
       fs.renameSync(tmp, target)
     } catch {
-      // Best-effort persistence (e.g. read-only sandbox)
+      try {
+        fs.unlinkSync(tmp)
+      } catch {
+        // A failed write may not have created the temporary file.
+      }
+      throw new HubRpcError(ErrorCode.Internal, '专题未保存，请检查主机的磁盘空间和写入权限后重试。')
     }
+    this.publish(next)
   }
 
   getRecord(topicId: string): PersistedTopicRecord | undefined {
@@ -285,21 +341,38 @@ export class TopicStore {
     return rec
   }
 
+  resolveSessionTopicId(session: SessionMeta): string | undefined {
+    this.ensureLoaded()
+    return this.matchTopic(session)
+  }
+
+  private matchTopic(session: SessionMeta): string | undefined {
+    const explicit = session.topicId?.trim()
+    if (explicit) return this.topics.has(explicit) ? explicit : undefined
+    if (session.topicExcluded || this.linkedTopics.size === 0) return undefined
+
+    // A secondary workspace may be relevant, but never guess between multiple matches.
+    let match: string | undefined
+    for (const raw of [session.cwd, ...(session.workspaces ?? []), session.worktree?.baseRepoPath]) {
+      if (!raw) continue
+      const id = this.linkedTopics.get(normalizeTopicWorkspacePath(raw))
+      if (id === undefined) continue
+      if (id === null || (match && match !== id)) return undefined
+      match = id
+    }
+    return match
+  }
+
   matchesSessionWorkspace(rec: PersistedTopicRecord, session: SessionMeta): boolean {
-    if (session.topicId === rec.id) return true
-    const candidates = [
-      session.worktree?.baseRepoPath,
-      ...(session.workspaces ?? []),
-      session.cwd,
-    ]
-      .map(p => (p ? normalizeTopicWorkspacePath(p) : ''))
-      .filter(Boolean)
-    const linked = new Set(rec.linkedWorkspaces)
-    return candidates.some(c => linked.has(c))
+    return this.resolveSessionTopicId(session) === rec.id
   }
 
   toSummary(rec: PersistedTopicRecord, allSessions: SessionMeta[]): TopicSummary {
-    const bound = allSessions.filter(s => s.topicId === rec.id && !s.archived)
+    this.ensureLoaded()
+    return this.summary(rec, allSessions.filter(s => !s.archived && this.matchTopic(s) === rec.id).length)
+  }
+
+  private summary(rec: PersistedTopicRecord, sessionCount: number): TopicSummary {
     const openItems = rec.items.filter(it => it.status !== 'done')
     const needsConfirmationCount =
       openItems.filter(it => it.status === 'needs_confirmation').length +
@@ -318,7 +391,7 @@ export class TopicStore {
       status: rec.status,
       pinned: rec.pinned,
       ...(rec.activeWriterSessionId ? { activeWriterSessionId: rec.activeWriterSessionId } : {}),
-      sessionCount: bound.length,
+      sessionCount,
       openItemCount: openItems.length,
       needsConfirmationCount,
       p0Count,
@@ -337,11 +410,12 @@ export class TopicStore {
       artifactsForSession?: (session: SessionMeta) => ArtifactInfo[]
     },
   ): TopicDetail {
-    const summary = this.toSummary(rec, allSessions)
+    this.ensureLoaded()
     const boundSessions = allSessions
-      .filter(s => s.topicId === rec.id)
+      .filter(s => this.matchTopic(s) === rec.id)
       .sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)) || b.updatedAt - a.updatedAt)
 
+    const summary = this.summary(rec, boundSessions.filter(s => !s.archived).length)
     const runningSessions = boundSessions.filter(
       s => !s.archived && (s.state === 'running' || s.state === 'waiting_permission'),
     )
@@ -390,8 +464,14 @@ export class TopicStore {
       return rec.primaryWorkspace === targetWs || rec.linkedWorkspaces.includes(targetWs)
     })
 
+    const counts = new Map<string, number>()
+    for (const session of allSessions) {
+      if (session.archived) continue
+      const id = this.matchTopic(session)
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
+    }
     return filtered
-      .map(rec => this.toSummary(rec, allSessions))
+      .map(rec => this.summary(rec, counts.get(rec.id) ?? 0))
       .sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
         if (a.status !== b.status) return a.status === 'active' ? -1 : 1
@@ -442,8 +522,7 @@ export class TopicStore {
       createdAt: now,
       updatedAt: now,
     }
-    this.topics.set(rec.id, rec)
-    this.persist()
+    this.save(rec)
     return rec
   }
 
@@ -515,16 +594,16 @@ export class TopicStore {
     if (!nextBriefPath) delete updated.briefPath
     if (!nextWriter) delete updated.activeWriterSessionId
 
-    this.topics.set(updated.id, updated)
-    this.persist()
+    this.save(updated)
     return updated
   }
 
   delete(topicId: string): boolean {
     this.ensureLoaded()
-    const deleted = this.topics.delete(topicId.trim())
-    if (deleted) this.persist()
-    return deleted
+    const next = new Map(this.topics)
+    if (!next.delete(topicId.trim())) return false
+    this.persist(next)
+    return true
   }
 
   upsertDecision(topicId: string, input: TopicDecisionInput): { decision: TopicDecision; topic: PersistedTopicRecord } {
@@ -535,11 +614,13 @@ export class TopicStore {
       throw new HubRpcError(ErrorCode.InvalidParams, '决策标题不能为空。')
     }
     const summary = input.summary.trim().slice(0, 4000)
-    const existingIdx = input.id ? rec.decisions.findIndex(d => d.id === input.id) : -1
+    const id = input.id?.trim()
+    if (id === '') throw new HubRpcError(ErrorCode.InvalidParams, '决策编号不能为空。')
+    const existingIdx = id ? rec.decisions.findIndex(d => d.id === id) : -1
     const prev = existingIdx >= 0 ? rec.decisions[existingIdx] : undefined
 
     const decision: TopicDecision = {
-      id: prev?.id ?? input.id?.trim() ?? `dec_${crypto.randomBytes(5).toString('hex')}`,
+      id: id ?? `dec_${crypto.randomBytes(5).toString('hex')}`,
       title,
       summary,
       status: input.status ?? prev?.status ?? 'active',
@@ -574,8 +655,7 @@ export class TopicStore {
       decisions: nextDecisions,
       updatedAt: now,
     }
-    this.topics.set(updated.id, updated)
-    this.persist()
+    this.save(updated)
     return { decision, topic: updated }
   }
 
@@ -590,8 +670,7 @@ export class TopicStore {
       decisions: nextDecisions,
       updatedAt: Date.now(),
     }
-    this.topics.set(updated.id, updated)
-    this.persist()
+    this.save(updated)
     return updated
   }
 
@@ -606,14 +685,19 @@ export class TopicStore {
       throw new HubRpcError(ErrorCode.InvalidParams, '待跟进事项标题不能为空。')
     }
 
-    const existingIdx = input.id ? rec.items.findIndex(it => it.id === input.id) : -1
+    const nextId = input.id?.trim() ?? `item_${crypto.randomBytes(5).toString('hex')}`
+    if (!nextId) throw new HubRpcError(ErrorCode.InvalidParams, '待跟进事项编号不能为空。')
+    const existingIdx = rec.items.findIndex(it => it.id === nextId)
     const prev = existingIdx >= 0 ? rec.items[existingIdx] : undefined
-    const nextId = prev?.id ?? input.id?.trim() ?? `item_${crypto.randomBytes(5).toString('hex')}`
-    const nextStatus = input.status ?? prev?.status ?? 'in_progress'
     const blockedByIds =
       input.blockedByIds !== undefined
-        ? [...new Set(input.blockedByIds.map(id => id.trim()).filter(id => id && id !== nextId))].slice(0, 32)
+        ? [...new Set(input.blockedByIds.map(id => id.trim()))].slice(0, 32)
         : prev?.blockedByIds ?? []
+    checkForDependencyCycle(nextId, blockedByIds, rec.items)
+    let nextStatus = input.status ?? prev?.status ?? (blockedByIds.length ? 'waiting' : 'in_progress')
+    if (nextStatus === 'waiting' && prev?.blockedByIds.length && !blockedByIds.length) {
+      nextStatus = 'needs_confirmation'
+    }
 
     const item: TopicItem = {
       id: nextId,
@@ -658,67 +742,37 @@ export class TopicStore {
     if (existingIdx >= 0) nextItems[existingIdx] = item
     else nextItems.unshift(item)
 
-    // Dependency-chain auto-unlock: when an item reaches `done`, any `waiting` item whose
-    // `blockedByIds` are all `done` automatically re-enters `in_progress` so deferred cleanup
-    // or follow-up steps never fall through the cracks.
     const unlockedItemIds: string[] = []
-    if (nextStatus === 'done') {
-      const statusById = new Map(nextItems.map(it => [it.id, it.status]))
-      for (let i = 0; i < nextItems.length; i++) {
-        const candidate = nextItems[i]!
-        if (candidate.status !== 'waiting') continue
-        if (candidate.blockedByIds.length === 0) continue
-        if (!candidate.blockedByIds.includes(item.id)) continue
-        const allBlockersDone = candidate.blockedByIds.every(bid => statusById.get(bid) === 'done')
-        if (allBlockersDone) {
-          nextItems[i] = {
-            ...candidate,
-            status: 'in_progress',
-            updatedAt: now,
-          }
-          unlockedItemIds.push(candidate.id)
-        }
-      }
-    }
-
     const updated: PersistedTopicRecord = {
       ...rec,
-      items: nextItems,
+      items: reconcileDependencies(nextItems, now, unlockedItemIds),
       updatedAt: now,
     }
-    this.topics.set(updated.id, updated)
-    this.persist()
-    return { item, unlockedItemIds, topic: updated }
+    this.save(updated)
+    return { item: updated.items[existingIdx >= 0 ? existingIdx : 0]!, unlockedItemIds, topic: updated }
   }
 
   deleteItem(topicId: string, itemId: string): PersistedTopicRecord {
     const rec = this.requireRecord(topicId)
     const cleanId = itemId.trim()
-    const nextItems = rec.items
-      .filter(it => it.id !== cleanId)
-      .map(it =>
-        it.blockedByIds.includes(cleanId)
-          ? { ...it, blockedByIds: it.blockedByIds.filter(b => b !== cleanId) }
-          : it,
-      )
+    const nextItems = rec.items.filter(it => it.id !== cleanId)
     if (nextItems.length === rec.items.length) {
       throw new HubRpcError(ErrorCode.NotFound, `未找到待跟进事项：${itemId}`)
     }
+    const now = Date.now()
     const updated: PersistedTopicRecord = {
       ...rec,
-      items: nextItems,
-      updatedAt: Date.now(),
+      items: reconcileDependencies(nextItems, now),
+      updatedAt: now,
     }
-    this.topics.set(updated.id, updated)
-    this.persist()
+    this.save(updated)
     return updated
   }
 
   touch(topicId: string): void {
     const rec = this.getRecord(topicId)
     if (!rec) return
-    rec.updatedAt = Date.now()
-    this.persist()
+    this.save({ ...rec, updatedAt: Date.now() })
   }
 
   discoverBriefs(searchRoots: string[], allowedRoots: string[]): DiscoveredTopicBrief[] {

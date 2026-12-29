@@ -88,6 +88,8 @@ internal fun ClaudeStyleComposer(
     onClearDraftTopicBinding: () -> Unit = {},
     onOpenPendingTopicSyncInspector: () -> Unit = {},
     onClearPendingTopicSync: () -> Unit = {},
+    onApplyTopicChanges: () -> Unit = {},
+    onDismissTopicChanges: () -> Unit = {},
     focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -246,6 +248,14 @@ internal fun ClaudeStyleComposer(
                         onToggleIncludeContext = onToggleDraftTopicIncludeContext,
                         onOpenTopicInspector = onOpenDraftTopicInspector,
                         onClear = onClearDraftTopicBinding,
+                    )
+                }
+                state.activeSuggestedTopicSync?.let { suggestion ->
+                    TopicSyncComposerStrip(
+                        syncState = suggestion,
+                        onOpenTopicInspector = onOpenPendingTopicSyncInspector,
+                        onClear = onDismissTopicChanges,
+                        onApply = onApplyTopicChanges,
                     )
                 }
                 state.activePendingTopicSync?.let { syncState ->

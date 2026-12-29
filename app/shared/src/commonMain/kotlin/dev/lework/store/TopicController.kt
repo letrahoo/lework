@@ -5,6 +5,7 @@ import dev.lework.protocol.ErrorCode
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.TopicCreateParams
 import dev.lework.protocol.TopicContextPreview
+import dev.lework.protocol.TopicDecisionStatus
 import dev.lework.protocol.TopicDecisionInput
 import dev.lework.protocol.TopicDetail
 import dev.lework.protocol.TopicExternalLink
@@ -26,6 +27,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 data class DraftTopicBinding(
@@ -59,6 +63,8 @@ data class TopicsUiState(
     val collapsedTopicKeys: Set<String> = emptySet(),
     val expandedNoiseProjectKeys: Set<String> = emptySet(),
     val draftBinding: DraftTopicBinding? = null,
+    val suggestedSync: PendingTopicSyncState? = null,
+    val rejectedSync: PendingTopicSyncState? = null,
     val pendingSyncBySessionKey: Map<String, PendingTopicSyncState> = emptyMap(),
     val syncingSessionId: String? = null,
     val busy: Boolean = false,
@@ -97,6 +103,73 @@ internal class TopicController(
     private var composeJob: Job? = null
     private var discoverJob: Job? = null
     private var distillJob: Job? = null
+    private val dismissed = mutableMapOf<String, String>()
+
+    private data class PreviewTarget(
+        val host: String?,
+        val session: String,
+        val topic: String,
+        val updated: Long,
+        val retryIntent: TopicIntent?,
+    )
+
+    private fun ConsoleUiState.previewTarget(): PreviewTarget? {
+        if (connectionStatus != ConnectionStatus.CONNECTED || !hostSupportsTopicChanges()) return null
+        val session = activeSession ?: return null
+        if (session.archived || !session.state.isInactiveTurnState() || activePendingTopicSync != null) return null
+        val topic = activeSessionTopic?.takeIf { it.status == TopicStatus.ACTIVE } ?: return null
+        val rejected = topicsUi.rejectedSync?.takeIf {
+            it.hostId == effectiveActiveHostId && it.sessionId == session.id && it.topicId == topic.id
+        }
+        return PreviewTarget(effectiveActiveHostId, session.id, topic.id, topic.updatedAt, rejected?.preview?.intent)
+    }
+
+    init {
+        // A preview only compares saved topic records. Never inspect a transcript or start a turn.
+        scope.launch {
+            state.map { it.previewTarget() }.distinctUntilChanged().collectLatest { target ->
+                state.update { it.copy(topicsUi = it.topicsUi.copy(suggestedSync = null)) }
+                if (target == null) return@collectLatest
+                val preview = try {
+                    transportForHost(target.host).previewTopicChanges(
+                        target.topic, target.session, target.retryIntent ?: TopicIntent.GENERAL,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    return@collectLatest // manual refresh remains available
+                }
+                if (preview.hasChanges != true || preview.revision == null) return@collectLatest
+                // A rejected first sync also needs an updated preview, with explicit approval.
+                if (target.retryIntent == null && (preview.incremental != true ||
+                    dismissed[hostScopedKey(target.host, target.session)] == preview.revision)
+                ) return@collectLatest
+                val suggestion = PendingTopicSyncState(target.topic, preview.topicTitle, target.session, target.host, preview)
+                state.update { s ->
+                    if (s.previewTarget() != target) s else s.copy(topicsUi = s.topicsUi.copy(suggestedSync = suggestion))
+                }
+            }
+        }
+    }
+
+    fun dismissSuggestedChanges() {
+        val sync = state.value.activeSuggestedTopicSync ?: return
+        val key = hostScopedKey(sync.hostId, sync.sessionId)
+        dismissed[key] = sync.preview.revision ?: return
+        state.update { it.copy(topicsUi = it.topicsUi.copy(suggestedSync = null, rejectedSync = null)) }
+    }
+
+    fun applySuggestedChanges() {
+        state.update { s ->
+            val sync = s.activeSuggestedTopicSync ?: return@update s
+            val key = hostScopedKey(sync.hostId, sync.sessionId)
+            s.copy(topicsUi = s.topicsUi.copy(
+                pendingSyncBySessionKey = s.topicsUi.pendingSyncBySessionKey + (key to sync),
+                suggestedSync = null,
+                rejectedSync = null,
+            ))
+        }
+    }
 
     fun onHostTopicsUpdated(hubId: String, topics: List<TopicSummary>) {
         applyTopicsList(hubId, topics)
@@ -880,7 +953,7 @@ internal class TopicController(
                         decision = TopicDecisionInput(
                             title = d.title,
                             summary = d.summary,
-                            status = d.status,
+                            status = TopicDecisionStatus.NEEDS_CONFIRMATION,
                             rationale = d.rationale,
                             evidence = d.evidence,
                         ),
@@ -978,12 +1051,12 @@ internal class TopicController(
         scope.launch {
             state.update { it.copy(topicsUi = it.topicsUi.copy(syncingSessionId = sessionId, errorText = null)) }
             try {
-                val res = transportForHost(targetHostId).syncTopicContextToSession(
-                    topicId = topicId,
-                    sessionId = sessionId,
-                    intent = intent,
-                )
-                val preview = res.preview
+                val transport = transportForHost(targetHostId)
+                val preview = if (state.value.hostSupportsTopicChanges(targetHostId)) {
+                    transport.previewTopicChanges(topicId, sessionId, intent)
+                } else {
+                    transport.syncTopicContextToSession(topicId, sessionId, intent).preview
+                }?.takeIf { it.hasChanges != false }
                 state.update { s ->
                     val nextMap = if (preview != null) {
                         s.topicsUi.pendingSyncBySessionKey + (
@@ -996,13 +1069,16 @@ internal class TopicController(
                             )
                         )
                     } else {
-                        s.topicsUi.pendingSyncBySessionKey
+                        s.topicsUi.pendingSyncBySessionKey - storageKey
                     }
                     s.copy(
                         topicsUi = s.topicsUi.copy(
                             syncingSessionId = null,
                             pendingSyncBySessionKey = nextMap,
-                            noticeText = "已就绪：下条消息将自动携带专题最新上下文",
+                            rejectedSync = s.topicsUi.rejectedSync?.takeUnless {
+                                it.hostId == targetHostId && it.sessionId == sessionId
+                            },
+                            noticeText = if (preview == null) "会话已同步，无新变化" else "下条消息将携带所选专题内容",
                         ),
                     )
                 }
@@ -1028,36 +1104,33 @@ internal class TopicController(
     ) {
         val targetHostId = hostId?.takeIf { it.isNotBlank() } ?: state.value.effectiveActiveHostId
         val storageKey = hostScopedKey(targetHostId, sessionId)
-        consumeLocalPendingTopicSync(sessionId, targetHostId)
+        val pending = state.value.topicsUi.pendingSyncBySessionKey[storageKey] ?: return
+        pending.preview.revision?.let {
+            dismissed[storageKey] = it
+            consumeLocalPendingTopicSync(pending)
+            return
+        }
         scope.launch {
             try {
-                transportForHost(targetHostId).syncTopicContextToSession(
-                    topicId = topicId,
-                    sessionId = sessionId,
-                    clear = true,
-                )
+                transportForHost(targetHostId).syncTopicContextToSession(topicId, sessionId, clear = true)
+                consumeLocalPendingTopicSync(pending)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                // Best-effort clear; local UI indicator is already dismissed.
+                state.update { it.copy(topicsUi = it.topicsUi.copy(errorText = "取消同步失败，请重试")) }
             }
-        }
-        state.update { s ->
-            if (storageKey !in s.topicsUi.pendingSyncBySessionKey) return@update s
-            s.copy(topicsUi = s.topicsUi.copy(pendingSyncBySessionKey = s.topicsUi.pendingSyncBySessionKey - storageKey))
         }
     }
 
-    fun consumeLocalPendingTopicSync(sessionId: String, hostId: String? = null) {
-        val cleanHost = hostId?.takeIf { it.isNotBlank() } ?: state.value.effectiveActiveHostId
-        val scopedKey = hostScopedKey(cleanHost, sessionId)
+    fun consumeLocalPendingTopicSync(expected: PendingTopicSyncState, requestPreview: Boolean = false) {
+        val key = hostScopedKey(expected.hostId, expected.sessionId)
         state.update { s ->
-            if (scopedKey !in s.topicsUi.pendingSyncBySessionKey && sessionId !in s.topicsUi.pendingSyncBySessionKey) {
-                return@update s
-            }
+            // A slow acknowledgement must not clear a later choice, even of the same revision.
+            if (s.topicsUi.pendingSyncBySessionKey[key] !== expected) return@update s
             s.copy(
                 topicsUi = s.topicsUi.copy(
-                    pendingSyncBySessionKey = s.topicsUi.pendingSyncBySessionKey - scopedKey - sessionId,
+                    pendingSyncBySessionKey = s.topicsUi.pendingSyncBySessionKey - key,
+                    rejectedSync = if (requestPreview) expected else s.topicsUi.rejectedSync,
                 ),
             )
         }
@@ -1112,7 +1185,7 @@ internal class TopicController(
             val activeHostId = s.effectiveActiveHostId
             val isSameHost = hostId.isNullOrBlank() || hostId == activeHostId
             fun strip(list: List<SessionMeta>): List<SessionMeta> = list.map { sess ->
-                if (sess.topicId == deletedTopicId) sess.copy(topicId = null, topicRole = null) else sess
+                if (sess.topicId == deletedTopicId) sess.copy(topicId = null, topicRole = null, topicExcluded = true) else sess
             }
             val nextConnected = if (!hostId.isNullOrBlank() && hostId in s.connectedHosts) {
                 val entry = s.connectedHosts.getValue(hostId)

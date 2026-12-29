@@ -87,7 +87,7 @@ private val ROLE_REVIEW_REGEX = Regex("评审|审阅|代码审核|架构审核|�
 private val ROLE_DEBUG_REGEX = Regex("排障|排查|定位|报错|异常|崩溃|故障|超时|失败|\\b(403|404|500|502|503)\\b|\\bdebug\\b|bugfix|\\bcrash\\b|troubleshoot", RegexOption.IGNORE_CASE)
 private val ROLE_DESIGN_REGEX = Regex("技术方案|架构方案|方案设计|设计方案|方案概览|方案校准|选型|\\brfc\\b|\\bspec\\b|\\bdesign\\b|画板|改造链路|原型", RegexOption.IGNORE_CASE)
 private val ROLE_RESEARCH_REGEX = Regex("调研|研究|对比|原理|机制|分析|探索|\\bresearch\\b|\\binvestigate\\b|\\bbenchmark\\b|\\bopenapi\\b", RegexOption.IGNORE_CASE)
-private val ROLE_OPS_REGEX = Regex("发布|上线|部署|运维|封网|回滚|灰度|泳道|\\bmeego\\b|看板|权限|\\biam\\b|\\btcc\\b|\\bppe\\b|\\bboe\\b|\\bdeploy\\b|\\brelease\\b|\\brollout\\b|\\bops\\b", RegexOption.IGNORE_CASE)
+private val ROLE_OPS_REGEX = Regex("发布|上线|部署|运维|封网|回滚|灰度|\\bdeploy\\b|\\brelease\\b|\\brollout\\b|\\bops\\b", RegexOption.IGNORE_CASE)
 
 /** Conservative client-side mirror of Hub `inferTopicRoleFromText` for instant UI suggestions. */
 internal fun inferTopicRoleFromTitleHint(title: String): TopicRole? {
@@ -179,20 +179,37 @@ internal fun isCollapsibleNoiseSession(
  * (e.g. a sparse task worktree directory under a multi-repo home repo)—fold into the Topic's
  * `primaryWorkspace` so a single Topic is never split across multiple sidebar project nodes.
  */
-internal fun resolveEffectiveTopicForSession(
+private fun linkedTopicIndex(topics: List<TopicSummary>): Map<String, TopicSummary?> {
+    val index = mutableMapOf<String, TopicSummary?>()
+    for (topic in topics) {
+        if (topic.status != TopicStatus.ACTIVE) continue
+        for (linked in topic.linkedWorkspaces) {
+            val path = normalizeProjectPath(linked)
+            if (path.isEmpty() || isHomeOrRootProjectPath(path) || path == normalizeProjectPath(topic.primaryWorkspace)) continue
+            // A null entry means multiple topics claim the same directory.
+            index[path] = if (path !in index || index[path]?.id == topic.id) topic else null
+        }
+    }
+    return index
+}
+
+private fun resolveEffectiveTopicForSession(
     session: SessionMeta,
     topicsById: Map<String, TopicSummary>,
-    topicsByLinkedWorkspace: Map<String, TopicSummary>,
+    topicsByLinkedWorkspace: Map<String, TopicSummary?>,
 ): TopicSummary? {
-    val explicitId = session.topicId?.trim()?.takeIf { it.isNotEmpty() }
-    if (explicitId != null) {
-        topicsById[explicitId]?.let { return it }
+    session.topicId?.trim()?.takeIf { it.isNotEmpty() }?.let { return topicsById[it] }
+    if (session.topicExcluded == true || topicsByLinkedWorkspace.isEmpty()) return null
+    var match: TopicSummary? = null
+    val paths = listOfNotNull(session.cwd, session.worktree?.baseRepoPath) + session.workspaces.orEmpty()
+    for (raw in paths) {
+        val path = normalizeProjectPath(raw)
+        if (path !in topicsByLinkedWorkspace) continue
+        val candidate = topicsByLinkedWorkspace[path] ?: return null
+        if (match != null && candidate.id != match.id) return null
+        match = candidate
     }
-    val primaryPath = resolveSessionPrimaryProjectPath(session)
-    if (primaryPath.isNotEmpty()) {
-        topicsByLinkedWorkspace[primaryPath]?.let { return it }
-    }
-    return null
+    return match
 }
 
 internal fun resolveEffectiveTopicForSession(
@@ -203,15 +220,7 @@ internal fun resolveEffectiveTopicForSession(
     val visible = if (includeArchived) topics else topics.filter { it.status == TopicStatus.ACTIVE }
     if (visible.isEmpty()) return null
     val byId = visible.associateBy { it.id }
-    val byLinked = LinkedHashMap<String, TopicSummary>()
-    for (topic in visible) {
-        for (linked in topic.linkedWorkspaces) {
-            val norm = normalizeProjectPath(linked)
-            if (norm.isNotEmpty() && !isHomeOrRootProjectPath(norm) && norm !in byLinked) {
-                byLinked[norm] = topic
-            }
-        }
-    }
+    val byLinked = linkedTopicIndex(visible)
     return resolveEffectiveTopicForSession(session, byId, byLinked)
 }
 
@@ -264,15 +273,7 @@ internal fun buildProjectTopicBreakdowns(
 
     val visibleTopics = topics.filter { includeArchivedTopics || it.status == TopicStatus.ACTIVE }
     val topicsById = visibleTopics.associateBy { it.id }
-    val topicsByLinkedWorkspace = LinkedHashMap<String, TopicSummary>()
-    for (topic in visibleTopics) {
-        for (linked in topic.linkedWorkspaces) {
-            val norm = normalizeProjectPath(linked)
-            if (norm.isNotEmpty() && !isHomeOrRootProjectPath(norm) && norm !in topicsByLinkedWorkspace) {
-                topicsByLinkedWorkspace[norm] = topic
-            }
-        }
-    }
+    val topicsByLinkedWorkspace = linkedTopicIndex(visibleTopics)
 
     // Re-key sessions belonging to a Topic onto that Topic's primaryWorkspace so cross-directory
     // worktrees stay grouped with their parent Project and Topic.

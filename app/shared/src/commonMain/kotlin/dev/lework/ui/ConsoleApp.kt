@@ -458,7 +458,9 @@ private fun MobileConsoleApp(
                             },
                             onRequestEditTopic = { topic, hid ->
                                 scope.launch { drawerState.close() }
-                                val cached = state.topicsUi.inspectedTopic?.takeIf { it.id == topic.id }
+                                val cached = state.topicsUi.inspectedTopic?.takeIf {
+                                    it.id == topic.id && state.topicsUi.inspectedTopicHostId == (hid ?: state.effectiveActiveHostId)
+                                }
                                 topicEditorRequest = TopicEditorRequest(
                                     hostId = hid,
                                     editingTopic = cached ?: TopicDetail(
@@ -1002,6 +1004,8 @@ private fun MobileConsoleApp(
                             store.topicController.openTopicInspector(sync.topicId, sync.hostId)
                         }
                     },
+                    onApplyTopicChanges = { store.topicController.applySuggestedChanges() },
+                    onDismissTopicChanges = { store.topicController.dismissSuggestedChanges() },
                     onClearPendingTopicSync = {
                         state.activePendingTopicSync?.let { sync ->
                             store.topicController.clearPendingTopicSync(
@@ -1438,10 +1442,9 @@ private fun MobileConsoleApp(
                 containerColor = Everforest.Bg1,
                 contentColor = Everforest.Fg,
             ) {
-                TopicInspectorSheet(
-                    topicsUi = state.topicsUi,
-                    activeSession = state.activeSession,
-                    onRefresh = { store.topicController.refreshInspectedTopic() },
+                TopicInspectorPanel(
+                    state = state,
+                    store = store,
                     onNewSessionInTopic = { topic, intent ->
                         store.topicController.closeTopicInspector()
                         store.topicController.startNewDraftInTopic(
@@ -1450,72 +1453,17 @@ private fun MobileConsoleApp(
                             intent = intent,
                         )
                     },
-                    onOpenSession = { sid ->
-                        store.topicController.closeTopicInspector()
-                        store.selectSession(sid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                    },
-                    onUnbindSession = { sid ->
-                        store.topicController.bindSessionToTopic(
-                            sessionId = sid,
-                            topicId = null,
-                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                        )
-                    },
-                    onOpenDistillSession = { sid, tid ->
-                        store.topicController.openDistillDialog(
-                            sessionId = sid,
-                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                            targetTopicId = tid,
-                        )
-                    },
-                    onSyncToActiveSession = { tid, sid ->
-                        store.topicController.syncTopicToSession(
-                            topicId = tid,
-                            sessionId = sid,
-                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                        )
-                        store.topicController.closeTopicInspector()
-                    },
-                    onOpenBriefFile = { path ->
-                        store.openLinkedFilePreview(rawTarget = path, baseDirectory = null)
-                    },
                     onEditTopic = { detail ->
                         topicEditorRequest = TopicEditorRequest(
                             hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
                             editingTopic = detail,
                         )
                     },
-                    onTogglePin = { detail ->
-                        store.topicController.updateTopic(
-                            topicId = detail.id,
-                            pinned = !detail.pinned,
-                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                        )
-                    },
-                    onToggleArchive = { detail ->
-                        store.topicController.updateTopic(
-                            topicId = detail.id,
-                            status = if (detail.status == TopicStatus.ARCHIVED) TopicStatus.ACTIVE else TopicStatus.ARCHIVED,
-                            hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                        )
-                    },
                     onRequestDeleteTopic = { detail ->
                         deletingTopicTarget = detail.toTopicSummary() to (state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
                     },
-                    onUpsertItem = { tid, input ->
-                        store.topicController.upsertItem(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                    },
-                    onDeleteItem = { tid, iid ->
-                        store.topicController.deleteItem(tid, iid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                    },
-                    onUpsertDecision = { tid, input ->
-                        store.topicController.upsertDecision(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                    },
-                    onDeleteDecision = { tid, did ->
-                        store.topicController.deleteDecision(tid, did, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                    },
-                    onDismissFeedback = store.topicController::clearFeedback,
-                    showHeaderTitle = true,
+                    onNavigate = store.topicController::closeTopicInspector,
+                    onSync = store.topicController::closeTopicInspector,
                     modifier = Modifier.heightIn(max = 620.dp),
                 )
             }
