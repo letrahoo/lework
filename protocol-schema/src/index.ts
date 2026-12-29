@@ -546,6 +546,177 @@ export const SessionForkParams = z.object({
 })
 export type SessionForkParams = z.infer<typeof SessionForkParams>
 
+export const WORK_TOPICS_CAPABILITY = 'feature.work-topics.v1'
+
+export const TopicStatus = z.enum(['active', 'archived'])
+export type TopicStatus = z.infer<typeof TopicStatus>
+
+export const TopicRole = z.enum(['main', 'design', 'research', 'review', 'debug', 'ops'])
+export type TopicRole = z.infer<typeof TopicRole>
+
+export const TopicIntent = z.enum(['design', 'coding', 'review', 'debug', 'verify', 'general'])
+export type TopicIntent = z.infer<typeof TopicIntent>
+
+export const TopicDecisionStatus = z.enum(['active', 'needs_confirmation', 'superseded'])
+export type TopicDecisionStatus = z.infer<typeof TopicDecisionStatus>
+
+export const TopicItemStatus = z.enum(['needs_confirmation', 'in_progress', 'waiting', 'pending_verify', 'done'])
+export type TopicItemStatus = z.infer<typeof TopicItemStatus>
+
+export const TopicItemPriority = z.enum(['p0', 'p1', 'p2'])
+export type TopicItemPriority = z.infer<typeof TopicItemPriority>
+
+export const TopicItemKind = z.enum(['risk', 'requirement', 'decision', 'followup', 'cleanup', 'verification'])
+export type TopicItemKind = z.infer<typeof TopicItemKind>
+
+export const TopicEvidenceRef = z.object({
+  sessionId: z.string().min(1).max(256),
+  sessionTitle: z.string().max(200).optional(),
+  messageSeq: z.number().int().nonnegative().optional(),
+  ts: z.number().int().optional(),
+  note: z.string().max(400).optional(),
+})
+export type TopicEvidenceRef = z.infer<typeof TopicEvidenceRef>
+
+export const TopicExternalLink = z.object({
+  label: z.string().min(1).max(160),
+  url: z.string().min(1).max(2048),
+  kind: z.string().max(40).optional(),
+})
+export type TopicExternalLink = z.infer<typeof TopicExternalLink>
+
+export const TopicDecision = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1).max(200),
+  summary: z.string().max(4000),
+  status: TopicDecisionStatus,
+  rationale: z.string().max(2000).optional(),
+  supersededById: z.string().max(64).optional(),
+  evidence: z.array(TopicEvidenceRef).max(32),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+})
+export type TopicDecision = z.infer<typeof TopicDecision>
+
+export const TopicDecisionInput = z.object({
+  id: z.string().min(1).max(64).optional(),
+  title: z.string().min(1).max(200),
+  summary: z.string().max(4000),
+  status: TopicDecisionStatus.optional(),
+  rationale: z.string().max(2000).optional(),
+  supersededById: z.string().max(64).optional(),
+  evidence: z.array(TopicEvidenceRef).max(32).optional(),
+})
+export type TopicDecisionInput = z.infer<typeof TopicDecisionInput>
+
+export const TopicItem = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1).max(200),
+  summary: z.string().max(4000).optional(),
+  kind: TopicItemKind,
+  priority: TopicItemPriority,
+  status: TopicItemStatus,
+  waitingFor: z.string().max(400).optional(),
+  blockedByIds: z.array(z.string().min(1).max(64)).max(32),
+  acceptanceCriteria: z.string().max(2000).optional(),
+  evidence: z.array(TopicEvidenceRef).max(32),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+  completedAt: z.number().int().optional(),
+})
+export type TopicItem = z.infer<typeof TopicItem>
+
+export const TopicItemInput = z.object({
+  id: z.string().min(1).max(64).optional(),
+  title: z.string().min(1).max(200),
+  summary: z.string().max(4000).optional(),
+  kind: TopicItemKind.optional(),
+  priority: TopicItemPriority.optional(),
+  status: TopicItemStatus.optional(),
+  waitingFor: z.string().max(400).optional(),
+  blockedByIds: z.array(z.string().min(1).max(64)).max(32).optional(),
+  acceptanceCriteria: z.string().max(2000).optional(),
+  evidence: z.array(TopicEvidenceRef).max(32).optional(),
+})
+export type TopicItemInput = z.infer<typeof TopicItemInput>
+
+export const TopicSummary = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().min(1).max(160),
+  goal: z.string().max(1000).optional(),
+  primaryWorkspace: z.string().min(1).max(4096),
+  linkedWorkspaces: z.array(z.string().min(1).max(4096)).max(32),
+  briefPath: z.string().max(4096).optional(),
+  status: TopicStatus,
+  pinned: z.boolean(),
+  activeWriterSessionId: z.string().max(256).optional(),
+  sessionCount: z.number().int().nonnegative(),
+  openItemCount: z.number().int().nonnegative(),
+  needsConfirmationCount: z.number().int().nonnegative(),
+  p0Count: z.number().int().nonnegative(),
+  waitingCount: z.number().int().nonnegative(),
+  decisionCount: z.number().int().nonnegative(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+})
+export type TopicSummary = z.infer<typeof TopicSummary>
+
+export const TopicContextPreview = z.object({
+  topicId: z.string(),
+  topicTitle: z.string(),
+  intent: TopicIntent,
+  promptPrefix: z.string(),
+  decisionCount: z.number().int().nonnegative(),
+  itemCount: z.number().int().nonnegative(),
+  sources: z.array(z.string()),
+  briefPath: z.string().optional(),
+})
+export type TopicContextPreview = z.infer<typeof TopicContextPreview>
+
+export const TopicExtractedDecisionDraft = z.object({
+  title: z.string().min(1).max(200),
+  summary: z.string().max(4000),
+  status: TopicDecisionStatus,
+  rationale: z.string().max(2000).optional(),
+  evidence: z.array(TopicEvidenceRef).max(16),
+})
+export type TopicExtractedDecisionDraft = z.infer<typeof TopicExtractedDecisionDraft>
+
+export const TopicExtractedItemDraft = z.object({
+  title: z.string().min(1).max(200),
+  summary: z.string().max(4000).optional(),
+  kind: TopicItemKind,
+  priority: TopicItemPriority,
+  status: TopicItemStatus,
+  waitingFor: z.string().max(400).optional(),
+  acceptanceCriteria: z.string().max(2000).optional(),
+  evidence: z.array(TopicEvidenceRef).max(16),
+})
+export type TopicExtractedItemDraft = z.infer<typeof TopicExtractedItemDraft>
+
+export const TopicExtractedUpdates = z.object({
+  topicId: z.string(),
+  sessionId: z.string(),
+  sessionTitle: z.string(),
+  decisions: z.array(TopicExtractedDecisionDraft),
+  items: z.array(TopicExtractedItemDraft),
+  links: z.array(TopicExternalLink),
+  source: SessionForkMemorySource,
+})
+export type TopicExtractedUpdates = z.infer<typeof TopicExtractedUpdates>
+
+export const DiscoveredTopicBriefKind = z.enum(['brief', 'task', 'topic'])
+export type DiscoveredTopicBriefKind = z.infer<typeof DiscoveredTopicBriefKind>
+
+export const DiscoveredTopicBrief = z.object({
+  path: z.string(),
+  workspace: z.string(),
+  title: z.string(),
+  kind: DiscoveredTopicBriefKind,
+  existingTopicId: z.string().optional(),
+})
+export type DiscoveredTopicBrief = z.infer<typeof DiscoveredTopicBrief>
+
 export const SessionMeta = z.object({
   id: z.string(),
   engineId: z.string(),
@@ -555,6 +726,8 @@ export const SessionMeta = z.object({
   worktree: SessionWorktreeInfo.optional(),
   automation: AutomationSessionRef.optional(),
   forkedFrom: SessionForkOrigin.optional(),
+  topicId: z.string().optional(),
+  topicRole: TopicRole.optional(),
   title: z.string(),
   autoTitle: z.string().optional(),
   customTitle: z.string().optional(),
@@ -631,6 +804,18 @@ export const ArtifactContentResult = z.object({
   truncated: z.boolean(),
 })
 export type ArtifactContentResult = z.infer<typeof ArtifactContentResult>
+
+export const TopicDetail = TopicSummary.extend({
+  decisions: z.array(TopicDecision),
+  items: z.array(TopicItem),
+  links: z.array(TopicExternalLink),
+  briefContent: z.string().optional(),
+  briefTruncated: z.boolean().optional(),
+  sessions: z.array(SessionMeta),
+  artifacts: z.array(ArtifactInfo),
+  concurrentWriterWarning: z.string().optional(),
+})
+export type TopicDetail = z.infer<typeof TopicDetail>
 
 // A non-blocking question is part of an assistant message. Keep text as the
 // fallback for clients that cannot render the structured choices.
@@ -2044,6 +2229,9 @@ export const Methods = {
       modelId: z.string().optional(),
       reasoningEffort: ReasoningEffort.optional(),
       mode: SessionMode.optional(),
+      topicId: z.string().min(1).max(64).optional(),
+      topicRole: TopicRole.optional(),
+      topicIntent: TopicIntent.optional(),
     }),
     result: z.object({ session: SessionMeta }),
   },
@@ -2492,6 +2680,142 @@ export const Methods = {
       .optional(),
     result: NotificationTestResult,
   },
+  'topic.list': {
+    params: z
+      .object({
+        workspace: z.string().max(4096).optional(),
+        includeArchived: z.boolean().optional(),
+      })
+      .optional(),
+    result: z.object({ topics: z.array(TopicSummary) }),
+  },
+  'topic.get': {
+    params: z.object({ topicId: z.string().min(1).max(64) }),
+    result: z.object({ topic: TopicDetail }),
+  },
+  'topic.create': {
+    params: z.object({
+      title: z.string().min(1).max(160),
+      goal: z.string().max(1000).optional(),
+      primaryWorkspace: z.string().min(1).max(4096),
+      linkedWorkspaces: z.array(z.string().min(1).max(4096)).max(32).optional(),
+      briefPath: z.string().max(4096).optional(),
+      pinned: z.boolean().optional(),
+      links: z.array(TopicExternalLink).max(64).optional(),
+      sessionIds: z.array(z.string().min(1).max(256)).max(128).optional(),
+    }),
+    result: z.object({
+      topic: TopicDetail,
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.update': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      title: z.string().min(1).max(160).optional(),
+      goal: z.string().max(1000).optional(),
+      primaryWorkspace: z.string().min(1).max(4096).optional(),
+      linkedWorkspaces: z.array(z.string().min(1).max(4096)).max(32).optional(),
+      briefPath: z.string().max(4096).optional(),
+      clearBriefPath: z.boolean().optional(),
+      status: TopicStatus.optional(),
+      pinned: z.boolean().optional(),
+      activeWriterSessionId: z.string().min(1).max(256).optional(),
+      clearActiveWriter: z.boolean().optional(),
+      links: z.array(TopicExternalLink).max(64).optional(),
+    }),
+    result: z.object({
+      topic: TopicDetail,
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.delete': {
+    params: z.object({ topicId: z.string().min(1).max(64) }),
+    result: z.object({
+      ok: z.literal(true),
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.bindSession': {
+    params: z.object({
+      sessionId: z.string().min(1).max(256),
+      topicId: z.string().max(64).optional(),
+      role: TopicRole.optional(),
+    }),
+    result: z.object({
+      session: SessionMeta,
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.upsertDecision': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      decision: TopicDecisionInput,
+    }),
+    result: z.object({
+      decision: TopicDecision,
+      topic: TopicDetail,
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.deleteDecision': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      decisionId: z.string().min(1).max(64),
+    }),
+    result: z.object({
+      ok: z.literal(true),
+      topic: TopicDetail,
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.upsertItem': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      item: TopicItemInput,
+    }),
+    result: z.object({
+      item: TopicItem,
+      unlockedItemIds: z.array(z.string()),
+      topic: TopicDetail,
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.deleteItem': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      itemId: z.string().min(1).max(64),
+    }),
+    result: z.object({
+      ok: z.literal(true),
+      topic: TopicDetail,
+      topics: z.array(TopicSummary),
+    }),
+  },
+  'topic.composeContext': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      intent: TopicIntent.optional(),
+      includeBrief: z.boolean().optional(),
+      focus: z.string().max(1000).optional(),
+    }),
+    result: TopicContextPreview,
+  },
+  'topic.extractUpdates': {
+    params: z.object({
+      topicId: z.string().min(1).max(64),
+      sessionId: z.string().min(1).max(256),
+    }),
+    result: TopicExtractedUpdates,
+  },
+  'topic.discoverBriefs': {
+    params: z
+      .object({
+        workspace: z.string().max(4096).optional(),
+      })
+      .optional(),
+    result: z.object({ briefs: z.array(DiscoveredTopicBrief) }),
+  },
 } as const
 
 export type MethodName = keyof typeof Methods
@@ -2531,6 +2855,8 @@ export const Notifications = {
   'browser.updated': BrowserStateResult,
   /** Cross-session alert pushed to authenticated owner clients for native OS notifications. */
   'notification.push': z.object({ alert: NotificationAlert }),
+  /** Work topics list or counters changed. Sent to authenticated owner clients. */
+  'topics.updated': z.object({ topics: z.array(TopicSummary) }),
 } as const
 
 export type NotificationName = keyof typeof Notifications

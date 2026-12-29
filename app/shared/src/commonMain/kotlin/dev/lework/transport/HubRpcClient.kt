@@ -110,6 +110,8 @@ interface HubTransport {
         get() = EMPTY_BROWSER_UPDATES
     val alerts: SharedFlow<NotificationAlert>
         get() = EMPTY_ALERTS
+    val topicUpdates: SharedFlow<List<TopicSummary>>
+        get() = EMPTY_TOPIC_UPDATES
     val disconnected: SharedFlow<String>
 
     suspend fun discoverIntranetHub(
@@ -213,6 +215,33 @@ interface HubTransport {
         reasoningEffort: ReasoningEffort? = null,
         mode: SessionMode? = null,
     ): SessionMeta
+
+    suspend fun createSessionInTopic(
+        engineId: String,
+        cwd: String,
+        topicId: String,
+        topicRole: TopicRole? = null,
+        topicIntent: TopicIntent? = null,
+        workspaces: List<String>? = null,
+        useWorktree: Boolean? = null,
+        worktreeBranch: String? = null,
+        title: String? = null,
+        providerId: String? = null,
+        modelId: String? = null,
+        reasoningEffort: ReasoningEffort? = null,
+        mode: SessionMode? = null,
+    ): SessionMeta = createSession(
+        engineId = engineId,
+        cwd = cwd,
+        workspaces = workspaces,
+        useWorktree = useWorktree,
+        worktreeBranch = worktreeBranch,
+        title = title,
+        providerId = providerId,
+        modelId = modelId,
+        reasoningEffort = reasoningEffort,
+        mode = mode,
+    )
 
     suspend fun sendPrompt(
         sessionId: String,
@@ -502,6 +531,57 @@ interface HubTransport {
         includeClientPush: Boolean? = null,
     ): NotificationTestResult =
         throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "notification.test not supported")
+    suspend fun listTopics(
+        workspace: String? = null,
+        includeArchived: Boolean = false,
+    ): List<TopicSummary> = emptyList()
+    suspend fun getTopic(topicId: String): TopicDetail =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.get not supported")
+    suspend fun createTopic(params: TopicCreateParams): TopicMutationResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.create not supported")
+    suspend fun updateTopic(params: TopicUpdateParams): TopicMutationResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.update not supported")
+    suspend fun deleteTopic(topicId: String): TopicDeleteResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.delete not supported")
+    suspend fun bindSessionToTopic(
+        sessionId: String,
+        topicId: String?,
+        role: TopicRole? = null,
+    ): TopicBindSessionResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.bindSession not supported")
+    suspend fun upsertTopicDecision(
+        topicId: String,
+        decision: TopicDecisionInput,
+    ): TopicUpsertDecisionResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.upsertDecision not supported")
+    suspend fun deleteTopicDecision(
+        topicId: String,
+        decisionId: String,
+    ): TopicDeleteChildResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.deleteDecision not supported")
+    suspend fun upsertTopicItem(
+        topicId: String,
+        item: TopicItemInput,
+    ): TopicUpsertItemResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.upsertItem not supported")
+    suspend fun deleteTopicItem(
+        topicId: String,
+        itemId: String,
+    ): TopicDeleteChildResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.deleteItem not supported")
+    suspend fun composeTopicContext(
+        topicId: String,
+        intent: TopicIntent? = null,
+        includeBrief: Boolean? = null,
+        focus: String? = null,
+    ): TopicContextPreview =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.composeContext not supported")
+    suspend fun extractTopicUpdates(
+        topicId: String,
+        sessionId: String,
+    ): TopicExtractedUpdates =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.extractUpdates not supported")
+    suspend fun discoverTopicBriefs(workspace: String? = null): List<DiscoveredTopicBrief> = emptyList()
     suspend fun unregisterAttention() {}
     suspend fun disconnect()
 }
@@ -578,6 +658,13 @@ class HubRpcClient(
         extraBufferCapacity = 32,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
+
+    private val _topicUpdates = MutableSharedFlow<List<TopicSummary>>(
+        replay = 0,
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val topicUpdates: SharedFlow<List<TopicSummary>> = _topicUpdates.asSharedFlow()
     override val workspaceUpdates: SharedFlow<List<Workspace>> = _workspaceUpdates.asSharedFlow()
 
     private val _hubUpdateChanges = MutableSharedFlow<HubUpdateStatus>(
@@ -1101,6 +1188,42 @@ class HubRpcClient(
                     modelId = modelId,
                     reasoningEffort = reasoningEffort,
                     mode = mode,
+                ),
+            ),
+        ).session
+
+    override suspend fun createSessionInTopic(
+        engineId: String,
+        cwd: String,
+        topicId: String,
+        topicRole: TopicRole?,
+        topicIntent: TopicIntent?,
+        workspaces: List<String>?,
+        useWorktree: Boolean?,
+        worktreeBranch: String?,
+        title: String?,
+        providerId: String?,
+        modelId: String?,
+        reasoningEffort: ReasoningEffort?,
+        mode: SessionMode?,
+    ): SessionMeta =
+        call<SessionCreateResult>(
+            "session.create",
+            encodeParams(
+                SessionCreateParams(
+                    engineId = engineId,
+                    cwd = cwd,
+                    workspaces = workspaces,
+                    useWorktree = useWorktree,
+                    worktreeBranch = worktreeBranch,
+                    title = title,
+                    providerId = providerId,
+                    modelId = modelId,
+                    reasoningEffort = reasoningEffort,
+                    mode = mode,
+                    topicId = topicId,
+                    topicRole = topicRole,
+                    topicIntent = topicIntent,
                 ),
             ),
         ).session
@@ -1870,6 +1993,114 @@ class HubRpcClient(
             encodeParams(BrowserRemoveCustomParams(providerId = providerId)),
         )
 
+    override suspend fun listTopics(
+        workspace: String?,
+        includeArchived: Boolean,
+    ): List<TopicSummary> =
+        call<TopicListResult>(
+            "topic.list",
+            encodeParams(
+                TopicListParams(
+                    workspace = workspace,
+                    includeArchived = if (includeArchived) true else null,
+                ),
+            ),
+        ).topics
+
+    override suspend fun getTopic(topicId: String): TopicDetail =
+        call<TopicGetResult>(
+            "topic.get",
+            encodeParams(TopicGetParams(topicId = topicId)),
+        ).topic
+
+    override suspend fun createTopic(params: TopicCreateParams): TopicMutationResult =
+        call("topic.create", encodeParams(params))
+
+    override suspend fun updateTopic(params: TopicUpdateParams): TopicMutationResult =
+        call("topic.update", encodeParams(params))
+
+    override suspend fun deleteTopic(topicId: String): TopicDeleteResult =
+        call("topic.delete", encodeParams(TopicDeleteParams(topicId = topicId)))
+
+    override suspend fun bindSessionToTopic(
+        sessionId: String,
+        topicId: String?,
+        role: TopicRole?,
+    ): TopicBindSessionResult =
+        call(
+            "topic.bindSession",
+            encodeParams(TopicBindSessionParams(sessionId = sessionId, topicId = topicId, role = role)),
+        )
+
+    override suspend fun upsertTopicDecision(
+        topicId: String,
+        decision: TopicDecisionInput,
+    ): TopicUpsertDecisionResult =
+        call(
+            "topic.upsertDecision",
+            encodeParams(TopicUpsertDecisionParams(topicId = topicId, decision = decision)),
+        )
+
+    override suspend fun deleteTopicDecision(
+        topicId: String,
+        decisionId: String,
+    ): TopicDeleteChildResult =
+        call(
+            "topic.deleteDecision",
+            encodeParams(TopicDeleteDecisionParams(topicId = topicId, decisionId = decisionId)),
+        )
+
+    override suspend fun upsertTopicItem(
+        topicId: String,
+        item: TopicItemInput,
+    ): TopicUpsertItemResult =
+        call(
+            "topic.upsertItem",
+            encodeParams(TopicUpsertItemParams(topicId = topicId, item = item)),
+        )
+
+    override suspend fun deleteTopicItem(
+        topicId: String,
+        itemId: String,
+    ): TopicDeleteChildResult =
+        call(
+            "topic.deleteItem",
+            encodeParams(TopicDeleteItemParams(topicId = topicId, itemId = itemId)),
+        )
+
+    override suspend fun composeTopicContext(
+        topicId: String,
+        intent: TopicIntent?,
+        includeBrief: Boolean?,
+        focus: String?,
+    ): TopicContextPreview =
+        call(
+            "topic.composeContext",
+            encodeParams(
+                TopicComposeContextParams(
+                    topicId = topicId,
+                    intent = intent,
+                    includeBrief = includeBrief,
+                    focus = focus,
+                ),
+            ),
+        )
+
+    override suspend fun extractTopicUpdates(
+        topicId: String,
+        sessionId: String,
+    ): TopicExtractedUpdates =
+        call(
+            "topic.extractUpdates",
+            encodeParams(TopicExtractUpdatesParams(topicId = topicId, sessionId = sessionId)),
+        )
+
+    override suspend fun discoverTopicBriefs(workspace: String?): List<DiscoveredTopicBrief> =
+        call<TopicDiscoverBriefsResult>(
+            "topic.discoverBriefs",
+            encodeParams(TopicDiscoverBriefsParams(workspace = workspace)),
+        ).briefs
+
     override suspend fun unregisterAttention() {
         val current = connection ?: return
         val registration = current.attention ?: return
@@ -2014,6 +2245,9 @@ class HubRpcClient(
                         is IncomingRpcFrame.AlertNotification -> {
                             _alerts.tryEmit(decoded.alert)
                         }
+                        is IncomingRpcFrame.TopicsUpdated -> {
+                            _topicUpdates.tryEmit(decoded.topics)
+                        }
                         IncomingRpcFrame.Unknown -> Unit
                     }
                 }
@@ -2063,3 +2297,5 @@ private val EMPTY_TERMINAL_EXITS: SharedFlow<TerminalExitedNotification> =
     MutableSharedFlow<TerminalExitedNotification>().asSharedFlow()
 private val EMPTY_BROWSER_UPDATES: SharedFlow<BrowserStateResult> =
     MutableSharedFlow<BrowserStateResult>().asSharedFlow()
+private val EMPTY_TOPIC_UPDATES: SharedFlow<List<TopicSummary>> =
+    MutableSharedFlow<List<TopicSummary>>().asSharedFlow()

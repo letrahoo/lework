@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest'
+import {
+  Methods,
+  Notifications,
+  SessionMeta,
+  TopicContextPreview,
+  TopicDetail,
+  TopicSummary,
+  WORK_TOPICS_CAPABILITY,
+} from '../src/index.ts'
+
+describe('work topics protocol contract', () => {
+  it('exports the work topics Hub capability flag', () => {
+    expect(WORK_TOPICS_CAPABILITY).toBe('feature.work-topics.v1')
+  })
+
+  it('keeps SessionMeta backward-compatible and accepts topicId/topicRole', () => {
+    const legacy = SessionMeta.parse({
+      id: 'sess_1',
+      engineId: 'claude',
+      cwd: '/tmp/repo',
+      title: 'Old session',
+      state: 'idle',
+      createdAt: 1700000000000,
+      updatedAt: 1700000000000,
+      lastSeq: 0,
+    })
+    expect(legacy.topicId).toBeUndefined()
+    expect(legacy.topicRole).toBeUndefined()
+
+    const bound = SessionMeta.parse({
+      id: 'sess_2',
+      engineId: 'codex',
+      cwd: '/tmp/repo/workspaces/feat-a',
+      title: '上线前评审',
+      state: 'idle',
+      createdAt: 1700000000000,
+      updatedAt: 1700000000100,
+      lastSeq: 5,
+      topicId: 'topic_abc123',
+      topicRole: 'review',
+    })
+    expect(bound.topicId).toBe('topic_abc123')
+    expect(bound.topicRole).toBe('review')
+  })
+
+  it('validates topic CRUD, decision/item upsert, context compose, and notification contracts', () => {
+    const createParams = Methods['topic.create'].params.parse({
+      title: '私有预览与发布',
+      goal: '双桶隔离与审核换桶',
+      primaryWorkspace: '/tmp/work',
+      linkedWorkspaces: ['/tmp/work/workspaces/preview'],
+      briefPath: '/tmp/work/workspaces/preview/BRIEF.md',
+      pinned: true,
+      links: [{ label: '技术方案', url: 'https://example.com/spec', kind: 'doc' }],
+      sessionIds: ['sess_1'],
+    })
+    expect(createParams.linkedWorkspaces).toHaveLength(1)
+
+    const itemParams = Methods['topic.upsertItem'].params.parse({
+      topicId: 'topic_1',
+      item: {
+        title: '双业务迁移后删除旧兼容字段',
+        kind: 'cleanup',
+        priority: 'p1',
+        status: 'waiting',
+        waitingFor: '等待业务 A/B 切换新接口',
+        blockedByIds: ['item_mig_a', 'item_mig_b'],
+        evidence: [{ sessionId: 'sess_1', messageSeq: 12, note: '渐进迁移决策' }],
+      },
+    })
+    expect(itemParams.item.blockedByIds).toEqual(['item_mig_a', 'item_mig_b'])
+
+    const summary = TopicSummary.parse({
+      id: 'topic_1',
+      title: '私有预览与发布',
+      primaryWorkspace: '/tmp/work',
+      linkedWorkspaces: ['/tmp/work/workspaces/preview'],
+      status: 'active',
+      pinned: true,
+      sessionCount: 3,
+      openItemCount: 2,
+      needsConfirmationCount: 1,
+      p0Count: 1,
+      waitingCount: 1,
+      decisionCount: 2,
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+    })
+
+    const detail = TopicDetail.parse({
+      ...summary,
+      decisions: [
+        {
+          id: 'dec_1',
+          title: '入口分开资源共用',
+          summary: '新增私有发布入口，后续续签/转公/下线共用 releaseId',
+          status: 'active',
+          evidence: [{ sessionId: 'sess_1', sessionTitle: '主线' }],
+          createdAt: 1700000000000,
+          updatedAt: 1700000000500,
+        },
+      ],
+      items: [
+        {
+          id: 'item_1',
+          title: '建单校验资源包归属',
+          kind: 'risk',
+          priority: 'p0',
+          status: 'in_progress',
+          blockedByIds: [],
+          evidence: [{ sessionId: 'sess_2', messageSeq: 4 }],
+          createdAt: 1700000000000,
+          updatedAt: 1700000000600,
+        },
+      ],
+      links: [{ label: '方案文档', url: 'https://example.com/design' }],
+      briefContent: '# Brief\n...',
+      briefTruncated: false,
+      sessions: [],
+      artifacts: [],
+    })
+    expect(detail.decisions).toHaveLength(1)
+    expect(detail.items).toHaveLength(1)
+
+    const preview = TopicContextPreview.parse({
+      topicId: 'topic_1',
+      topicTitle: '私有预览与发布',
+      intent: 'coding',
+      promptPrefix: '<topic_context>...</topic_context>',
+      decisionCount: 1,
+      itemCount: 1,
+      sources: ['1 项决策', '1 项待跟进'],
+    })
+    expect(preview.intent).toBe('coding')
+
+    const notif = Notifications['topics.updated'].parse({ topics: [summary] })
+    expect(notif.topics).toHaveLength(1)
+
+    const createSess = Methods['session.create'].params.parse({
+      engineId: 'codex',
+      cwd: '/tmp/work',
+      topicId: 'topic_1',
+      topicRole: 'review',
+      topicIntent: 'review',
+    })
+    expect(createSess.topicId).toBe('topic_1')
+    expect(createSess.topicIntent).toBe('review')
+  })
+})

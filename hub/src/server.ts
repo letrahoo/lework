@@ -17,6 +17,7 @@ import {
   RpcRequest,
   SESSION_MEMORY_FORK_CAPABILITY,
   TERMINAL_CAPABILITY,
+  WORK_TOPICS_CAPABILITY,
   ViewerRole,
   type AgentEvent,
   type AutomationDefinition,
@@ -52,6 +53,13 @@ import {
   type TerminalOpenParams,
   type TerminalResizeParams,
   type TerminalWriteParams,
+  type TopicDecisionInput,
+  type TopicExternalLink,
+  type TopicIntent,
+  type TopicItemInput,
+  type TopicRole,
+  type TopicStatus,
+  type TopicSummary,
   type Workspace,
 } from '@lework/protocol'
 import {
@@ -99,6 +107,8 @@ import { iosStreamEvent, iosStreamPage } from './ios-stream.ts'
 import { SessionManager, type ViewerIdentity } from './session-manager.ts'
 import { AutomationManager } from './automation/scheduler.ts'
 import { ConversationShares } from './storage/conversation-shares.ts'
+import { composeTopicContext, extractTopicUpdatesFromSession } from './storage/topic-context.ts'
+import { TopicStore } from './storage/topic-store.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
   browseHostDirectories,
@@ -169,6 +179,10 @@ const UPDATE_FENCE_BYPASS_METHODS = new Set<MethodName>([
   'terminal.list',
   'terminal.close',
   'browser.list',
+  'topic.list',
+  'topic.get',
+  'topic.composeContext',
+  'topic.discoverBriefs',
 ])
 
 interface ClientConn {
@@ -269,6 +283,8 @@ export interface HubServerOptions {
   browserManager?: BrowserManager
   /** Optional isolated directory for browser capture artifacts (used in tests). */
   browserDataDir?: string
+  /** Optional isolated directory for work topics persistence (used in tests). */
+  topicDataDir?: string
 }
 
 const HELLO_DEADLINE_MS = 10_000
@@ -297,6 +313,7 @@ export class HubServer {
   private readonly remoteSlaves = new Map<string, SlaveInfo>()
   private readonly sessionManager: SessionManager
   private readonly shares: ConversationShares
+  private readonly topicStore: TopicStore
   private readonly registry: ModelRegistry
   private readonly usageService: UsageService
   private readonly githubService: GitHubService
@@ -364,6 +381,9 @@ export class HubServer {
     )
 
     this.shares = new ConversationShares(this.config.hubId, this.sessionManager)
+    this.topicStore = new TopicStore(
+      opts.topicDataDir ? path.join(opts.topicDataDir, 'topics.json') : undefined,
+    )
     const sessionSnapshotProvider = (sessionId: string) => {
       try {
         const snap = this.sessionManager.subscribeSnapshot(sessionId, -1)
@@ -1690,6 +1710,9 @@ export class HubServer {
     if (method.startsWith('notification.') && conn.viewerRole !== 'owner') {
       throw new HubRpcError(ErrorCode.Unauthorized, '仅主机所有者可管理通知')
     }
+    if (method.startsWith('topic.') && conn.viewerRole !== 'owner') {
+      throw new HubRpcError(ErrorCode.Unauthorized, '仅主机所有者可管理专题')
+    }
     if (method !== 'hub.hello') {
       await this.pluginRegistry.enforceAccessPolicy({
         viewerRole: conn.viewerRole,
@@ -1806,6 +1829,7 @@ export class HubServer {
               ? [
                   BROWSER_CAPABILITY,
                   'notifications.v2',
+                  WORK_TOPICS_CAPABILITY,
                 ]
               : []),
           ],
@@ -2138,10 +2162,26 @@ export class HubServer {
           modelId?: string
           reasoningEffort?: ReasoningEffort
           mode?: SessionMode
+          topicId?: string
+          topicRole?: TopicRole
+          topicIntent?: TopicIntent
         }
         let scopedRootsForCreate: string[] | undefined
         let createCwd = p.cwd
         let createWorkspaces = p.workspaces
+        let topicContextPrefix: string | undefined
+        if (p.topicId) {
+          if (conn.viewerRole !== 'owner') {
+            throw new HubRpcError(ErrorCode.Unauthorized, '仅主机所有者可在专题中创建会话')
+          }
+          const topic = this.topicStore.requireRecord(p.topicId)
+          const preview = composeTopicContext(topic, {
+            intent: p.topicIntent ?? 'general',
+            includeBrief: true,
+            allowedRoots: this.effectiveWorkspaceRoots(),
+          })
+          topicContextPrefix = preview.promptPrefix
+        }
         if (conn.viewerRole !== 'owner') {
           const isPluginEngine = this.pluginRegistry
             .getRegisteredEngines()
@@ -2169,11 +2209,16 @@ export class HubServer {
           ...p,
           cwd: createCwd,
           ...(createWorkspaces ? { workspaces: createWorkspaces } : {}),
+          ...(topicContextPrefix ? { initialContextPrefix: topicContextPrefix } : {}),
           viewerRole: conn.viewerRole,
           viewerSubject: conn.viewerSubject,
           tokenKid: conn.tokenKid ?? undefined,
           ...(scopedRootsForCreate !== undefined ? { allowedWorkspaceRoots: scopedRootsForCreate } : {}),
         })
+        if (p.topicId) {
+          this.topicStore.touch(p.topicId)
+          this.broadcastTopicsUpdated()
+        }
         conn.subscribedSessions.add(session.id)
         return { session }
       }
@@ -2846,7 +2891,172 @@ export class HubServer {
         const p = (params ?? {}) as { channelId?: string; includeClientPush?: boolean }
         return await this.notificationService.sendTest(p)
       }
+      case 'topic.list': {
+        const p = (params ?? {}) as { workspace?: string; includeArchived?: boolean }
+        const allSessions = this.sessionManager.listSessions(undefined, this.viewerOf(conn))
+        return {
+          topics: this.topicStore.listSummaries(allSessions, {
+            workspace: p.workspace,
+            includeArchived: p.includeArchived,
+          }),
+        }
+      }
+      case 'topic.get': {
+        const p = params as { topicId: string }
+        const rec = this.topicStore.requireRecord(p.topicId)
+        return { topic: this.buildTopicDetail(rec, this.viewerOf(conn)) }
+      }
+      case 'topic.create': {
+        const p = params as {
+          title: string
+          goal?: string
+          primaryWorkspace: string
+          linkedWorkspaces?: string[]
+          briefPath?: string
+          pinned?: boolean
+          links?: TopicExternalLink[]
+          sessionIds?: string[]
+        }
+        const rec = this.topicStore.create(p, this.effectiveWorkspaceRoots())
+        for (const sid of p.sessionIds ?? []) {
+          try {
+            this.sessionManager.bindSessionToTopic(sid, rec.id)
+          } catch {
+            // ignore missing/unresolvable sessionId during batch creation
+          }
+        }
+        const topics = this.broadcastTopicsUpdated()
+        return { topic: this.buildTopicDetail(rec, this.viewerOf(conn)), topics }
+      }
+      case 'topic.update': {
+        const p = params as {
+          topicId: string
+          title?: string
+          goal?: string
+          primaryWorkspace?: string
+          linkedWorkspaces?: string[]
+          briefPath?: string
+          clearBriefPath?: boolean
+          status?: TopicStatus
+          pinned?: boolean
+          activeWriterSessionId?: string
+          clearActiveWriter?: boolean
+          links?: TopicExternalLink[]
+        }
+        const rec = this.topicStore.update(p.topicId, p, this.effectiveWorkspaceRoots())
+        const topics = this.broadcastTopicsUpdated()
+        return { topic: this.buildTopicDetail(rec, this.viewerOf(conn)), topics }
+      }
+      case 'topic.delete': {
+        const p = params as { topicId: string }
+        this.topicStore.requireRecord(p.topicId)
+        this.topicStore.delete(p.topicId)
+        this.sessionManager.unbindSessionsFromTopic(p.topicId)
+        const topics = this.broadcastTopicsUpdated()
+        return { ok: true as const, topics }
+      }
+      case 'topic.bindSession': {
+        const p = params as { sessionId: string; topicId?: string; role?: TopicRole }
+        const cleanTopicId = p.topicId?.trim() || undefined
+        if (cleanTopicId) {
+          this.topicStore.requireRecord(cleanTopicId)
+        }
+        const session = this.sessionManager.bindSessionToTopic(p.sessionId, cleanTopicId, p.role)
+        if (cleanTopicId) {
+          this.topicStore.touch(cleanTopicId)
+        }
+        const topics = this.broadcastTopicsUpdated()
+        return { session, topics }
+      }
+      case 'topic.upsertDecision': {
+        const p = params as { topicId: string; decision: TopicDecisionInput }
+        const { decision, topic } = this.topicStore.upsertDecision(p.topicId, p.decision)
+        const topics = this.broadcastTopicsUpdated()
+        return { decision, topic: this.buildTopicDetail(topic, this.viewerOf(conn)), topics }
+      }
+      case 'topic.deleteDecision': {
+        const p = params as { topicId: string; decisionId: string }
+        const topic = this.topicStore.deleteDecision(p.topicId, p.decisionId)
+        const topics = this.broadcastTopicsUpdated()
+        return { ok: true as const, topic: this.buildTopicDetail(topic, this.viewerOf(conn)), topics }
+      }
+      case 'topic.upsertItem': {
+        const p = params as { topicId: string; item: TopicItemInput }
+        const { item, unlockedItemIds, topic } = this.topicStore.upsertItem(p.topicId, p.item)
+        const topics = this.broadcastTopicsUpdated()
+        return { item, unlockedItemIds, topic: this.buildTopicDetail(topic, this.viewerOf(conn)), topics }
+      }
+      case 'topic.deleteItem': {
+        const p = params as { topicId: string; itemId: string }
+        const topic = this.topicStore.deleteItem(p.topicId, p.itemId)
+        const topics = this.broadcastTopicsUpdated()
+        return { ok: true as const, topic: this.buildTopicDetail(topic, this.viewerOf(conn)), topics }
+      }
+      case 'topic.composeContext': {
+        const p = params as {
+          topicId: string
+          intent?: TopicIntent
+          includeBrief?: boolean
+          focus?: string
+        }
+        const topic = this.topicStore.requireRecord(p.topicId)
+        return composeTopicContext(topic, {
+          intent: p.intent,
+          includeBrief: p.includeBrief,
+          focus: p.focus,
+          allowedRoots: this.effectiveWorkspaceRoots(),
+        })
+      }
+      case 'topic.extractUpdates': {
+        const p = params as { topicId: string; sessionId: string }
+        const topic = this.topicStore.requireRecord(p.topicId)
+        const snap = this.sessionManager.getSessionContextForTopic(p.sessionId)
+        return extractTopicUpdatesFromSession(topic, snap.meta, snap.events, snap.artifacts)
+      }
+      case 'topic.discoverBriefs': {
+        const p = (params ?? {}) as { workspace?: string }
+        const allowedRoots = this.effectiveWorkspaceRoots()
+        const searchRoots = p.workspace?.trim()
+          ? [resolveAllowedWorkspacePath(p.workspace.trim(), allowedRoots)]
+          : this.discoverWorkspaces().map(w => w.path)
+        return {
+          briefs: this.topicStore.discoverBriefs(searchRoots, allowedRoots),
+        }
+      }
     }
+  }
+
+  private buildTopicDetail(
+    rec: ReturnType<TopicStore['requireRecord']>,
+    viewer: ViewerIdentity,
+  ) {
+    const allSessions = this.sessionManager.listSessions(undefined, viewer)
+    return this.topicStore.toDetail(rec, allSessions, {
+      allowedRoots: this.effectiveWorkspaceRoots(),
+      artifactsForSession: sess => {
+        try {
+          return this.sessionManager.listArtifacts(sess.id)
+        } catch {
+          return []
+        }
+      },
+    })
+  }
+
+  private broadcastTopicsUpdated(): TopicSummary[] {
+    const allSessions = this.sessionManager.listSessions(undefined, { role: 'owner', subject: OWNER_SUBJECT })
+    const topics = this.topicStore.listSummaries(allSessions, { includeArchived: true })
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'topics.updated',
+      params: { topics },
+    }
+    for (const c of this.clients) {
+      if (c.authenticated && c.viewerRole === 'owner') {
+        this.sendJson(c.ws, msg, c.enumFilter)
+      }
+    }
+    return topics
   }
 
   private countNotificationClients(): number {

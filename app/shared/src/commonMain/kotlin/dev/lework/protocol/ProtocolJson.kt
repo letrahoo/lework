@@ -67,6 +67,10 @@ sealed interface IncomingRpcFrame {
         val alert: NotificationAlert,
     ) : IncomingRpcFrame
 
+    data class TopicsUpdated(
+        val topics: List<TopicSummary>,
+    ) : IncomingRpcFrame
+
     data object Unknown : IncomingRpcFrame
 }
 
@@ -166,6 +170,12 @@ fun decodeIncomingRpcFrame(raw: String): IncomingRpcFrame {
                 ProtocolJson.decodeFromJsonElement<NotificationPushNotification>(params)
             }.getOrNull()
             if (n != null) IncomingRpcFrame.AlertNotification(n.alert) else IncomingRpcFrame.Unknown
+        }
+        "topics.updated" -> {
+            val n = runCatching {
+                ProtocolJson.decodeFromJsonElement<TopicsUpdatedNotification>(params)
+            }.getOrNull()
+            if (n != null) IncomingRpcFrame.TopicsUpdated(n.topics) else IncomingRpcFrame.Unknown
         }
         else -> IncomingRpcFrame.Unknown
     }
