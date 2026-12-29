@@ -981,6 +981,23 @@ internal fun DesktopConsoleApp(
                         } else {
                             null
                         },
+                        onSyncActiveTopicToSession = if (
+                            topActiveSess != null &&
+                            state.activeHubSupportsTopics &&
+                            state.activeSessionTopic != null
+                        ) {
+                            {
+                                state.activeSessionTopic?.let { topic ->
+                                    store.topicController.syncTopicToSession(
+                                        topicId = topic.id,
+                                        sessionId = topActiveSess.id,
+                                        hostId = state.effectiveActiveHostId,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         onToggleArchiveSession = {
                             if (topActiveSess != null) {
                                 store.archiveSession(topActiveSess.id, !topActiveSess.archived)
@@ -1343,6 +1360,21 @@ internal fun DesktopConsoleApp(
                                 }
                             },
                             onClearDraftTopicBinding = store.topicController::clearDraftTopicBinding,
+                            onOpenPendingTopicSyncInspector = {
+                                state.activePendingTopicSync?.let { sync ->
+                                    store.topicController.openTopicInspector(sync.topicId, sync.hostId)
+                                    activeInspectorTab = DesktopInspectorTab.TOPIC
+                                }
+                            },
+                            onClearPendingTopicSync = {
+                                state.activePendingTopicSync?.let { sync ->
+                                    store.topicController.clearPendingTopicSync(
+                                        topicId = sync.topicId,
+                                        sessionId = sync.sessionId,
+                                        hostId = sync.hostId,
+                                    )
+                                }
+                            },
                         )
                         }
                         if (state.appUpdate.showMinimizedProgress) {
@@ -1535,6 +1567,13 @@ internal fun DesktopConsoleApp(
                                     sessionId = sid,
                                     hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
                                     targetTopicId = tid,
+                                )
+                            },
+                            onSyncToActiveSession = { tid, sid ->
+                                store.topicController.syncTopicToSession(
+                                    topicId = tid,
+                                    sessionId = sid,
+                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
                                 )
                             },
                             onOpenBriefFile = { path ->
@@ -2102,11 +2141,12 @@ internal fun DesktopConsoleApp(
                 session = sess,
                 topics = state.topicsForHost(hostId),
                 busy = state.topicsUi.busy,
-                onBind = { tid, role ->
+                onBind = { tid, role, clearRole ->
                     store.topicController.bindSessionToTopic(
                         sessionId = sess.id,
                         topicId = tid,
                         role = role,
+                        clearRole = clearRole,
                         hostId = hostId,
                         onDone = { assigningTopicTarget = null },
                     )
@@ -2360,6 +2400,13 @@ private fun DesktopRightInspectorPane(
                                 sessionId = sid,
                                 hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
                                 targetTopicId = tid,
+                            )
+                        },
+                        onSyncToActiveSession = { tid, sid ->
+                            store.topicController.syncTopicToSession(
+                                topicId = tid,
+                                sessionId = sid,
+                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
                             )
                         },
                         onOpenBriefFile = { path ->

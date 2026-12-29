@@ -192,6 +192,116 @@ internal fun TopicDraftComposerStrip(
     }
 }
 
+/**
+ * Compact inline strip above Desktop & Mobile composers when an existing session has a queued
+ * one-shot `<topic_context mode="sync">` snapshot waiting to attach to the next sent prompt.
+ */
+@Composable
+internal fun TopicSyncComposerStrip(
+    syncState: PendingTopicSyncState,
+    onOpenTopicInspector: () -> Unit,
+    onClear: () -> Unit,
+) {
+    var previewExpanded by remember(syncState.sessionId, syncState.preview.promptPrefix) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Everforest.BgGreen.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.42f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("pending_topic_sync_strip"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    tint = Everforest.CodeGreen,
+                    modifier = Modifier.size(14.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(5.dp))
+                        .clickable(onClick = onOpenTopicInspector),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "下条消息将同步「${syncState.topicTitle}」最新上下文",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Everforest.Fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        text = "(~${syncState.preview.promptPrefix.length}字)",
+                        fontSize = 10.5.sp,
+                        color = Everforest.CodeGreen,
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    text = if (previewExpanded) "收起预览" else "预览",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Everforest.Aqua,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .clickable { previewExpanded = !previewExpanded }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .testTag("pending_topic_sync_preview_toggle"),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "取消本次专题同步",
+                    tint = Everforest.Grey1,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onClear)
+                        .testTag("pending_topic_sync_clear_btn"),
+                )
+            }
+            if (previewExpanded) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Everforest.Bg0,
+                    border = BorderStroke(0.7.dp, Everforest.Bg3),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp)
+                        .testTag("pending_topic_sync_preview_box"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = syncState.preview.promptPrefix,
+                            fontSize = 11.sp,
+                            lineHeight = 15.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.Grey2,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 internal data class TopicEditorRequest(
     val hostId: String?,
     val editingTopic: TopicDetail? = null,
@@ -357,13 +467,16 @@ internal fun AssignSessionTopicDialogContent(
     session: SessionMeta,
     topics: List<TopicSummary>,
     busy: Boolean,
-    onBind: (topicId: String?, role: TopicRole?) -> Unit,
+    onBind: (topicId: String?, role: TopicRole?, clearRole: Boolean) -> Unit,
     onCreateNewFromSession: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val activeTopics = remember(topics) { topics.filter { it.status == TopicStatus.ACTIVE } }
+    val suggestedRole = remember(session.id, session.title, session.topicRole) {
+        if (session.topicRole == null) inferTopicRoleFromTitleHint(session.title) else null
+    }
     var selectedTopicId by remember(session.id) { mutableStateOf(session.topicId) }
-    var selectedRole by remember(session.id) { mutableStateOf(session.topicRole) }
+    var selectedRole by remember(session.id) { mutableStateOf(session.topicRole ?: suggestedRole) }
 
     Column(
         modifier = Modifier
@@ -444,7 +557,10 @@ internal fun AssignSessionTopicDialogContent(
             }
 
             if (selectedTopicId != null) {
-                Text("会话角色标记（可选）：", fontSize = 11.5.sp, color = Everforest.CommentGrey)
+                val roleHintText = suggestedRole?.let { r ->
+                    "会话角色标记（已按标题自动建议：${topicRoleLabel(r)}，可改或清空）："
+                } ?: "会话角色标记（可选，选「不指定」可清空）："
+                Text(roleHintText, fontSize = 11.5.sp, color = Everforest.CommentGrey)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -453,6 +569,7 @@ internal fun AssignSessionTopicDialogContent(
                         label = "不指定",
                         selected = selectedRole == null,
                         onClick = { selectedRole = null },
+                        modifier = Modifier.testTag("assign_role_none"),
                     )
                     for (r in TopicRole.entries) {
                         TopicChoiceChip(
@@ -477,7 +594,7 @@ internal fun AssignSessionTopicDialogContent(
                 if (!session.topicId.isNullOrBlank()) {
                     TextButton(
                         enabled = !busy,
-                        onClick = { onBind(null, null) },
+                        onClick = { onBind(null, null, false) },
                         modifier = Modifier.testTag("assign_topic_unbind_btn"),
                     ) {
                         Text("移出专题", color = Everforest.SoftRed)
@@ -486,7 +603,7 @@ internal fun AssignSessionTopicDialogContent(
             }
             Button(
                 enabled = !busy && selectedTopicId != null,
-                onClick = { onBind(selectedTopicId, selectedRole) },
+                onClick = { onBind(selectedTopicId, selectedRole, selectedRole == null) },
                 modifier = Modifier.testTag("assign_topic_confirm_btn"),
             ) {
                 Text("确认归入")

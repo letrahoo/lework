@@ -222,6 +222,7 @@ interface HubTransport {
         topicId: String,
         topicRole: TopicRole? = null,
         topicIntent: TopicIntent? = null,
+        skipTopicContext: Boolean? = null,
         workspaces: List<String>? = null,
         useWorktree: Boolean? = null,
         worktreeBranch: String? = null,
@@ -547,6 +548,7 @@ interface HubTransport {
         sessionId: String,
         topicId: String?,
         role: TopicRole? = null,
+        clearRole: Boolean? = null,
     ): TopicBindSessionResult =
         throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.bindSession not supported")
     suspend fun upsertTopicDecision(
@@ -582,6 +584,14 @@ interface HubTransport {
     ): TopicExtractedUpdates =
         throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.extractUpdates not supported")
     suspend fun discoverTopicBriefs(workspace: String? = null): List<DiscoveredTopicBrief> = emptyList()
+    suspend fun syncTopicContextToSession(
+        topicId: String,
+        sessionId: String,
+        intent: TopicIntent? = null,
+        focus: String? = null,
+        clear: Boolean? = null,
+    ): TopicSyncToSessionResult =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.syncToSession not supported")
     suspend fun unregisterAttention() {}
     suspend fun disconnect()
 }
@@ -1198,6 +1208,7 @@ class HubRpcClient(
         topicId: String,
         topicRole: TopicRole?,
         topicIntent: TopicIntent?,
+        skipTopicContext: Boolean?,
         workspaces: List<String>?,
         useWorktree: Boolean?,
         worktreeBranch: String?,
@@ -1224,6 +1235,7 @@ class HubRpcClient(
                     topicId = topicId,
                     topicRole = topicRole,
                     topicIntent = topicIntent,
+                    skipTopicContext = skipTopicContext,
                 ),
             ),
         ).session
@@ -2026,10 +2038,18 @@ class HubRpcClient(
         sessionId: String,
         topicId: String?,
         role: TopicRole?,
+        clearRole: Boolean?,
     ): TopicBindSessionResult =
         call(
             "topic.bindSession",
-            encodeParams(TopicBindSessionParams(sessionId = sessionId, topicId = topicId, role = role)),
+            encodeParams(
+                TopicBindSessionParams(
+                    sessionId = sessionId,
+                    topicId = topicId,
+                    role = role,
+                    clearRole = clearRole,
+                ),
+            ),
         )
 
     override suspend fun upsertTopicDecision(
@@ -2100,6 +2120,26 @@ class HubRpcClient(
             "topic.discoverBriefs",
             encodeParams(TopicDiscoverBriefsParams(workspace = workspace)),
         ).briefs
+
+    override suspend fun syncTopicContextToSession(
+        topicId: String,
+        sessionId: String,
+        intent: TopicIntent?,
+        focus: String?,
+        clear: Boolean?,
+    ): TopicSyncToSessionResult =
+        call(
+            "topic.syncToSession",
+            encodeParams(
+                TopicSyncToSessionParams(
+                    topicId = topicId,
+                    sessionId = sessionId,
+                    intent = intent,
+                    focus = focus,
+                    clear = clear,
+                ),
+            ),
+        )
 
     override suspend fun unregisterAttention() {
         val current = connection ?: return

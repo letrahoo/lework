@@ -41,6 +41,14 @@ data class DraftTopicBinding(
     val previewError: String? = null,
 )
 
+data class PendingTopicSyncState(
+    val topicId: String,
+    val topicTitle: String,
+    val sessionId: String,
+    val hostId: String?,
+    val preview: TopicContextPreview,
+)
+
 data class TopicsUiState(
     val loading: Boolean = false,
     val inspectedTopicHostId: String? = null,
@@ -51,6 +59,8 @@ data class TopicsUiState(
     val collapsedTopicKeys: Set<String> = emptySet(),
     val expandedNoiseProjectKeys: Set<String> = emptySet(),
     val draftBinding: DraftTopicBinding? = null,
+    val pendingSyncBySessionKey: Map<String, PendingTopicSyncState> = emptyMap(),
+    val syncingSessionId: String? = null,
     val busy: Boolean = false,
     val noticeText: String? = null,
     val errorText: String? = null,
@@ -301,8 +311,9 @@ internal class TopicController(
                 )
                 applyTopicsList(targetHostId, result.topics)
                 if (!bindSessionId.isNullOrBlank()) {
+                    val effectiveRole = bindRole ?: TopicRole.MAIN
                     val bound = try {
-                        transport.bindSessionToTopic(bindSessionId, result.topic.id, bindRole)
+                        transport.bindSessionToTopic(bindSessionId, result.topic.id, effectiveRole)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
@@ -470,6 +481,7 @@ internal class TopicController(
         sessionId: String,
         topicId: String?,
         role: TopicRole? = null,
+        clearRole: Boolean = false,
         hostId: String? = null,
         onDone: (() -> Unit)? = null,
     ) {
@@ -481,6 +493,7 @@ internal class TopicController(
                     sessionId = sessionId,
                     topicId = topicId,
                     role = role,
+                    clearRole = clearRole.takeIf { it },
                 )
                 applySessionUpdate(targetHostId, res.session)
                 applyTopicsList(targetHostId, res.topics)
@@ -949,6 +962,102 @@ internal class TopicController(
                     distillApplying = false,
                     distillResult = null,
                     distillError = null,
+                ),
+            )
+        }
+    }
+
+    fun syncTopicToSession(
+        topicId: String,
+        sessionId: String,
+        hostId: String? = null,
+        intent: TopicIntent = TopicIntent.GENERAL,
+    ) {
+        val targetHostId = hostId?.takeIf { it.isNotBlank() } ?: state.value.effectiveActiveHostId
+        val storageKey = hostScopedKey(targetHostId, sessionId)
+        scope.launch {
+            state.update { it.copy(topicsUi = it.topicsUi.copy(syncingSessionId = sessionId, errorText = null)) }
+            try {
+                val res = transportForHost(targetHostId).syncTopicContextToSession(
+                    topicId = topicId,
+                    sessionId = sessionId,
+                    intent = intent,
+                )
+                val preview = res.preview
+                state.update { s ->
+                    val nextMap = if (preview != null) {
+                        s.topicsUi.pendingSyncBySessionKey + (
+                            storageKey to PendingTopicSyncState(
+                                topicId = topicId,
+                                topicTitle = preview.topicTitle,
+                                sessionId = sessionId,
+                                hostId = targetHostId,
+                                preview = preview,
+                            )
+                        )
+                    } else {
+                        s.topicsUi.pendingSyncBySessionKey
+                    }
+                    s.copy(
+                        topicsUi = s.topicsUi.copy(
+                            syncingSessionId = null,
+                            pendingSyncBySessionKey = nextMap,
+                            noticeText = "已就绪：下条消息将自动携带专题最新上下文",
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                state.update {
+                    it.copy(
+                        topicsUi = it.topicsUi.copy(
+                            syncingSessionId = null,
+                            errorText = t.message ?: "同步专题上下文失败",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearPendingTopicSync(
+        topicId: String,
+        sessionId: String,
+        hostId: String? = null,
+    ) {
+        val targetHostId = hostId?.takeIf { it.isNotBlank() } ?: state.value.effectiveActiveHostId
+        val storageKey = hostScopedKey(targetHostId, sessionId)
+        consumeLocalPendingTopicSync(sessionId, targetHostId)
+        scope.launch {
+            try {
+                transportForHost(targetHostId).syncTopicContextToSession(
+                    topicId = topicId,
+                    sessionId = sessionId,
+                    clear = true,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Best-effort clear; local UI indicator is already dismissed.
+            }
+        }
+        state.update { s ->
+            if (storageKey !in s.topicsUi.pendingSyncBySessionKey) return@update s
+            s.copy(topicsUi = s.topicsUi.copy(pendingSyncBySessionKey = s.topicsUi.pendingSyncBySessionKey - storageKey))
+        }
+    }
+
+    fun consumeLocalPendingTopicSync(sessionId: String, hostId: String? = null) {
+        val cleanHost = hostId?.takeIf { it.isNotBlank() } ?: state.value.effectiveActiveHostId
+        val scopedKey = hostScopedKey(cleanHost, sessionId)
+        state.update { s ->
+            if (scopedKey !in s.topicsUi.pendingSyncBySessionKey && sessionId !in s.topicsUi.pendingSyncBySessionKey) {
+                return@update s
+            }
+            s.copy(
+                topicsUi = s.topicsUi.copy(
+                    pendingSyncBySessionKey = s.topicsUi.pendingSyncBySessionKey - scopedKey - sessionId,
                 ),
             )
         }

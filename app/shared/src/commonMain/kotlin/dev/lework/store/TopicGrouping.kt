@@ -82,6 +82,28 @@ internal fun topicRoleLabel(role: TopicRole?): String? = when (role) {
     null -> null
 }
 
+private val ROLE_MAIN_REGEX = Regex("主线|总控|全链路", RegexOption.IGNORE_CASE)
+private val ROLE_REVIEW_REGEX = Regex("评审|审阅|代码审核|架构审核|安全评估|隔离性评估|code\\s*review|\\breview\\b|\\baudit\\b", RegexOption.IGNORE_CASE)
+private val ROLE_DEBUG_REGEX = Regex("排障|排查|定位|报错|异常|崩溃|故障|超时|失败|\\b(403|404|500|502|503)\\b|\\bdebug\\b|bugfix|\\bcrash\\b|troubleshoot", RegexOption.IGNORE_CASE)
+private val ROLE_DESIGN_REGEX = Regex("技术方案|架构方案|方案设计|设计方案|方案概览|方案校准|选型|\\brfc\\b|\\bspec\\b|\\bdesign\\b|画板|改造链路|原型", RegexOption.IGNORE_CASE)
+private val ROLE_RESEARCH_REGEX = Regex("调研|研究|对比|原理|机制|分析|探索|\\bresearch\\b|\\binvestigate\\b|\\bbenchmark\\b|\\bopenapi\\b", RegexOption.IGNORE_CASE)
+private val ROLE_OPS_REGEX = Regex("发布|上线|部署|运维|封网|回滚|灰度|泳道|\\bmeego\\b|看板|权限|\\biam\\b|\\btcc\\b|\\bppe\\b|\\bboe\\b|\\bdeploy\\b|\\brelease\\b|\\brollout\\b|\\bops\\b", RegexOption.IGNORE_CASE)
+
+/** Conservative client-side mirror of Hub `inferTopicRoleFromText` for instant UI suggestions. */
+internal fun inferTopicRoleFromTitleHint(title: String): TopicRole? {
+    val s = title.trim()
+    if (s.isEmpty()) return null
+    return when {
+        ROLE_MAIN_REGEX.containsMatchIn(s) -> TopicRole.MAIN
+        ROLE_REVIEW_REGEX.containsMatchIn(s) -> TopicRole.REVIEW
+        ROLE_DEBUG_REGEX.containsMatchIn(s) -> TopicRole.DEBUG
+        ROLE_DESIGN_REGEX.containsMatchIn(s) -> TopicRole.DESIGN
+        ROLE_RESEARCH_REGEX.containsMatchIn(s) -> TopicRole.RESEARCH
+        ROLE_OPS_REGEX.containsMatchIn(s) -> TopicRole.OPS
+        else -> null
+    }
+}
+
 internal fun topicIntentLabel(intent: TopicIntent): String = when (intent) {
     TopicIntent.CODING -> "开发"
     TopicIntent.DESIGN -> "方案"

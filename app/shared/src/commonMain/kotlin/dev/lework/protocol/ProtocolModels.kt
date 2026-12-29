@@ -884,6 +884,7 @@ data class SessionCreateParams(
     val topicId: String? = null,
     val topicRole: TopicRole? = null,
     val topicIntent: TopicIntent? = null,
+    val skipTopicContext: Boolean? = null,
 )
 
 @Serializable
@@ -2981,6 +2982,7 @@ data class TopicBindSessionParams(
     val sessionId: String,
     val topicId: String? = null,
     val role: TopicRole? = null,
+    val clearRole: Boolean? = null,
 )
 
 @Serializable
@@ -3057,4 +3059,20 @@ data class TopicDiscoverBriefsParams(
 @Serializable
 data class TopicDiscoverBriefsResult(
     val briefs: List<DiscoveredTopicBrief> = emptyList(),
+)
+
+@Serializable
+data class TopicSyncToSessionParams(
+    val topicId: String,
+    val sessionId: String,
+    val intent: TopicIntent? = null,
+    val focus: String? = null,
+    val clear: Boolean? = null,
+)
+
+@Serializable
+data class TopicSyncToSessionResult(
+    val ok: Boolean = true,
+    val cleared: Boolean? = null,
+    val preview: TopicContextPreview? = null,
 )

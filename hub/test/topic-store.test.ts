@@ -418,4 +418,144 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
     expect(sessionsAfter.sessions.every((s: any) => !s.topicId)).toBe(true)
     expect(owner.notifications.some(n => n.method === 'topics.updated')).toBe(true)
   })
+
+  it('auto-infers topic roles, honors skipTopicContext, and supports mid-session topic.syncToSession', async () => {
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lework-topic-polish-')))
+    const leworkHome = path.join(tmpDir, 'home')
+    const ws = path.join(tmpDir, 'workspace')
+    fs.mkdirSync(leworkHome, { recursive: true })
+    fs.mkdirSync(ws, { recursive: true })
+
+    const prevHome = process.env.LEWORK_HOME
+    process.env.LEWORK_HOME = leworkHome
+    cleanups.push(() => {
+      if (prevHome === undefined) delete process.env.LEWORK_HOME
+      else process.env.LEWORK_HOME = prevHome
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    })
+
+    const receivedPrompts: string[] = []
+    const adapter = makeRecordingAdapter('claude', 'Claude', receivedPrompts)
+
+    const config = loadOrCreateConfig()
+    config.port = 0
+    config.projects = [ws]
+    const server = new HubServer({
+      config,
+      adapters: [adapter],
+      hostInspector: new HostTaskInspector({ homeDir: tmpDir }),
+      configFilePath: null,
+      automationDataDir: path.join(tmpDir, 'auto'),
+      topicDataDir: path.join(tmpDir, 'topics'),
+    })
+    await server.start()
+    cleanups.push(() => server.stop())
+
+    const addr = (server as any).httpServer.address() as { port: number }
+    const owner = await openRpc(addr.port, config.token)
+    cleanups.push(() => owner.close())
+
+    // Promote an existing standalone session into a brand-new Topic -> auto-tags as 'main'
+    const standalone = await owner.call('session.create', {
+      engineId: 'claude',
+      cwd: ws,
+      title: '排查 403 权限异常',
+    })
+    const promoted = await owner.call('topic.create', {
+      title: '权限收敛专题',
+      goal: '统一校验链路',
+      primaryWorkspace: ws,
+      sessionIds: [standalone.session.id],
+    })
+    const topicId = promoted.topic.id
+    expect(promoted.topic.sessions[0]?.topicRole).toBe('main')
+
+    await owner.call('topic.upsertDecision', {
+      topicId,
+      decision: { title: '强制校验租户归属', summary: '所有读写接口必须校验 channelId 归属', status: 'active' },
+    })
+
+    // 1. skipTopicContext: true must NOT inject <topic_context>, and review intent auto-infers role 'review'
+    const skipSess = await owner.call('session.create', {
+      engineId: 'claude',
+      cwd: ws,
+      topicId,
+      topicIntent: 'review',
+      skipTopicContext: true,
+    })
+    expect(skipSess.session.topicRole).toBe('review')
+    await owner.call('session.prompt', { sessionId: skipSess.session.id, text: '只问一个纯语法问题' })
+    await new Promise(r => setTimeout(r, 30))
+    const firstSkipPrompt = receivedPrompts.at(-1) ?? ''
+    expect(firstSkipPrompt).not.toContain('<topic_context')
+    expect(firstSkipPrompt).toBe('只问一个纯语法问题')
+
+    // 2. Second coding session in a Topic that already has 'main' stays unbadged (undefined)
+    const secondCoding = await owner.call('session.create', {
+      engineId: 'claude',
+      cwd: ws,
+      topicId,
+      topicIntent: 'coding',
+      title: '普通临时改动',
+    })
+    expect(secondCoding.session.topicRole).toBeUndefined()
+
+    // 3. Binding existing session without explicit role auto-infers from title; clearRole explicitly clears
+    const debugSess = await owner.call('session.create', {
+      engineId: 'claude',
+      cwd: ws,
+      title: '排查线上 500 报错',
+    })
+    const autoBound = await owner.call('topic.bindSession', {
+      sessionId: debugSess.session.id,
+      topicId,
+    })
+    expect(autoBound.session.topicRole).toBe('debug')
+
+    const clearedRole = await owner.call('topic.bindSession', {
+      sessionId: debugSess.session.id,
+      topicId,
+      clearRole: true,
+    })
+    expect(clearedRole.session.topicRole).toBeUndefined()
+
+    // 4. Mid-session topic.syncToSession queues one-shot <topic_context mode="sync"> and supports cancel
+    const queued = await owner.call('topic.syncToSession', {
+      topicId,
+      sessionId: debugSess.session.id,
+      intent: 'debug',
+    })
+    expect(queued.ok).toBe(true)
+    expect(queued.preview?.promptPrefix).toContain('mode="sync"')
+    expect(queued.preview?.promptPrefix).toContain('强制校验租户归属')
+
+    // Cancel before sending -> next prompt has NO <topic_context>
+    const cancelled = await owner.call('topic.syncToSession', {
+      topicId,
+      sessionId: debugSess.session.id,
+      clear: true,
+    })
+    expect(cancelled.cleared).toBe(true)
+    await owner.call('session.prompt', { sessionId: debugSess.session.id, text: '取消后的普通提问' })
+    await new Promise(r => setTimeout(r, 30))
+    expect(receivedPrompts.at(-1)).toBe('取消后的普通提问')
+
+    // Queue again and send -> delivered once on next prompt, NOT repeated on subsequent prompt
+    await owner.call('topic.syncToSession', {
+      topicId,
+      sessionId: debugSess.session.id,
+      intent: 'coding',
+    })
+    await owner.call('session.prompt', { sessionId: debugSess.session.id, text: '按最新决策继续改代码' })
+    await new Promise(r => setTimeout(r, 30))
+    const syncedTurn = receivedPrompts.at(-1) ?? ''
+    expect(syncedTurn).toContain('<topic_context')
+    expect(syncedTurn).toContain('mode="sync"')
+    expect(syncedTurn).toContain('强制校验租户归属')
+    expect(syncedTurn).toContain('按最新决策继续改代码')
+
+    await owner.call('session.prompt', { sessionId: debugSess.session.id, text: '下一条普通追问' })
+    await new Promise(r => setTimeout(r, 30))
+    expect(receivedPrompts.at(-1)).toBe('下一条普通追问')
+  })
 })

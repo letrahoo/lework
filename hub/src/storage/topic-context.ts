@@ -13,6 +13,7 @@ import type {
   TopicItem,
   TopicItemKind,
   TopicItemPriority,
+  TopicRole,
 } from '@lework/protocol'
 import { extractForkMemorySnapshot } from './session-memory-fork.ts'
 import { readContainedBriefContent, type PersistedTopicRecord } from './topic-store.ts'
@@ -99,8 +100,60 @@ function itemStatusTag(status: TopicItem['status']): string {
   }
 }
 
+export function inferTopicRoleFromIntent(
+  intent: TopicIntent | undefined,
+  hasExistingMainSession: boolean,
+): TopicRole | undefined {
+  switch (intent) {
+    case 'design':
+      return 'design'
+    case 'review':
+      return 'review'
+    case 'debug':
+      return 'debug'
+    case 'coding':
+      return hasExistingMainSession ? undefined : 'main'
+    default:
+      return undefined
+  }
+}
+
+function matchRolePatterns(text: string, allowMain: boolean): TopicRole | undefined {
+  const s = text.trim()
+  if (!s) return undefined
+  if (allowMain && /主线|总控|全链路/i.test(s)) return 'main'
+  if (/评审|审阅|代码审核|架构审核|安全评估|隔离性评估|code\s*review|\breview\b|\baudit\b/i.test(s)) {
+    return 'review'
+  }
+  if (/排障|排查|定位|报错|异常|崩溃|故障|超时|失败|\b403\b|\b404\b|\b500\b|\b502\b|\b503\b|\bdebug\b|bugfix|\bcrash\b|troubleshoot/i.test(s)) {
+    return 'debug'
+  }
+  if (/技术方案|架构方案|方案设计|设计方案|方案概览|方案校准|选型|\brfc\b|\bspec\b|\bdesign\b|画板|改造链路|原型/i.test(s)) {
+    return 'design'
+  }
+  if (/调研|研究|对比|原理|机制|探索|\bresearch\b|\binvestigate\b|\bbenchmark\b|\bopenapi\b/i.test(s)) {
+    return 'research'
+  }
+  if (/发布|上线|部署|运维|封网|回滚|灰度|泳道|\bmeego\b|看板|权限|\biam\b|\btcc\b|\bppe\b|\bboe\b|\bdeploy\b|\brelease\b|\brollout\b|\bops\b/i.test(s)) {
+    return 'ops'
+  }
+  return undefined
+}
+
 /**
- * Builds an intent-scoped `<topic_context>` prefix injected into a new session created under a Topic.
+ * Conservatively infers a lightweight [TopicRole] from a session's title and optional first prompt.
+ * Returns `undefined` whenever the signal is ambiguous so sessions are never mislabeled.
+ */
+export function inferTopicRoleFromText(title?: string, firstPrompt?: string): TopicRole | undefined {
+  const fromTitle = title ? matchRolePatterns(title, true) : undefined
+  if (fromTitle) return fromTitle
+  const snippet = firstPrompt?.trim().slice(0, 240)
+  return snippet ? matchRolePatterns(snippet, false) : undefined
+}
+
+/**
+ * Builds an intent-scoped `<topic_context>` prefix injected into a new session created under a Topic
+ * (or queued for mid-session sync onto an existing session's next prompt).
  * Keeps context crisp and bounded so agents never drown in raw multi-hundred-turn chat transcripts.
  */
 export function composeTopicContext(
@@ -109,6 +162,7 @@ export function composeTopicContext(
     intent?: TopicIntent
     includeBrief?: boolean
     focus?: string
+    mode?: 'create' | 'sync'
     allowedRoots: string[]
   },
 ): TopicContextPreview {
@@ -174,13 +228,15 @@ export function composeTopicContext(
     body = `${body.slice(0, MAX_TOPIC_CONTEXT_CHARS - 32)}\n…（已按长度上限截断）`
   }
 
-  const promptPrefix = [
-    `<topic_context topic_id="${topic.id}" intent="${intent}">`,
-    body,
-    `</topic_context>`,
-    `${INTENT_GUIDANCE[intent]}`,
-    `当前用户请求：`,
-  ].join('\n')
+  const isSync = opts.mode === 'sync'
+  const openTag = isSync
+    ? `<topic_context topic_id="${topic.id}" intent="${intent}" mode="sync">`
+    : `<topic_context topic_id="${topic.id}" intent="${intent}">`
+  const guidance = isSync
+    ? `以下是所属专题的最新状态快照，请先与上方已确认决策和未闭环待跟进对齐，再处理下方的用户请求：`
+    : `${INTENT_GUIDANCE[intent]}\n当前用户请求：`
+
+  const promptPrefix = [openTag, body, `</topic_context>`, guidance].join('\n')
 
   return {
     topicId: topic.id,

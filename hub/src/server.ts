@@ -107,7 +107,12 @@ import { iosStreamEvent, iosStreamPage } from './ios-stream.ts'
 import { SessionManager, type ViewerIdentity } from './session-manager.ts'
 import { AutomationManager } from './automation/scheduler.ts'
 import { ConversationShares } from './storage/conversation-shares.ts'
-import { composeTopicContext, extractTopicUpdatesFromSession } from './storage/topic-context.ts'
+import {
+  composeTopicContext,
+  extractTopicUpdatesFromSession,
+  inferTopicRoleFromIntent,
+  inferTopicRoleFromText,
+} from './storage/topic-context.ts'
 import { TopicStore } from './storage/topic-store.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
@@ -2165,22 +2170,32 @@ export class HubServer {
           topicId?: string
           topicRole?: TopicRole
           topicIntent?: TopicIntent
+          skipTopicContext?: boolean
         }
         let scopedRootsForCreate: string[] | undefined
         let createCwd = p.cwd
         let createWorkspaces = p.workspaces
         let topicContextPrefix: string | undefined
+        let resolvedTopicRole: TopicRole | undefined = p.topicRole
         if (p.topicId) {
           if (conn.viewerRole !== 'owner') {
             throw new HubRpcError(ErrorCode.Unauthorized, '仅主机所有者可在专题中创建会话')
           }
           const topic = this.topicStore.requireRecord(p.topicId)
-          const preview = composeTopicContext(topic, {
-            intent: p.topicIntent ?? 'general',
-            includeBrief: true,
-            allowedRoots: this.effectiveWorkspaceRoots(),
-          })
-          topicContextPrefix = preview.promptPrefix
+          if (!p.skipTopicContext) {
+            const preview = composeTopicContext(topic, {
+              intent: p.topicIntent ?? 'general',
+              includeBrief: true,
+              allowedRoots: this.effectiveWorkspaceRoots(),
+            })
+            topicContextPrefix = preview.promptPrefix
+          }
+          if (!resolvedTopicRole) {
+            const existingSessions = this.sessionManager.listSessions(undefined, this.viewerOf(conn))
+            const hasMain = existingSessions.some(s => s.topicId === topic.id && s.topicRole === 'main')
+            resolvedTopicRole =
+              inferTopicRoleFromIntent(p.topicIntent, hasMain) ?? inferTopicRoleFromText(p.title)
+          }
         }
         if (conn.viewerRole !== 'owner') {
           const isPluginEngine = this.pluginRegistry
@@ -2207,6 +2222,7 @@ export class HubServer {
         }
         const session = await this.sessionManager.createSession({
           ...p,
+          ...(resolvedTopicRole ? { topicRole: resolvedTopicRole } : {}),
           cwd: createCwd,
           ...(createWorkspaces ? { workspaces: createWorkspaces } : {}),
           ...(topicContextPrefix ? { initialContextPrefix: topicContextPrefix } : {}),
@@ -2918,13 +2934,15 @@ export class HubServer {
           sessionIds?: string[]
         }
         const rec = this.topicStore.create(p, this.effectiveWorkspaceRoots())
-        for (const sid of p.sessionIds ?? []) {
+        const initialSessionIds = p.sessionIds ?? []
+        initialSessionIds.forEach((sid, idx) => {
           try {
-            this.sessionManager.bindSessionToTopic(sid, rec.id)
+            // Promoting a standalone session into a brand-new Topic defaults it to `main`.
+            this.sessionManager.bindSessionToTopic(sid, rec.id, idx === 0 ? 'main' : undefined)
           } catch {
             // ignore missing/unresolvable sessionId during batch creation
           }
-        }
+        })
         const topics = this.broadcastTopicsUpdated()
         return { topic: this.buildTopicDetail(rec, this.viewerOf(conn)), topics }
       }
@@ -2956,12 +2974,14 @@ export class HubServer {
         return { ok: true as const, topics }
       }
       case 'topic.bindSession': {
-        const p = params as { sessionId: string; topicId?: string; role?: TopicRole }
+        const p = params as { sessionId: string; topicId?: string; role?: TopicRole; clearRole?: boolean }
         const cleanTopicId = p.topicId?.trim() || undefined
         if (cleanTopicId) {
           this.topicStore.requireRecord(cleanTopicId)
         }
-        const session = this.sessionManager.bindSessionToTopic(p.sessionId, cleanTopicId, p.role)
+        const session = this.sessionManager.bindSessionToTopic(p.sessionId, cleanTopicId, p.role, {
+          clearRole: p.clearRole,
+        })
         if (cleanTopicId) {
           this.topicStore.touch(cleanTopicId)
         }
@@ -3022,6 +3042,29 @@ export class HubServer {
         return {
           briefs: this.topicStore.discoverBriefs(searchRoots, allowedRoots),
         }
+      }
+      case 'topic.syncToSession': {
+        const p = params as {
+          topicId: string
+          sessionId: string
+          intent?: TopicIntent
+          focus?: string
+          clear?: boolean
+        }
+        if (p.clear) {
+          this.sessionManager.queueTopicSyncPrefix(p.sessionId, undefined)
+          return { ok: true as const, cleared: true }
+        }
+        const topic = this.topicStore.requireRecord(p.topicId)
+        const preview = composeTopicContext(topic, {
+          intent: p.intent ?? 'general',
+          includeBrief: true,
+          focus: p.focus,
+          mode: 'sync',
+          allowedRoots: this.effectiveWorkspaceRoots(),
+        })
+        this.sessionManager.queueTopicSyncPrefix(p.sessionId, preview.promptPrefix)
+        return { ok: true as const, cleared: false, preview }
       }
     }
   }

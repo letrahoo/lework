@@ -47,6 +47,7 @@ internal fun TopicInspectorSheet(
     onOpenSession: (String) -> Unit,
     onUnbindSession: (String) -> Unit,
     onOpenDistillSession: (String, String) -> Unit,
+    onSyncToActiveSession: ((topicId: String, sessionId: String) -> Unit)? = null,
     onOpenBriefFile: (String) -> Unit,
     onEditTopic: (TopicDetail) -> Unit,
     onTogglePin: (TopicDetail) -> Unit,
@@ -329,6 +330,33 @@ internal fun TopicInspectorSheet(
                             )
                         }
                     }
+                    if (activeSession != null && onSyncToActiveSession != null) {
+                        val isSyncing = topicsUi.syncingSessionId == activeSession.id
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Everforest.Bg2,
+                            border = BorderStroke(1.dp, Everforest.Aqua.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isSyncing) {
+                                    onSyncToActiveSession(detail.id, activeSession.id)
+                                }
+                                .testTag("topic_inspector_sync_active"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, null, tint = Everforest.Aqua, modifier = Modifier.size(13.5.dp))
+                                Text(
+                                    text = if (isSyncing) "同步中…" else "同步上下文",
+                                    fontSize = 11.5.sp,
+                                    color = Everforest.Aqua,
+                                )
+                            }
+                        }
+                    }
                     if (activeSession != null) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -340,14 +368,14 @@ internal fun TopicInspectorSheet(
                                 .testTag("topic_inspector_distill_active"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, null, tint = Everforest.BoldGold, modifier = Modifier.size(13.5.dp))
                                 Text(
-                                    text = "沉淀当前会话",
-                                    fontSize = 12.sp,
+                                    text = "沉淀要点",
+                                    fontSize = 11.5.sp,
                                     color = Everforest.Fg,
                                 )
                             }

@@ -8667,6 +8667,7 @@ class ConsoleStore(
                         topicId = topicBinding.topicId,
                         topicRole = topicBinding.role,
                         topicIntent = if (topicBinding.includeContext) topicBinding.intent else null,
+                        skipTopicContext = (!topicBinding.includeContext).takeIf { it },
                         workspaces = allWs,
                         useWorktree = snapshot.useWorktree.takeIf { it },
                         worktreeBranch = snapshot.worktreeBranch.trim().takeIf { snapshot.useWorktree && it.isNotEmpty() },
@@ -8771,6 +8772,7 @@ class ConsoleStore(
 
         try {
             dispatchPromptToSession(sessionId)
+            topicController.consumeLocalPendingTopicSync(sessionId, targetHostId)
             recordSessionDispatchedPrompt(targetHostId ?: _state.value.effectiveActiveHostId, sessionId)
             return sessionId
         } catch (e: RpcCallException) {

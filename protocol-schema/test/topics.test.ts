@@ -143,8 +143,30 @@ describe('work topics protocol contract', () => {
       topicId: 'topic_1',
       topicRole: 'review',
       topicIntent: 'review',
+      skipTopicContext: true,
     })
     expect(createSess.topicId).toBe('topic_1')
     expect(createSess.topicIntent).toBe('review')
+    expect(createSess.skipTopicContext).toBe(true)
+
+    const bindClear = Methods['topic.bindSession'].params.parse({
+      sessionId: 'sess_1',
+      topicId: 'topic_1',
+      clearRole: true,
+    })
+    expect(bindClear.clearRole).toBe(true)
+
+    const syncParams = Methods['topic.syncToSession'].params.parse({
+      topicId: 'topic_1',
+      sessionId: 'sess_1',
+      intent: 'coding',
+    })
+    expect(syncParams.intent).toBe('coding')
+    const syncRes = Methods['topic.syncToSession'].result.parse({
+      ok: true,
+      cleared: false,
+      preview,
+    })
+    expect(syncRes.preview?.topicId).toBe('topic_1')
   })
 })
