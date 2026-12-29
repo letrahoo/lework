@@ -15,11 +15,21 @@ import {
   TopicExternalLink,
   TopicItem,
   type TopicItemInput,
+  TopicItemStatus,
   type TopicStatus,
   TopicSummary,
 } from '@lework/protocol'
 import { defaultDataDir } from '../platform/index.ts'
 import { assertNotSensitive, HubRpcError, resolveAllowedWorkspacePath } from '../security/path-guard.ts'
+import {
+  buildAutoSyncSummary,
+  extractStructuredCodes,
+  hashBriefContent,
+  matchCandidateToTopicItem,
+  normalizeTopicTitleKey,
+  parseBriefProgressEntries,
+  type TopicBriefReconcileResult,
+} from './topic-brief-sync.ts'
 
 const MAX_BRIEF_BYTES = 128 * 1024
 const ALLOWED_BRIEF_EXTS = new Set(['.md', '.markdown', '.txt'])
@@ -44,9 +54,19 @@ const DISCOVER_SKIP_DIRS = new Set([
   '.pnpm-store',
 ])
 
+const briefSyncStateSchema = z.object({
+  lastHash: z.string(),
+  lastMtimeMs: z.number().optional(),
+  lastSize: z.number().optional(),
+  lastSyncedAt: z.number(),
+  entryStatuses: z.record(z.string(), TopicItemStatus),
+})
+
 const topicRecord = TopicSummary.omit({
   sessionCount: true,
   openItemCount: true,
+  doneItemCount: true,
+  pendingVerifyCount: true,
   needsConfirmationCount: true,
   p0Count: true,
   waitingCount: true,
@@ -55,6 +75,8 @@ const topicRecord = TopicSummary.omit({
   decisions: z.array(TopicDecision),
   items: z.array(TopicItem),
   links: z.array(TopicExternalLink),
+  briefSyncState: briefSyncStateSchema.optional(),
+  dismissedItemKeys: z.array(z.string()).max(128).optional(),
 })
 export type PersistedTopicRecord = z.infer<typeof topicRecord>
 
@@ -260,9 +282,10 @@ export class TopicStore {
   // A null entry marks a workspace claimed by more than one active topic.
   private readonly linkedTopics = new Map<string, string | null>()
 
-  constructor(private readonly explicitFilePath?: string) {}
+  constructor(private readonly explicitFilePath?: string | null) {}
 
-  private resolveFilePath(): string {
+  private resolveFilePath(): string | null {
+    if (this.explicitFilePath === null) return null
     return this.explicitFilePath ?? path.join(defaultDataDir(), 'topics.json')
   }
 
@@ -280,6 +303,7 @@ export class TopicStore {
 
   private ensureLoaded(): void {
     const target = this.resolveFilePath()
+    if (target === null) return
     if (this.loadedFromPath === target) return
     const records = new Map<string, PersistedTopicRecord>()
     try {
@@ -311,6 +335,10 @@ export class TopicStore {
 
   private persist(next: Map<string, PersistedTopicRecord>): void {
     const target = this.resolveFilePath()
+    if (target === null) {
+      this.publish(next)
+      return
+    }
     const tmp = `${target}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
     try {
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
@@ -374,6 +402,8 @@ export class TopicStore {
 
   private summary(rec: PersistedTopicRecord, sessionCount: number): TopicSummary {
     const openItems = rec.items.filter(it => it.status !== 'done')
+    const doneItemCount = rec.items.length - openItems.length
+    const pendingVerifyCount = openItems.filter(it => it.status === 'pending_verify').length
     const needsConfirmationCount =
       openItems.filter(it => it.status === 'needs_confirmation').length +
       rec.decisions.filter(d => d.status === 'needs_confirmation').length
@@ -393,10 +423,14 @@ export class TopicStore {
       ...(rec.activeWriterSessionId ? { activeWriterSessionId: rec.activeWriterSessionId } : {}),
       sessionCount,
       openItemCount: openItems.length,
+      doneItemCount,
+      pendingVerifyCount,
       needsConfirmationCount,
       p0Count,
       waitingCount,
       decisionCount,
+      ...(rec.lastAutoSyncAt !== undefined ? { lastAutoSyncAt: rec.lastAutoSyncAt } : {}),
+      ...(rec.lastAutoSyncSummary ? { lastAutoSyncSummary: rec.lastAutoSyncSummary } : {}),
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
     }
@@ -523,7 +557,10 @@ export class TopicStore {
       updatedAt: now,
     }
     this.save(rec)
-    return rec
+    if (briefPath) {
+      this.reconcileBrief(rec.id, allowedRoots)
+    }
+    return this.requireRecord(rec.id)
   }
 
   update(
@@ -591,11 +628,19 @@ export class TopicStore {
       updatedAt: Date.now(),
     }
     if (!nextGoal) delete updated.goal
-    if (!nextBriefPath) delete updated.briefPath
+    if (!nextBriefPath) {
+      delete updated.briefPath
+      delete updated.briefSyncState
+    } else if (nextBriefPath !== prev.briefPath) {
+      delete updated.briefSyncState
+    }
     if (!nextWriter) delete updated.activeWriterSessionId
 
     this.save(updated)
-    return updated
+    if (nextBriefPath && nextBriefPath !== prev.briefPath) {
+      this.reconcileBrief(updated.id, allowedRoots)
+    }
+    return this.requireRecord(updated.id)
   }
 
   delete(topicId: string): boolean {
@@ -755,18 +800,443 @@ export class TopicStore {
   deleteItem(topicId: string, itemId: string): PersistedTopicRecord {
     const rec = this.requireRecord(topicId)
     const cleanId = itemId.trim()
+    const target = rec.items.find(it => it.id === cleanId)
     const nextItems = rec.items.filter(it => it.id !== cleanId)
-    if (nextItems.length === rec.items.length) {
+    if (!target || nextItems.length === rec.items.length) {
       throw new HubRpcError(ErrorCode.NotFound, `未找到待跟进事项：${itemId}`)
+    }
+    const dismissed = new Set(rec.dismissedItemKeys ?? [])
+    const titleKey = normalizeTopicTitleKey(target.title)
+    if (titleKey) dismissed.add(`title:${titleKey}`)
+    for (const code of extractStructuredCodes(target.title)) {
+      dismissed.add(`code:${code.toLowerCase()}`)
     }
     const now = Date.now()
     const updated: PersistedTopicRecord = {
       ...rec,
       items: reconcileDependencies(nextItems, now),
+      dismissedItemKeys: [...dismissed].slice(-128),
       updatedAt: now,
     }
     this.save(updated)
     return updated
+  }
+
+  listActiveBriefWatchTargets(): Array<{ topicId: string; briefPath: string }> {
+    this.ensureLoaded()
+    const out: Array<{ topicId: string; briefPath: string }> = []
+    for (const rec of this.topics.values()) {
+      if (rec.status !== 'active' || !rec.briefPath?.trim()) continue
+      out.push({ topicId: rec.id, briefPath: rec.briefPath.trim() })
+    }
+    return out
+  }
+
+  /**
+   * Reconciles a Topic's structured items with its bound `briefPath` (`BRIEF.md` / `TASK.md`).
+   * Uses a sub-millisecond `statSync` + SHA-256 hash fast path so read/watch triggers stay free
+   * when the file is untouched, and respects manual UI edits via per-entry status diffing and
+   * deletion tombstones.
+   */
+  reconcileBrief(topicId: string, allowedRoots: string[]): TopicBriefReconcileResult {
+    const rec = this.getRecord(topicId)
+    if (!rec || !rec.briefPath?.trim()) {
+      return {
+        changed: false,
+        briefContentChanged: false,
+        completedCount: 0,
+        reopenedCount: 0,
+        statusChangedCount: 0,
+        importedCount: 0,
+        unlockedItemIds: [],
+      }
+    }
+
+    let resolvedPath: string
+    let st: fs.Stats
+    try {
+      resolvedPath = resolveContainedBriefPath(rec.briefPath, allowedRoots)
+      st = fs.statSync(resolvedPath)
+    } catch {
+      return {
+        changed: false,
+        briefContentChanged: false,
+        completedCount: 0,
+        reopenedCount: 0,
+        statusChangedCount: 0,
+        importedCount: 0,
+        unlockedItemIds: [],
+      }
+    }
+
+    const prevSync = rec.briefSyncState
+    if (
+      prevSync &&
+      prevSync.lastMtimeMs === st.mtimeMs &&
+      prevSync.lastSize === st.size
+    ) {
+      return {
+        changed: false,
+        briefContentChanged: false,
+        completedCount: 0,
+        reopenedCount: 0,
+        statusChangedCount: 0,
+        importedCount: 0,
+        unlockedItemIds: [],
+      }
+    }
+
+    const brief = readContainedBriefContent(resolvedPath, allowedRoots)
+    if (brief.content === undefined) {
+      return {
+        changed: false,
+        briefContentChanged: false,
+        completedCount: 0,
+        reopenedCount: 0,
+        statusChangedCount: 0,
+        importedCount: 0,
+        unlockedItemIds: [],
+      }
+    }
+
+    const contentHash = hashBriefContent(brief.content)
+    if (prevSync && prevSync.lastHash === contentHash) {
+      rec.briefSyncState = {
+        ...prevSync,
+        lastMtimeMs: st.mtimeMs,
+        lastSize: st.size,
+      }
+      return {
+        changed: false,
+        briefContentChanged: false,
+        completedCount: 0,
+        reopenedCount: 0,
+        statusChangedCount: 0,
+        importedCount: 0,
+        unlockedItemIds: [],
+      }
+    }
+
+    const now = Date.now()
+    const entries = parseBriefProgressEntries(brief.content)
+    const prevStatuses = prevSync?.entryStatuses ?? {}
+    const hasPrevSnapshot = Boolean(prevSync?.lastHash)
+    const nextStatuses: Record<string, TopicItem['status']> = {}
+    const dismissed = new Set(rec.dismissedItemKeys ?? [])
+    const nextItems = rec.items.map(it => ({ ...it }))
+    const matchedItemIds = new Set<string>()
+    let completedCount = 0
+    let reopenedCount = 0
+    let statusChangedCount = 0
+    let importedCount = 0
+
+    // Pass 1: Reconcile existing TopicItems against parsed brief entries
+    for (const entry of entries) {
+      nextStatuses[entry.key] = entry.status
+      const matched = matchCandidateToTopicItem(entry.matchText, nextItems, {
+        codes: entry.codes,
+        excludeIds: matchedItemIds,
+      })
+      if (!matched) continue
+      matchedItemIds.add(matched.id)
+      const idx = nextItems.findIndex(it => it.id === matched.id)
+      if (idx < 0) continue
+      const current = nextItems[idx]!
+      const prevEntryStatus = prevStatuses[entry.key]
+
+      if (entry.status === 'done' && current.status !== 'done') {
+        if (!hasPrevSnapshot || prevEntryStatus !== 'done') {
+          nextItems[idx] = {
+            ...current,
+            status: 'done',
+            updatedAt: now,
+            completedAt: current.completedAt ?? now,
+          }
+          completedCount++
+        }
+      } else if (entry.status !== 'done' && current.status === 'done') {
+        // Only reopen a completed item if the brief file itself transitioned from done -> open in this edit.
+        if (hasPrevSnapshot && prevEntryStatus === 'done') {
+          const reopened: TopicItem = {
+            ...current,
+            status: entry.status,
+            updatedAt: now,
+          }
+          delete reopened.completedAt
+          nextItems[idx] = reopened
+          reopenedCount++
+        }
+      } else if (entry.status !== current.status && entry.status !== 'done') {
+        if (entry.explicitStatusTag || (hasPrevSnapshot && prevEntryStatus !== entry.status)) {
+          nextItems[idx] = {
+            ...current,
+            status: entry.status,
+            updatedAt: now,
+          }
+          statusChangedCount++
+        }
+      }
+    }
+
+    // Pass 2: Auto-import genuine GFM checkbox tasks (`- [ ]` / `- [x]`) not yet tracked or dismissed
+    for (const entry of entries) {
+      if (entry.sourceKind !== 'checkbox') continue
+      if (entry.title.length < 4 || nextItems.length >= 60) continue
+      const alreadyMatched = matchCandidateToTopicItem(entry.matchText, nextItems, { codes: entry.codes })
+      if (alreadyMatched) continue
+      const titleKey = `title:${normalizeTopicTitleKey(entry.title)}`
+      if (
+        dismissed.has(entry.key) ||
+        dismissed.has(titleKey) ||
+        entry.codes.some(c => dismissed.has(`code:${c.toLowerCase()}`))
+      ) {
+        continue
+      }
+      const created: TopicItem = {
+        id: `item_${crypto.randomBytes(5).toString('hex')}`,
+        title: entry.title,
+        kind: entry.kind,
+        priority: entry.priority,
+        status: entry.status,
+        ...(entry.waitingFor ? { waitingFor: entry.waitingFor } : {}),
+        blockedByIds: [],
+        evidence: [],
+        createdAt: now,
+        updatedAt: now,
+        ...(entry.status === 'done' ? { completedAt: now } : {}),
+      }
+      nextItems.push(created)
+      importedCount++
+    }
+
+    // Pass 3: Dependency-chain auto-unlock whenever any matched item newly reached `done`
+    const unlockedItemIds: string[] = []
+    const reconciledItems = reconcileDependencies(nextItems, now, unlockedItemIds)
+    const itemsMutated =
+      completedCount > 0 ||
+      reopenedCount > 0 ||
+      statusChangedCount > 0 ||
+      importedCount > 0 ||
+      unlockedItemIds.length > 0
+
+    const briefName = path.basename(resolvedPath)
+    const summary = itemsMutated
+      ? buildAutoSyncSummary({
+          sourceLabel: ` ${briefName} `,
+          completedCount,
+          reopenedCount,
+          statusChangedCount,
+          importedCount,
+          unlockedCount: unlockedItemIds.length,
+        })
+      : undefined
+
+    const updated: PersistedTopicRecord = {
+      ...rec,
+      items: reconciledItems,
+      briefSyncState: {
+        lastHash: contentHash,
+        lastMtimeMs: st.mtimeMs,
+        lastSize: st.size,
+        lastSyncedAt: now,
+        entryStatuses: nextStatuses,
+      },
+      ...(itemsMutated ? { updatedAt: now, lastAutoSyncAt: now } : {}),
+      ...(summary ? { lastAutoSyncSummary: summary } : {}),
+    }
+    try {
+      this.save(updated)
+    } catch {
+      // Best-effort persistence during background watcher reconciliation
+    }
+
+    return {
+      changed: itemsMutated,
+      briefContentChanged: true,
+      completedCount,
+      reopenedCount,
+      statusChangedCount,
+      importedCount,
+      unlockedItemIds,
+      ...(summary ? { summary } : {}),
+    }
+  }
+
+  reconcileAllActiveBriefs(allowedRoots: string[]): boolean {
+    this.ensureLoaded()
+    let anyChanged = false
+    for (const rec of this.topics.values()) {
+      if (rec.status !== 'active' || !rec.briefPath) continue
+      const res = this.reconcileBrief(rec.id, allowedRoots)
+      if (res.changed) anyChanged = true
+    }
+    return anyChanged
+  }
+
+  /**
+   * Atomically applies automatic post-turn progress updates and optional newly discovered
+   * risks/follow-ups onto a Topic, honoring deletion tombstones, optimistic concurrency
+   * (`expectedUpdatedAt`), and dependency-chain auto-unlock.
+   */
+  applyAutoProgressUpdates(
+    topicId: string,
+    opts: {
+      sourceLabel: string
+      itemUpdates: Array<{
+        id: string
+        status: TopicItem['status']
+        expectedUpdatedAt?: number
+        evidence?: TopicEvidenceRef
+      }>
+      newItems?: Array<TopicItemInput & { dedupeCodes?: string[] }>
+    },
+  ): {
+    changed: boolean
+    completedCount: number
+    statusChangedCount: number
+    addedCount: number
+    unlockedItemIds: string[]
+    summary?: string
+  } {
+    const rec = this.getRecord(topicId)
+    if (!rec) {
+      return {
+        changed: false,
+        completedCount: 0,
+        statusChangedCount: 0,
+        addedCount: 0,
+        unlockedItemIds: [],
+      }
+    }
+    const now = Date.now()
+    const dismissed = new Set(rec.dismissedItemKeys ?? [])
+    const nextItems = rec.items.map(it => ({ ...it }))
+    let completedCount = 0
+    let statusChangedCount = 0
+    let addedCount = 0
+
+    for (const upd of opts.itemUpdates) {
+      const idx = nextItems.findIndex(it => it.id === upd.id)
+      if (idx < 0) continue
+      const cur = nextItems[idx]!
+      if (upd.expectedUpdatedAt !== undefined && cur.updatedAt !== upd.expectedUpdatedAt) {
+        continue
+      }
+      if (cur.status === upd.status) continue
+      // Never auto-downgrade an already completed item from a noisy turn
+      if (cur.status === 'done') continue
+      const nextEvidence = upd.evidence
+        ? dedupeEvidence([...cur.evidence, upd.evidence])
+        : cur.evidence
+      nextItems[idx] = {
+        ...cur,
+        status: upd.status,
+        evidence: nextEvidence,
+        updatedAt: now,
+        ...(upd.status === 'done' ? { completedAt: cur.completedAt ?? now } : {}),
+      }
+      if (upd.status === 'done') {
+        completedCount++
+      } else {
+        statusChangedCount++
+      }
+    }
+
+    for (const rawNew of opts.newItems ?? []) {
+      const title = rawNew.title.replace(/\s+/g, ' ').trim().slice(0, 200)
+      if (title.length < 4 || nextItems.length >= 60) continue
+      const codes = rawNew.dedupeCodes ?? extractStructuredCodes(title)
+      const titleKey = `title:${normalizeTopicTitleKey(title)}`
+      if (
+        dismissed.has(titleKey) ||
+        codes.some(c => dismissed.has(`code:${c.toLowerCase()}`))
+      ) {
+        continue
+      }
+      const existing = matchCandidateToTopicItem(title, nextItems, { codes })
+      if (existing) {
+        // Same-origin risk merge: attach new evidence to existing item instead of duplicating!
+        if (rawNew.evidence && rawNew.evidence.length > 0) {
+          const eIdx = nextItems.findIndex(it => it.id === existing.id)
+          if (eIdx >= 0) {
+            const cur = nextItems[eIdx]!
+            const mergedEvidence = dedupeEvidence([...cur.evidence, ...rawNew.evidence])
+            if (mergedEvidence.length > cur.evidence.length) {
+              nextItems[eIdx] = { ...cur, evidence: mergedEvidence, updatedAt: now }
+            }
+          }
+        }
+        continue
+      }
+      const nextStatus = rawNew.status ?? 'needs_confirmation'
+      nextItems.unshift({
+        id: `item_${crypto.randomBytes(5).toString('hex')}`,
+        title,
+        ...(rawNew.summary?.trim() ? { summary: rawNew.summary.trim().slice(0, 4000) } : {}),
+        kind: rawNew.kind ?? 'risk',
+        priority: rawNew.priority ?? 'p1',
+        status: nextStatus,
+        ...(rawNew.waitingFor?.trim() ? { waitingFor: rawNew.waitingFor.trim().slice(0, 400) } : {}),
+        blockedByIds: [],
+        ...(rawNew.acceptanceCriteria?.trim()
+          ? { acceptanceCriteria: rawNew.acceptanceCriteria.trim().slice(0, 2000) }
+          : {}),
+        evidence: dedupeEvidence(rawNew.evidence),
+        createdAt: now,
+        updatedAt: now,
+        ...(nextStatus === 'done' ? { completedAt: now } : {}),
+      })
+      addedCount++
+    }
+
+    const unlockedItemIds: string[] = []
+    const reconciledItems = reconcileDependencies(nextItems, now, unlockedItemIds)
+    const changed =
+      completedCount > 0 ||
+      statusChangedCount > 0 ||
+      addedCount > 0 ||
+      unlockedItemIds.length > 0
+
+    if (!changed) {
+      return {
+        changed: false,
+        completedCount: 0,
+        statusChangedCount: 0,
+        addedCount: 0,
+        unlockedItemIds: [],
+      }
+    }
+
+    const summary = buildAutoSyncSummary({
+      sourceLabel: opts.sourceLabel,
+      completedCount,
+      reopenedCount: 0,
+      statusChangedCount,
+      importedCount: 0,
+      addedRisksCount: addedCount,
+      unlockedCount: unlockedItemIds.length,
+    })
+
+    const updated: PersistedTopicRecord = {
+      ...rec,
+      items: reconciledItems,
+      updatedAt: now,
+      lastAutoSyncAt: now,
+      ...(summary ? { lastAutoSyncSummary: summary } : {}),
+    }
+    try {
+      this.save(updated)
+    } catch {
+      // Best-effort persistence during background turn reconciliation
+    }
+    return {
+      changed: true,
+      completedCount,
+      statusChangedCount,
+      addedCount,
+      unlockedItemIds,
+      ...(summary ? { summary } : {}),
+    }
   }
 
   touch(topicId: string): void {

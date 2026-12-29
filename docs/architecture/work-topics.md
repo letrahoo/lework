@@ -47,9 +47,12 @@ Host（Lework Hub 主机）
 - **待跟进状态机**：`needs_confirmation（待确认）` → `in_progress（进行中）` → `pending_verify（待验收）` → `done（已完成）`，外加 **`waiting（等待中）`**。
 - **依赖链自动唤醒**：支持 `blockedByIds`（如 `新增独立接口 → 业务 A 迁移 & 业务 B 迁移 → 清理旧过渡字段`）。前置全部标记 `done` 时，`waiting` 事项自动重新浮出为 `in_progress`，沉默一个月也不会丢失。
 
-### 2.2 文件优先双向绑定（全引擎原生共享）
+### 2.2 文件优先双向绑定与实时进度联动（全引擎原生共享）
 - 每个专题默认由 Hub 托管（`LEWORK_HOME/topics.json`），同时支持可选绑定项目内 Markdown 文件（`briefPath`，如 `BRIEF.md` / `TASK.md` / `.lework/topics/*.md`，经 `PathGuard` 严格校验边界）。
 - 当绑定了仓库内文件后，不仅 Lework UI 可读可写，直接在终端里跑的 AGY / Codex / Claude 也能直接读取同一份真相文件，彻底打破工具锁死。
+- **全自动实时进度同步（零手动刷新）**：
+  - Hub 通过 `TopicBriefWatcher` 监听所有活跃专题的 `briefPath` 变更，并结合工具写文件即时触发与读前极速 `statSync` + SHA-256 校验，自动解析 GFM 复选框（`- [x]` / `- [ ]`）、Markdown 状态表与显式状态行，实时推进已有待跟进事项状态、导入新增复选框任务并自动解锁 `blockedByIds` 依赖链（同时尊重手动 UI 改动与删除墓碑防复活）。
+  - 每次专题内会话完成轮次（`turn.done` / 宿主会话 `running → idle`）时，Hub 自动执行双层同步（0ms 确定性规则 + 可选轻量 HTTP LLM 语义校验），实时推进已闭环/待验收项并推送 `topics.updated`，驱动桌面端与移动端专题卡片进度条与专题概览面板自动刷新。
 
 ### 2.3 按目标裁剪上下文继承（Intent-Scoped Context）
 - 严禁将历史几百条消息整包塞入新会话。通过 `topic.composeContext(topicId, intent)` 按新会话目标按需装配精简上下文（上限 ~8,000 字符）：

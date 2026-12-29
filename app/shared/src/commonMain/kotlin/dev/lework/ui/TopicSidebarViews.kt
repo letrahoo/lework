@@ -1,7 +1,9 @@
 package dev.lework.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
@@ -207,135 +209,149 @@ internal fun DesktopTopicSidebarRow(
                     onClick = onInspectTopic,
                 ),
         ) {
-            Row(
-                modifier = Modifier.padding(start = 5.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .clickable(enabled = hasSessions, onClick = onToggleCollapse)
-                        .testTag("topic_toggle_${topic.id}"),
-                    contentAlignment = Alignment.Center,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(start = 5.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable(enabled = hasSessions, onClick = onToggleCollapse)
+                            .testTag("topic_toggle_${topic.id}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (hasSessions) {
+                            Icon(
+                                imageVector = if (collapsed) {
+                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                                } else {
+                                    Icons.Rounded.KeyboardArrowDown
+                                },
+                                contentDescription = if (collapsed) "展开专题会话" else "收起专题会话",
+                                tint = Everforest.CommentGrey,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = LeworkTopicIcon,
+                                contentDescription = null,
+                                tint = if (inspected) Everforest.BoldGold else Everforest.Aqua,
+                                modifier = Modifier.size(12.5.dp),
+                            )
+                        }
+                    }
+
                     if (hasSessions) {
-                        Icon(
-                            imageVector = if (collapsed) {
-                                Icons.AutoMirrored.Rounded.KeyboardArrowRight
-                            } else {
-                                Icons.Rounded.KeyboardArrowDown
-                            },
-                            contentDescription = if (collapsed) "展开专题会话" else "收起专题会话",
-                            tint = Everforest.CommentGrey,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    } else {
                         Icon(
                             imageVector = LeworkTopicIcon,
                             contentDescription = null,
-                            tint = if (inspected) Everforest.BoldGold else Everforest.Aqua,
-                            modifier = Modifier.size(12.5.dp),
+                            tint = when {
+                                inspected -> Everforest.BoldGold
+                                topic.p0Count > 0 -> Everforest.SoftRed
+                                else -> Everforest.Aqua
+                            },
+                            modifier = Modifier.size(13.5.dp),
                         )
                     }
-                }
 
-                if (hasSessions) {
-                    Icon(
-                        imageVector = LeworkTopicIcon,
-                        contentDescription = null,
-                        tint = when {
-                            inspected -> Everforest.BoldGold
-                            topic.p0Count > 0 -> Everforest.SoftRed
-                            else -> Everforest.Aqua
-                        },
-                        modifier = Modifier.size(13.5.dp),
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (topic.pinned) {
-                            Icon(
-                                imageVector = LeworkPinIcon,
-                                contentDescription = "已置顶",
-                                tint = Everforest.BoldGold,
-                                modifier = Modifier.size(10.5.dp),
-                            )
-                        }
-                        Text(
-                            text = topic.title,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (inspected) Everforest.BoldGold else Everforest.HeadingWarm,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    val metaLine = buildTopicSubtitleLine(group)
-                    if (metaLine.isNotEmpty()) {
-                        Text(
-                            text = metaLine,
-                            fontSize = 10.5.sp,
-                            color = Everforest.CommentGrey,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                if (group.hasConcurrentWriters && !hovered) {
-                    LeworkTooltip(
-                        label = "多个会话并发运行中",
-                        subtitle = "同一专题当前有 ${group.runningCount + group.waitingPermissionCount} 个活跃会话，注意避免同时修改同一文件",
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = Everforest.BgYellow,
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            if (topic.pinned) {
+                                Icon(
+                                    imageVector = LeworkPinIcon,
+                                    contentDescription = "已置顶",
+                                    tint = Everforest.BoldGold,
+                                    modifier = Modifier.size(10.5.dp),
+                                )
+                            }
                             Text(
-                                text = "并发",
-                                fontSize = 9.5.sp,
-                                color = Everforest.BoldGold,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                text = topic.title,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (inspected) Everforest.BoldGold else Everforest.HeadingWarm,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        val metaLine = buildTopicSubtitleLine(group)
+                        if (metaLine.isNotEmpty()) {
+                            Text(
+                                text = metaLine,
+                                fontSize = 10.5.sp,
+                                color = if (topic.openItemCount == 0 && topic.doneItemCount > 0) {
+                                    Everforest.CodeGreen
+                                } else {
+                                    Everforest.CommentGrey
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+
+                    if (group.hasConcurrentWriters && !hovered) {
+                        LeworkTooltip(
+                            label = "多个会话并发运行中",
+                            subtitle = "同一专题当前有 ${group.runningCount + group.waitingPermissionCount} 个活跃会话，注意避免同时修改同一文件",
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = Everforest.BgYellow,
+                            ) {
+                                Text(
+                                    text = "并发",
+                                    fontSize = 9.5.sp,
+                                    color = Everforest.BoldGold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    TopicRiskPill(topic = topic)
+
+                    SidebarHeaderActivityBadges(
+                        runningCount = group.runningCount,
+                        waitingCount = group.waitingPermissionCount,
+                        unreadCount = group.unreadCount,
+                    )
+
+                    if (hovered) {
+                        LeworkIconActionButton(
+                            icon = Icons.Rounded.Add,
+                            tooltip = "在「${topic.title}」下新建会话",
+                            idleTint = Everforest.Grey1,
+                            hoverTint = Everforest.Green,
+                            size = 22.dp,
+                            iconSize = 13.5.dp,
+                            testTag = "topic_new_session_${topic.id}",
+                            onClick = onNewSessionInTopic,
+                        )
+                    } else {
+                        Text(
+                            text = "${group.sessions.size}",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Everforest.CommentGrey,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
                 }
-
-                TopicRiskPill(topic = topic)
-
-                SidebarHeaderActivityBadges(
-                    runningCount = group.runningCount,
-                    waitingCount = group.waitingPermissionCount,
-                    unreadCount = group.unreadCount,
+                TopicCardProgressTrack(
+                    doneCount = topic.doneItemCount,
+                    openCount = topic.openItemCount,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
+                        .testTag("topic_progress_bar_${topic.id}"),
                 )
-
-                if (hovered) {
-                    LeworkIconActionButton(
-                        icon = Icons.Rounded.Add,
-                        tooltip = "在「${topic.title}」下新建会话",
-                        idleTint = Everforest.Grey1,
-                        hoverTint = Everforest.Green,
-                        size = 22.dp,
-                        iconSize = 13.5.dp,
-                        testTag = "topic_new_session_${topic.id}",
-                        onClick = onNewSessionInTopic,
-                    )
-                } else {
-                    Text(
-                        text = "${group.sessions.size}",
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = Everforest.CommentGrey,
-                        modifier = Modifier.padding(horizontal = 2.dp),
-                    )
-                }
             }
         }
     }
@@ -381,152 +397,166 @@ internal fun MobileTopicSidebarRow(
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onInspectTopic),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 6.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = hasSessions, onClick = onToggleCollapse)
-                    .testTag("mobile_topic_toggle_${topic.id}"),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = when {
-                        !hasSessions -> LeworkTopicIcon
-                        collapsed -> Icons.AutoMirrored.Rounded.KeyboardArrowRight
-                        else -> Icons.Rounded.KeyboardArrowDown
-                    },
-                    contentDescription = if (collapsed) "展开专题" else "收起专题",
-                    tint = if (hasSessions) Everforest.CommentGrey else Everforest.Aqua,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            if (hasSessions) {
-                Icon(
-                    imageVector = LeworkTopicIcon,
-                    contentDescription = null,
-                    tint = if (topic.p0Count > 0) Everforest.SoftRed else Everforest.Aqua,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = topic.title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (inspected) Everforest.BoldGold else Everforest.HeadingWarm,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val meta = buildTopicSubtitleLine(group)
-                if (meta.isNotEmpty()) {
-                    Text(
-                        text = meta,
-                        fontSize = 10.5.sp,
-                        color = Everforest.CommentGrey,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            TopicRiskPill(topic = topic)
-
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onNewSessionInTopic)
-                    .testTag("mobile_topic_new_session_${topic.id}"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "在专题下新建会话",
-                    tint = Everforest.Green,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            Box {
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(26.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { menuExpanded = true }
-                        .testTag("mobile_topic_menu_${topic.id}"),
+                        .clickable(enabled = hasSessions, onClick = onToggleCollapse)
+                        .testTag("mobile_topic_toggle_${topic.id}"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "更多专题操作",
-                        tint = Everforest.Grey1,
-                        modifier = Modifier.size(15.dp),
+                        imageVector = when {
+                            !hasSessions -> LeworkTopicIcon
+                            collapsed -> Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                            else -> Icons.Rounded.KeyboardArrowDown
+                        },
+                        contentDescription = if (collapsed) "展开专题" else "收起专题",
+                        tint = if (hasSessions) Everforest.CommentGrey else Everforest.Aqua,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = Everforest.Bg1,
+
+                if (hasSessions) {
+                    Icon(
+                        imageVector = LeworkTopicIcon,
+                        contentDescription = null,
+                        tint = if (topic.p0Count > 0) Everforest.SoftRed else Everforest.Aqua,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = topic.title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (inspected) Everforest.BoldGold else Everforest.HeadingWarm,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = buildTopicSubtitleLine(group)
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            fontSize = 10.5.sp,
+                            color = if (topic.openItemCount == 0 && topic.doneItemCount > 0) {
+                                Everforest.CodeGreen
+                            } else {
+                                Everforest.CommentGrey
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                TopicRiskPill(topic = topic)
+
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onNewSessionInTopic)
+                        .testTag("mobile_topic_new_session_${topic.id}"),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("查看专题概览", fontSize = 13.sp, color = Everforest.Fg) },
-                        leadingIcon = { Icon(LeworkTopicIcon, null, tint = Everforest.Aqua, modifier = Modifier.size(16.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onInspectTopic()
-                        },
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "在专题下新建会话",
+                        tint = Everforest.Green,
+                        modifier = Modifier.size(16.dp),
                     )
-                    DropdownMenuItem(
-                        text = { Text(if (topic.pinned) "取消置顶" else "置顶专题", fontSize = 13.sp, color = Everforest.Fg) },
-                        leadingIcon = { Icon(LeworkPinIcon, null, tint = Everforest.BoldGold, modifier = Modifier.size(16.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onTogglePin()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("编辑专题", fontSize = 13.sp, color = Everforest.Fg) },
-                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = Everforest.Grey1, modifier = Modifier.size(16.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onEditTopic()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (isArchived) "恢复活跃" else "归档专题", fontSize = 13.sp, color = Everforest.Fg) },
-                        leadingIcon = {
-                            Icon(
-                                if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Inventory2,
-                                null,
-                                tint = Everforest.Grey1,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onToggleArchive()
-                        },
-                    )
-                    HorizontalDivider(color = Everforest.Bg2)
-                    DropdownMenuItem(
-                        text = { Text("删除专题", fontSize = 13.sp, color = Everforest.SoftRed) },
-                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = Everforest.SoftRed, modifier = Modifier.size(16.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onDeleteTopic()
-                        },
-                    )
+                }
+
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { menuExpanded = true }
+                            .testTag("mobile_topic_menu_${topic.id}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "更多专题操作",
+                            tint = Everforest.Grey1,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = Everforest.Bg1,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("查看专题概览", fontSize = 13.sp, color = Everforest.Fg) },
+                            leadingIcon = { Icon(LeworkTopicIcon, null, tint = Everforest.Aqua, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                menuExpanded = false
+                                onInspectTopic()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (topic.pinned) "取消置顶" else "置顶专题", fontSize = 13.sp, color = Everforest.Fg) },
+                            leadingIcon = { Icon(LeworkPinIcon, null, tint = Everforest.BoldGold, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                menuExpanded = false
+                                onTogglePin()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("编辑专题", fontSize = 13.sp, color = Everforest.Fg) },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = Everforest.Grey1, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditTopic()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isArchived) "恢复活跃" else "归档专题", fontSize = 13.sp, color = Everforest.Fg) },
+                            leadingIcon = {
+                                Icon(
+                                    if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Inventory2,
+                                    null,
+                                    tint = Everforest.Grey1,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleArchive()
+                            },
+                        )
+                        HorizontalDivider(color = Everforest.Bg2)
+                        DropdownMenuItem(
+                            text = { Text("删除专题", fontSize = 13.sp, color = Everforest.SoftRed) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = Everforest.SoftRed, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteTopic()
+                            },
+                        )
+                    }
                 }
             }
+            TopicCardProgressTrack(
+                doneCount = topic.doneItemCount,
+                openCount = topic.openItemCount,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 5.dp)
+                    .testTag("mobile_topic_progress_bar_${topic.id}"),
+            )
         }
     }
 }
@@ -670,6 +700,53 @@ internal fun TopicHeaderStatusPill(
                 modifier = Modifier.widthIn(max = 132.dp),
             )
             TopicRiskPill(topic = topic)
+            val totalItems = topic.openItemCount + topic.doneItemCount
+            if (totalItems > 0 && topic.p0Count == 0 && topic.needsConfirmationCount == 0) {
+                val allDone = topic.openItemCount == 0
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (allDone) Everforest.BgGreen else Everforest.Bg2,
+                ) {
+                    Text(
+                        text = if (allDone) "✓ ${topic.doneItemCount}/${totalItems}" else "${topic.doneItemCount}/${totalItems}",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (allDone) Everforest.CodeGreen else Everforest.Grey1,
+                        modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopicCardProgressTrack(
+    doneCount: Int,
+    openCount: Int,
+    modifier: Modifier = Modifier,
+) {
+    val total = doneCount + openCount
+    if (total <= 0) return
+    val targetProgress = (doneCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(targetValue = targetProgress)
+    val allDone = openCount == 0 && doneCount > 0
+
+    Box(
+        modifier = modifier
+            .height(2.5.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(Everforest.Bg3.copy(alpha = 0.7f)),
+    ) {
+        if (animatedProgress > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (allDone) Everforest.CodeGreen else Everforest.Green),
+            )
         }
     }
 }
@@ -677,9 +754,16 @@ internal fun TopicHeaderStatusPill(
 private fun buildTopicSubtitleLine(group: TopicSidebarGroup): String {
     val t = group.topic
     val parts = mutableListOf<String>()
-    if (t.openItemCount > 0) parts.add("待跟进 ${t.openItemCount}")
-    if (t.decisionCount > 0) parts.add("决策 ${t.decisionCount}")
+    val totalItems = t.openItemCount + t.doneItemCount
+    if (totalItems > 0) {
+        if (t.openItemCount == 0) {
+            parts.add("已全部闭环 ${t.doneItemCount}/$totalItems")
+        } else {
+            parts.add("进度 ${t.doneItemCount}/$totalItems")
+        }
+    }
     if (t.waitingCount > 0) parts.add("等待前置 ${t.waitingCount}")
+    if (t.decisionCount > 0) parts.add("决策 ${t.decisionCount}")
     if (parts.isEmpty() && !t.goal.isNullOrBlank()) {
         return t.goal
     }

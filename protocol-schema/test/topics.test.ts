@@ -102,6 +102,19 @@ describe('work topics protocol contract', () => {
       createdAt: 1700000000000,
       updatedAt: 1700000001000,
     })
+    expect(summary.doneItemCount).toBe(0)
+    expect(summary.pendingVerifyCount).toBe(0)
+
+    const summaryWithProgress = TopicSummary.parse({
+      ...summary,
+      doneItemCount: 4,
+      pendingVerifyCount: 1,
+      lastAutoSyncAt: 1700000001500,
+      lastAutoSyncSummary: '已从 BRIEF.md 自动同步 2 项已完成',
+    })
+    expect(summaryWithProgress.doneItemCount).toBe(4)
+    expect(summaryWithProgress.pendingVerifyCount).toBe(1)
+    expect(summaryWithProgress.lastAutoSyncSummary).toContain('BRIEF.md')
 
     const detail = TopicDetail.parse({
       ...summary,

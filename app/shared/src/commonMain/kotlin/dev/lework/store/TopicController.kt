@@ -172,6 +172,7 @@ internal class TopicController(
     }
 
     fun onHostTopicsUpdated(hubId: String, topics: List<TopicSummary>) {
+        val prevList = state.value.topicsForHost(hubId)
         applyTopicsList(hubId, topics)
         val cur = state.value
         val inspectedId = cur.topicsUi.inspectedTopicId
@@ -182,6 +183,53 @@ internal class TopicController(
             } else {
                 refreshInspectedTopic(silent = true)
             }
+        }
+        val draft = cur.topicsUi.draftBinding
+        if (
+            draft != null &&
+            draft.includeContext &&
+            (draft.hostId == null || draft.hostId == hubId)
+        ) {
+            val updatedSummary = topics.firstOrNull { it.id == draft.topicId }
+            val prevSummary = prevList.firstOrNull { it.id == draft.topicId }
+            if (updatedSummary != null && updatedSummary != prevSummary) {
+                loadDraftContextPreview(draft)
+            }
+        }
+    }
+
+    fun onHostSessionUpdated(hubId: String, session: SessionMeta) {
+        val topicId = session.topicId?.takeIf { it.isNotBlank() } ?: return
+        val cur = state.value
+        val inspectedId = cur.topicsUi.inspectedTopicId ?: return
+        val inspectedHost = cur.topicsUi.inspectedTopicHostId ?: cur.effectiveActiveHostId
+        if (inspectedId != topicId || (inspectedHost != null && inspectedHost != hubId)) return
+        val inspected = cur.topicsUi.inspectedTopic ?: return
+        val existing = inspected.sessions.firstOrNull { it.id == session.id }
+        val needsRefresh = existing == null ||
+            existing.state != session.state ||
+            existing.title != session.title ||
+            existing.archived != session.archived ||
+            existing.topicRole != session.topicRole
+        if (needsRefresh) {
+            val nextSessions = if (existing != null) {
+                inspected.sessions.map { if (it.id == session.id) session else it }
+            } else {
+                listOf(session) + inspected.sessions
+            }
+            state.update { s ->
+                val detail = s.topicsUi.inspectedTopic
+                if (detail == null || detail.id != topicId) return@update s
+                s.copy(
+                    topicsUi = s.topicsUi.copy(
+                        inspectedTopic = detail.copy(
+                            sessions = nextSessions,
+                            sessionCount = nextSessions.count { it.archived != true },
+                        ),
+                    ),
+                )
+            }
+            refreshInspectedTopic(silent = true)
         }
     }
 

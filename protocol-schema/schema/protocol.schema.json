@@ -10197,6 +10197,18 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "doneItemCount": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pendingVerifyCount": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "needsConfirmationCount": {
           "type": "integer",
           "minimum": 0,
@@ -10216,6 +10228,15 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "lastAutoSyncAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "lastAutoSyncSummary": {
+          "type": "string",
+          "maxLength": 240
         },
         "createdAt": {
           "type": "integer",
@@ -10237,6 +10258,8 @@
         "pinned",
         "sessionCount",
         "openItemCount",
+        "doneItemCount",
+        "pendingVerifyCount",
         "needsConfirmationCount",
         "p0Count",
         "waitingCount",
@@ -10306,6 +10329,18 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "doneItemCount": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pendingVerifyCount": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "needsConfirmationCount": {
           "type": "integer",
           "minimum": 0,
@@ -10325,6 +10360,15 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "lastAutoSyncAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "lastAutoSyncSummary": {
+          "type": "string",
+          "maxLength": 240
         },
         "createdAt": {
           "type": "integer",
@@ -11042,6 +11086,8 @@
         "pinned",
         "sessionCount",
         "openItemCount",
+        "doneItemCount",
+        "pendingVerifyCount",
         "needsConfirmationCount",
         "p0Count",
         "waitingCount",
@@ -32498,6 +32544,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -32517,6 +32575,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -32538,6 +32605,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -32634,6 +32703,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -32653,6 +32734,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -33370,6 +33460,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",
@@ -33533,6 +33625,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -33552,6 +33656,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -34269,6 +34382,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",
@@ -34344,6 +34459,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -34363,6 +34490,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -34384,6 +34520,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -34557,6 +34695,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -34576,6 +34726,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -35293,6 +35452,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",
@@ -35368,6 +35529,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -35387,6 +35560,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -35408,6 +35590,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -35511,6 +35695,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -35530,6 +35726,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -35551,6 +35756,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -36027,6 +36234,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -36046,6 +36265,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -36067,6 +36295,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -36332,6 +36562,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -36351,6 +36593,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -37068,6 +37319,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",
@@ -37143,6 +37396,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -37162,6 +37427,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -37183,6 +37457,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -37291,6 +37567,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -37310,6 +37598,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -38027,6 +38324,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",
@@ -38102,6 +38401,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -38121,6 +38432,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -38142,6 +38462,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -38480,6 +38802,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -38499,6 +38833,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -39216,6 +39559,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",
@@ -39291,6 +39636,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -39310,6 +39667,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -39331,6 +39697,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -39440,6 +39808,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -39459,6 +39839,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -40176,6 +40565,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",
@@ -40251,6 +40642,18 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "doneItemCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pendingVerifyCount": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "needsConfirmationCount": {
                     "type": "integer",
                     "minimum": 0,
@@ -40270,6 +40673,15 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncAt": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "lastAutoSyncSummary": {
+                    "type": "string",
+                    "maxLength": 240
                   },
                   "createdAt": {
                     "type": "integer",
@@ -40291,6 +40703,8 @@
                   "pinned",
                   "sessionCount",
                   "openItemCount",
+                  "doneItemCount",
+                  "pendingVerifyCount",
                   "needsConfirmationCount",
                   "p0Count",
                   "waitingCount",
@@ -42789,6 +43203,18 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "doneItemCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "pendingVerifyCount": {
+                  "default": 0,
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "needsConfirmationCount": {
                   "type": "integer",
                   "minimum": 0,
@@ -42808,6 +43234,15 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "lastAutoSyncAt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "lastAutoSyncSummary": {
+                  "type": "string",
+                  "maxLength": 240
                 },
                 "createdAt": {
                   "type": "integer",
@@ -42829,6 +43264,8 @@
                 "pinned",
                 "sessionCount",
                 "openItemCount",
+                "doneItemCount",
+                "pendingVerifyCount",
                 "needsConfirmationCount",
                 "p0Count",
                 "waitingCount",

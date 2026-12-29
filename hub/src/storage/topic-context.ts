@@ -17,6 +17,7 @@ import type {
   TopicRole,
 } from '@lework/protocol'
 import { extractForkMemorySnapshot } from './session-memory-fork.ts'
+import { matchCandidateToTopicItem } from './topic-brief-sync.ts'
 import { readContainedBriefContent, type PersistedTopicRecord } from './topic-store.ts'
 
 const MAX_TOPIC_CONTEXT_CHARS = 8_000
@@ -388,7 +389,7 @@ export function extractTopicUpdatesFromSession(
     if (clean.length < 4 || isDismissedLine(entry.content, clean)) continue
     const title = clean.slice(0, 180)
     const key = normalizeTitleKey(title)
-    if (!key || seenItemKeys.has(key)) continue
+    if (!key || seenItemKeys.has(key) || matchCandidateToTopicItem(clean, topic.items)) continue
     seenItemKeys.add(key)
     items.push({
       title,
@@ -447,7 +448,12 @@ export function extractTopicUpdatesFromSession(
             ? clean.slice(0, 800)
             : undefined
         const key = normalizeTitleKey(title)
-        if (key && key.length >= 4 && !seenItemKeys.has(key)) {
+        if (
+          key &&
+          key.length >= 4 &&
+          !seenItemKeys.has(key) &&
+          !matchCandidateToTopicItem(clean, topic.items)
+        ) {
           seenItemKeys.add(key)
           const isWaiting = /迁移后|等待|完成后再/.test(clean)
           items.push({

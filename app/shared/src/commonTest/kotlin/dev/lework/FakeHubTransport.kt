@@ -77,11 +77,15 @@ class FakeHubTransport : HubTransport {
         activeWriterSessionId = activeWriterSessionId,
         sessionCount = sessions.size,
         openItemCount = items.count { it.status != TopicItemStatus.DONE },
+        doneItemCount = items.count { it.status == TopicItemStatus.DONE },
+        pendingVerifyCount = items.count { it.status == TopicItemStatus.PENDING_VERIFY },
         needsConfirmationCount = items.count { it.status == TopicItemStatus.NEEDS_CONFIRMATION } +
             decisions.count { it.status == TopicDecisionStatus.NEEDS_CONFIRMATION },
         p0Count = items.count { it.status != TopicItemStatus.DONE && it.priority == TopicItemPriority.P0 },
         waitingCount = items.count { it.status == TopicItemStatus.WAITING },
         decisionCount = decisions.size,
+        lastAutoSyncAt = lastAutoSyncAt,
+        lastAutoSyncSummary = lastAutoSyncSummary,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )
@@ -2184,6 +2188,8 @@ class FakeHubTransport : HubTransport {
         val updated = prev.copy(
             items = nextItems,
             openItemCount = nextItems.count { it.status != TopicItemStatus.DONE },
+            doneItemCount = nextItems.count { it.status == TopicItemStatus.DONE },
+            pendingVerifyCount = nextItems.count { it.status == TopicItemStatus.PENDING_VERIFY },
             updatedAt = prev.updatedAt + 100L,
         )
         fakeTopics[idx] = updated
