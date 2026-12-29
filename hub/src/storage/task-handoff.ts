@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AgentEvent, SessionMeta, ViewerRole } from '@lework/protocol'
+import type { TopicContextSnapshot } from './topic-context.ts'
 import { defaultDataDir } from '../platform/index.ts'
 import { extractIndexableMessages } from './search-index.ts'
 
@@ -28,6 +29,7 @@ export interface TaskRecord {
   aliases: string[]
   /** Optional compressed memory prompt prefix persisted until the first turn completes. */
   pendingMemoryPrefix?: string
+  pendingTopic?: { prefix: string; snapshot: TopicContextSnapshot }
   ownerRole?: ViewerRole
   ownerSubject?: string
   ownerTokenKid?: string

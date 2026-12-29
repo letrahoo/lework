@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type {
   AgentEvent,
   ArtifactInfo,
@@ -28,50 +29,6 @@ const INTENT_GUIDANCE: Record<TopicIntent, string> = {
   debug: '本次会话侧重联调与排障：请先对照既有环境/版本约束与待验收项，输出根因与可复核证据。',
   verify: '本次会话侧重回归与验收：请逐项核对验收条件与待验证事项，明确每项的验证环境、版本与实测证据。',
   general: '请基于下方专题上下文继续推进当前请求，保持与既有决策和未闭环事项口径一致。',
-}
-
-function selectDecisionsForIntent(decisions: TopicDecision[], intent: TopicIntent): TopicDecision[] {
-  const nonSuperseded = decisions.filter(d => d.status !== 'superseded')
-  if (intent === 'coding') {
-    // Prioritize active hard constraints + needs_confirmation alerts
-    return nonSuperseded.slice(0, 12)
-  }
-  if (intent === 'design' || intent === 'review') {
-    // Include needs_confirmation first, then active, plus recent superseded for context
-    const superseded = decisions.filter(d => d.status === 'superseded').slice(0, 3)
-    return [
-      ...nonSuperseded.filter(d => d.status === 'needs_confirmation'),
-      ...nonSuperseded.filter(d => d.status === 'active'),
-      ...superseded,
-    ].slice(0, 14)
-  }
-  return nonSuperseded.slice(0, 10)
-}
-
-function selectItemsForIntent(items: TopicItem[], intent: TopicIntent): TopicItem[] {
-  const open = items.filter(it => it.status !== 'done')
-  if (intent === 'verify' || intent === 'debug') {
-    const preferred = open.filter(
-      it => it.status === 'pending_verify' || it.kind === 'risk' || it.kind === 'verification' || it.priority === 'p0',
-    )
-    const rest = open.filter(it => !preferred.includes(it))
-    return [...preferred, ...rest].slice(0, 12)
-  }
-  if (intent === 'coding') {
-    const preferred = open.filter(
-      it => it.status === 'in_progress' || it.priority === 'p0' || it.status === 'needs_confirmation',
-    )
-    const rest = open.filter(it => !preferred.includes(it))
-    return [...preferred, ...rest].slice(0, 12)
-  }
-  if (intent === 'design') {
-    const preferred = open.filter(
-      it => it.status === 'needs_confirmation' || it.kind === 'requirement' || it.kind === 'decision' || it.status === 'waiting',
-    )
-    const rest = open.filter(it => !preferred.includes(it))
-    return [...preferred, ...rest].slice(0, 12)
-  }
-  return open.slice(0, 12)
 }
 
 function decisionStatusTag(status: TopicDecision['status']): string {
@@ -134,7 +91,7 @@ function matchRolePatterns(text: string, allowMain: boolean): TopicRole | undefi
   if (/调研|研究|对比|原理|机制|探索|\bresearch\b|\binvestigate\b|\bbenchmark\b|\bopenapi\b/i.test(s)) {
     return 'research'
   }
-  if (/发布|上线|部署|运维|封网|回滚|灰度|泳道|\bmeego\b|看板|权限|\biam\b|\btcc\b|\bppe\b|\bboe\b|\bdeploy\b|\brelease\b|\brollout\b|\bops\b/i.test(s)) {
+  if (/发布|上线|部署|运维|回滚|灰度|\bdeploy\b|\brelease\b|\brollout\b|\bops\b/i.test(s)) {
     return 'ops'
   }
   return undefined
@@ -152,10 +109,46 @@ export function inferTopicRoleFromText(title?: string, firstPrompt?: string): To
 }
 
 /**
- * Builds an intent-scoped `<topic_context>` prefix injected into a new session created under a Topic
- * (or queued for mid-session sync onto an existing session's next prompt).
- * Keeps context crisp and bounded so agents never drown in raw multi-hundred-turn chat transcripts.
+ * Hub-only delivery receipt. Short labels let a later sync name deleted records
+ * without persisting the brief, URLs or conversation text in session metadata.
  */
+type DeliveredEntry = { hash: string; label: string }
+export interface TopicContextSnapshot {
+  topicId: string
+  entries: Record<string, DeliveredEntry>
+}
+
+function fingerprint(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24)
+}
+
+const HEADINGS = {
+  meta: '',
+  decision: '关键决策',
+  item: '待跟进事项',
+  link: '关联资料',
+  brief: '专题简报',
+}
+type Section = keyof typeof HEADINGS
+
+function itemRank(item: TopicItem, intent: TopicIntent): number {
+  if (item.status === 'done') return 1
+  if (item.priority === 'p0') return 0
+  if (intent === 'verify' || intent === 'debug') {
+    if (item.status === 'pending_verify' || item.kind === 'verification' || item.kind === 'risk') return 2
+  } else if (intent === 'design') {
+    if (item.status === 'needs_confirmation' || item.kind === 'requirement' || item.kind === 'decision') return 2
+  } else if (intent === 'review' && item.kind === 'risk') {
+    return 2
+  }
+  return item.priority === 'p1' ? 3 : 4
+}
+
+/** The baseline of a default preview. For a specific delivery use that preview's snapshot. */
+export function topicContextSnapshot(topic: PersistedTopicRecord, allowedRoots: string[]): TopicContextSnapshot {
+  return composeTopicContext(topic, { allowedRoots }).snapshot
+}
+
 export function composeTopicContext(
   topic: PersistedTopicRecord,
   opts: {
@@ -163,91 +156,150 @@ export function composeTopicContext(
     includeBrief?: boolean
     focus?: string
     mode?: 'create' | 'sync'
+    since?: TopicContextSnapshot
     allowedRoots: string[]
   },
-): TopicContextPreview {
-  const intent: TopicIntent = opts.intent ?? 'general'
-  const selectedDecisions = selectDecisionsForIntent(topic.decisions, intent)
-  const selectedItems = selectItemsForIntent(topic.items, intent)
-  const sources: string[] = []
+): TopicContextPreview & { hasChanges: boolean; snapshot: TopicContextSnapshot } {
+  const intent = opts.intent ?? 'general'
+  const sync = opts.mode === 'sync'
+  const prior = sync && opts.since?.topicId === topic.id ? opts.since.entries : undefined
+  const snapshot: TopicContextSnapshot = { topicId: topic.id, entries: { ...prior } }
+  const present = new Set<string>()
+  const rows: {
+    key: string
+    section: Section
+    rank: number
+    line: string
+    receipt?: DeliveredEntry
+  }[] = []
 
-  const sections: string[] = []
-  sections.push(`# 专题：${topic.title}`)
-  if (topic.goal) {
-    sections.push(`- **目标与范围**：${topic.goal}`)
-  }
-  if (opts.focus?.trim()) {
-    sections.push(`- **本次聚焦**：${opts.focus.trim()}`)
-  }
-  if (topic.briefPath) {
-    sections.push(`- **本地真相文件**：\`${topic.briefPath}\`（如需全文细节可直接读取）`)
-    sources.push('专题简报')
-  }
-
-  if (selectedDecisions.length > 0) {
-    sources.push(`${selectedDecisions.length} 项决策`)
-    const lines = selectedDecisions.map(d => {
-      const extra = d.rationale ? `（依据：${d.rationale.slice(0, 120)}）` : ''
-      return `- [${decisionStatusTag(d.status)}] **${d.title}**：${d.summary.slice(0, 260)}${extra}`
-    })
-    sections.push(`## 关键决策\n${lines.join('\n')}`)
+  function add(section: Section, key: string, rank: number, label: string, line: string, value: unknown = line) {
+    present.add(key)
+    const hash = fingerprint(value)
+    if (prior?.[key]?.hash === hash) return
+    rows.push({ key, rank, section, line, receipt: { hash, label: label.slice(0, 64) } })
   }
 
-  if (selectedItems.length > 0) {
-    sources.push(`${selectedItems.length} 项待跟进`)
-    const lines = selectedItems.map(it => {
-      const prio = it.priority.toUpperCase()
-      const waitNote = it.waitingFor ? ` · 等待：${it.waitingFor.slice(0, 100)}` : ''
-      const acceptNote =
-        (intent === 'verify' || intent === 'coding') && it.acceptanceCriteria
-          ? ` · 验收：${it.acceptanceCriteria.slice(0, 140)}`
-          : ''
-      const summary = it.summary ? ` — ${it.summary.slice(0, 220)}` : ''
-      return `- [${prio}/${itemStatusTag(it.status)}] **${it.title}**${summary}${waitNote}${acceptNote}`
-    })
-    sections.push(`## 待跟进事项\n${lines.join('\n')}`)
+  add('meta', 'title', -1, '专题名称', `# 专题：${topic.title}`)
+  if (topic.goal) add('meta', 'goal', 1, '目标与范围', `- **目标与范围**：${topic.goal}`)
+  const decisionTitles = new Map(topic.decisions.map(d => [d.id, d.title]))
+  const preferredStatus = intent === 'design' || intent === 'review' ? 'needs_confirmation' : 'active'
+  for (const d of topic.decisions) {
+    const key = `decision:${d.id}`
+    if (d.status === 'superseded' && !prior?.[key]) continue
+    const rank = d.status === 'superseded' ? 1 : d.status === preferredStatus ? 2 : 3
+    const extra = d.rationale ? `（依据：${d.rationale.slice(0, 120)}）` : ''
+    const replacement = d.status === 'superseded' && d.supersededById
+      ? decisionTitles.get(d.supersededById)
+      : undefined
+    const replacedBy = replacement ? `（改用「${replacement}」）` : ''
+    add('decision', key, rank, d.title,
+      `- [${decisionStatusTag(d.status)}] **${d.title}**：${d.summary.slice(0, 260)}${extra}${replacedBy}`,
+      [d.title, d.summary, d.status, d.rationale, d.supersededById, replacement])
   }
-
-  if (topic.links.length > 0) {
-    sources.push(`${Math.min(topic.links.length, 8)} 个关联链接`)
-    const lines = topic.links.slice(0, 8).map(l => `- ${l.label}: ${l.url}`)
-    sections.push(`## 关联资料\n${lines.join('\n')}`)
+  const itemTitles = new Map(topic.items.map(it => [it.id, it.title]))
+  for (const item of topic.items) {
+    const key = `item:${item.id}`
+    if (item.status === 'done' && !prior?.[key]) continue
+    const summary = item.summary ? ` — ${item.summary.slice(0, 220)}` : ''
+    const blockers = item.status === 'waiting' ? item.blockedByIds.map(id => itemTitles.get(id)).filter(Boolean) : []
+    const waitingFor = item.waitingFor || blockers.join('、')
+    const wait = item.status === 'waiting' && waitingFor ? ` · 等待：${waitingFor.slice(0, 100)}` : ''
+    const accept = item.acceptanceCriteria ? ` · 验收：${item.acceptanceCriteria.slice(0, 140)}` : ''
+    const tag = `${item.priority.toUpperCase()}/${itemStatusTag(item.status)}`
+    add('item', key, itemRank(item, intent), item.title,
+      `- [${tag}] **${item.title}**${summary}${wait}${accept}`,
+      [item.title, item.summary, tag, waitingFor, item.acceptanceCriteria, item.blockedByIds])
   }
-
-  if (opts.includeBrief !== false && topic.briefPath) {
+  for (const link of topic.links) {
+    add('link', `link:${fingerprint(link.url)}`, 5, link.label === link.url ? '关联链接' : link.label, `- ${link.label}: ${link.url}`)
+  }
+  if (opts.includeBrief === false) {
+    present.add('brief')
+  } else if (topic.briefPath) {
     const brief = readContainedBriefContent(topic.briefPath, opts.allowedRoots)
-    if (brief.content?.trim()) {
-      const excerpt = brief.content.trim().slice(0, MAX_BRIEF_EXCERPT_CHARS)
-      const suffix = brief.content.trim().length > MAX_BRIEF_EXCERPT_CHARS ? '\n…（简报已截断，完整内容请直接读取本地真相文件）' : ''
-      sections.push(`## 专题简报摘录\n${excerpt}${suffix}`)
-    }
+    const text = brief.content?.trim() ?? ''
+    const excerpt = text.slice(0, MAX_BRIEF_EXCERPT_CHARS)
+    const truncated = brief.truncated || excerpt.length < text.length
+    const path = brief.content === undefined ? '当前无法读取专题简报。' : `本地文件：\`${topic.briefPath}\``
+    const line = [path, excerpt, truncated ? '…（简报已截断，完整内容请直接读取本地文件）' : ''].filter(Boolean).join('\n')
+    add('brief', 'brief', 6, '专题简报', line, [topic.briefPath, brief.content, brief.truncated])
   }
 
-  let body = sections.join('\n\n')
-  if (body.length > MAX_TOPIC_CONTEXT_CHARS) {
-    body = `${body.slice(0, MAX_TOPIC_CONTEXT_CHARS - 32)}\n…（已按长度上限截断）`
+  // An omitted row is not a deletion. Only retract entries previously delivered
+  // to this session that have disappeared from the current topic.
+  for (const [key, entry] of Object.entries(prior ?? {})) {
+    if (present.has(key)) continue
+    const section = key.startsWith('decision:') ? 'decision'
+      : key.startsWith('item:') ? 'item'
+      : key.startsWith('link:') ? 'link'
+      : key === 'brief' ? 'brief' : 'meta'
+    rows.push({ key, section, rank: 1, line: `- [已删除] ${entry.label}` })
   }
 
-  const isSync = opts.mode === 'sync'
-  const openTag = isSync
-    ? `<topic_context topic_id="${topic.id}" intent="${intent}" mode="sync">`
-    : `<topic_context topic_id="${topic.id}" intent="${intent}">`
-  const guidance = isSync
-    ? `以下是所属专题的最新状态快照，请先与上方已确认决策和未闭环待跟进对齐，再处理下方的用户请求：`
+  const openTag = `<topic_context topic_id="${topic.id}" intent="${intent}"${sync ? ' mode="sync"' : ''}>`
+  const guidance = sync
+    ? prior
+      ? '本次只同步专题变更，未列出的内容保持不变。请勿继续采用已删除、已完成或已被取代的内容。'
+      : '请按所属专题的最新决策和未闭环事项继续处理用户请求。'
     : `${INTENT_GUIDANCE[intent]}\n当前用户请求：`
+  const footer = `\n</topic_context>\n${guidance}`
+  const focus = opts.focus?.trim()
+  let body = focus ? `- **本次聚焦**：${focus.slice(0, 1000)}` : ''
+  const groups = new Map<Section, string[]>()
+  const omitted = '\n…（部分内容未带入，可再次同步）'
+  let remaining = MAX_TOPIC_CONTEXT_CHARS - openTag.length - footer.length - body.length - omitted.length - 1
+  let skipped = false
 
-  const promptPrefix = [openTag, body, `</topic_context>`, guidance].join('\n')
+  // Reserve space by priority, then render in reading order. Only advance an
+  // entry's fingerprint when the entire row (including its heading) fits.
+  for (const row of rows.sort((a, b) => a.rank - b.rank)) {
+    const lines = groups.get(row.section)
+    const heading = HEADINGS[row.section]
+    const cost = row.line.length + (lines ? 1 : 2 + (heading ? heading.length + 4 : 0))
+    if (cost > remaining) {
+      skipped = true
+      continue
+    }
+    remaining -= cost
+    if (lines) lines.push(row.line)
+    else groups.set(row.section, [row.line])
+    if (row.receipt) snapshot.entries[row.key] = row.receipt
+    else delete snapshot.entries[row.key]
+  }
 
-  return {
+  for (const section of Object.keys(HEADINGS) as Section[]) {
+    const lines = groups.get(section)
+    if (!lines) continue
+    const heading = HEADINGS[section]
+    if (body) body += '\n\n'
+    if (heading) body += `## ${heading}\n`
+    body += lines.join('\n')
+  }
+  if (skipped) body += omitted
+  const decisionCount = groups.get('decision')?.length ?? 0
+  const itemCount = groups.get('item')?.length ?? 0
+  const linkCount = groups.get('link')?.length ?? 0
+  const sources: string[] = []
+  if (decisionCount) sources.push(`${decisionCount} 项决策`)
+  if (itemCount) sources.push(`${itemCount} 项待跟进`)
+  if (linkCount) sources.push(`${linkCount} 个关联链接`)
+  if (groups.has('brief')) sources.push('专题简报')
+  const hasChanges = groups.size > 0
+  const preview = {
     topicId: topic.id,
     topicTitle: topic.title,
     intent,
-    promptPrefix,
-    decisionCount: selectedDecisions.length,
-    itemCount: selectedItems.length,
+    promptPrefix: hasChanges ? `${openTag}\n${body}${footer}` : '',
+    decisionCount,
+    itemCount,
     sources,
-    ...(topic.briefPath ? { briefPath: topic.briefPath } : {}),
+    hasChanges,
+    ...(groups.has('brief') && topic.briefPath ? { briefPath: topic.briefPath } : {}),
+    snapshot,
   }
+  // The local receipt must not appear in any RPC that returns a preview directly.
+  return Object.defineProperty(preview, 'snapshot', { enumerable: false })
 }
 
 function normalizeTitleKey(raw: string): string {
@@ -283,6 +335,24 @@ function stripMarkdownNoise(raw: string): string {
     .trim()
 }
 
+const DECISION_LABEL = /^(?:结论|已确认|已拍板|拍板|决策|最终方案|确定|本期确定|核心结论)[:：\s]+/
+
+function decisionKey(text: string): string {
+  return normalizeTitleKey(text.replace(DECISION_LABEL, ''))
+}
+
+// Keep obvious questions, negative findings and completed work out of the
+// manual review queue. "尚未修复" and "未解决" are still actionable.
+function isDismissedLine(raw: string, clean: string): boolean {
+  return /^\s*(?:[-*•]\s*)?\[[xX]\]/.test(raw)
+    || /[?？]\s*$|(?:吗|么|呢)[。！!]*$/.test(clean)
+    || /(?:不确定|没确定|未确定|未拍板|没拍板|暂未决定|尚未决定|要不要|能否)/.test(clean)
+    || /(?:无|未发现|未见|没有|不存在|并非|不是|无需|不再有|排除)(?:任何|新的?|明显|发现|剩余|\s)*(?:P[012]|阻断|阻塞|风险|隐患|漏洞|待跟进|修复)/i.test(clean)
+    || /(?:已(?:经|全部|确认)?(?:完成|解决|修复|处理|关闭|消除|排除|解除|验收通过)|不再存在|无需跟进|无需处理|不成立|误报|[✅✔]|(?:风险|阻断项|待跟进)[：:]\s*无[。.]?$)/.test(clean)
+    || /\bno\s+(?:new\s+)?(?:p[012]|blockers?|risks?)\b/i.test(clean)
+    || /(?<!\bnot\s)(?<!\bnot yet\s)\b(?:resolved|fixed|closed|done)\b/i.test(clean)
+}
+
 /**
  * Deterministically extracts candidate decisions, open/risk items, and external links from a session
  * so users can promote findings into a Topic with one click and full message-level provenance.
@@ -294,16 +364,13 @@ export function extractTopicUpdatesFromSession(
   artifacts?: ArtifactInfo[],
 ): TopicExtractedUpdates {
   const snapshot = extractForkMemorySnapshot(sessionMeta, events, { artifacts })
-  const existingItemKeys = new Set(topic.items.map(it => normalizeTitleKey(it.title)))
-  const existingDecisionKeys = new Set(topic.decisions.map(d => normalizeTitleKey(d.title)))
-  const existingLinkUrls = new Set(topic.links.map(l => l.url))
 
   const items: TopicExtractedItemDraft[] = []
   const decisions: TopicExtractedDecisionDraft[] = []
   const links: TopicExternalLink[] = []
-  const seenItemKeys = new Set<string>(existingItemKeys)
-  const seenDecisionKeys = new Set<string>(existingDecisionKeys)
-  const seenUrls = new Set<string>(existingLinkUrls)
+  const seenItemKeys = new Set(topic.items.map(it => normalizeTitleKey(it.title)))
+  const seenDecisionKeys = new Set(topic.decisions.flatMap(d => [decisionKey(d.title), decisionKey(d.summary)]))
+  const seenUrls = new Set(topic.links.map(l => l.url))
 
   const makeEvidence = (messageSeq?: number, ts?: number, note?: string): TopicEvidenceRef => ({
     sessionId: sessionMeta.id,
@@ -314,19 +381,21 @@ export function extractTopicUpdatesFromSession(
   })
 
   // 1. Uncompleted plan steps are high-signal follow-up items
+  const plan = events.findLast(event => event.type === 'plan.updated')
   for (const entry of snapshot.planEntries) {
     if (entry.status === 'completed' || entry.status === 'skipped') continue
     const clean = stripMarkdownNoise(entry.content)
-    if (!clean || clean.length < 4) continue
-    const key = normalizeTitleKey(clean)
+    if (clean.length < 4 || isDismissedLine(entry.content, clean)) continue
+    const title = clean.slice(0, 180)
+    const key = normalizeTitleKey(title)
     if (!key || seenItemKeys.has(key)) continue
     seenItemKeys.add(key)
     items.push({
-      title: clean.slice(0, 180),
+      title,
       kind: classifyExtractedKind(clean),
       priority: entry.status === 'failed' ? 'p0' : classifyExtractedPriority(clean),
       status: entry.status === 'in_progress' ? 'in_progress' : 'needs_confirmation',
-      evidence: [makeEvidence(undefined, sessionMeta.updatedAt, `计划清单（${entry.status}）`)],
+      evidence: [makeEvidence(plan?.seq, plan?.ts ?? sessionMeta.updatedAt, `计划清单（${entry.status}）`)],
     })
     if (items.length >= 12) break
   }
@@ -334,8 +403,13 @@ export function extractTopicUpdatesFromSession(
   // 2. Scan recent assistant & user messages for P0/P1 risks, open questions, decisions, and links
   const recentMessages = snapshot.messages.slice(-10)
   for (const msg of recentMessages) {
-    // Extract URLs
-    for (const m of msg.text.matchAll(/https?:\/\/[^\s)>"'`]+/g)) {
+    // Native engine histories may include the prefix that Hub itself supplied.
+    // Never distill an old topic brief back into fresh suggestions.
+    const text = msg.role === 'user'
+      ? msg.text.replace(/^<topic_context\b[^>]*>[\s\S]*?<\/topic_context>\s*/, '')
+      : msg.text
+    for (const m of text.matchAll(/https?:\/\/[^\s)>"'`]+/g)) {
+      if (links.length >= 10) break
       const url = m[0].replace(/[.,;。，；]+$/, '')
       if (url.length < 12 || seenUrls.has(url)) continue
       seenUrls.add(url)
@@ -347,13 +421,12 @@ export function extractTopicUpdatesFromSession(
         // keep url
       }
       links.push({ label: label.slice(0, 140), url: url.slice(0, 2048) })
-      if (links.length >= 10) break
     }
 
-    const lines = msg.text.split(/\r?\n/)
+    const lines = text.split(/\r?\n/)
     for (const rawLine of lines) {
       const clean = stripMarkdownNoise(rawLine)
-      if (clean.length < 8 || clean.length > 320) continue
+      if (clean.length < 6 || clean.length > 320 || isDismissedLine(rawLine, clean)) continue
 
       const isRiskOrTodo =
         /^(?:\[?\s*P[012](?:-\d+)?\s*\]?|待确认|待拍板|待跟进|待复测|待验收|风险|阻塞|遗漏|漏洞|未修复|TODO)/i.test(
@@ -376,7 +449,7 @@ export function extractTopicUpdatesFromSession(
         const key = normalizeTitleKey(title)
         if (key && key.length >= 4 && !seenItemKeys.has(key)) {
           seenItemKeys.add(key)
-          const isWaiting = /迁移后|等待|等业务|完成后再/.test(clean)
+          const isWaiting = /迁移后|等待|完成后再/.test(clean)
           items.push({
             title,
             ...(summary ? { summary } : {}),
@@ -390,24 +463,19 @@ export function extractTopicUpdatesFromSession(
         continue
       }
 
-      const isDecision =
-        /^(?:结论|已确认|拍板|决策|最终方案|确定|暂不|本期确定|核心结论)[:：\s]/.test(clean) ||
-        (msg.role === 'user' && /(?:确定|拍板|按这个|暂时不用|先.*再.*)/.test(clean) && clean.length <= 160)
-
-      if (isDecision && decisions.length < 8) {
-        const key = normalizeTitleKey(clean)
-        if (key && key.length >= 6 && !seenDecisionKeys.has(key)) {
-          seenDecisionKeys.add(key)
-          const colonIdx = clean.search(/[：:]/)
-          const title = (colonIdx > 2 && colonIdx < 60 ? clean.slice(0, colonIdx) : clean.slice(0, 80)).trim()
-          decisions.push({
-            title,
-            summary: clean.slice(0, 1000),
-            status: msg.role === 'user' ? 'active' : 'needs_confirmation',
-            evidence: [makeEvidence(msg.seq, msg.ts, msg.role === 'user' ? '用户拍板' : '候选决策')],
-          })
-        }
-      }
+      if (/是否|[?？]/.test(clean)) continue
+      const isDecision = DECISION_LABEL.test(clean) ||
+        (msg.role === 'user' && /^(?:确定采用|确定使用|就按这个|按这个|拍板用|暂不[:：]|暂时不用)/.test(clean))
+      if (!isDecision || decisions.length >= 8) continue
+      const key = decisionKey(clean)
+      if (key.length < 4 || seenDecisionKeys.has(key)) continue
+      seenDecisionKeys.add(key)
+      decisions.push({
+        title: clean.replace(DECISION_LABEL, '').slice(0, 80),
+        summary: clean,
+        status: 'needs_confirmation',
+        evidence: [makeEvidence(msg.seq, msg.ts, msg.role === 'user' ? '用户原话' : '候选决策')],
+      })
     }
   }
 

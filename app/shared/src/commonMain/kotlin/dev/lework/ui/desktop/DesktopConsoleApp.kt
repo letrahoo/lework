@@ -788,7 +788,9 @@ internal fun DesktopConsoleApp(
                                         )
                                     },
                                     onRequestEditTopic = { topic, hid ->
-                                        val cached = state.topicsUi.inspectedTopic?.takeIf { it.id == topic.id }
+                                        val cached = state.topicsUi.inspectedTopic?.takeIf {
+                                            it.id == topic.id && state.topicsUi.inspectedTopicHostId == (hid ?: state.effectiveActiveHostId)
+                                        }
                                         topicEditorRequest = TopicEditorRequest(
                                             hostId = hid,
                                             editingTopic = cached ?: dev.lework.protocol.TopicDetail(
@@ -892,7 +894,7 @@ internal fun DesktopConsoleApp(
                                 when (next) {
                                     DesktopInspectorTab.TOPIC -> {
                                         val tid = state.topicsUi.inspectedTopicId ?: state.activeSessionTopic?.id
-                                        if (tid != null) store.topicController.openTopicInspector(tid, state.effectiveActiveHostId)
+                                        if (tid != null) store.topicController.openTopicInspector(tid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
                                     }
                                     DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
                                     DesktopInspectorTab.PULL_REQUESTS -> store.refreshGitHubPrList(autoSelectCurrent = true)
@@ -1366,6 +1368,8 @@ internal fun DesktopConsoleApp(
                                     activeInspectorTab = DesktopInspectorTab.TOPIC
                                 }
                             },
+                            onApplyTopicChanges = { store.topicController.applySuggestedChanges() },
+                            onDismissTopicChanges = { store.topicController.dismissSuggestedChanges() },
                             onClearPendingTopicSync = {
                                 state.activePendingTopicSync?.let { sync ->
                                     store.topicController.clearPendingTopicSync(
@@ -1433,7 +1437,7 @@ internal fun DesktopConsoleApp(
                                 DesktopInspectorTab.TOPIC -> {
                                     val tid = state.topicsUi.inspectedTopicId ?: state.activeSessionTopic?.id
                                     if (tid != null) {
-                                        store.topicController.openTopicInspector(tid, state.effectiveActiveHostId)
+                                        store.topicController.openTopicInspector(tid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
                                     }
                                 }
                                 DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
@@ -1538,10 +1542,9 @@ internal fun DesktopConsoleApp(
                     testTag = "desktop_right_inspector_pane",
                 ) {
                     when (modalInspectorTab) {
-                        DesktopInspectorTab.TOPIC -> TopicInspectorSheet(
-                            topicsUi = state.topicsUi,
-                            activeSession = state.activeSession,
-                            onRefresh = { store.topicController.refreshInspectedTopic() },
+                        DesktopInspectorTab.TOPIC -> TopicInspectorPanel(
+                            state = state,
+                            store = store,
                             onNewSessionInTopic = { topic, intent ->
                                 activeInspectorTab = null
                                 store.topicController.startNewDraftInTopic(
@@ -1551,71 +1554,16 @@ internal fun DesktopConsoleApp(
                                 )
                                 focusComposerNonce++
                             },
-                            onOpenSession = { sid ->
-                                activeInspectorTab = null
-                                store.selectSession(sid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                            },
-                            onUnbindSession = { sid ->
-                                store.topicController.bindSessionToTopic(
-                                    sessionId = sid,
-                                    topicId = null,
-                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                )
-                            },
-                            onOpenDistillSession = { sid, tid ->
-                                store.topicController.openDistillDialog(
-                                    sessionId = sid,
-                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                    targetTopicId = tid,
-                                )
-                            },
-                            onSyncToActiveSession = { tid, sid ->
-                                store.topicController.syncTopicToSession(
-                                    topicId = tid,
-                                    sessionId = sid,
-                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                )
-                            },
-                            onOpenBriefFile = { path ->
-                                store.openLinkedFilePreview(rawTarget = path, baseDirectory = null)
-                            },
                             onEditTopic = { detail ->
                                 topicEditorRequest = TopicEditorRequest(
                                     hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
                                     editingTopic = detail,
                                 )
                             },
-                            onTogglePin = { detail ->
-                                store.topicController.updateTopic(
-                                    topicId = detail.id,
-                                    pinned = !detail.pinned,
-                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                )
-                            },
-                            onToggleArchive = { detail ->
-                                store.topicController.updateTopic(
-                                    topicId = detail.id,
-                                    status = if (detail.status == TopicStatus.ARCHIVED) TopicStatus.ACTIVE else TopicStatus.ARCHIVED,
-                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                )
-                            },
                             onRequestDeleteTopic = { detail ->
                                 deletingTopicTarget = detail.toTopicSummary() to (state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
                             },
-                            onUpsertItem = { tid, input ->
-                                store.topicController.upsertItem(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                            },
-                            onDeleteItem = { tid, iid ->
-                                store.topicController.deleteItem(tid, iid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                            },
-                            onUpsertDecision = { tid, input ->
-                                store.topicController.upsertDecision(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                            },
-                            onDeleteDecision = { tid, did ->
-                                store.topicController.deleteDecision(tid, did, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                            },
-                            onDismissFeedback = store.topicController::clearFeedback,
-                            showHeaderTitle = true,
+                            onNavigate = { activeInspectorTab = null },
                         )
                         DesktopInspectorTab.DIFF -> DiffAndCheckpointsSheet(
                             state = state,
@@ -2380,67 +2328,12 @@ private fun DesktopRightInspectorPane(
                     .padding(top = 6.dp),
             ) {
                 when (tab) {
-                    DesktopInspectorTab.TOPIC -> TopicInspectorSheet(
-                        topicsUi = state.topicsUi,
-                        activeSession = state.activeSession,
-                        onRefresh = { store.topicController.refreshInspectedTopic() },
+                    DesktopInspectorTab.TOPIC -> TopicInspectorPanel(
+                        state = state,
+                        store = store,
                         onNewSessionInTopic = onNewSessionInTopic,
-                        onOpenSession = { sid ->
-                            store.selectSession(sid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                        },
-                        onUnbindSession = { sid ->
-                            store.topicController.bindSessionToTopic(
-                                sessionId = sid,
-                                topicId = null,
-                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                            )
-                        },
-                        onOpenDistillSession = { sid, tid ->
-                            store.topicController.openDistillDialog(
-                                sessionId = sid,
-                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                targetTopicId = tid,
-                            )
-                        },
-                        onSyncToActiveSession = { tid, sid ->
-                            store.topicController.syncTopicToSession(
-                                topicId = tid,
-                                sessionId = sid,
-                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                            )
-                        },
-                        onOpenBriefFile = { path ->
-                            store.openLinkedFilePreview(rawTarget = path, baseDirectory = null)
-                        },
                         onEditTopic = onEditTopic,
-                        onTogglePin = { detail ->
-                            store.topicController.updateTopic(
-                                topicId = detail.id,
-                                pinned = !detail.pinned,
-                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                            )
-                        },
-                        onToggleArchive = { detail ->
-                            store.topicController.updateTopic(
-                                topicId = detail.id,
-                                status = if (detail.status == TopicStatus.ARCHIVED) TopicStatus.ACTIVE else TopicStatus.ARCHIVED,
-                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                            )
-                        },
                         onRequestDeleteTopic = onRequestDeleteTopic,
-                        onUpsertItem = { tid, input ->
-                            store.topicController.upsertItem(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                        },
-                        onDeleteItem = { tid, iid ->
-                            store.topicController.deleteItem(tid, iid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                        },
-                        onUpsertDecision = { tid, input ->
-                            store.topicController.upsertDecision(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                        },
-                        onDeleteDecision = { tid, did ->
-                            store.topicController.deleteDecision(tid, did, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
-                        },
-                        onDismissFeedback = store.topicController::clearFeedback,
                         showHeaderTitle = false,
                     )
                     DesktopInspectorTab.DIFF -> DiffAndCheckpointsSheet(

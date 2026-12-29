@@ -256,6 +256,9 @@ interface HubTransport {
         engineId: String? = null,
     ): String
 
+    suspend fun sendPromptWithTopic(params: SessionPromptParams): String =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "该主机暂不支持专题变更同步")
+
     suspend fun sendPromptWithGrants(
         sessionId: String,
         text: String,
@@ -571,6 +574,9 @@ interface HubTransport {
         itemId: String,
     ): TopicDeleteChildResult =
         throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "topic.deleteItem not supported")
+    suspend fun previewTopicChanges(topicId: String, sessionId: String, intent: TopicIntent): TopicContextPreview =
+        throw RpcCallException(ErrorCode.METHOD_NOT_FOUND, "该主机暂不支持专题变更预览")
+
     suspend fun composeTopicContext(
         topicId: String,
         intent: TopicIntent? = null,
@@ -1292,6 +1298,12 @@ class HubRpcClient(
                     grantSelections = grantSelections,
                 ),
             ),
+        ).turnId
+
+    override suspend fun sendPromptWithTopic(params: SessionPromptParams): String =
+        call<SessionPromptResult>(
+            if (params.engineId == null) "session.prompt" else "session.handoffPrompt",
+            encodeParams(params),
         ).turnId
 
     override suspend fun answerQuestion(sessionId: String, messageId: String, text: String) {
@@ -2086,6 +2098,12 @@ class HubRpcClient(
         call(
             "topic.deleteItem",
             encodeParams(TopicDeleteItemParams(topicId = topicId, itemId = itemId)),
+        )
+
+    override suspend fun previewTopicChanges(topicId: String, sessionId: String, intent: TopicIntent): TopicContextPreview =
+        call(
+            "topic.composeContext",
+            encodeParams(TopicComposeContextParams(topicId = topicId, sessionId = sessionId, intent = intent)),
         )
 
     override suspend fun composeTopicContext(

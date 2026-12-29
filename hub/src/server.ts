@@ -17,6 +17,7 @@ import {
   RpcRequest,
   SESSION_MEMORY_FORK_CAPABILITY,
   TERMINAL_CAPABILITY,
+  TOPIC_CHANGES_CAPABILITY,
   WORK_TOPICS_CAPABILITY,
   ViewerRole,
   type AgentEvent,
@@ -212,6 +213,8 @@ interface ClientConn {
   tokenKid: string | null
   isAlive: boolean
   subscribedSessions: Set<string>
+  // Legacy clients queue via topic.syncToSession. Never share a selection between devices.
+  topicSelections?: Map<string, ReturnType<HubServer['previewTopicChanges']>>
   subscribedTerminals: Set<string>
   helloTimer: NodeJS.Timeout | null
 }
@@ -380,6 +383,10 @@ export class HubServer {
       {
         onEvent: ev => this.broadcastSessionEvent(ev),
         onSessionUpdated: meta => this.broadcastSessionUpdated(meta),
+        sessionTopic: meta => {
+          // An unreadable store must not break dispatch or deliver an unverified binding.
+          try { return this.topicStore.resolveSessionTopicId(meta) } catch { return undefined }
+        },
       },
       this.registry,
       opts.hostInspector,
@@ -1835,6 +1842,7 @@ export class HubServer {
                   BROWSER_CAPABILITY,
                   'notifications.v2',
                   WORK_TOPICS_CAPABILITY,
+                  TOPIC_CHANGES_CAPABILITY,
                 ]
               : []),
           ],
@@ -2175,7 +2183,7 @@ export class HubServer {
         let scopedRootsForCreate: string[] | undefined
         let createCwd = p.cwd
         let createWorkspaces = p.workspaces
-        let topicContextPrefix: string | undefined
+        let initialTopic: { prefix: string; snapshot: ReturnType<typeof composeTopicContext>['snapshot'] } | undefined
         let resolvedTopicRole: TopicRole | undefined = p.topicRole
         if (p.topicId) {
           if (conn.viewerRole !== 'owner') {
@@ -2188,7 +2196,7 @@ export class HubServer {
               includeBrief: true,
               allowedRoots: this.effectiveWorkspaceRoots(),
             })
-            topicContextPrefix = preview.promptPrefix
+            initialTopic = { prefix: preview.promptPrefix, snapshot: preview.snapshot }
           }
           if (!resolvedTopicRole) {
             const existingSessions = this.sessionManager.listSessions(undefined, this.viewerOf(conn))
@@ -2225,14 +2233,14 @@ export class HubServer {
           ...(resolvedTopicRole ? { topicRole: resolvedTopicRole } : {}),
           cwd: createCwd,
           ...(createWorkspaces ? { workspaces: createWorkspaces } : {}),
-          ...(topicContextPrefix ? { initialContextPrefix: topicContextPrefix } : {}),
+          initialTopic,
           viewerRole: conn.viewerRole,
           viewerSubject: conn.viewerSubject,
           tokenKid: conn.tokenKid ?? undefined,
           ...(scopedRootsForCreate !== undefined ? { allowedWorkspaceRoots: scopedRootsForCreate } : {}),
         })
         if (p.topicId) {
-          this.topicStore.touch(p.topicId)
+          this.touchTopicAfterBinding(p.topicId)
           this.broadcastTopicsUpdated()
         }
         conn.subscribedSessions.add(session.id)
@@ -2242,6 +2250,7 @@ export class HubServer {
       case 'session.prompt': {
         const p = params as {
           answerTo?: string
+          topicSync?: MethodParams<'session.prompt'>['topicSync']
           engineId?: string
           sessionId: string
           text: string
@@ -2284,7 +2293,21 @@ export class HubServer {
         // A client that saw the legacy projection must never implicitly inherit full access.
         const legacyFullAccess = !conn.supportsCodexFullAccess && !p.mode &&
           this.sessionManager.getSessionMeta(p.sessionId)?.mode === 'fullAccess'
-        return await this.sessionManager.prompt(p.sessionId, p.text, {
+        const selection = p.topicSync
+        if (selection && (conn.viewerRole !== 'owner' || p.answerTo)) {
+          throw new HubRpcError(ErrorCode.InvalidParams, '仅主机所有者发送普通消息时可同步专题。')
+        }
+        const queued = !p.answerTo && conn.viewerRole === 'owner' ? conn.topicSelections?.get(p.sessionId) : undefined
+        const requested = selection ?? queued?.preview
+        const selected = requested
+          ? this.previewTopicChanges(p.sessionId, requested.topicId, requested.intent, selection ? undefined : queued?.focus)
+          : undefined
+        if (requested && (!selected?.preview.hasChanges || selected.preview.revision !== requested.revision)) {
+          if (queued) conn.topicSelections?.delete(p.sessionId)
+          throw new HubRpcError(ErrorCode.Conflict, '专题内容已变化，请重新预览后同步。')
+        }
+        const sent = await this.sessionManager.prompt(p.sessionId, p.text, {
+          topicSync: selected ? { prefix: selected.preview.promptPrefix, snapshot: selected.snapshot } : undefined,
           answerTo: p.answerTo,
           engineId: p.engineId,
           images: p.images,
@@ -2303,6 +2326,8 @@ export class HubServer {
             grantSelections: p.grantSelections,
           },
         })
+        if (queued && conn.topicSelections?.get(p.sessionId) === queued) conn.topicSelections.delete(p.sessionId)
+        return sent
       }
       case 'session.cancel': {
         const p = params as { sessionId: string }
@@ -2983,7 +3008,7 @@ export class HubServer {
           clearRole: p.clearRole,
         })
         if (cleanTopicId) {
-          this.topicStore.touch(cleanTopicId)
+          this.touchTopicAfterBinding(cleanTopicId)
         }
         const topics = this.broadcastTopicsUpdated()
         return { session, topics }
@@ -3014,10 +3039,14 @@ export class HubServer {
       }
       case 'topic.composeContext': {
         const p = params as {
+          sessionId?: string
           topicId: string
           intent?: TopicIntent
           includeBrief?: boolean
           focus?: string
+        }
+        if (p.sessionId) {
+          return this.previewTopicChanges(p.sessionId, p.topicId, p.intent, p.focus, p.includeBrief).preview
         }
         const topic = this.topicStore.requireRecord(p.topicId)
         return composeTopicContext(topic, {
@@ -3052,21 +3081,45 @@ export class HubServer {
           clear?: boolean
         }
         if (p.clear) {
-          this.sessionManager.queueTopicSyncPrefix(p.sessionId, undefined)
+          conn.topicSelections?.delete(p.sessionId)
           return { ok: true as const, cleared: true }
         }
-        const topic = this.topicStore.requireRecord(p.topicId)
-        const preview = composeTopicContext(topic, {
-          intent: p.intent ?? 'general',
-          includeBrief: true,
-          focus: p.focus,
-          mode: 'sync',
-          allowedRoots: this.effectiveWorkspaceRoots(),
-        })
-        this.sessionManager.queueTopicSyncPrefix(p.sessionId, preview.promptPrefix)
-        return { ok: true as const, cleared: false, preview }
+        const selected = this.previewTopicChanges(p.sessionId, p.topicId, p.intent, p.focus)
+        const pending = conn.topicSelections ??= new Map()
+        if (selected.preview.hasChanges) pending.set(p.sessionId, selected)
+        else pending.delete(p.sessionId)
+        return { ok: true as const, cleared: false, preview: selected.preview }
       }
     }
+  }
+
+  // The session has already been saved. A timestamp failure must not cause
+  // a retry that would create another session.
+  private touchTopicAfterBinding(topicId: string): void {
+    try {
+      this.topicStore.touch(topicId)
+    } catch (error) {
+      console.warn('Failed to update topic activity time', error)
+    }
+  }
+
+  private previewTopicChanges(
+    sessionId: string,
+    topicId: string,
+    intent?: TopicIntent,
+    focus?: string,
+    includeBrief = true,
+  ) {
+    const session = this.sessionManager.getSessionMeta(sessionId)
+    if (!session || this.topicStore.resolveSessionTopicId(session) !== topicId) {
+      throw new HubRpcError(ErrorCode.Conflict, '会话不在此专题中，请先确认会话归属。')
+    }
+    const since = this.sessionManager.topicSnapshot(sessionId, topicId)
+    const { snapshot, ...content } = composeTopicContext(this.topicStore.requireRecord(topicId), {
+      intent, focus, includeBrief, mode: 'sync', since, allowedRoots: this.effectiveWorkspaceRoots(),
+    })
+    const revision = crypto.createHash('sha256').update(JSON.stringify([sessionId, content.promptPrefix, snapshot])).digest('hex')
+    return { snapshot, focus, preview: { ...content, incremental: !!since, revision } }
   }
 
   private buildTopicDetail(

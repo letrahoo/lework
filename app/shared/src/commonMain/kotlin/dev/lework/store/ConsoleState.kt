@@ -470,6 +470,7 @@ data class LinkedFilePreviewEntry(
     val companionMarkdownTruncated: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
+    val hostId: String? = null,
 )
 
 enum class DiffReviewSide {
@@ -994,6 +995,18 @@ data class ConsoleUiState(
             activeHubSupportsTopics
         }
     }
+
+    internal fun hostSupportsTopicChanges(hostId: String? = null): Boolean {
+        val target = hostId ?: effectiveActiveHostId
+        val caps = if (target == effectiveActiveHostId) hubCapabilities else connectedHosts[target]?.capabilities.orEmpty()
+        return hostSupportsTopics(target) && TOPIC_CHANGES_CAPABILITY in caps
+    }
+
+    val activeSuggestedTopicSync: PendingTopicSyncState?
+        get() = topicsUi.suggestedSync?.takeIf {
+            it.sessionId == activeSessionId && it.hostId == effectiveActiveHostId &&
+                activeSessionTopic?.id == it.topicId && activePendingTopicSync == null
+        }
 
     fun topicsForHost(hostId: String? = null): List<TopicSummary> {
         val clean = hostId?.takeIf { it.isNotBlank() } ?: effectiveActiveHostId

@@ -201,6 +201,7 @@ internal fun TopicSyncComposerStrip(
     syncState: PendingTopicSyncState,
     onOpenTopicInspector: () -> Unit,
     onClear: () -> Unit,
+    onApply: (() -> Unit)? = null,
 ) {
     var previewExpanded by remember(syncState.sessionId, syncState.preview.promptPrefix) { mutableStateOf(false) }
 
@@ -210,7 +211,7 @@ internal fun TopicSyncComposerStrip(
         border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.42f)),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("pending_topic_sync_strip"),
+            .testTag(if (onApply != null) "topic_changes_strip" else "pending_topic_sync_strip"),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -231,12 +232,16 @@ internal fun TopicSyncComposerStrip(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(5.dp))
-                        .clickable(onClick = onOpenTopicInspector),
+                        .clickable { if (onApply != null) previewExpanded = !previewExpanded else onOpenTopicInspector() },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = "下条消息将同步「${syncState.topicTitle}」最新上下文",
+                        text = when {
+                            onApply != null -> "专题有新变化"
+                            syncState.preview.incremental == true -> "下条消息将携带专题变更"
+                            else -> "下条消息将携带「${syncState.topicTitle}」"
+                        },
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = Everforest.Fg,
@@ -245,7 +250,7 @@ internal fun TopicSyncComposerStrip(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Text(
-                        text = "(~${syncState.preview.promptPrefix.length}字)",
+                        text = "约 ${syncState.preview.promptPrefix.length} 字",
                         fontSize = 10.5.sp,
                         color = Everforest.CodeGreen,
                         maxLines = 1,
@@ -262,9 +267,17 @@ internal fun TopicSyncComposerStrip(
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                         .testTag("pending_topic_sync_preview_toggle"),
                 )
+                if (onApply != null) {
+                    Text(
+                        "同步",
+                        color = Everforest.BoldGold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.clickable(onClick = onApply).padding(4.dp).testTag("topic_changes_apply"),
+                    )
+                }
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "取消本次专题同步",
+                    contentDescription = if (onApply != null) "忽略本次变化" else "取消本次专题同步",
                     tint = Everforest.Grey1,
                     modifier = Modifier
                         .size(15.dp)
@@ -698,7 +711,7 @@ internal fun DistillToTopicDialogContent(
                 )
             } else {
                 if (result.decisions.isNotEmpty()) {
-                    Text("候选决策 (${result.decisions.size})", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Everforest.Aqua)
+                    Text("决策 · 写入后待确认 (${result.decisions.size})", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Everforest.Aqua)
                     result.decisions.forEachIndexed { idx, d ->
                         val checked = idx in selectedDecisionIdx
                         Row(

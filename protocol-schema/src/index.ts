@@ -546,6 +546,7 @@ export const SessionForkParams = z.object({
 })
 export type SessionForkParams = z.infer<typeof SessionForkParams>
 
+export const TOPIC_CHANGES_CAPABILITY = 'feature.topic-changes.v1'
 export const WORK_TOPICS_CAPABILITY = 'feature.work-topics.v1'
 
 export const TopicStatus = z.enum(['active', 'archived'])
@@ -662,6 +663,9 @@ export const TopicSummary = z.object({
 export type TopicSummary = z.infer<typeof TopicSummary>
 
 export const TopicContextPreview = z.object({
+  hasChanges: z.boolean().optional(),
+  incremental: z.boolean().optional(),
+  revision: z.string().optional(),
   topicId: z.string(),
   topicTitle: z.string(),
   intent: TopicIntent,
@@ -728,6 +732,7 @@ export const SessionMeta = z.object({
   forkedFrom: SessionForkOrigin.optional(),
   topicId: z.string().optional(),
   topicRole: TopicRole.optional(),
+  topicExcluded: z.boolean().optional(),
   title: z.string(),
   autoTitle: z.string().optional(),
   customTitle: z.string().optional(),
@@ -1608,6 +1613,11 @@ export const AutomationDefinition = z.object({
 export type AutomationDefinition = z.infer<typeof AutomationDefinition>
 
 const sessionPromptParams = z.object({
+  topicSync: z.object({
+    topicId: z.string().min(1).max(64),
+    intent: TopicIntent,
+    revision: z.string().min(1).max(128),
+  }).optional(),
   sessionId: z.string(),
   text: z.string().max(200_000),
   images: z.array(PromptImageAttachment).max(4).optional(),
@@ -2796,6 +2806,7 @@ export const Methods = {
   },
   'topic.composeContext': {
     params: z.object({
+      sessionId: z.string().min(1).max(256).optional(),
       topicId: z.string().min(1).max(64),
       intent: TopicIntent.optional(),
       includeBrief: z.boolean().optional(),

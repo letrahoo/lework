@@ -8540,6 +8540,7 @@ class ConsoleStore(
         val targetSessionMeta: SessionMeta?,
         val draftForkOrigin: DraftForkOrigin? = null,
         val draftTopicBinding: DraftTopicBinding? = null,
+        val topicSync: PendingTopicSyncState? = null,
     )
 
     private fun capturePromptDispatchSnapshot(
@@ -8602,6 +8603,9 @@ class ConsoleStore(
             targetSessionMeta = meta,
             draftForkOrigin = if (targetSessionId == null) state.draftForkOrigin else null,
             draftTopicBinding = if (targetSessionId == null) state.activeDraftTopicBinding else null,
+            topicSync = targetSessionId?.let { sid ->
+                state.topicsUi.pendingSyncBySessionKey[hostScopedKey(state.effectiveActiveHostId, sid)]
+            },
         )
     }
 
@@ -8741,7 +8745,28 @@ class ConsoleStore(
             val handoffEngineId = snapshot.engineId.takeIf {
                 snapshot.targetSessionMeta != null && it != snapshot.targetSessionMeta.engineId
             }
-            if (snapshot.grants != null || snapshot.grantSelections != null) {
+            // Reconnection retries belong to the original send, even if the next draft changed.
+            val sync = snapshot.topicSync
+            val revision = sync?.preview?.revision
+            if (sync != null && revision != null) {
+                check(cur.hostSupportsTopicChanges(targetHostId)) { "请重新连接支持专题同步的主机，或取消本次同步。" }
+                targetTransport.sendPromptWithTopic(
+                    SessionPromptParams(
+                        sessionId = sid,
+                        engineId = handoffEngineId,
+                        text = trimmed,
+                        images = attachedImages.takeIf { it.isNotEmpty() },
+                        files = attachedFiles.takeIf { it.isNotEmpty() },
+                        providerId = snapshot.providerId,
+                        modelId = snapshot.modelId,
+                        reasoningEffort = snapshot.effort,
+                        mode = snapshot.mode,
+                        grants = snapshot.grants,
+                        grantSelections = snapshot.grantSelections,
+                        topicSync = TopicSyncSelection(sync.topicId, sync.preview.intent, revision),
+                    ),
+                )
+            } else if (snapshot.grants != null || snapshot.grantSelections != null) {
                 targetTransport.sendPromptWithGrants(
                     sessionId = sid,
                     engineId = handoffEngineId,
@@ -8772,10 +8797,19 @@ class ConsoleStore(
 
         try {
             dispatchPromptToSession(sessionId)
-            topicController.consumeLocalPendingTopicSync(sessionId, targetHostId)
+            snapshot.topicSync?.let { topicController.consumeLocalPendingTopicSync(it) }
             recordSessionDispatchedPrompt(targetHostId ?: _state.value.effectiveActiveHostId, sessionId)
             return sessionId
         } catch (e: RpcCallException) {
+            val rejected = snapshot.topicSync
+            if (rejected?.preview?.revision != null && e.code == ErrorCode.CONFLICT) {
+                when {
+                    e.message.startsWith("专题内容已变化") ->
+                        topicController.consumeLocalPendingTopicSync(rejected, requestPreview = true)
+                    e.message.startsWith("会话不在此专题中") ->
+                        topicController.consumeLocalPendingTopicSync(rejected)
+                }
+            }
             // If `sessionId` was a pre-restart `sess_*` ID that is now persisted on disk as `host:*`,
             // remap strictly to its matching `host:*` counterpart (never hijacking another same-cwd session).
             if (e.code == ErrorCode.NOT_FOUND && sessionId.startsWith("sess_")) {
@@ -8808,6 +8842,7 @@ class ConsoleStore(
                     runCatching { subscribeAndCatchUp(remapped.id, targetHostId = targetHostId) }
                 }
                 dispatchPromptToSession(remapped.id)
+                snapshot.topicSync?.let { topicController.consumeLocalPendingTopicSync(it) }
                 recordSessionDispatchedPrompt(targetHostId ?: _state.value.effectiveActiveHostId, remapped.id)
                 return remapped.id
             } else {
@@ -8968,7 +9003,12 @@ class ConsoleStore(
         val hasUnsentPrompt = failedText.isNotEmpty() || failedImages.isNotEmpty() || failedFiles.isNotEmpty()
         // A manual recovery must not borrow permissions prepared for the next draft.
         val captured = capturePromptDispatchSnapshot(snap, targetSid)
-        val dispatchSnapshot = captured.copy(grants = captured.grants?.let { emptyList() }, grantSelections = null)
+        val dispatchSnapshot = captured.copy(
+            grants = captured.grants?.let { emptyList() },
+            grantSelections = null,
+            // A recovery-only continuation must not consume the user's next topic selection.
+            topicSync = captured.topicSync.takeIf { hasUnsentPrompt },
+        )
 
         _state.update {
             it.copy(
@@ -10407,9 +10447,10 @@ class ConsoleStore(
         rawTarget: String,
         baseDirectory: String? = null,
         pushToStack: Boolean = false,
+        hostId: String? = null,
     ) {
         val parsed = parseLocalFileLink(rawTarget) ?: return
-        openFilePreview(rawTarget, parsed, baseDirectory, pushToStack)
+        openFilePreview(rawTarget, parsed, baseDirectory, pushToStack, hostId)
     }
 
     private fun openFilePreview(
@@ -10417,6 +10458,7 @@ class ConsoleStore(
         parsed: ParsedLocalFileLink,
         baseDirectory: String?,
         pushToStack: Boolean,
+        hostId: String? = null,
     ) {
         val snap = _state.value
         val effectiveBase = baseDirectory?.takeIf { it.isNotBlank() }
@@ -10426,7 +10468,10 @@ class ConsoleStore(
         val resolvedPath = resolveLocalFilePath(parsed.path, effectiveBase)
         val displayName = resolvedPath.trimEnd('/').substringAfterLast('/').ifBlank { resolvedPath }
 
+        val sourceHost = hostId ?: (if (pushToStack) snap.filePreviewStack.lastOrNull()?.hostId else null)
+            ?: snap.effectiveActiveHostId
         val initialEntry = LinkedFilePreviewEntry(
+            hostId = sourceHost,
             rawTarget = rawTarget,
             resolvedPath = resolvedPath,
             displayName = displayName,
@@ -10446,9 +10491,10 @@ class ConsoleStore(
             s.copy(filePreviewStack = nextStack)
         }
 
-        val previewRpc = rpc
+        val previewRpc = if (sourceHost == null || sourceHost == snap.effectiveActiveHostId) rpc else hostPool.transportFor(sourceHost)
         filePreviewJob = scope.launch {
             try {
+                checkNotNull(previewRpc) { "专题所在主机已断开连接，请重新连接后再试。" }
                 val res = previewRpc.readFile(resolvedPath)
                 val image = res.imageBase64
                 val expectedImage = isPreviewImagePath(resolvedPath)

@@ -10,6 +10,7 @@ import type {
   TopicRole,
   ViewerRole,
 } from '@lework/protocol'
+import type { TopicContextSnapshot } from './topic-context.ts'
 import { defaultDataDir } from '../platform/index.ts'
 
 export type AutoTitleSource = 'llm' | 'heuristic'
@@ -49,6 +50,8 @@ export interface SessionMetadataRecord {
   forkedFrom?: SessionForkOrigin
   topicId?: string
   topicRole?: TopicRole
+  topicExcluded?: boolean
+  topicSnapshot?: TopicContextSnapshot
   preferredProviderId?: string
   preferredModel?: string
   preferredEffort?: ReasoningEffort
@@ -131,8 +134,9 @@ export class SessionMetadataStore {
     const persistedWorktree = rec?.worktree ?? meta.worktree
     const persistedAutomation = rec?.automation ?? meta.automation
     const persistedForkedFrom = rec?.forkedFrom ?? meta.forkedFrom
-    const persistedTopicId = rec?.topicId?.trim() || meta.topicId
-    const persistedTopicRole = persistedTopicId ? (rec?.topicRole ?? meta.topicRole) : undefined
+    const excluded = rec?.topicExcluded ?? (!rec?.topicId && meta.topicExcluded)
+    const persistedTopicId = excluded ? undefined : rec?.topicId?.trim() || meta.topicId
+    const persistedTopicRole = rec?.topicId ? rec.topicRole : meta.topicRole
     const diskModelChangedSinceOverride =
       Boolean(rec?.preferredModel) &&
       Boolean(meta.model) &&
@@ -160,6 +164,7 @@ export class SessionMetadataStore {
       !persistedWorktree &&
       !persistedAutomation &&
       !persistedForkedFrom &&
+      !excluded &&
       !persistedTopicId &&
       !persistedTopicRole &&
       effectiveProviderId === meta.providerId &&
@@ -244,6 +249,8 @@ export class SessionMetadataStore {
     } else {
       delete copy.forkedFrom
     }
+    if (excluded) copy.topicExcluded = true
+    else delete copy.topicExcluded
     if (persistedTopicId) {
       copy.topicId = persistedTopicId
       if (persistedTopicRole) copy.topicRole = persistedTopicRole
@@ -265,6 +272,8 @@ export class SessionMetadataStore {
         rec.automation ||
         rec.forkedFrom ||
         rec.topicId ||
+        rec.topicExcluded ||
+        rec.topicSnapshot ||
         rec.preferredProviderId ||
         rec.preferredModel ||
         rec.preferredEffort ||
@@ -446,6 +455,16 @@ export class SessionMetadataStore {
     this.persist()
   }
 
+  recordTopicDelivery(sessionId: string, snapshot: TopicContextSnapshot, aliases: string[]): void {
+    this.ensureLoaded()
+    for (const id of new Set([sessionId, ...aliases])) {
+      const prev = this.records.get(id)
+      if (prev?.topicExcluded || (prev?.topicId && prev.topicId !== snapshot.topicId)) continue
+      this.records.set(id, { ...prev, topicSnapshot: snapshot, updatedAt: Date.now() })
+    }
+    this.persist()
+  }
+
   setTopic(
     sessionId: string,
     topicId: string | undefined,
@@ -470,11 +489,14 @@ export class SessionMetadataStore {
         ...(ctx?.nativeId ? { nativeId: ctx.nativeId } : {}),
         ...(ctx?.baseMeta ? { snapshotMeta: stripOverrides(ctx.baseMeta, id) } : {}),
       }
+      if (next.topicSnapshot?.topicId !== cleanTopicId) delete next.topicSnapshot
       if (cleanTopicId) {
+        delete next.topicExcluded
         next.topicId = cleanTopicId
         if (role) next.topicRole = role
         else delete next.topicRole
       } else {
+        next.topicExcluded = true
         delete next.topicId
         delete next.topicRole
       }
@@ -493,11 +515,15 @@ export class SessionMetadataStore {
     if (!clean) return []
     const affected: string[] = []
     for (const [id, rec] of this.records.entries()) {
-      if (rec.topicId !== clean) continue
+      if (rec.topicId !== clean && rec.topicSnapshot?.topicId !== clean) continue
       affected.push(id)
       const next: SessionMetadataRecord = { ...rec, updatedAt: Date.now() }
-      delete next.topicId
-      delete next.topicRole
+      delete next.topicSnapshot
+      if (rec.topicId === clean) {
+        delete next.topicId
+        delete next.topicRole
+        next.topicExcluded = true
+      }
       if (!this.hasPersistedFields(next)) {
         this.records.delete(id)
       } else {
@@ -736,6 +762,7 @@ export class SessionMetadataStore {
         (hubRec!.autoTitleSource === 'llm' && hostRec!.autoTitleSource !== 'llm') ||
         (hubRec!.autoTitleUpdatedAt ?? 0) >= (hostRec!.autoTitleUpdatedAt ?? 0))
     const chosenAutoRec = preferHubAuto ? hubRec : (hostValidAuto ? hostRec : hubValidAuto ? hubRec : undefined)
+    const topic = hubRec?.topicId || hubRec?.topicExcluded ? hubRec : hostRec
     const merged: SessionMetadataRecord = {
       ...hostRec,
       ...hubRec,
@@ -751,8 +778,11 @@ export class SessionMetadataStore {
       worktree: hubRec?.worktree ?? hostRec?.worktree,
       automation: hubRec?.automation ?? hostRec?.automation,
       forkedFrom: hubRec?.forkedFrom ?? hostRec?.forkedFrom,
-      topicId: hubRec?.topicId ?? hostRec?.topicId,
-      topicRole: hubRec?.topicRole ?? hostRec?.topicRole,
+      topicId: topic?.topicId,
+      topicRole: topic?.topicRole,
+      topicExcluded: topic?.topicExcluded,
+      topicSnapshot: topic?.topicExcluded ? undefined : [hubRec?.topicSnapshot, hostRec?.topicSnapshot]
+        .find(snapshot => snapshot && (!topic?.topicId || topic.topicId === snapshot.topicId)),
       preferredProviderId: hubRec?.preferredProviderId ?? hostRec?.preferredProviderId,
       preferredModel: hubRec?.preferredModel ?? hostRec?.preferredModel,
       preferredEffort: hubRec?.preferredEffort ?? hostRec?.preferredEffort,
@@ -847,5 +877,6 @@ function stripOverrides(meta: SessionMeta, overrideId: string): SessionMeta {
   delete copy.archivedAt
   delete copy.topicId
   delete copy.topicRole
+  delete copy.topicExcluded
   return copy
 }

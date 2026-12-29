@@ -7,11 +7,26 @@ import {
   TopicDetail,
   TopicSummary,
   WORK_TOPICS_CAPABILITY,
+  TOPIC_CHANGES_CAPABILITY,
 } from '../src/index.ts'
 
 describe('work topics protocol contract', () => {
   it('exports the work topics Hub capability flag', () => {
     expect(WORK_TOPICS_CAPABILITY).toBe('feature.work-topics.v1')
+  })
+
+  it('scopes an optional topic change preview and selection to one session prompt', () => {
+    expect(TOPIC_CHANGES_CAPABILITY).toBe('feature.topic-changes.v1')
+    const input = { topicId: 'topic_a', sessionId: 'session_a', intent: 'review' }
+    expect(Methods['topic.composeContext'].params.parse(input)).toMatchObject(input)
+    const topicSync = { topicId: input.topicId, intent: input.intent, revision: 'v2' }
+    const params = { sessionId: input.sessionId, text: '继续评审', engineId: 'codex' }
+    for (const name of ['session.prompt', 'session.handoffPrompt'] as const) {
+      const schema = Methods[name].params
+      expect(schema.parse(params).topicSync).toBeUndefined()
+      expect(schema.parse({ ...params, topicSync }).topicSync).toEqual(topicSync)
+      expect(schema.safeParse({ ...params, topicSync: { ...topicSync, revision: '' } }).success).toBe(false)
+    }
   })
 
   it('keeps SessionMeta backward-compatible and accepts topicId/topicRole', () => {

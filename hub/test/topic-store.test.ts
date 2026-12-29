@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { ErrorCode, PROTOCOL_VERSION, WORK_TOPICS_CAPABILITY } from '@lework/protocol'
 import { loadOrCreateConfig } from '../src/config.ts'
@@ -63,7 +63,9 @@ async function openRpc(port: number, token: string) {
   }
 }
 
-function makeRecordingAdapter(id: string, displayName: string, receivedPrompts: string[]): EngineAdapter {
+function makeRecordingAdapter(id: string, displayName: string, receivedPrompts: string[],
+  onTurn?: (text: string) => Promise<'end_turn' | 'cancelled'>,
+): EngineAdapter {
   let seq = 0
   return {
     id,
@@ -87,6 +89,7 @@ function makeRecordingAdapter(id: string, displayName: string, receivedPrompts: 
         cwd: init.cwd,
         async prompt(turnId, text) {
           receivedPrompts.push(text)
+          const stopReason = onTurn ? await onTurn(text) : 'end_turn'
           init.emit({
             type: 'plan.updated',
             entries: [
@@ -104,7 +107,7 @@ function makeRecordingAdapter(id: string, displayName: string, receivedPrompts: 
               '参考文档：https://example.com/specs/private-preview',
             ].join('\n'),
           })
-          init.emit({ type: 'turn.done', turnId, stopReason: 'end_turn' })
+          init.emit({ type: 'turn.done', turnId, stopReason })
           init.emit({ type: 'session.state', state: 'idle' })
         },
         async cancel() {},
@@ -364,6 +367,10 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
     expect(receivedPrompts[0]).toContain('封网红线')
     expect(receivedPrompts[0]).toContain('开始补齐归属校验')
 
+    const current = await owner.call('topic.composeContext', { topicId, sessionId: s1.session.id })
+    expect(current).toMatchObject({ incremental: true, hasChanges: false, promptPrefix: '' })
+    expect(current.snapshot).toBeUndefined()
+
     // 3. Cross-engine fork inherits parent's topicId & topicRole automatically
     const forked = await owner.call('session.fork', {
       sessionId: s1.session.id,
@@ -435,7 +442,11 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
     })
 
     const receivedPrompts: string[] = []
-    const adapter = makeRecordingAdapter('claude', 'Claude', receivedPrompts)
+    let finish!: (reason: 'cancelled') => void
+    const held = new Promise<'cancelled'>(resolve => { finish = resolve })
+    const adapter = makeRecordingAdapter('claude', 'Claude', receivedPrompts,
+      async text => text.endsWith('等待取消') ? held : 'end_turn')
+    const inspector = new HostTaskInspector({ homeDir: tmpDir })
 
     const config = loadOrCreateConfig()
     config.port = 0
@@ -443,7 +454,7 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
     const server = new HubServer({
       config,
       adapters: [adapter],
-      hostInspector: new HostTaskInspector({ homeDir: tmpDir }),
+      hostInspector: inspector,
       configFilePath: null,
       automationDataDir: path.join(tmpDir, 'auto'),
       topicDataDir: path.join(tmpDir, 'topics'),
@@ -557,5 +568,63 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
     await owner.call('session.prompt', { sessionId: debugSess.session.id, text: '下一条普通追问' })
     await new Promise(r => setTimeout(r, 30))
     expect(receivedPrompts.at(-1)).toBe('下一条普通追问')
+
+    const peer = await openRpc(addr.port, config.token)
+    cleanups.push(() => peer.close())
+    const sessionId = debugSess.session.id
+    const changes = () => owner.call('topic.composeContext', { topicId, sessionId })
+    expect((await changes()).hasChanges).toBe(false)
+    const created = await owner.call('topic.upsertItem', {
+      topicId, item: { title: '新版本验收', priority: 'p0', status: 'pending_verify' },
+    })
+    const preview = await changes()
+    expect(preview.promptPrefix).toContain('新版本验收')
+    expect(preview.promptPrefix).not.toContain('强制校验租户归属')
+    expect(preview).toMatchObject({ hasChanges: true, incremental: true, itemCount: 1, decisionCount: 0 })
+    const selection = { topicId, intent: 'general', revision: preview.revision }
+    await owner.call('topic.syncToSession', { topicId, sessionId })
+    await peer.call('session.prompt', { sessionId, text: '另一台设备的消息' })
+    await new Promise(r => setTimeout(r, 30))
+    expect(receivedPrompts.at(-1)).toBe('另一台设备的消息')
+    await owner.call('topic.syncToSession', { topicId, sessionId, clear: true })
+    expect((await changes()).revision).toBe(selection.revision)
+    await owner.call('topic.upsertItem', {
+      topicId, item: { id: created.item.id, title: '客户端回归验证', status: 'in_progress' },
+    })
+    await expect(owner.call('session.prompt', { sessionId, text: '过期预览', topicSync: selection }))
+      .rejects.toMatchObject({ code: ErrorCode.Conflict })
+    const updated = await changes()
+    const second = { ...selection, revision: updated.revision }
+    await owner.call('session.prompt', { sessionId, text: '等待取消', topicSync: second })
+    await expect(peer.call('session.prompt', { sessionId, text: '重复同步', topicSync: second }))
+      .rejects.toMatchObject({ code: ErrorCode.Conflict })
+    await peer.call('session.prompt', { sessionId, text: '普通消息仍能排队' })
+    finish('cancelled')
+    await vi.waitFor(() => expect(receivedPrompts.at(-1)).toBe('普通消息仍能排队'))
+    expect((await changes()).revision).toBe(second.revision)
+    await owner.call('session.prompt', { sessionId, text: '继续推进', topicSync: second })
+    await new Promise(r => setTimeout(r, 30))
+    expect(receivedPrompts.at(-1)).toBe(updated.promptPrefix + '\n继续推进')
+    expect((await changes()).hasChanges).toBe(false)
+    await owner.call('topic.bindSession', { sessionId })
+    await expect(changes()).rejects.toMatchObject({ code: ErrorCode.Conflict })
+
+    // A live host terminal bypasses managed turns. Deliver only its selected prefix,
+    // leave the visible bubble alone and advance only on positive acknowledgement.
+    const terminal = 'host:claude:live'
+    const meta = { ...debugSess.session, id: terminal, topicId }
+    vi.spyOn(inspector, 'getHostSession').mockReturnValue({ meta, filePath: path.join(ws, 'live'), nativeId: 'live' })
+    vi.spyOn(inspector, 'readHostSessionEvents').mockReturnValue({ session: meta, events: [] })
+    vi.spyOn(inspector, 'retainWatch').mockImplementation(() => {})
+    const deliver = vi.spyOn(inspector, 'tryPromptLiveHostSession').mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue(true)
+    const read = () => owner.call('topic.composeContext', { topicId, sessionId: terminal })
+    const fresh = await read()
+    const prompt = { sessionId: terminal, text: '终端继续', topicSync: { ...second, revision: fresh.revision } }
+    await expect(owner.call('session.prompt', prompt)).rejects.toBeDefined()
+    expect((await read()).hasChanges).toBe(true)
+    await owner.call('session.prompt', prompt)
+    expect(deliver).toHaveBeenLastCalledWith(terminal, fresh.promptPrefix + '\n终端继续', '终端继续', expect.anything())
+    expect((await read()).hasChanges).toBe(false)
   })
 })

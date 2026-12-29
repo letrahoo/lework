@@ -36,7 +36,7 @@ import {
   type ViewerRole,
 } from '@lework/protocol'
 import { OWNER_SUBJECT } from './config.ts'
-import { inferTopicRoleFromText } from './storage/topic-context.ts'
+import { inferTopicRoleFromText, type TopicContextSnapshot } from './storage/topic-context.ts'
 import type {
   EngineAdapter,
   EngineSession,
@@ -137,6 +137,7 @@ function checkModeForEngine(engineId: string | undefined, mode?: SessionMode, en
 }
 
 interface QueuedTurnItem {
+  topicSync?: TaskRecord['pendingTopic']
   engineId?: string
   turnId: string
   rawText: string
@@ -165,6 +166,7 @@ interface ManagedSession {
   activeTurnId?: string
   activeTurnDoneEmitted?: boolean
   activeTurnFailed?: boolean
+  activeTopicGeneration?: number
   cancelInFlight?: Promise<void>
   cancelled?: boolean
   closed?: boolean
@@ -198,6 +200,7 @@ function isNativeForkUnsupportedError(err: unknown): boolean {
 }
 
 export interface SessionManagerCallbacks {
+  sessionTopic?: (meta: SessionMeta) => string | undefined
   onEvent: (event: AgentEvent) => void
   onSessionUpdated: (meta: SessionMeta) => void
 }
@@ -214,7 +217,6 @@ export class SessionManager {
   private readonly sleepInhibitor = new SleepInhibitor()
   private readonly checkpoints = new CheckpointManager()
   private readonly metaStore = new SessionMetadataStore()
-  private readonly pendingTopicSyncBySession = new Map<string, string>()
   private readonly explicitlyClearedTopicRoleIds = new Set<string>()
   private readonly hostInspector: HostTaskInspector
   private readonly searchIndex = new ConversationSearchIndex()
@@ -748,7 +750,7 @@ export class SessionManager {
     forkedFrom?: SessionForkOrigin
     topicId?: string
     topicRole?: TopicRole
-    initialContextPrefix?: string
+    initialTopic?: TaskRecord['pendingTopic']
     fixedSessionId?: string
     resumeNativeId?: string
     seedEvents?: AgentEvent[]
@@ -871,7 +873,6 @@ export class SessionManager {
       autoTitle: initialAutoTitle,
       originalCwd: meta.cwd,
       originalWorkspaces: resolvedWorkspaces.length > 0 ? [...resolvedWorkspaces] : undefined,
-      ...(params.initialContextPrefix ? { handoffPrefix: params.initialContextPrefix } : {}),
       handle: null as unknown as EngineSession,
       events: [...seed],
       baseSeq: seed[0]?.seq ?? 0,
@@ -963,7 +964,7 @@ export class SessionManager {
 
     managed.meta = this.decorateManagedMeta(managed)
     if (!params.deferPersistAndBroadcast) {
-      const hasPendingTopicContext = Boolean(params.initialContextPrefix?.trim())
+      const hasPendingTopicContext = Boolean(params.initialTopic)
       if (
         !sessionId.startsWith('host:') &&
         (hasPendingTopicContext || this.shouldPersistManagedSession(adapter.id, ownerRole))
@@ -972,7 +973,7 @@ export class SessionManager {
         const record: TaskRecord = {
           meta: managed.meta,
           aliases,
-          ...(hasPendingTopicContext ? { pendingMemoryPrefix: params.initialContextPrefix } : {}),
+          ...(params.initialTopic ? { pendingTopic: params.initialTopic } : {}),
           ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, params.tokenKid),
         }
         this.tasks.set(sessionId, record)
@@ -1023,6 +1024,7 @@ export class SessionManager {
       modelId?: string
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
+      topicSync?: TaskRecord['pendingTopic']
       turnContext?: TurnExecutionContext
       allowedWorkspaceRoots?: string[]
     },
@@ -1081,10 +1083,20 @@ export class SessionManager {
       modelId?: string
       reasoningEffort?: ReasoningEffort
       mode?: SessionMode
+      topicSync?: TaskRecord['pendingTopic']
       turnContext?: TurnExecutionContext
       allowedWorkspaceRoots?: string[]
     },
   ): Promise<{ turnId: string }> {
+    // A second sync would be computed against the receipt from before
+    // the first turn, potentially losing subsequent removals.
+    const running = this.sessions.get(sessionId)
+    if (overrides?.topicSync && running && (
+      running.activeTopicGeneration === running.turnGeneration ||
+      running.queuedTurns.some(turn => turn.topicSync)
+    )) {
+      throw new HubRpcError(ErrorCode.Conflict, '上一次专题同步还未结束，请稍后重试。')
+    }
     const rawImages = overrides?.images ?? []
     const rawFiles = overrides?.files ?? []
     if (overrides?.mode === 'autoReview' || overrides?.mode === 'fullAccess') {
@@ -1199,7 +1211,9 @@ export class SessionManager {
       if (hostLoaded && hostEntry) {
         // First: if this `host:*` conversation is actively open in a reachable local `tmux` / `iTerm2`
         // terminal, deliver the prompt directly into that live terminal so computer & phone stay in sync!
-        const terminalPromptText = buildTerminalImagePrompt(stagedImages, text, stagedFiles)
+        const selection = overrides?.topicSync
+        const terminalText = selection ? selection.prefix + '\n' + text : text
+        const terminalPromptText = buildTerminalImagePrompt(stagedImages, terminalText, stagedFiles)
         let deliveredToTerminal = false
         try {
           deliveredToTerminal = await this.hostInspector.tryPromptLiveHostSession(
@@ -1250,6 +1264,10 @@ export class SessionManager {
         }
 
         if (deliveredToTerminal) {
+          // Live terminals acknowledge delivery outside the managed turn lifecycle.
+          if (selection && this.callbacks.sessionTopic?.(this.metaStore.applyToMeta(hostLoaded.session)) === selection.snapshot.topicId) {
+            this.metaStore.recordTopicDelivery(sessionId, selection.snapshot, [])
+          }
           if (overrides?.providerId || overrides?.modelId || overrides?.reasoningEffort || overrides?.mode) {
             this.metaStore.setSessionPrefs(
               sessionId,
@@ -1363,6 +1381,7 @@ export class SessionManager {
         modelId: overrides?.modelId,
         reasoningEffort: overrides?.reasoningEffort,
         mode: overrides?.mode,
+        topicSync: overrides?.topicSync,
         turnContext: overrides?.turnContext,
         allowedWorkspaceRoots: overrides?.allowedWorkspaceRoots,
       })
@@ -1390,6 +1409,7 @@ export class SessionManager {
       displayUserText,
       stagedImages,
       stagedFiles,
+      topicSync: overrides?.topicSync,
       turnContext: overrides?.turnContext,
     })
 
@@ -1551,6 +1571,7 @@ export class SessionManager {
       const current: TaskRecord = {
         meta: next.meta,
         aliases: [...aliases],
+        pendingTopic: this.tasks.get(id)?.pendingTopic,
         ...(activePendingMemory ? { pendingMemoryPrefix: activePendingMemory } : {}),
         ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, ownerTokenKid),
       }
@@ -1614,12 +1635,6 @@ export class SessionManager {
     } else {
       next.handoffPrefix = undefined
     }
-    const pendingTopicSync = this.pendingTopicSyncBySession.get(id)
-    if (pendingTopicSync) {
-      next.handoffPrefix = next.handoffPrefix
-        ? `${pendingTopicSync}\n\n${next.handoffPrefix}`
-        : pendingTopicSync
-    }
     try {
       if (signal.aborted || this.closedAll || previous?.closed || this.sessions.get(id) !== previous ||
           previous?.turnGeneration !== generation || source.lastSeq !== lastSeq || this.tasks.get(id) !== record) {
@@ -1628,6 +1643,7 @@ export class SessionManager {
       const updated: TaskRecord = {
         meta: next.meta,
         aliases: [...aliases],
+        pendingTopic: record?.pendingTopic,
         ...(pendingMemoryPrefix ? { pendingMemoryPrefix } : {}),
         ...this.buildTaskOwnershipFields(ownerRole, ownerSubject, ownerTokenKid),
       }
@@ -1896,11 +1912,19 @@ export class SessionManager {
     }
 
     this.sleepInhibitor.acquire()
+    // Keep topic delivery independent of native handoff/fork memory. A queued
+    // message owns its selection, so intervening turns cannot consume it.
+    const initial = this.tasks.get(sessionId)?.pendingTopic
+    const selected = item.topicSync ?? initial
+    const topicSync = selected && this.callbacks.sessionTopic?.(managed.meta) === selected.snapshot.topicId
+      ? selected : undefined
+    managed.activeTopicGeneration = topicSync ? myGen : undefined
+    const promptText = [managed.handoffPrefix, topicSync?.prefix, rawText].filter(v => v !== undefined).join('\n')
     let turnHadError = false
     void managed.handle
       .prompt(
         turnId,
-        managed.handoffPrefix ? managed.handoffPrefix + "\n" + rawText : rawText,
+        promptText,
         stagedImages.length > 0 ? stagedImages : undefined,
         stagedFiles.length > 0 ? stagedFiles : undefined,
         item.turnContext,
@@ -1921,6 +1945,7 @@ export class SessionManager {
         if (managed.closed || !this.sessions.has(sessionId) || managed.turnGeneration !== myGen) {
           return
         }
+        managed.activeTopicGeneration = undefined
         if (managed.cancelled) {
           managed.meta.state = 'idle'
           managed.meta.liveStatusText = undefined
@@ -1933,9 +1958,13 @@ export class SessionManager {
         }
         if (!turnHadError) {
           managed.handoffPrefix = undefined
-          this.pendingTopicSyncBySession.delete(sessionId)
           const task = this.tasks.get(sessionId)
-          if (task?.pendingMemoryPrefix) {
+          if (topicSync && !managed.activeTurnFailed && this.callbacks.sessionTopic?.(managed.meta) === topicSync.snapshot.topicId) {
+            const alias = managed.nativeId ? ['host:' + managed.meta.engineId + ':' + managed.nativeId] : []
+            this.metaStore.recordTopicDelivery(sessionId, topicSync.snapshot, [...(task?.aliases ?? []), ...alias])
+          }
+          if (task && (task.pendingMemoryPrefix || task.pendingTopic)) {
+            if (!managed.activeTurnFailed) delete task.pendingTopic
             task.pendingMemoryPrefix = undefined
             this.history.save(task, [])
           }
@@ -3234,6 +3263,10 @@ export class SessionManager {
       baseMeta,
     })
 
+    if (savedRecord?.pendingTopic && savedRecord.pendingTopic.snapshot.topicId !== cleanTopicId) {
+      delete savedRecord.pendingTopic
+      this.history.save(savedRecord, [])
+    }
     if (managed) {
       if (cleanTopicId) {
         managed.meta.topicId = cleanTopicId
@@ -3261,30 +3294,9 @@ export class SessionManager {
     return updated
   }
 
-  queueTopicSyncPrefix(sessionId: string, prefix: string | undefined): void {
-    const managed = this.sessions.get(sessionId)
-    const savedRecord = this.tasks.get(sessionId)
-    const hostEntry =
-      sessionId.startsWith('host:') && !savedRecord ? this.hostInspector.getHostSession(sessionId) : undefined
-    if (!managed && !savedRecord && !hostEntry) {
-      throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
-    }
-    const clean = prefix?.trim() || undefined
-    if (!clean) {
-      this.pendingTopicSyncBySession.delete(sessionId)
-      if (managed?.handoffPrefix?.startsWith('<topic_context')) {
-        managed.handoffPrefix = undefined
-      }
-      return
-    }
-    this.pendingTopicSyncBySession.set(sessionId, clean)
-    if (managed) {
-      if (managed.handoffPrefix && !managed.handoffPrefix.startsWith('<topic_context')) {
-        managed.handoffPrefix = `${clean}\n\n${managed.handoffPrefix}`
-      } else {
-        managed.handoffPrefix = clean
-      }
-    }
+  topicSnapshot(sessionId: string, topicId: string): TopicContextSnapshot | undefined {
+    const snapshot = this.metaStore.get(sessionId)?.topicSnapshot
+    return snapshot?.topicId === topicId ? snapshot : undefined
   }
 
   unbindSessionsFromTopic(topicId: string): void {
@@ -3293,6 +3305,8 @@ export class SessionManager {
     const affectedIds = new Set(this.metaStore.clearTopicReferences(clean))
     for (const [id, managed] of this.sessions.entries()) {
       if (managed.meta.topicId === clean || affectedIds.has(id)) {
+        const task = this.tasks.get(id)
+        if (task?.pendingTopic?.snapshot.topicId === clean) delete task.pendingTopic
         delete managed.meta.topicId
         delete managed.meta.topicRole
         managed.meta = this.decorateManagedMeta(managed)
@@ -3304,6 +3318,7 @@ export class SessionManager {
     for (const [id, saved] of this.tasks.entries()) {
       if (saved.meta.topicId === clean || affectedIds.has(id)) {
         const nextMeta: SessionMeta = { ...saved.meta }
+        delete saved.pendingTopic
         delete nextMeta.topicId
         delete nextMeta.topicRole
         saved.meta = this.metaStore.applyToMeta(nextMeta)
@@ -4470,7 +4485,7 @@ export class SessionManager {
           turnId: normalizedBody.turnId,
           stopReason: 'cancelled',
         }
-      } else if (normalizedBody.stopReason === 'error') {
+      } else if (normalizedBody.stopReason === 'error' || normalizedBody.stopReason === 'cancelled') {
         managed.activeTurnFailed = true
       }
       managed.activeTurnDoneEmitted = true

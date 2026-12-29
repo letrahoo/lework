@@ -2429,6 +2429,9 @@
                 "ops"
               ]
             },
+            "topicExcluded": {
+              "type": "boolean"
+            },
             "title": {
               "type": "string"
             },
@@ -2867,6 +2870,9 @@
             "debug",
             "ops"
           ]
+        },
+        "topicExcluded": {
+          "type": "boolean"
         },
         "title": {
           "type": "string"
@@ -10708,6 +10714,9 @@
                   "ops"
                 ]
               },
+              "topicExcluded": {
+                "type": "boolean"
+              },
               "title": {
                 "type": "string"
               },
@@ -11051,6 +11060,15 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "hasChanges": {
+          "type": "boolean"
+        },
+        "incremental": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string"
+        },
         "topicId": {
           "type": "string"
         },
@@ -18141,6 +18159,9 @@
                       "ops"
                     ]
                   },
+                  "topicExcluded": {
+                    "type": "boolean"
+                  },
                   "title": {
                     "type": "string"
                   },
@@ -19026,6 +19047,9 @@
                     "ops"
                   ]
                 },
+                "topicExcluded": {
+                  "type": "boolean"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -19276,6 +19300,38 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "type": "object",
           "properties": {
+            "topicSync": {
+              "type": "object",
+              "properties": {
+                "topicId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "intent": {
+                  "type": "string",
+                  "enum": [
+                    "design",
+                    "coding",
+                    "review",
+                    "debug",
+                    "verify",
+                    "general"
+                  ]
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "topicId",
+                "intent",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
             "sessionId": {
               "type": "string"
             },
@@ -19442,6 +19498,38 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "type": "object",
           "properties": {
+            "topicSync": {
+              "type": "object",
+              "properties": {
+                "topicId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "intent": {
+                  "type": "string",
+                  "enum": [
+                    "design",
+                    "coding",
+                    "review",
+                    "debug",
+                    "verify",
+                    "general"
+                  ]
+                },
+                "revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "topicId",
+                "intent",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
             "sessionId": {
               "type": "string"
             },
@@ -19970,6 +20058,9 @@
                     "ops"
                   ]
                 },
+                "topicExcluded": {
+                  "type": "boolean"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -20365,6 +20456,9 @@
                     "debug",
                     "ops"
                   ]
+                },
+                "topicExcluded": {
+                  "type": "boolean"
                 },
                 "title": {
                   "type": "string"
@@ -20763,6 +20857,9 @@
                     "debug",
                     "ops"
                   ]
+                },
+                "topicExcluded": {
+                  "type": "boolean"
                 },
                 "title": {
                   "type": "string"
@@ -21334,6 +21431,9 @@
                     "ops"
                   ]
                 },
+                "topicExcluded": {
+                  "type": "boolean"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -21732,6 +21832,9 @@
                     "ops"
                   ]
                 },
+                "topicExcluded": {
+                  "type": "boolean"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -22119,6 +22222,9 @@
                     "debug",
                     "ops"
                   ]
+                },
+                "topicExcluded": {
+                  "type": "boolean"
                 },
                 "title": {
                   "type": "string"
@@ -22532,6 +22638,9 @@
                     "ops"
                   ]
                 },
+                "topicExcluded": {
+                  "type": "boolean"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -22918,6 +23027,9 @@
                     "debug",
                     "ops"
                   ]
+                },
+                "topicExcluded": {
+                  "type": "boolean"
                 },
                 "title": {
                   "type": "string"
@@ -23567,6 +23679,9 @@
                     "debug",
                     "ops"
                   ]
+                },
+                "topicExcluded": {
+                  "type": "boolean"
                 },
                 "title": {
                   "type": "string"
@@ -32927,6 +33042,9 @@
                           "ops"
                         ]
                       },
+                      "topicExcluded": {
+                        "type": "boolean"
+                      },
                       "title": {
                         "type": "string"
                       },
@@ -33822,6 +33940,9 @@
                           "debug",
                           "ops"
                         ]
+                      },
+                      "topicExcluded": {
+                        "type": "boolean"
                       },
                       "title": {
                         "type": "string"
@@ -34844,6 +34965,9 @@
                           "ops"
                         ]
                       },
+                      "topicExcluded": {
+                        "type": "boolean"
+                      },
                       "title": {
                         "type": "string"
                       },
@@ -35600,6 +35724,9 @@
                     "debug",
                     "ops"
                   ]
+                },
+                "topicExcluded": {
+                  "type": "boolean"
                 },
                 "title": {
                   "type": "string"
@@ -36613,6 +36740,9 @@
                           "ops"
                         ]
                       },
+                      "topicExcluded": {
+                        "type": "boolean"
+                      },
                       "title": {
                         "type": "string"
                       },
@@ -37568,6 +37698,9 @@
                           "debug",
                           "ops"
                         ]
+                      },
+                      "topicExcluded": {
+                        "type": "boolean"
                       },
                       "title": {
                         "type": "string"
@@ -38755,6 +38888,9 @@
                           "ops"
                         ]
                       },
+                      "topicExcluded": {
+                        "type": "boolean"
+                      },
                       "title": {
                         "type": "string"
                       },
@@ -39712,6 +39848,9 @@
                           "ops"
                         ]
                       },
+                      "topicExcluded": {
+                        "type": "boolean"
+                      },
                       "title": {
                         "type": "string"
                       },
@@ -40176,6 +40315,11 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "type": "object",
           "properties": {
+            "sessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
             "topicId": {
               "type": "string",
               "minLength": 1,
@@ -40209,6 +40353,15 @@
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "type": "object",
           "properties": {
+            "hasChanges": {
+              "type": "boolean"
+            },
+            "incremental": {
+              "type": "boolean"
+            },
+            "revision": {
+              "type": "string"
+            },
             "topicId": {
               "type": "string"
             },
@@ -40625,6 +40778,15 @@
             "preview": {
               "type": "object",
               "properties": {
+                "hasChanges": {
+                  "type": "boolean"
+                },
+                "incremental": {
+                  "type": "boolean"
+                },
+                "revision": {
+                  "type": "string"
+                },
                 "topicId": {
                   "type": "string"
                 },
@@ -41501,6 +41663,9 @@
                   "debug",
                   "ops"
                 ]
+              },
+              "topicExcluded": {
+                "type": "boolean"
               },
               "title": {
                 "type": "string"
