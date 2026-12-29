@@ -748,6 +748,9 @@ data class ConsoleUiState(
     val turnGrantSelectionsByDraft: Map<String, Map<String, List<String>>> = emptyMap(),
     // Notification Center v2 (client native OS push + Hub multi-channel push rules)
     val notificationCenter: NotificationCenterUiState = NotificationCenterUiState(),
+    // Work Topics (optional cross-session, cross-workspace logical work streams)
+    val topics: List<TopicSummary> = emptyList(),
+    val topicsUi: TopicsUiState = TopicsUiState(),
 ) {
     /**
      * Strips high-frequency [transcripts] updates so root UI chrome (`DesktopSidebar`, header,
@@ -776,6 +779,11 @@ data class ConsoleUiState(
             this@ConsoleUiState.workspaces
         } else {
             workspaces
+        }
+        val syncedTopics = if (this@ConsoleUiState.topics.isNotEmpty() || topics.isEmpty()) {
+            this@ConsoleUiState.topics
+        } else {
+            topics
         }
         val syncedEngines = if (this@ConsoleUiState.engines.isNotEmpty() || engines.isEmpty()) {
             this@ConsoleUiState.engines
@@ -817,6 +825,7 @@ data class ConsoleUiState(
             displayName = activeHostDisplayName,
             sessions = syncedSessions,
             workspaces = syncedWorkspaces,
+            topics = syncedTopics,
             engines = syncedEngines,
             providers = syncedProviders,
             automations = syncedAutomations,
@@ -972,6 +981,42 @@ data class ConsoleUiState(
 
     val activeHubSupportsBrowser: Boolean
         get() = viewerRole == ViewerRole.OWNER && (BROWSER_CAPABILITY in hubCapabilities || activeBrowserState != null)
+
+    val activeHubSupportsTopics: Boolean
+        get() = supportsTopicsForHost(viewerRole, hubCapabilities)
+
+    fun hostSupportsTopics(hostId: String? = null): Boolean {
+        val clean = hostId?.takeIf { it.isNotBlank() } ?: effectiveActiveHostId
+        val host = clean?.let { connectedHosts[it]?.overlayActiveTopLevelIfCurrent() }
+        return if (host != null) {
+            supportsTopicsForHost(host.viewerRole, host.capabilities)
+        } else {
+            activeHubSupportsTopics
+        }
+    }
+
+    fun topicsForHost(hostId: String? = null): List<TopicSummary> {
+        val clean = hostId?.takeIf { it.isNotBlank() } ?: effectiveActiveHostId
+        if (clean != null && clean != effectiveActiveHostId) {
+            return connectedHosts[clean]?.topics.orEmpty()
+        }
+        return topics.ifEmpty { clean?.let { connectedHosts[it]?.topics }.orEmpty() }
+    }
+
+    val activeSessionTopic: TopicSummary?
+        get() {
+            val sess = activeSession ?: return null
+            return resolveEffectiveTopicForSession(sess, topicsForHost(effectiveActiveHostId))
+        }
+
+    val activeDraftTopicBinding: DraftTopicBinding?
+        get() = if (activeSessionId == null) topicsUi.draftBinding else null
+
+    fun isTopicCollapsed(hostId: String?, topicId: String): Boolean =
+        topicCollapseKey(hostId ?: effectiveActiveHostId, topicId) in topicsUi.collapsedTopicKeys
+
+    fun isNoiseProjectExpanded(projectKey: String): Boolean =
+        projectKey in topicsUi.expandedNoiseProjectKeys
 
     val activeBrowserState: BrowserStateResult?
         get() {
@@ -1576,6 +1621,7 @@ data class ConsoleUiState(
         for (item in items) {
             sessionsByHost.getOrPut(item.hostId) { mutableListOf() }.add(item.session)
         }
+        val filterActiveForTopics = drawerOnlyRunning || drawerOnlyUnread || drawerEngineFilter != null
         return buildMultiHostSessionHostSections(
             hosts = hosts,
             sessionsByHost = sessionsByHost,
@@ -1587,6 +1633,8 @@ data class ConsoleUiState(
             prioritizeActiveProjects = true,
             includePinnedWorkspaces = !drawerOnlyRunning && !drawerOnlyUnread && drawerEngineFilter == null,
             pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
+            includeArchivedTopics = false,
+            requireTopicMatchesFilter = filterActiveForTopics,
         )
     }
 
@@ -1616,9 +1664,12 @@ data class ConsoleUiState(
         }
         val singleHost = hosts.firstOrNull()
         val singleHostId = singleHost?.hubId ?: effectiveActiveHostId.orEmpty()
+        val hostTopics = singleHost?.topics ?: topics
+        val filterActiveForTopics = drawerOnlyRunning || drawerOnlyUnread || drawerEngineFilter != null
         return buildSessionProjectGroups(
             sessions = items.map { it.session },
             workspaces = singleHost?.workspaces ?: workspaces,
+            topics = hostTopics,
             hasDraftForSession = { sid ->
                 !isActiveSession(sid, singleHostId.takeIf { it.isNotBlank() }) &&
                     hasDraft(sid, singleHostId.takeIf { it.isNotBlank() })
@@ -1629,6 +1680,8 @@ data class ConsoleUiState(
             prioritizeActiveProjects = true,
             includePinnedWorkspaces = !drawerOnlyRunning && !drawerOnlyUnread && drawerEngineFilter == null,
             pinnedWorkspaceSearchQuery = drawerSearchQuery.trim(),
+            includeArchivedTopics = false,
+            requireTopicMatchesFilter = filterActiveForTopics,
         ).map { g ->
             if (singleHostId.isNotEmpty()) g.copy(hostId = singleHostId) else g
         }
@@ -1744,7 +1797,28 @@ data class ConsoleUiState(
                     .flatMap { group ->
                         val gid = group.hostId.ifBlank { fallbackHostId }
                         val gname = group.hostDisplayName ?: hostDisplayNameFor(gid) ?: fallbackHostName
-                        group.sessions.map { SidebarSessionItem(gid, gname, it) }
+                        val breakdown = group.topicBreakdown
+                        if (breakdown != null && breakdown.hasTopics) {
+                            buildList {
+                                for (entry in breakdown.entries) {
+                                    when (entry) {
+                                        is ProjectSidebarEntry.TopicEntry -> {
+                                            if (!isTopicCollapsed(gid, entry.group.topic.id)) {
+                                                entry.group.sessions.forEach { add(SidebarSessionItem(gid, gname, it)) }
+                                            }
+                                        }
+                                        is ProjectSidebarEntry.SessionEntry -> {
+                                            add(SidebarSessionItem(gid, gname, entry.session))
+                                        }
+                                    }
+                                }
+                                if (breakdown.collapsibleNoiseSessions.isNotEmpty() && isNoiseProjectExpanded(group.key)) {
+                                    breakdown.collapsibleNoiseSessions.forEach { add(SidebarSessionItem(gid, gname, it)) }
+                                }
+                            }
+                        } else {
+                            group.sessions.map { SidebarSessionItem(gid, gname, it) }
+                        }
                     }
             } else {
                 unifiedFlatTimeSidebarSessions(excludePinned = true, excludeFloatingWaiting = true)

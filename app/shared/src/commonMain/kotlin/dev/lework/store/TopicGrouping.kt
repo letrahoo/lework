@@ -2,13 +2,20 @@ package dev.lework.store
 
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
+import dev.lework.protocol.TopicDecisionStatus
+import dev.lework.protocol.TopicIntent
+import dev.lework.protocol.TopicItemKind
+import dev.lework.protocol.TopicItemPriority
+import dev.lework.protocol.TopicItemStatus
 import dev.lework.protocol.TopicRole
 import dev.lework.protocol.TopicStatus
 import dev.lework.protocol.TopicSummary
+import dev.lework.protocol.Workspace
 
 data class TopicSidebarGroup(
     val topic: TopicSummary,
     val sessions: List<SessionMeta>,
+    val latestUpdatedAt: Long = maxOf(topic.updatedAt, sessions.maxOfOrNull { it.updatedAt } ?: 0L),
     val runningCount: Int,
     val waitingPermissionCount: Int,
     val draftCount: Int,
@@ -16,15 +23,54 @@ data class TopicSidebarGroup(
     val hasConcurrentWriters: Boolean,
 )
 
+/**
+ * First-class sibling entry inside a Project directory: a collapsible [TopicEntry] sits at the
+ * exact same visual indentation and sorting level as a standalone [SessionEntry], ordered by
+ * pinned-first then latest activity timestamp.
+ */
+sealed interface ProjectSidebarEntry {
+    val stableKey: String
+    val isPinned: Boolean
+    val sortTimestamp: Long
+
+    data class TopicEntry(val group: TopicSidebarGroup) : ProjectSidebarEntry {
+        override val stableKey: String
+            get() = "topic_${group.topic.id}"
+        override val isPinned: Boolean
+            get() = group.topic.pinned
+        override val sortTimestamp: Long
+            get() = group.latestUpdatedAt
+    }
+
+    data class SessionEntry(val session: SessionMeta) : ProjectSidebarEntry {
+        override val stableKey: String
+            get() = "sess_${session.id}"
+        override val isPinned: Boolean
+            get() = false
+        override val sortTimestamp: Long
+            get() = sidebarSessionSortTimestamp(session)
+    }
+}
+
 data class ProjectTopicBreakdown(
     val projectGroup: SessionProjectGroup,
     val topics: List<TopicSidebarGroup>,
     val otherSessions: List<SessionMeta>,
     val collapsibleNoiseSessions: List<SessionMeta>,
+    val entries: List<ProjectSidebarEntry> = buildSiblingEntries(topics, otherSessions),
 ) {
     val hasTopics: Boolean
         get() = topics.isNotEmpty()
+
+    val totalP0Count: Int
+        get() = topics.sumOf { it.topic.p0Count }
+
+    val totalNeedsConfirmationCount: Int
+        get() = topics.sumOf { it.topic.needsConfirmationCount }
 }
+
+internal fun topicCollapseKey(hostId: String?, topicId: String): String =
+    hostScopedKey(hostId, "topic::$topicId")
 
 internal fun topicRoleLabel(role: TopicRole?): String? = when (role) {
     TopicRole.MAIN -> "主线"
@@ -34,6 +80,44 @@ internal fun topicRoleLabel(role: TopicRole?): String? = when (role) {
     TopicRole.DEBUG -> "排障"
     TopicRole.OPS -> "运维"
     null -> null
+}
+
+internal fun topicIntentLabel(intent: TopicIntent): String = when (intent) {
+    TopicIntent.CODING -> "开发"
+    TopicIntent.DESIGN -> "方案"
+    TopicIntent.REVIEW -> "评审"
+    TopicIntent.DEBUG -> "排障"
+    TopicIntent.VERIFY -> "验收"
+    TopicIntent.GENERAL -> "通用"
+}
+
+internal fun topicItemStatusLabel(status: TopicItemStatus): String = when (status) {
+    TopicItemStatus.NEEDS_CONFIRMATION -> "待确认"
+    TopicItemStatus.IN_PROGRESS -> "进行中"
+    TopicItemStatus.WAITING -> "等待中"
+    TopicItemStatus.PENDING_VERIFY -> "待验收"
+    TopicItemStatus.DONE -> "已完成"
+}
+
+internal fun topicItemPriorityLabel(priority: TopicItemPriority): String = when (priority) {
+    TopicItemPriority.P0 -> "P0"
+    TopicItemPriority.P1 -> "P1"
+    TopicItemPriority.P2 -> "P2"
+}
+
+internal fun topicItemKindLabel(kind: TopicItemKind): String = when (kind) {
+    TopicItemKind.RISK -> "风险"
+    TopicItemKind.REQUIREMENT -> "诉求"
+    TopicItemKind.DECISION -> "决策"
+    TopicItemKind.FOLLOWUP -> "跟进"
+    TopicItemKind.CLEANUP -> "清理"
+    TopicItemKind.VERIFICATION -> "验收"
+}
+
+internal fun topicDecisionStatusLabel(status: TopicDecisionStatus): String = when (status) {
+    TopicDecisionStatus.ACTIVE -> "已拍板"
+    TopicDecisionStatus.NEEDS_CONFIRMATION -> "待确认"
+    TopicDecisionStatus.SUPERSEDED -> "已取代"
 }
 
 private val NOISE_TITLE_PATTERNS = listOf(
@@ -89,13 +173,73 @@ internal fun resolveEffectiveTopicForSession(
     return null
 }
 
+internal fun resolveEffectiveTopicForSession(
+    session: SessionMeta,
+    topics: List<TopicSummary>,
+    includeArchived: Boolean = true,
+): TopicSummary? {
+    val visible = if (includeArchived) topics else topics.filter { it.status == TopicStatus.ACTIVE }
+    if (visible.isEmpty()) return null
+    val byId = visible.associateBy { it.id }
+    val byLinked = LinkedHashMap<String, TopicSummary>()
+    for (topic in visible) {
+        for (linked in topic.linkedWorkspaces) {
+            val norm = normalizeProjectPath(linked)
+            if (norm.isNotEmpty() && !isHomeOrRootProjectPath(norm) && norm !in byLinked) {
+                byLinked[norm] = topic
+            }
+        }
+    }
+    return resolveEffectiveTopicForSession(session, byId, byLinked)
+}
+
+/**
+ * Builds the unified sibling list of Topics and standalone Sessions inside a Project directory:
+ * 1. Pinned Topics come first (sorted by latest activity desc).
+ * 2. Remaining Topics and standalone Sessions are merged as equal peers, sorted strictly by
+ *    latest activity timestamp descending (`updatedAt` for idle items, stable `createdAt` for
+ *    actively streaming sessions, and `max(topic.updatedAt, child sessions' updatedAt)` for Topics).
+ */
+internal fun buildSiblingEntries(
+    topics: List<TopicSidebarGroup>,
+    otherSessions: List<SessionMeta>,
+): List<ProjectSidebarEntry> {
+    if (topics.isEmpty() && otherSessions.isEmpty()) return emptyList()
+    val merged = ArrayList<ProjectSidebarEntry>(topics.size + otherSessions.size)
+    for (t in topics) {
+        merged.add(ProjectSidebarEntry.TopicEntry(t))
+    }
+    for (s in otherSessions) {
+        merged.add(ProjectSidebarEntry.SessionEntry(s))
+    }
+    return merged.sortedWith(
+        compareByDescending<ProjectSidebarEntry> { it.isPinned }
+            .thenByDescending { it.sortTimestamp }
+            .thenBy { it.stableKey },
+    )
+}
+
 internal fun buildProjectTopicBreakdowns(
     sessions: List<SessionMeta>,
     topics: List<TopicSummary>,
+    workspaces: List<Workspace> = emptyList(),
     hasDraftForSession: (String) -> Boolean = { false },
     isUnreadForSession: (String) -> Boolean = { false },
     includeArchivedTopics: Boolean = false,
+    includePinnedWorkspaces: Boolean = false,
+    pinnedWorkspaceSearchQuery: String = "",
+    topicSearchQuery: String = "",
+    requireTopicMatchesFilter: Boolean = false,
 ): List<ProjectTopicBreakdown> {
+    val pinnedPaths = LinkedHashSet<String>()
+    for (ws in workspaces) {
+        if (!ws.pinned) continue
+        val norm = normalizeProjectPath(ws.path)
+        if (norm.isNotEmpty() && !isHomeOrRootProjectPath(norm)) {
+            pinnedPaths.add(norm)
+        }
+    }
+
     val visibleTopics = topics.filter { includeArchivedTopics || it.status == TopicStatus.ACTIVE }
     val topicsById = visibleTopics.associateBy { it.id }
     val topicsByLinkedWorkspace = LinkedHashMap<String, TopicSummary>()
@@ -126,13 +270,41 @@ internal fun buildProjectTopicBreakdowns(
         sessionsByProjectKey.getOrPut(projectKey) { mutableListOf() }.add(sess)
     }
 
-    // Ensure active Topics without sessions yet still surface under their primaryWorkspace.
+    // Ensure active Topics surface under their primaryWorkspace (when they match active filters
+    // or have visible matching child sessions).
+    val cleanTopicQuery = topicSearchQuery.trim().lowercase()
     val topicsByProjectKey = LinkedHashMap<String, MutableList<TopicSummary>>()
     for (topic in visibleTopics) {
         val normPrimary = normalizeProjectPath(topic.primaryWorkspace)
         val projectKey = if (isHomeOrRootProjectPath(normPrimary)) FALLBACK_PROJECT_GROUP_KEY else normPrimary
+        val hasMatchingSession = sessionsByProjectKey[projectKey]?.any { resolvedTopicBySessionId[it.id]?.id == topic.id } == true
+        val queryMatchesTopic = cleanTopicQuery.isEmpty() ||
+            topic.title.lowercase().contains(cleanTopicQuery) ||
+            topic.goal.orEmpty().lowercase().contains(cleanTopicQuery) ||
+            normPrimary.lowercase().contains(cleanTopicQuery)
+        val shouldIncludeTopic = if (requireTopicMatchesFilter) {
+            hasMatchingSession
+        } else {
+            hasMatchingSession || queryMatchesTopic
+        }
+        if (!shouldIncludeTopic) continue
         topicsByProjectKey.getOrPut(projectKey) { mutableListOf() }.add(topic)
         sessionsByProjectKey.getOrPut(projectKey) { mutableListOf() }
+    }
+
+    if (includePinnedWorkspaces && pinnedPaths.isNotEmpty()) {
+        val q = pinnedWorkspaceSearchQuery.trim().lowercase()
+        for (pinnedPath in pinnedPaths) {
+            if (pinnedPath in sessionsByProjectKey) continue
+            if (q.isNotEmpty()) {
+                val base = pinnedPath.substringAfterLast('/').lowercase()
+                val compact = compactProjectDisplayPath(pinnedPath).lowercase()
+                if (!base.contains(q) && !pinnedPath.lowercase().contains(q) && !compact.contains(q)) {
+                    continue
+                }
+            }
+            sessionsByProjectKey[pinnedPath] = mutableListOf()
+        }
     }
 
     if (sessionsByProjectKey.isEmpty()) return emptyList()
@@ -146,6 +318,7 @@ internal fun buildProjectTopicBreakdowns(
 
     return sessionsByProjectKey.entries.map { (key, projectSessions) ->
         val isFallback = key == FALLBACK_PROJECT_GROUP_KEY
+        val isPinnedProject = !isFallback && key in pinnedPaths
         val sortedAll = projectSessions.sortedWith(sidebarSessionComparator)
         val displayName = if (isFallback) {
             "~"
@@ -182,9 +355,14 @@ internal fun buildProjectTopicBreakdowns(
                         it.state != SessionState.WAITING_PERMISSION &&
                         isUnreadForSession(it.id)
                 }
+                val latestTs = maxOf(
+                    topic.updatedAt,
+                    list.maxOfOrNull { sidebarSessionSortTimestamp(it) } ?: 0L,
+                )
                 TopicSidebarGroup(
                     topic = topic,
                     sessions = list,
+                    latestUpdatedAt = latestTs,
                     runningCount = running,
                     waitingPermissionCount = waiting,
                     draftCount = drafts,
@@ -195,47 +373,67 @@ internal fun buildProjectTopicBreakdowns(
             .sortedWith(
                 compareByDescending<TopicSidebarGroup> { it.topic.pinned }
                     .thenBy { if (it.topic.status == TopicStatus.ACTIVE) 0 else 1 }
-                    .thenByDescending { it.topic.p0Count }
-                    .thenByDescending { it.topic.needsConfirmationCount }
-                    .thenByDescending { it.topic.updatedAt }
+                    .thenByDescending { it.latestUpdatedAt }
                     .thenBy { it.topic.title.lowercase() },
             )
 
         val noise = mutableListOf<SessionMeta>()
         val regularOthers = mutableListOf<SessionMeta>()
         for (sess in unassigned) {
-            if (isCollapsibleNoiseSession(sess, hasDraft = hasDraftForSession(sess.id))) {
+            if (topicGroups.isNotEmpty() && isCollapsibleNoiseSession(sess, hasDraft = hasDraftForSession(sess.id))) {
                 noise.add(sess)
             } else {
                 regularOthers.add(sess)
             }
         }
 
-        val group = SessionProjectGroup(
+        val siblingEntries = buildSiblingEntries(topicGroups, regularOthers)
+        val orderedSessions = if (topicGroups.isEmpty()) {
+            sortedAll
+        } else {
+            buildList(sortedAll.size) {
+                for (entry in siblingEntries) {
+                    when (entry) {
+                        is ProjectSidebarEntry.TopicEntry -> addAll(entry.group.sessions)
+                        is ProjectSidebarEntry.SessionEntry -> add(entry.session)
+                    }
+                }
+                addAll(noise)
+            }
+        }
+
+        val baseGroup = SessionProjectGroup(
             key = key,
             displayName = displayName,
             fullPath = if (isFallback) "" else key,
             compactPath = if (isFallback) "~" else compactProjectDisplayPath(key),
             isFallback = isFallback,
-            sessions = sortedAll,
-            latestUpdatedAt = sortedAll.maxOfOrNull { it.updatedAt }
-                ?: topicGroups.maxOfOrNull { it.topic.updatedAt }
+            isPinnedProject = isPinnedProject,
+            sessions = orderedSessions,
+            latestUpdatedAt = orderedSessions.maxOfOrNull { it.updatedAt }
+                ?: topicGroups.maxOfOrNull { it.latestUpdatedAt }
                 ?: 0L,
-            runningCount = sortedAll.count { it.state == SessionState.RUNNING },
-            waitingPermissionCount = sortedAll.count { it.state == SessionState.WAITING_PERMISSION },
-            draftCount = sortedAll.count { hasDraftForSession(it.id) },
-            unreadCount = sortedAll.count {
+            runningCount = orderedSessions.count { it.state == SessionState.RUNNING },
+            waitingPermissionCount = orderedSessions.count { it.state == SessionState.WAITING_PERMISSION },
+            draftCount = orderedSessions.count { hasDraftForSession(it.id) },
+            unreadCount = orderedSessions.count {
                 !it.archived &&
                     it.state != SessionState.RUNNING &&
                     it.state != SessionState.WAITING_PERMISSION &&
                     isUnreadForSession(it.id)
             },
         )
-        ProjectTopicBreakdown(
-            projectGroup = group,
+        val breakdown = ProjectTopicBreakdown(
+            projectGroup = baseGroup,
             topics = topicGroups,
             otherSessions = regularOthers,
             collapsibleNoiseSessions = noise,
+            entries = siblingEntries,
+        )
+        breakdown.copy(
+            projectGroup = baseGroup.copy(
+                topicBreakdown = if (topicGroups.isNotEmpty()) breakdown else null,
+            ),
         )
     }.sortedWith(
         compareBy<ProjectTopicBreakdown> { if (it.projectGroup.isFallback) 1 else 0 }

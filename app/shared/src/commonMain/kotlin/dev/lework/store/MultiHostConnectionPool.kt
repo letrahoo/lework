@@ -7,6 +7,7 @@ import dev.lework.protocol.BrowserStateResult
 import dev.lework.protocol.HubUpdateStatus
 import dev.lework.protocol.NotificationAlert
 import dev.lework.protocol.SessionMeta
+import dev.lework.protocol.TopicSummary
 import dev.lework.protocol.Workspace
 import dev.lework.transport.HubTransport
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,7 @@ internal class MultiHostConnectionPool(
         fun onHostAutomationUpdated(hubId: String, notification: AutomationUpdatedNotification)
         fun onHostAutomationRunUpdated(hubId: String, notification: AutomationRunUpdatedNotification)
         fun onHostWorkspacesUpdated(hubId: String, workspaces: List<Workspace>)
+        fun onHostTopicsUpdated(hubId: String, topics: List<TopicSummary>) = Unit
         fun onHostHubUpdateChanged(hubId: String, status: HubUpdateStatus)
         fun onHostBrowserUpdated(hubId: String, state: BrowserStateResult) = Unit
         fun onHostDisconnected(hubId: String, reason: String)
@@ -238,6 +240,11 @@ internal class MultiHostConnectionPool(
             launch {
                 transport.workspaceUpdates.collect { workspaces ->
                     listener?.onHostWorkspacesUpdated(hubId, workspaces)
+                }
+            }
+            launch {
+                transport.topicUpdates.collect { topics ->
+                    listener?.onHostTopicsUpdated(hubId, topics)
                 }
             }
             launch {

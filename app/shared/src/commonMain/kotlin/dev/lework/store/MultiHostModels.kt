@@ -17,6 +17,7 @@ import dev.lework.protocol.QuickActionSpec
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.protocol.SlaveInfo
+import dev.lework.protocol.TopicSummary
 import dev.lework.protocol.ViewerRole
 import dev.lework.protocol.Workspace
 
@@ -54,6 +55,7 @@ data class HostConnectionState(
     val providers: List<ProviderInfo> = emptyList(),
     val workspaces: List<Workspace> = emptyList(),
     val sessions: List<SessionMeta> = emptyList(),
+    val topics: List<TopicSummary> = emptyList(),
     val automations: List<AutomationDefinition> = emptyList(),
     val automationRuns: List<AutomationRun> = emptyList(),
     val automationInboxCount: Int = 0,

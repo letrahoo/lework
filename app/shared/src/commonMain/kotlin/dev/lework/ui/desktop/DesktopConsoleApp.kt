@@ -42,8 +42,11 @@ import androidx.compose.ui.unit.sp
 import dev.lework.platform.installGlobalCliCommand
 import dev.lework.platform.observeAppForeground
 import dev.lework.protocol.AgentEvent
+import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
+import dev.lework.protocol.TopicStatus
+import dev.lework.protocol.TopicSummary
 import dev.lework.store.*
 import dev.lework.terminal.DesktopTerminalController
 import dev.lework.ui.*
@@ -87,6 +90,9 @@ internal fun DesktopConsoleApp(
     var renamingSessionHostId by remember { mutableStateOf<String?>(null) }
     var movingSessionId by remember { mutableStateOf<String?>(null) }
     var movingSessionHostId by remember { mutableStateOf<String?>(null) }
+    var topicEditorRequest by remember { mutableStateOf<TopicEditorRequest?>(null) }
+    var assigningTopicTarget by remember { mutableStateOf<Pair<SessionMeta, String?>?>(null) }
+    var deletingTopicTarget by remember { mutableStateOf<Pair<TopicSummary, String?>?>(null) }
     var focusComposerNonce by remember { mutableIntStateOf(0) }
     var waitingTriageOrigin by remember { mutableStateOf<WaitingTriageOrigin?>(null) }
     val waitingAttentionSnapshot = remember(state, waitingTriageOrigin) {
@@ -138,7 +144,9 @@ internal fun DesktopConsoleApp(
             state.activeFilePreview != null || state.pendingDeepLinkPairing != null ||
             state.appUpdate.showUpdateDialog || state.activeQuickAction != null ||
             state.pluginPanel.receipt != null || (state.pluginPanel.homeOpen && state.hasPluginHome) ||
-            renamingSessionId != null || movingSessionId != null
+            renamingSessionId != null || movingSessionId != null ||
+            topicEditorRequest != null || assigningTopicTarget != null ||
+            deletingTopicTarget != null || state.topicsUi.isDistillOpen
     val latestHasEnteredWorkspace by rememberUpdatedState(state.hasEnteredWorkspace)
     val latestAnyModalBlockingComposerFocus by rememberUpdatedState(anyModalBlockingComposerFocus)
 
@@ -733,6 +741,86 @@ internal fun DesktopConsoleApp(
                                     },
                                     onToggleArchiveSession = store::archiveSession,
                                     onToggleArchiveSessionOnHost = store::archiveSession,
+                                    onToggleTopicCollapsed = { tid, hid ->
+                                        store.topicController.toggleTopicCollapsed(tid, hid)
+                                    },
+                                    onInspectTopic = { tid, hid ->
+                                        store.topicController.expandTopic(tid, hid)
+                                        store.topicController.openTopicInspector(tid, hid)
+                                        activeInspectorTab = DesktopInspectorTab.TOPIC
+                                    },
+                                    onNewSessionInTopic = { topic, hid ->
+                                        store.topicController.startNewDraftInTopic(topic, hostId = hid)
+                                        focusComposerNonce++
+                                    },
+                                    onRequestCreateTopicInWorkspace = { wsPath, hid ->
+                                        topicEditorRequest = TopicEditorRequest(
+                                            hostId = hid,
+                                            initialPrimaryWorkspace = wsPath,
+                                        )
+                                    },
+                                    onRequestPromoteSessionToTopic = { sess, hid ->
+                                        topicEditorRequest = TopicEditorRequest(
+                                            hostId = hid,
+                                            initialPrimaryWorkspace = sess.worktree?.baseRepoPath
+                                                ?: sess.workspaces?.firstOrNull()
+                                                ?: sess.cwd,
+                                            initialTitle = sess.title,
+                                            promoteSessionId = sess.id,
+                                        )
+                                    },
+                                    onRequestAssignSessionTopic = { sess, hid ->
+                                        assigningTopicTarget = sess to hid
+                                    },
+                                    onRequestDistillSessionToTopic = { sess, hid ->
+                                        val effectiveTopic = resolveEffectiveTopicForSession(sess, state.topicsForHost(hid))
+                                        store.topicController.openDistillDialog(
+                                            sessionId = sess.id,
+                                            hostId = hid,
+                                            targetTopicId = effectiveTopic?.id,
+                                        )
+                                    },
+                                    onTogglePinTopic = { topic, hid ->
+                                        store.topicController.updateTopic(
+                                            topicId = topic.id,
+                                            pinned = !topic.pinned,
+                                            hostId = hid,
+                                        )
+                                    },
+                                    onRequestEditTopic = { topic, hid ->
+                                        val cached = state.topicsUi.inspectedTopic?.takeIf { it.id == topic.id }
+                                        topicEditorRequest = TopicEditorRequest(
+                                            hostId = hid,
+                                            editingTopic = cached ?: dev.lework.protocol.TopicDetail(
+                                                id = topic.id,
+                                                title = topic.title,
+                                                goal = topic.goal,
+                                                primaryWorkspace = topic.primaryWorkspace,
+                                                linkedWorkspaces = topic.linkedWorkspaces,
+                                                briefPath = topic.briefPath,
+                                                status = topic.status,
+                                                pinned = topic.pinned,
+                                                createdAt = topic.createdAt,
+                                                updatedAt = topic.updatedAt,
+                                            ),
+                                        )
+                                    },
+                                    onToggleArchiveTopic = { topic, hid ->
+                                        val nextStatus = if (topic.status == TopicStatus.ARCHIVED) {
+                                            TopicStatus.ACTIVE
+                                        } else {
+                                            TopicStatus.ARCHIVED
+                                        }
+                                        store.topicController.updateTopic(
+                                            topicId = topic.id,
+                                            status = nextStatus,
+                                            hostId = hid,
+                                        )
+                                    },
+                                    onRequestDeleteTopic = { topic, hid ->
+                                        deletingTopicTarget = topic to hid
+                                    },
+                                    onToggleNoiseExpanded = store.topicController::toggleNoiseProjectExpanded,
                                     onOpenAppUpdate = store::openAppUpdateDialog,
                                     onDismissAppUpdate = store::dismissAppUpdateReminder,
                                 )
@@ -790,15 +878,22 @@ internal fun DesktopConsoleApp(
                                     state.canInspectScopedGitDiff -> DesktopInspectorTab.DIFF
                                     else -> DesktopInspectorTab.ARTIFACTS
                                 }
-                                val next = lastInspectorTab?.takeIf { candidate ->
+                                val lastCandidate = lastInspectorTab?.takeIf { candidate ->
                                     when (candidate) {
+                                        DesktopInspectorTab.TOPIC -> state.activeHubSupportsTopics &&
+                                            (state.topicsUi.inspectedTopicId != null || state.activeSessionTopic != null)
                                         DesktopInspectorTab.PULL_REQUESTS -> !state.isFamilyMemberRole
                                         DesktopInspectorTab.DIFF -> state.canInspectScopedGitDiff
                                         DesktopInspectorTab.FILES -> state.canBrowseActiveWorkspaceFiles
                                         DesktopInspectorTab.ARTIFACTS -> state.activeSessionId != null
                                     }
-                                } ?: fallbackTab
+                                }
+                                val next = lastCandidate ?: fallbackTab
                                 when (next) {
+                                    DesktopInspectorTab.TOPIC -> {
+                                        val tid = state.topicsUi.inspectedTopicId ?: state.activeSessionTopic?.id
+                                        if (tid != null) store.topicController.openTopicInspector(tid, state.effectiveActiveHostId)
+                                    }
                                     DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
                                     DesktopInspectorTab.PULL_REQUESTS -> store.refreshGitHubPrList(autoSelectCurrent = true)
                                     DesktopInspectorTab.FILES -> store.browseDirectory()
@@ -813,6 +908,17 @@ internal fun DesktopConsoleApp(
                             } else {
                                 store.refreshGitHubPrList(autoSelectCurrent = true)
                                 activeInspectorTab = DesktopInspectorTab.PULL_REQUESTS
+                            }
+                        },
+                        onOpenActiveTopic = {
+                            val activeTopic = state.activeSessionTopic
+                            if (activeTopic != null) {
+                                if (activeInspectorTab == DesktopInspectorTab.TOPIC && state.topicsUi.inspectedTopicId == activeTopic.id) {
+                                    activeInspectorTab = null
+                                } else {
+                                    store.topicController.openTopicInspector(activeTopic.id, state.effectiveActiveHostId)
+                                    activeInspectorTab = DesktopInspectorTab.TOPIC
+                                }
                             }
                         },
                         onSelectSession = { sid ->
@@ -851,6 +957,26 @@ internal fun DesktopConsoleApp(
                             {
                                 movingSessionId = topActiveSess.id
                                 movingSessionHostId = state.effectiveActiveHostId
+                            }
+                        } else {
+                            null
+                        },
+                        onAssignSessionTopic = if (topActiveSess != null && state.activeHubSupportsTopics) {
+                            { assigningTopicTarget = topActiveSess to state.effectiveActiveHostId }
+                        } else {
+                            null
+                        },
+                        onDistillSessionToTopic = if (
+                            topActiveSess != null &&
+                            state.activeHubSupportsTopics &&
+                            state.topicsForHost(state.effectiveActiveHostId).isNotEmpty()
+                        ) {
+                            {
+                                store.topicController.openDistillDialog(
+                                    sessionId = topActiveSess.id,
+                                    hostId = state.effectiveActiveHostId,
+                                    targetTopicId = state.activeSessionTopic?.id,
+                                )
                             }
                         } else {
                             null
@@ -1208,6 +1334,15 @@ internal fun DesktopConsoleApp(
                             onClearForkOrigin = store::clearDraftForkOrigin,
                             onToggleForkStrategy = store::setDraftForkStrategy,
                             onPreviewForkMemory = store::openDraftForkMemoryPreview,
+                            onSelectDraftTopicIntent = store.topicController::setDraftTopicIntent,
+                            onToggleDraftTopicIncludeContext = store.topicController::setDraftTopicIncludeContext,
+                            onOpenDraftTopicInspector = {
+                                state.activeDraftTopicBinding?.let { b ->
+                                    store.topicController.openTopicInspector(b.topicId, b.hostId)
+                                    activeInspectorTab = DesktopInspectorTab.TOPIC
+                                }
+                            },
+                            onClearDraftTopicBinding = store.topicController::clearDraftTopicBinding,
                         )
                         }
                         if (state.appUpdate.showMinimizedProgress) {
@@ -1263,6 +1398,12 @@ internal fun DesktopConsoleApp(
                         onSelectTab = { nextTab ->
                             activeInspectorTab = nextTab
                             when (nextTab) {
+                                DesktopInspectorTab.TOPIC -> {
+                                    val tid = state.topicsUi.inspectedTopicId ?: state.activeSessionTopic?.id
+                                    if (tid != null) {
+                                        store.topicController.openTopicInspector(tid, state.effectiveActiveHostId)
+                                    }
+                                }
                                 DesktopInspectorTab.DIFF -> store.refreshDiffAndCheckpoints()
                                 DesktopInspectorTab.PULL_REQUESTS -> store.refreshGitHubPrList(autoSelectCurrent = true)
                                 DesktopInspectorTab.FILES -> store.browseDirectory()
@@ -1273,6 +1414,23 @@ internal fun DesktopConsoleApp(
                         onOpenWorkspaceDialog = { showWorkspaceDialog = true },
                         onPrefillRevisePrompt = { title ->
                             store.updateSessionDraft("关于方案《$title》，请调整以下部分：", updateMentions = false)
+                        },
+                        onEditTopic = { detail ->
+                            topicEditorRequest = TopicEditorRequest(
+                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                editingTopic = detail,
+                            )
+                        },
+                        onRequestDeleteTopic = { detail ->
+                            deletingTopicTarget = detail.toTopicSummary() to (state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                        },
+                        onNewSessionInTopic = { topic, intent ->
+                            store.topicController.startNewDraftInTopic(
+                                topic = topic,
+                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                intent = intent,
+                            )
+                            focusComposerNonce++
                         },
                         store = store,
                         modifier = Modifier.onFocusChanged { fs ->
@@ -1348,6 +1506,78 @@ internal fun DesktopConsoleApp(
                     testTag = "desktop_right_inspector_pane",
                 ) {
                     when (modalInspectorTab) {
+                        DesktopInspectorTab.TOPIC -> TopicInspectorSheet(
+                            topicsUi = state.topicsUi,
+                            activeSession = state.activeSession,
+                            onRefresh = { store.topicController.refreshInspectedTopic() },
+                            onNewSessionInTopic = { topic, intent ->
+                                activeInspectorTab = null
+                                store.topicController.startNewDraftInTopic(
+                                    topic = topic,
+                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                    intent = intent,
+                                )
+                                focusComposerNonce++
+                            },
+                            onOpenSession = { sid ->
+                                activeInspectorTab = null
+                                store.selectSession(sid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                            },
+                            onUnbindSession = { sid ->
+                                store.topicController.bindSessionToTopic(
+                                    sessionId = sid,
+                                    topicId = null,
+                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                )
+                            },
+                            onOpenDistillSession = { sid, tid ->
+                                store.topicController.openDistillDialog(
+                                    sessionId = sid,
+                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                    targetTopicId = tid,
+                                )
+                            },
+                            onOpenBriefFile = { path ->
+                                store.openLinkedFilePreview(rawTarget = path, baseDirectory = null)
+                            },
+                            onEditTopic = { detail ->
+                                topicEditorRequest = TopicEditorRequest(
+                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                    editingTopic = detail,
+                                )
+                            },
+                            onTogglePin = { detail ->
+                                store.topicController.updateTopic(
+                                    topicId = detail.id,
+                                    pinned = !detail.pinned,
+                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                )
+                            },
+                            onToggleArchive = { detail ->
+                                store.topicController.updateTopic(
+                                    topicId = detail.id,
+                                    status = if (detail.status == TopicStatus.ARCHIVED) TopicStatus.ACTIVE else TopicStatus.ARCHIVED,
+                                    hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                )
+                            },
+                            onRequestDeleteTopic = { detail ->
+                                deletingTopicTarget = detail.toTopicSummary() to (state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                            },
+                            onUpsertItem = { tid, input ->
+                                store.topicController.upsertItem(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                            },
+                            onDeleteItem = { tid, iid ->
+                                store.topicController.deleteItem(tid, iid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                            },
+                            onUpsertDecision = { tid, input ->
+                                store.topicController.upsertDecision(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                            },
+                            onDeleteDecision = { tid, did ->
+                                store.topicController.deleteDecision(tid, did, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                            },
+                            onDismissFeedback = store.topicController::clearFeedback,
+                            showHeaderTitle = true,
+                        )
                         DesktopInspectorTab.DIFF -> DiffAndCheckpointsSheet(
                             state = state,
                             onSelectWorkspace = store::switchDiffWorkspace,
@@ -1814,6 +2044,140 @@ internal fun DesktopConsoleApp(
             )
         }
     }
+
+    val editorReq = topicEditorRequest
+    if (editorReq != null) {
+        DesktopModalFrame(
+            onDismiss = { topicEditorRequest = null },
+            maxWidth = 560.dp,
+            testTag = "desktop_topic_editor_modal",
+        ) {
+            TopicEditorDialogContent(
+                request = editorReq,
+                discoveredBriefs = state.topicsUi.discoveredBriefs,
+                discoveringBriefs = state.topicsUi.discoveringBriefs,
+                busy = state.topicsUi.busy,
+                onDiscoverBriefs = { ws -> store.topicController.discoverBriefs(ws, editorReq.hostId) },
+                onConfirmCreate = { title, ws, goal, brief, linked ->
+                    store.topicController.createTopic(
+                        title = title,
+                        primaryWorkspace = ws,
+                        goal = goal,
+                        briefPath = brief,
+                        linkedWorkspaces = linked.takeIf { it.isNotEmpty() },
+                        bindSessionId = editorReq.promoteSessionId,
+                        hostId = editorReq.hostId,
+                        onCreated = {
+                            topicEditorRequest = null
+                            activeInspectorTab = DesktopInspectorTab.TOPIC
+                        },
+                    )
+                },
+                onConfirmUpdate = { tid, title, goal, brief, clearBrief, linked ->
+                    store.topicController.updateTopic(
+                        topicId = tid,
+                        title = title,
+                        goal = goal,
+                        briefPath = brief,
+                        clearBriefPath = clearBrief.takeIf { it },
+                        linkedWorkspaces = linked,
+                        hostId = editorReq.hostId,
+                        onUpdated = { topicEditorRequest = null },
+                    )
+                },
+                onDismiss = { topicEditorRequest = null },
+            )
+        }
+    }
+
+    val assignTarget = assigningTopicTarget
+    if (assignTarget != null) {
+        val (sess, hostId) = assignTarget
+        DesktopModalFrame(
+            onDismiss = { assigningTopicTarget = null },
+            maxWidth = 520.dp,
+            testTag = "desktop_assign_topic_modal",
+        ) {
+            AssignSessionTopicDialogContent(
+                session = sess,
+                topics = state.topicsForHost(hostId),
+                busy = state.topicsUi.busy,
+                onBind = { tid, role ->
+                    store.topicController.bindSessionToTopic(
+                        sessionId = sess.id,
+                        topicId = tid,
+                        role = role,
+                        hostId = hostId,
+                        onDone = { assigningTopicTarget = null },
+                    )
+                },
+                onCreateNewFromSession = {
+                    assigningTopicTarget = null
+                    topicEditorRequest = TopicEditorRequest(
+                        hostId = hostId,
+                        initialPrimaryWorkspace = sess.worktree?.baseRepoPath
+                            ?: sess.workspaces?.firstOrNull()
+                            ?: sess.cwd,
+                        initialTitle = sess.title,
+                        promoteSessionId = sess.id,
+                    )
+                },
+                onDismiss = { assigningTopicTarget = null },
+            )
+        }
+    }
+
+    if (state.topicsUi.isDistillOpen) {
+        val distillHostId = state.topicsUi.distillHostId ?: state.effectiveActiveHostId
+        val distillSid = state.topicsUi.distillSessionId
+        val distillSess = distillSid?.let { sid ->
+            distillHostId?.let { hid -> state.connectedHosts[hid]?.sessions?.firstOrNull { it.id == sid } }
+                ?: state.sessions.firstOrNull { it.id == sid }
+        }
+        val alreadyBound = distillSess?.topicId != null && distillSess.topicId == state.topicsUi.distillTargetTopicId
+        DesktopModalFrame(
+            onDismiss = store.topicController::closeDistillDialog,
+            maxWidth = 580.dp,
+            testTag = "desktop_distill_topic_modal",
+        ) {
+            DistillToTopicDialogContent(
+                topicsUi = state.topicsUi,
+                topics = state.topicsForHost(distillHostId),
+                sessionIsBoundToTarget = alreadyBound,
+                onSelectTopic = store.topicController::selectDistillTargetTopic,
+                onApply = { tid, decs, items, alsoBind ->
+                    store.topicController.applyDistilledUpdates(
+                        topicId = tid,
+                        decisions = decs,
+                        items = items,
+                        alsoBindSession = alsoBind,
+                        onApplied = {
+                            store.topicController.openTopicInspector(tid, distillHostId)
+                            activeInspectorTab = DesktopInspectorTab.TOPIC
+                        },
+                    )
+                },
+                onDismiss = store.topicController::closeDistillDialog,
+            )
+        }
+    }
+
+    val deleteTarget = deletingTopicTarget
+    if (deleteTarget != null) {
+        val (topic, hostId) = deleteTarget
+        DeleteTopicConfirmDialog(
+            topicTitle = topic.title,
+            onConfirm = {
+                deletingTopicTarget = null
+                store.topicController.deleteTopic(topic.id, hostId) {
+                    if (activeInspectorTab == DesktopInspectorTab.TOPIC && state.topicsUi.inspectedTopicId == topic.id) {
+                        activeInspectorTab = null
+                    }
+                }
+            },
+            onDismiss = { deletingTopicTarget = null },
+        )
+    }
     }
 }
 
@@ -1825,6 +2189,9 @@ private fun DesktopRightInspectorPane(
     onClose: () -> Unit,
     onOpenWorkspaceDialog: () -> Unit,
     onPrefillRevisePrompt: (String) -> Unit,
+    onEditTopic: (dev.lework.protocol.TopicDetail) -> Unit = {},
+    onRequestDeleteTopic: (dev.lework.protocol.TopicDetail) -> Unit = {},
+    onNewSessionInTopic: (TopicSummary, dev.lework.protocol.TopicIntent) -> Unit = { _, _ -> },
     store: ConsoleStore,
     modifier: Modifier = Modifier,
 ) {
@@ -1854,6 +2221,24 @@ private fun DesktopRightInspectorPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
+                        if (
+                            state.activeHubSupportsTopics &&
+                            (state.topicsUi.inspectedTopicId != null || state.activeSessionTopic != null || tab == DesktopInspectorTab.TOPIC)
+                        ) {
+                            val topicAlertDot = (state.topicsUi.inspectedTopic?.p0Count ?: state.activeSessionTopic?.p0Count ?: 0) > 0
+                            LeworkIconActionButton(
+                                icon = LeworkTopicIcon,
+                                tooltip = "专题概览",
+                                active = tab == DesktopInspectorTab.TOPIC,
+                                activeTint = Everforest.Aqua,
+                                showBadgeDot = topicAlertDot,
+                                badgeColor = Everforest.SoftRed,
+                                size = DesktopControlSize,
+                                iconSize = 16.dp,
+                                testTag = "inspector_tab_topic",
+                                onClick = { onSelectTab(DesktopInspectorTab.TOPIC) },
+                            )
+                        }
                         if (state.activeSessionId != null) {
                             LeworkIconActionButton(
                                 icon = Icons.Rounded.Description,
@@ -1922,6 +2307,7 @@ private fun DesktopRightInspectorPane(
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = when (tab) {
+                                DesktopInspectorTab.TOPIC -> "专题概览"
                                 DesktopInspectorTab.ARTIFACTS -> "会话产物"
                                 DesktopInspectorTab.DIFF -> if (state.isFamilyMemberRole) "工作区变更" else "代码变更与快照"
                                 DesktopInspectorTab.PULL_REQUESTS -> "GitHub 拉取请求"
@@ -1954,6 +2340,62 @@ private fun DesktopRightInspectorPane(
                     .padding(top = 6.dp),
             ) {
                 when (tab) {
+                    DesktopInspectorTab.TOPIC -> TopicInspectorSheet(
+                        topicsUi = state.topicsUi,
+                        activeSession = state.activeSession,
+                        onRefresh = { store.topicController.refreshInspectedTopic() },
+                        onNewSessionInTopic = onNewSessionInTopic,
+                        onOpenSession = { sid ->
+                            store.selectSession(sid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                        },
+                        onUnbindSession = { sid ->
+                            store.topicController.bindSessionToTopic(
+                                sessionId = sid,
+                                topicId = null,
+                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                            )
+                        },
+                        onOpenDistillSession = { sid, tid ->
+                            store.topicController.openDistillDialog(
+                                sessionId = sid,
+                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                                targetTopicId = tid,
+                            )
+                        },
+                        onOpenBriefFile = { path ->
+                            store.openLinkedFilePreview(rawTarget = path, baseDirectory = null)
+                        },
+                        onEditTopic = onEditTopic,
+                        onTogglePin = { detail ->
+                            store.topicController.updateTopic(
+                                topicId = detail.id,
+                                pinned = !detail.pinned,
+                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                            )
+                        },
+                        onToggleArchive = { detail ->
+                            store.topicController.updateTopic(
+                                topicId = detail.id,
+                                status = if (detail.status == TopicStatus.ARCHIVED) TopicStatus.ACTIVE else TopicStatus.ARCHIVED,
+                                hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
+                            )
+                        },
+                        onRequestDeleteTopic = onRequestDeleteTopic,
+                        onUpsertItem = { tid, input ->
+                            store.topicController.upsertItem(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                        },
+                        onDeleteItem = { tid, iid ->
+                            store.topicController.deleteItem(tid, iid, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                        },
+                        onUpsertDecision = { tid, input ->
+                            store.topicController.upsertDecision(tid, input, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                        },
+                        onDeleteDecision = { tid, did ->
+                            store.topicController.deleteDecision(tid, did, state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
+                        },
+                        onDismissFeedback = store.topicController::clearFeedback,
+                        showHeaderTitle = false,
+                    )
                     DesktopInspectorTab.DIFF -> DiffAndCheckpointsSheet(
                         state = state,
                         onSelectWorkspace = store::switchDiffWorkspace,

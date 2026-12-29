@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,8 +51,10 @@ import dev.lework.platform.PairedHost
 import dev.lework.platform.epochMillis
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
+import dev.lework.protocol.TopicSummary
 import dev.lework.store.ConnectionStatus
 import dev.lework.store.ConsoleUiState
+import dev.lework.store.ProjectSidebarEntry
 import dev.lework.store.sidebarPluginScope
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.SessionHostSection
@@ -63,8 +66,10 @@ import dev.lework.store.hostScopedKey
 import dev.lework.store.resolveAggregatedAutomationBadges
 import dev.lework.store.resolveAggregatedTodayTokensHint
 import kotlinx.coroutines.flow.first
+import dev.lework.ui.DesktopTopicSidebarRow
 import dev.lework.ui.EngineGlyphIcon
 import dev.lework.ui.Everforest
+import dev.lework.ui.LeworkTopicIcon
 import dev.lework.ui.LocalSidebarAnimationPhase
 import dev.lework.ui.ModalEscapeEffect
 import dev.lework.ui.ProvideSidebarAnimationPhase
@@ -73,6 +78,8 @@ import dev.lework.ui.formatTokenCompact
 import dev.lework.ui.RenameHostDialog
 import dev.lework.ui.SidebarAppUpdateBanner
 import dev.lework.ui.SidebarHeaderActivityBadges
+import dev.lework.ui.SidebarNoiseBucketRow
+import dev.lework.ui.TopicRoleBadgePill
 import dev.lework.ui.rememberImeSafeTextFieldSync
 import dev.lework.ui.SidebarRunningFilterPill
 import dev.lework.ui.SidebarSessionLeadingIndicator
@@ -253,14 +260,60 @@ internal fun resolveDesktopSidebarActiveItemTarget(
                 // item(key = "grp_${group.key}")
                 index++
                 if (!collapsed) {
-                    for (sess in group.sessions) {
-                        if (state.isActiveSession(sess.id, groupHostId)) {
-                            return DesktopSidebarScrollTarget(
-                                key = hostScopedKey(group.hostId, sess.id),
-                                lazyIndex = index,
-                            )
+                    val breakdown = group.topicBreakdown
+                    if (breakdown != null && breakdown.hasTopics) {
+                        for (entry in breakdown.entries) {
+                            when (entry) {
+                                is ProjectSidebarEntry.TopicEntry -> {
+                                    index++
+                                    if (!state.isTopicCollapsed(groupHostId, entry.group.topic.id)) {
+                                        for (sess in entry.group.sessions) {
+                                            if (state.isActiveSession(sess.id, groupHostId)) {
+                                                return DesktopSidebarScrollTarget(
+                                                    key = hostScopedKey(group.hostId, sess.id),
+                                                    lazyIndex = index,
+                                                )
+                                            }
+                                            index++
+                                        }
+                                    }
+                                }
+                                is ProjectSidebarEntry.SessionEntry -> {
+                                    val sess = entry.session
+                                    if (state.isActiveSession(sess.id, groupHostId)) {
+                                        return DesktopSidebarScrollTarget(
+                                            key = hostScopedKey(group.hostId, sess.id),
+                                            lazyIndex = index,
+                                        )
+                                    }
+                                    index++
+                                }
+                            }
                         }
-                        index++
+                        if (breakdown.collapsibleNoiseSessions.isNotEmpty()) {
+                            index++
+                            if (state.isNoiseProjectExpanded(group.key)) {
+                                for (sess in breakdown.collapsibleNoiseSessions) {
+                                    if (state.isActiveSession(sess.id, groupHostId)) {
+                                        return DesktopSidebarScrollTarget(
+                                            key = hostScopedKey(group.hostId, sess.id),
+                                            lazyIndex = index,
+                                        )
+                                    }
+                                    index++
+                                }
+                            }
+                        }
+                    } else {
+                        for (sess in group.sessions) {
+                            if (state.isActiveSession(sess.id, groupHostId)) {
+                                return DesktopSidebarScrollTarget(
+                                    key = hostScopedKey(group.hostId, sess.id),
+                                    lazyIndex = index,
+                                )
+                            }
+                            index++
+                        }
                     }
                 }
             }
@@ -272,14 +325,60 @@ internal fun resolveDesktopSidebarActiveItemTarget(
             // item(key = "grp_${group.key}")
             index++
             if (!collapsed) {
-                for (sess in group.sessions) {
-                    if (state.isActiveSession(sess.id, groupHostId)) {
-                        return DesktopSidebarScrollTarget(
-                            key = hostScopedKey(group.hostId, sess.id),
-                            lazyIndex = index,
-                        )
+                val breakdown = group.topicBreakdown
+                if (breakdown != null && breakdown.hasTopics) {
+                    for (entry in breakdown.entries) {
+                        when (entry) {
+                            is ProjectSidebarEntry.TopicEntry -> {
+                                index++
+                                if (!state.isTopicCollapsed(groupHostId, entry.group.topic.id)) {
+                                    for (sess in entry.group.sessions) {
+                                        if (state.isActiveSession(sess.id, groupHostId)) {
+                                            return DesktopSidebarScrollTarget(
+                                                key = hostScopedKey(group.hostId, sess.id),
+                                                lazyIndex = index,
+                                            )
+                                        }
+                                        index++
+                                    }
+                                }
+                            }
+                            is ProjectSidebarEntry.SessionEntry -> {
+                                val sess = entry.session
+                                if (state.isActiveSession(sess.id, groupHostId)) {
+                                    return DesktopSidebarScrollTarget(
+                                        key = hostScopedKey(group.hostId, sess.id),
+                                        lazyIndex = index,
+                                    )
+                                }
+                                index++
+                            }
+                        }
                     }
-                    index++
+                    if (breakdown.collapsibleNoiseSessions.isNotEmpty()) {
+                        index++
+                        if (state.isNoiseProjectExpanded(group.key)) {
+                            for (sess in breakdown.collapsibleNoiseSessions) {
+                                if (state.isActiveSession(sess.id, groupHostId)) {
+                                    return DesktopSidebarScrollTarget(
+                                        key = hostScopedKey(group.hostId, sess.id),
+                                        lazyIndex = index,
+                                    )
+                                }
+                                index++
+                            }
+                        }
+                    }
+                } else {
+                    for (sess in group.sessions) {
+                        if (state.isActiveSession(sess.id, groupHostId)) {
+                            return DesktopSidebarScrollTarget(
+                                key = hostScopedKey(group.hostId, sess.id),
+                                lazyIndex = index,
+                            )
+                        }
+                        index++
+                    }
                 }
             }
         }
@@ -354,6 +453,18 @@ internal fun DesktopSidebar(
     onToggleArchiveSessionOnHost: (sessionId: String, archived: Boolean, hostId: String?) -> Unit = { sid, archived, _ ->
         onToggleArchiveSession(sid, archived)
     },
+    onToggleTopicCollapsed: (topicId: String, hostId: String?) -> Unit = { _, _ -> },
+    onInspectTopic: (topicId: String, hostId: String?) -> Unit = { _, _ -> },
+    onNewSessionInTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onRequestCreateTopicInWorkspace: (workspacePath: String, hostId: String?) -> Unit = { _, _ -> },
+    onRequestPromoteSessionToTopic: (session: SessionMeta, hostId: String?) -> Unit = { _, _ -> },
+    onRequestAssignSessionTopic: (session: SessionMeta, hostId: String?) -> Unit = { _, _ -> },
+    onRequestDistillSessionToTopic: (session: SessionMeta, hostId: String?) -> Unit = { _, _ -> },
+    onTogglePinTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onRequestEditTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onToggleArchiveTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onRequestDeleteTopic: (topic: TopicSummary, hostId: String?) -> Unit = { _, _ -> },
+    onToggleNoiseExpanded: (projectKey: String) -> Unit = {},
     onOpenAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
 ) {
@@ -1692,55 +1803,51 @@ internal fun DesktopSidebar(
                                         group = group,
                                         collapsed = collapsed,
                                         showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
+                                        showNewTopicAction = !group.isFallback && group.fullPath.isNotEmpty() && state.hostSupportsTopics(groupHostId),
                                         showRemoveButton = group.isPinnedProject &&
                                             group.fullPath.isNotEmpty() &&
                                             (groupHostId == null || groupHostId == state.effectiveActiveHostId),
                                         showHostBadge = false,
                                         nestedInHostSection = true,
                                         onToggleCollapse = {
-                                            if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
+                                            if (group.sessions.isEmpty() && group.topicBreakdown?.hasTopics != true && group.fullPath.isNotEmpty()) {
                                                 onNewSessionInHostWorkspace(group.fullPath, groupHostId)
                                             } else {
                                                 onToggleProjectGroupCollapsed(group.key)
                                             }
                                         },
                                         onNewSessionInProject = { onNewSessionInHostWorkspace(group.fullPath, groupHostId) },
+                                        onNewTopicInProject = { onRequestCreateTopicInWorkspace(group.fullPath, groupHostId) },
                                         onRemoveProject = { removingProjectGroup = group },
                                     )
                                 }
                                 if (!collapsed) {
-                                    items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
-                                        val isUnread = !sess.archived &&
-                                            sess.state != SessionState.RUNNING &&
-                                            sess.state != SessionState.WAITING_PERMISSION &&
-                                            state.isSessionUnread(sess.id, groupHostId)
-                                        DesktopSessionRow(
-                                            session = sess,
-                                            selected = state.isActiveSession(sess.id, groupHostId),
-                                            isPinned = false,
-                                            allowPin = true,
-                                            isUnread = isUnread,
-                                            groupedProjectDisplayName = group.displayName,
-                                            nestedInHostSection = true,
-                                            draftPreview = state.draftPreviewFor(sess.id, groupHostId),
-                                            onClick = {
-                                                showHostSwitcher = false
-                                                onSelectSessionOnHost(sess.id, groupHostId)
-                                            },
-                                            onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
-                                            onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
-                                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
-                                            onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
-                                            onFork = if (state.canForkSession(sess, groupHostId)) {
-                                                { onRequestForkSessionOnHost(sess, groupHostId) }
-                                            } else {
-                                                null
-                                            },
-                                            onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
-                                            onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
-                                            onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
-                                        )
-                                    }
+                                    desktopProjectGroupEntries(
+                                        state = state,
+                                        group = group,
+                                        groupHostId = groupHostId,
+                                        nestedInHostSection = true,
+                                        onDismissHostSwitcher = { showHostSwitcher = false },
+                                        onSelectSessionOnHost = onSelectSessionOnHost,
+                                        onTogglePinSessionOnHost = onTogglePinSessionOnHost,
+                                        onRequestRenameSessionOnHost = onRequestRenameSessionOnHost,
+                                        onRequestMoveSessionWorkspaceOnHost = onRequestMoveSessionWorkspaceOnHost,
+                                        onRequestForkSessionOnHost = onRequestForkSessionOnHost,
+                                        onToggleArchiveSessionOnHost = onToggleArchiveSessionOnHost,
+                                        onMarkSessionRead = onMarkSessionRead,
+                                        onMarkSessionUnread = onMarkSessionUnread,
+                                        onToggleTopicCollapsed = onToggleTopicCollapsed,
+                                        onInspectTopic = onInspectTopic,
+                                        onNewSessionInTopic = onNewSessionInTopic,
+                                        onRequestPromoteSessionToTopic = onRequestPromoteSessionToTopic,
+                                        onRequestAssignSessionTopic = onRequestAssignSessionTopic,
+                                        onRequestDistillSessionToTopic = onRequestDistillSessionToTopic,
+                                        onTogglePinTopic = onTogglePinTopic,
+                                        onRequestEditTopic = onRequestEditTopic,
+                                        onToggleArchiveTopic = onToggleArchiveTopic,
+                                        onRequestDeleteTopic = onRequestDeleteTopic,
+                                        onToggleNoiseExpanded = onToggleNoiseExpanded,
+                                    )
                                 }
                             }
                         }
@@ -1754,53 +1861,50 @@ internal fun DesktopSidebar(
                                 group = group,
                                 collapsed = collapsed,
                                 showNewSessionButton = !group.isFallback && group.fullPath.isNotEmpty(),
+                                showNewTopicAction = !group.isFallback && group.fullPath.isNotEmpty() && state.hostSupportsTopics(groupHostId),
                                 showRemoveButton = group.isPinnedProject &&
                                     group.fullPath.isNotEmpty() &&
                                     (groupHostId == null || groupHostId == state.effectiveActiveHostId),
                                 showHostBadge = false,
                                 onToggleCollapse = {
-                                    if (group.sessions.isEmpty() && group.fullPath.isNotEmpty()) {
+                                    if (group.sessions.isEmpty() && group.topicBreakdown?.hasTopics != true && group.fullPath.isNotEmpty()) {
                                         onNewSessionInHostWorkspace(group.fullPath, groupHostId)
                                     } else {
                                         onToggleProjectGroupCollapsed(group.key)
                                     }
                                 },
                                 onNewSessionInProject = { onNewSessionInHostWorkspace(group.fullPath, groupHostId) },
+                                onNewTopicInProject = { onRequestCreateTopicInWorkspace(group.fullPath, groupHostId) },
                                 onRemoveProject = { removingProjectGroup = group },
                             )
                         }
                         if (!collapsed) {
-                            items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
-                                val isUnread = !sess.archived &&
-                                    sess.state != SessionState.RUNNING &&
-                                    sess.state != SessionState.WAITING_PERMISSION &&
-                                    state.isSessionUnread(sess.id, groupHostId)
-                                DesktopSessionRow(
-                                    session = sess,
-                                    selected = state.isActiveSession(sess.id, groupHostId),
-                                    isPinned = false,
-                                    allowPin = true,
-                                    isUnread = isUnread,
-                                    groupedProjectDisplayName = group.displayName,
-                                    draftPreview = state.draftPreviewFor(sess.id, groupHostId),
-                                    onClick = {
-                                        showHostSwitcher = false
-                                        onSelectSessionOnHost(sess.id, groupHostId)
-                                    },
-                                    onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
-                                    onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
-                                    allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
-                                    onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
-                                    onFork = if (state.canForkSession(sess, groupHostId)) {
-                                        { onRequestForkSessionOnHost(sess, groupHostId) }
-                                    } else {
-                                        null
-                                    },
-                                    onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
-                                    onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
-                                    onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
-                                )
-                            }
+                            desktopProjectGroupEntries(
+                                state = state,
+                                group = group,
+                                groupHostId = groupHostId,
+                                nestedInHostSection = false,
+                                onDismissHostSwitcher = { showHostSwitcher = false },
+                                onSelectSessionOnHost = onSelectSessionOnHost,
+                                onTogglePinSessionOnHost = onTogglePinSessionOnHost,
+                                onRequestRenameSessionOnHost = onRequestRenameSessionOnHost,
+                                onRequestMoveSessionWorkspaceOnHost = onRequestMoveSessionWorkspaceOnHost,
+                                onRequestForkSessionOnHost = onRequestForkSessionOnHost,
+                                onToggleArchiveSessionOnHost = onToggleArchiveSessionOnHost,
+                                onMarkSessionRead = onMarkSessionRead,
+                                onMarkSessionUnread = onMarkSessionUnread,
+                                onToggleTopicCollapsed = onToggleTopicCollapsed,
+                                onInspectTopic = onInspectTopic,
+                                onNewSessionInTopic = onNewSessionInTopic,
+                                onRequestPromoteSessionToTopic = onRequestPromoteSessionToTopic,
+                                onRequestAssignSessionTopic = onRequestAssignSessionTopic,
+                                onRequestDistillSessionToTopic = onRequestDistillSessionToTopic,
+                                onTogglePinTopic = onTogglePinTopic,
+                                onRequestEditTopic = onRequestEditTopic,
+                                onToggleArchiveTopic = onToggleArchiveTopic,
+                                onRequestDeleteTopic = onRequestDeleteTopic,
+                                onToggleNoiseExpanded = onToggleNoiseExpanded,
+                            )
                         }
                     }
                 } else {
@@ -2470,22 +2574,247 @@ private fun DesktopHostSectionHeader(
     }
 }
 
+private fun LazyListScope.desktopProjectGroupEntries(
+    state: ConsoleUiState,
+    group: SessionProjectGroup,
+    groupHostId: String?,
+    nestedInHostSection: Boolean,
+    onDismissHostSwitcher: () -> Unit,
+    onSelectSessionOnHost: (String, String?) -> Unit,
+    onTogglePinSessionOnHost: (String, String?) -> Unit,
+    onRequestRenameSessionOnHost: (SessionMeta, String?) -> Unit,
+    onRequestMoveSessionWorkspaceOnHost: (SessionMeta, String?) -> Unit,
+    onRequestForkSessionOnHost: (SessionMeta, String?) -> Unit,
+    onToggleArchiveSessionOnHost: (String, Boolean, String?) -> Unit,
+    onMarkSessionRead: (String, String?) -> Unit,
+    onMarkSessionUnread: (String, String?) -> Unit,
+    onToggleTopicCollapsed: (String, String?) -> Unit,
+    onInspectTopic: (String, String?) -> Unit,
+    onNewSessionInTopic: (TopicSummary, String?) -> Unit,
+    onRequestPromoteSessionToTopic: (SessionMeta, String?) -> Unit,
+    onRequestAssignSessionTopic: (SessionMeta, String?) -> Unit,
+    onRequestDistillSessionToTopic: (SessionMeta, String?) -> Unit,
+    onTogglePinTopic: (TopicSummary, String?) -> Unit,
+    onRequestEditTopic: (TopicSummary, String?) -> Unit,
+    onToggleArchiveTopic: (TopicSummary, String?) -> Unit,
+    onRequestDeleteTopic: (TopicSummary, String?) -> Unit,
+    onToggleNoiseExpanded: (String) -> Unit,
+) {
+    val supportsTopics = state.hostSupportsTopics(groupHostId)
+    val breakdown = group.topicBreakdown
+    if (breakdown != null && breakdown.hasTopics) {
+        for (entry in breakdown.entries) {
+            when (entry) {
+                is ProjectSidebarEntry.TopicEntry -> {
+                    val topicGroup = entry.group
+                    val topic = topicGroup.topic
+                    val topicCollapsed = state.isTopicCollapsed(groupHostId, topic.id)
+                    item(key = "topic_${group.hostId}_${topic.id}") {
+                        DesktopTopicSidebarRow(
+                            group = topicGroup,
+                            collapsed = topicCollapsed,
+                            inspected = state.topicsUi.inspectedTopicId == topic.id &&
+                                (state.topicsUi.inspectedTopicHostId == null || state.topicsUi.inspectedTopicHostId == groupHostId),
+                            nestedInHostSection = nestedInHostSection,
+                            onToggleCollapse = { onToggleTopicCollapsed(topic.id, groupHostId) },
+                            onInspectTopic = {
+                                onDismissHostSwitcher()
+                                onInspectTopic(topic.id, groupHostId)
+                            },
+                            onNewSessionInTopic = {
+                                onDismissHostSwitcher()
+                                onNewSessionInTopic(topic, groupHostId)
+                            },
+                            onTogglePin = { onTogglePinTopic(topic, groupHostId) },
+                            onEditTopic = { onRequestEditTopic(topic, groupHostId) },
+                            onToggleArchive = { onToggleArchiveTopic(topic, groupHostId) },
+                            onDeleteTopic = { onRequestDeleteTopic(topic, groupHostId) },
+                        )
+                    }
+                    if (!topicCollapsed) {
+                        items(topicGroup.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+                            val isUnread = !sess.archived &&
+                                sess.state != SessionState.RUNNING &&
+                                sess.state != SessionState.WAITING_PERMISSION &&
+                                state.isSessionUnread(sess.id, groupHostId)
+                            DesktopSessionRow(
+                                session = sess,
+                                selected = state.isActiveSession(sess.id, groupHostId),
+                                isPinned = false,
+                                allowPin = true,
+                                isUnread = isUnread,
+                                groupedProjectDisplayName = group.displayName,
+                                nestedInHostSection = nestedInHostSection,
+                                nestedInTopic = true,
+                                draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                                onClick = {
+                                    onDismissHostSwitcher()
+                                    onSelectSessionOnHost(sess.id, groupHostId)
+                                },
+                                onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
+                                onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                                allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                                onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                                onFork = if (state.canForkSession(sess, groupHostId)) {
+                                    { onRequestForkSessionOnHost(sess, groupHostId) }
+                                } else {
+                                    null
+                                },
+                                showTopicActions = supportsTopics,
+                                onInspectSessionTopic = { onInspectTopic(topic.id, groupHostId) },
+                                onAssignToTopic = { onRequestAssignSessionTopic(sess, groupHostId) },
+                                onDistillToTopic = { onRequestDistillSessionToTopic(sess, groupHostId) },
+                                onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
+                                onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
+                                onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
+                            )
+                        }
+                    }
+                }
+                is ProjectSidebarEntry.SessionEntry -> {
+                    val sess = entry.session
+                    item(key = hostScopedKey(group.hostId, sess.id)) {
+                        val isUnread = !sess.archived &&
+                            sess.state != SessionState.RUNNING &&
+                            sess.state != SessionState.WAITING_PERMISSION &&
+                            state.isSessionUnread(sess.id, groupHostId)
+                        DesktopSessionRow(
+                            session = sess,
+                            selected = state.isActiveSession(sess.id, groupHostId),
+                            isPinned = false,
+                            allowPin = true,
+                            isUnread = isUnread,
+                            groupedProjectDisplayName = group.displayName,
+                            nestedInHostSection = nestedInHostSection,
+                            draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                            onClick = {
+                                onDismissHostSwitcher()
+                                onSelectSessionOnHost(sess.id, groupHostId)
+                            },
+                            onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
+                            onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                            allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                            onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                            onFork = if (state.canForkSession(sess, groupHostId)) {
+                                { onRequestForkSessionOnHost(sess, groupHostId) }
+                            } else {
+                                null
+                            },
+                            showTopicActions = supportsTopics,
+                            onPromoteToTopic = { onRequestPromoteSessionToTopic(sess, groupHostId) },
+                            onAssignToTopic = { onRequestAssignSessionTopic(sess, groupHostId) },
+                            onDistillToTopic = { onRequestDistillSessionToTopic(sess, groupHostId) },
+                            onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
+                            onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
+                            onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
+                        )
+                    }
+                }
+            }
+        }
+        if (breakdown.collapsibleNoiseSessions.isNotEmpty()) {
+            val noiseExpanded = state.isNoiseProjectExpanded(group.key)
+            item(key = "noise_${group.key}") {
+                SidebarNoiseBucketRow(
+                    projectKey = group.key,
+                    count = breakdown.collapsibleNoiseSessions.size,
+                    expanded = noiseExpanded,
+                    nestedInHostSection = nestedInHostSection,
+                    onToggle = { onToggleNoiseExpanded(group.key) },
+                )
+            }
+            if (noiseExpanded) {
+                items(breakdown.collapsibleNoiseSessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+                    DesktopSessionRow(
+                        session = sess,
+                        selected = state.isActiveSession(sess.id, groupHostId),
+                        isPinned = false,
+                        allowPin = true,
+                        isUnread = false,
+                        groupedProjectDisplayName = group.displayName,
+                        nestedInHostSection = nestedInHostSection,
+                        draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                        onClick = {
+                            onDismissHostSwitcher()
+                            onSelectSessionOnHost(sess.id, groupHostId)
+                        },
+                        onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
+                        onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                        allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                        onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                        onFork = null,
+                        showTopicActions = supportsTopics,
+                        onAssignToTopic = { onRequestAssignSessionTopic(sess, groupHostId) },
+                        onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
+                        onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
+                        onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
+                    )
+                }
+            }
+        }
+    } else {
+        items(group.sessions, key = { hostScopedKey(group.hostId, it.id) }) { sess ->
+            val isUnread = !sess.archived &&
+                sess.state != SessionState.RUNNING &&
+                sess.state != SessionState.WAITING_PERMISSION &&
+                state.isSessionUnread(sess.id, groupHostId)
+            DesktopSessionRow(
+                session = sess,
+                selected = state.isActiveSession(sess.id, groupHostId),
+                isPinned = false,
+                allowPin = true,
+                isUnread = isUnread,
+                groupedProjectDisplayName = group.displayName,
+                nestedInHostSection = nestedInHostSection,
+                draftPreview = state.draftPreviewFor(sess.id, groupHostId),
+                onClick = {
+                    onDismissHostSwitcher()
+                    onSelectSessionOnHost(sess.id, groupHostId)
+                },
+                onTogglePin = { onTogglePinSessionOnHost(sess.id, groupHostId) },
+                onRename = { onRequestRenameSessionOnHost(sess, groupHostId) },
+                allowMoveWorkspace = state.canMoveActiveSessionWorkspace,
+                onMoveWorkspace = { onRequestMoveSessionWorkspaceOnHost(sess, groupHostId) },
+                onFork = if (state.canForkSession(sess, groupHostId)) {
+                    { onRequestForkSessionOnHost(sess, groupHostId) }
+                } else {
+                    null
+                },
+                showTopicActions = supportsTopics,
+                onPromoteToTopic = { onRequestPromoteSessionToTopic(sess, groupHostId) },
+                onAssignToTopic = { onRequestAssignSessionTopic(sess, groupHostId) },
+                onDistillToTopic = if (state.topicsForHost(groupHostId).isNotEmpty()) {
+                    { onRequestDistillSessionToTopic(sess, groupHostId) }
+                } else {
+                    null
+                },
+                onToggleArchive = { onToggleArchiveSessionOnHost(sess.id, !sess.archived, groupHostId) },
+                onMarkRead = { onMarkSessionRead(sess.id, groupHostId) },
+                onMarkUnread = { onMarkSessionUnread(sess.id, groupHostId) },
+            )
+        }
+    }
+}
+
 @Composable
 private fun DesktopProjectGroupHeader(
     group: SessionProjectGroup,
     collapsed: Boolean,
     showNewSessionButton: Boolean,
+    showNewTopicAction: Boolean = false,
     showRemoveButton: Boolean = false,
     showHostBadge: Boolean = false,
     nestedInHostSection: Boolean = false,
     onToggleCollapse: () -> Unit,
     onNewSessionInProject: () -> Unit,
+    onNewTopicInProject: () -> Unit = {},
     onRemoveProject: () -> Unit = {},
 ) {
     val hoverSource = remember { MutableInteractionSource() }
     val hovered by hoverSource.collectIsHoveredAsState()
-    val hasSessions = group.sessions.isNotEmpty()
+    val hasSessions = group.sessions.isNotEmpty() || group.topicBreakdown?.hasTopics == true
 
+    val rowContent: @Composable () -> Unit = {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2573,6 +2902,22 @@ private fun DesktopProjectGroupHeader(
                 }
             }
         }
+        val totalP0 = group.topicBreakdown?.totalP0Count ?: 0
+        if (collapsed && totalP0 > 0) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Everforest.BgRed,
+            ) {
+                Text(
+                    text = "P0·$totalP0",
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Everforest.SoftRed,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
         SidebarHeaderActivityBadges(
             runningCount = group.runningCount,
             waitingCount = group.waitingPermissionCount,
@@ -2639,6 +2984,41 @@ private fun DesktopProjectGroupHeader(
             }
         }
     }
+    }
+    if (showNewTopicAction || showNewSessionButton) {
+        LeworkDesktopContextMenuHost(
+            modifier = Modifier.fillMaxWidth(),
+            entriesProvider = {
+                buildList {
+                    if (showNewSessionButton) {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "proj_new_session_${group.key}",
+                                label = "在 ${group.displayName} 中新建会话",
+                                icon = Icons.Rounded.Add,
+                                onClick = onNewSessionInProject,
+                            ),
+                        )
+                    }
+                    if (showNewTopicAction) {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "proj_new_topic_${group.key}",
+                                label = "新建专题…",
+                                icon = LeworkTopicIcon,
+                                accent = true,
+                                onClick = onNewTopicInProject,
+                            ),
+                        )
+                    }
+                }
+            },
+        ) {
+            rowContent()
+        }
+    } else {
+        rowContent()
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2651,6 +3031,7 @@ private fun DesktopSessionRow(
     isUnread: Boolean = false,
     groupedProjectDisplayName: String? = null,
     nestedInHostSection: Boolean = false,
+    nestedInTopic: Boolean = false,
     hostDisplayName: String? = null,
     draftPreview: String? = null,
     onClick: () -> Unit,
@@ -2659,6 +3040,11 @@ private fun DesktopSessionRow(
     allowMoveWorkspace: Boolean = true,
     onMoveWorkspace: () -> Unit = {},
     onFork: (() -> Unit)? = null,
+    showTopicActions: Boolean = false,
+    onInspectSessionTopic: (() -> Unit)? = null,
+    onPromoteToTopic: (() -> Unit)? = null,
+    onAssignToTopic: (() -> Unit)? = null,
+    onDistillToTopic: (() -> Unit)? = null,
     onToggleArchive: () -> Unit,
     onMarkRead: () -> Unit = {},
     onMarkUnread: () -> Unit = {},
@@ -2703,8 +3089,17 @@ private fun DesktopSessionRow(
                     end = Offset(guideX, size.height),
                     strokeWidth = 1.dp.toPx(),
                 )
+                if (nestedInTopic) {
+                    val topicGuideX = 21.dp.toPx()
+                    drawLine(
+                        color = Everforest.Aqua.copy(alpha = 0.28f),
+                        start = Offset(topicGuideX, 0f),
+                        end = Offset(topicGuideX, size.height),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
             }
-            .padding(start = 15.dp)
+            .padding(start = if (nestedInTopic) 27.dp else 15.dp)
     } else {
         Modifier
     }
@@ -2767,6 +3162,51 @@ private fun DesktopSessionRow(
                         ),
                     )
                 }
+                if (showTopicActions && !session.archived) {
+                    add(LeworkContextMenuEntry.Divider)
+                    if (onInspectSessionTopic != null) {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "inspect_session_topic_${session.id}",
+                                label = "查看所属专题",
+                                icon = LeworkTopicIcon,
+                                accent = true,
+                                onClick = onInspectSessionTopic,
+                            ),
+                        )
+                    }
+                    if (onPromoteToTopic != null && session.topicId.isNullOrBlank()) {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "promote_topic_${session.id}",
+                                label = "升级为专题…",
+                                icon = LeworkTopicIcon,
+                                accent = true,
+                                onClick = onPromoteToTopic,
+                            ),
+                        )
+                    }
+                    if (onAssignToTopic != null) {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "assign_topic_${session.id}",
+                                label = if (session.topicId.isNullOrBlank()) "归入专题…" else "更换或移出专题…",
+                                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                onClick = onAssignToTopic,
+                            ),
+                        )
+                    }
+                    if (onDistillToTopic != null) {
+                        add(
+                            LeworkContextMenuEntry.Action(
+                                id = "distill_topic_${session.id}",
+                                label = "沉淀要点到专题…",
+                                icon = Icons.Rounded.AutoAwesome,
+                                onClick = onDistillToTopic,
+                            ),
+                        )
+                    }
+                }
                 if (allowMoveWorkspace && session.worktree == null) {
                     add(
                         LeworkContextMenuEntry.Action(
@@ -2820,14 +3260,23 @@ private fun DesktopSessionRow(
             ) {
             SidebarSessionLeadingIndicator(session = session)
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = session.title,
-                    fontSize = 13.sp,
-                    color = titleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = if (selected || effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (nestedInTopic && session.topicRole != null) {
+                        TopicRoleBadgePill(role = session.topicRole)
+                    }
+                    Text(
+                        text = session.title,
+                        fontSize = 13.sp,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (selected || effectiveUnread) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
                 Text(
                     text = subtitleAnnotated,
                     fontSize = 11.sp,

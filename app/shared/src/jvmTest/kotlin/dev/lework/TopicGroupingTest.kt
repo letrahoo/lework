@@ -11,7 +11,9 @@ import dev.lework.protocol.TopicStatus
 import dev.lework.protocol.TopicSummary
 import dev.lework.protocol.WORK_TOPICS_CAPABILITY
 import dev.lework.protocol.decodeIncomingRpcFrame
+import dev.lework.store.ProjectSidebarEntry
 import dev.lework.store.buildProjectTopicBreakdowns
+import dev.lework.store.buildSessionProjectGroups
 import dev.lework.store.isCollapsibleNoiseSession
 import dev.lework.store.topicRoleLabel
 import kotlin.test.Test
@@ -193,5 +195,77 @@ class TopicGroupingTest {
         assertEquals("AI UGC 私有预览", frame.topics.single().title)
         assertEquals(2, frame.topics.single().p0Count)
         assertTrue(ProtocolJson.encodeToString(TopicSummary.serializer(), frame.topics.single()).contains("topic_1"))
+    }
+
+    @Test
+    fun `interleaves topics and standalone sessions as equal siblings sorted by pinned then recency`() {
+        val pinnedTopic = TopicSummary(
+            id = "topic_pinned",
+            title = "长期置顶专题",
+            primaryWorkspace = "/work/demo",
+            status = TopicStatus.ACTIVE,
+            pinned = true,
+            createdAt = 100L,
+            updatedAt = 200L,
+        )
+        val unpinnedTopic = TopicSummary(
+            id = "topic_regular",
+            title = "普通活跃专题",
+            primaryWorkspace = "/work/demo",
+            status = TopicStatus.ACTIVE,
+            pinned = false,
+            createdAt = 100L,
+            updatedAt = 300L,
+        )
+        val topicChild = session(
+            id = "s_in_topic",
+            cwd = "/work/demo",
+            title = "专题内子会话",
+            topicId = "topic_regular",
+            updatedAt = 500L,
+        )
+        val newerStandalone = session(
+            id = "s_newer",
+            cwd = "/work/demo",
+            title = "刚刚聊过的独立会话",
+            updatedAt = 900L,
+        )
+        val olderStandalone = session(
+            id = "s_older",
+            cwd = "/work/demo",
+            title = "较早的独立会话",
+            updatedAt = 400L,
+        )
+
+        val groups = buildSessionProjectGroups(
+            sessions = listOf(topicChild, newerStandalone, olderStandalone),
+            topics = listOf(pinnedTopic, unpinnedTopic),
+        )
+        assertEquals(1, groups.size)
+        val breakdown = groups.single().topicBreakdown
+        assertTrue(breakdown != null && breakdown.hasTopics)
+
+        // Expected sibling order:
+        // 1. Pinned topic (always first)
+        // 2. Newer standalone session (updatedAt = 900)
+        // 3. Unpinned topic (effective latestUpdatedAt = max(300, child 500) = 500)
+        // 4. Older standalone session (updatedAt = 400)
+        assertEquals(
+            listOf("topic_topic_pinned", "sess_s_newer", "topic_topic_regular", "sess_s_older"),
+            breakdown.entries.map { it.stableKey },
+        )
+        assertIs<ProjectSidebarEntry.TopicEntry>(breakdown.entries[0])
+        assertIs<ProjectSidebarEntry.SessionEntry>(breakdown.entries[1])
+        assertIs<ProjectSidebarEntry.TopicEntry>(breakdown.entries[2])
+        assertIs<ProjectSidebarEntry.SessionEntry>(breakdown.entries[3])
+    }
+
+    @Test
+    fun `keeps project group completely unchanged with null topicBreakdown when no topics exist`() {
+        val standalone = session(id = "s_1", cwd = "/work/plain", title = "普通会话", updatedAt = 1000L)
+        val groups = buildSessionProjectGroups(sessions = listOf(standalone), topics = emptyList())
+        assertEquals(1, groups.size)
+        assertEquals(null, groups.single().topicBreakdown)
+        assertEquals(listOf("s_1"), groups.single().sessions.map { it.id })
     }
 }

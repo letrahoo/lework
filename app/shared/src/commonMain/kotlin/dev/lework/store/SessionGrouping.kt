@@ -2,6 +2,7 @@ package dev.lework.store
 
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
+import dev.lework.protocol.TopicSummary
 import dev.lework.protocol.Workspace
 
 enum class SidebarGroupingMode {
@@ -51,6 +52,7 @@ data class SessionProjectGroup(
     val unreadCount: Int = 0,
     val hostId: String = "",
     val hostDisplayName: String? = null,
+    val topicBreakdown: ProjectTopicBreakdown? = null,
 )
 
 internal fun normalizeProjectPath(raw: String): String {
@@ -151,12 +153,29 @@ internal fun collectKnownProjectRoots(
 internal fun buildSessionProjectGroups(
     sessions: List<SessionMeta>,
     workspaces: List<Workspace> = emptyList(),
+    topics: List<TopicSummary> = emptyList(),
     hasDraftForSession: (String) -> Boolean = { false },
     isUnreadForSession: (String) -> Boolean = { false },
     prioritizeActiveProjects: Boolean = true,
     includePinnedWorkspaces: Boolean = false,
     pinnedWorkspaceSearchQuery: String = "",
+    includeArchivedTopics: Boolean = false,
+    requireTopicMatchesFilter: Boolean = false,
 ): List<SessionProjectGroup> {
+    if (topics.isNotEmpty()) {
+        return buildProjectTopicBreakdowns(
+            sessions = sessions,
+            topics = topics,
+            workspaces = workspaces,
+            hasDraftForSession = hasDraftForSession,
+            isUnreadForSession = isUnreadForSession,
+            includeArchivedTopics = includeArchivedTopics,
+            includePinnedWorkspaces = includePinnedWorkspaces,
+            pinnedWorkspaceSearchQuery = pinnedWorkspaceSearchQuery,
+            topicSearchQuery = pinnedWorkspaceSearchQuery,
+            requireTopicMatchesFilter = requireTopicMatchesFilter,
+        ).map { it.projectGroup }
+    }
     val pinnedPaths = LinkedHashSet<String>()
     for (ws in workspaces) {
         if (!ws.pinned) continue
@@ -257,6 +276,8 @@ internal fun buildMultiHostSessionHostSections(
     prioritizeActiveProjects: Boolean = true,
     includePinnedWorkspaces: Boolean = false,
     pinnedWorkspaceSearchQuery: String = "",
+    includeArchivedTopics: Boolean = false,
+    requireTopicMatchesFilter: Boolean = false,
 ): List<SessionHostSection> {
     if (hosts.isEmpty()) return emptyList()
     // Deterministic, stable host block order (local host first, then alphabetical by display name):
@@ -273,11 +294,14 @@ internal fun buildMultiHostSessionHostSections(
         val perHostGroups = buildSessionProjectGroups(
             sessions = hostSessions,
             workspaces = host.workspaces,
+            topics = host.topics,
             hasDraftForSession = { sid -> hasDraftForSession(host.hubId, sid) },
             isUnreadForSession = { sid -> isUnreadForSession(host.hubId, sid) },
             prioritizeActiveProjects = prioritizeActiveProjects,
             includePinnedWorkspaces = includePinnedWorkspaces,
             pinnedWorkspaceSearchQuery = pinnedWorkspaceSearchQuery,
+            includeArchivedTopics = includeArchivedTopics,
+            requireTopicMatchesFilter = requireTopicMatchesFilter,
         ).map { g ->
             g.copy(
                 key = multiHostProjectGroupKey(host.hubId, g.key),

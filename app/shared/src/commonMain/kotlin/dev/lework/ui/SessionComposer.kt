@@ -82,6 +82,10 @@ internal fun ClaudeStyleComposer(
     onClearForkOrigin: () -> Unit = {},
     onToggleForkStrategy: (SessionForkStrategy) -> Unit = {},
     onPreviewForkMemory: () -> Unit = {},
+    onSelectDraftTopicIntent: (TopicIntent) -> Unit = {},
+    onToggleDraftTopicIncludeContext: (Boolean) -> Unit = {},
+    onOpenDraftTopicInspector: () -> Unit = {},
+    onClearDraftTopicBinding: () -> Unit = {},
     focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -231,6 +235,15 @@ internal fun ClaudeStyleComposer(
                         onToggleStrategy = onToggleForkStrategy,
                         onPreviewMemory = onPreviewForkMemory,
                         onClear = onClearForkOrigin,
+                    )
+                }
+                state.activeDraftTopicBinding?.let { topicBinding ->
+                    TopicDraftComposerStrip(
+                        binding = topicBinding,
+                        onSelectIntent = onSelectDraftTopicIntent,
+                        onToggleIncludeContext = onToggleDraftTopicIncludeContext,
+                        onOpenTopicInspector = onOpenDraftTopicInspector,
+                        onClear = onClearDraftTopicBinding,
                     )
                 }
                 if (queuedCount > 0) {

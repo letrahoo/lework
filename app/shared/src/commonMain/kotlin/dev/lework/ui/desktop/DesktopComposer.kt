@@ -57,6 +57,7 @@ import dev.lework.platform.canPickImages
 import dev.lework.protocol.SessionForkStrategy
 import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
+import dev.lework.protocol.TopicIntent
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.externalProviderLabel
@@ -104,6 +105,10 @@ internal fun DesktopComposer(
     onClearForkOrigin: () -> Unit = {},
     onToggleForkStrategy: (SessionForkStrategy) -> Unit = {},
     onPreviewForkMemory: () -> Unit = {},
+    onSelectDraftTopicIntent: (TopicIntent) -> Unit = {},
+    onToggleDraftTopicIncludeContext: (Boolean) -> Unit = {},
+    onOpenDraftTopicInspector: () -> Unit = {},
+    onClearDraftTopicBinding: () -> Unit = {},
 ) {
     val activeSess = state.activeSession?.takeIf { it.id == state.activeSessionId }
     val isSessionRunning = activeSess != null &&
@@ -328,6 +333,15 @@ internal fun DesktopComposer(
                         onToggleStrategy = onToggleForkStrategy,
                         onPreviewMemory = onPreviewForkMemory,
                         onClear = onClearForkOrigin,
+                    )
+                }
+                state.activeDraftTopicBinding?.let { topicBinding ->
+                    TopicDraftComposerStrip(
+                        binding = topicBinding,
+                        onSelectIntent = onSelectDraftTopicIntent,
+                        onToggleIncludeContext = onToggleDraftTopicIncludeContext,
+                        onOpenTopicInspector = onOpenDraftTopicInspector,
+                        onClear = onClearDraftTopicBinding,
                     )
                 }
                 if (queuedCount > 0) {
