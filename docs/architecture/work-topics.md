@@ -69,7 +69,7 @@ Host（Lework Hub 主机）
 ## 3. 通用宿主边界（对齐 [AGENTS.md](../../AGENTS.md) §3.1）
 
 - Lework 核心仅建模通用原语：`Topic`、`TopicDecision`、`TopicItem`、`TopicEvidenceRef`、`TopicExternalLink`、`briefPath`。
-- 严禁在核心协议、Hub 或 App 中硬编码任何公司内部平台（如 Meego、飞书、特定业务名）；外部系统双向同步留给插件或用户自定义 Skill，通过 `TopicExternalLink` 与 `briefPath` 承载。
+- 严禁在核心协议、Hub 或 App 中硬编码任何公司内部平台（如内部项目管理平台、配置中心、发布环境代号或特定业务名）；外部系统双向同步留给插件或用户自定义 Skill，通过 `TopicExternalLink` 与 `briefPath` 承载。
 
 ---
 
@@ -100,6 +100,12 @@ Host（Lework Hub 主机）
 - Hub 托管轮次正常结束后记账。直连外部终端以终端确认接收为准，不判断外部任务是否完成。
 - 仅比较已保存的专题内容。手动沉淀产生的决策候选默认待确认。
 
-## 5. 后续讨论
+## 5. 自闭环控制面 MCP（Control Plane MCP）与演进方向
 
-阶段 3A、3B 暂缓。后台抽取、同源风险合并和跨主机提醒均未启用。跨引擎会话调度另行讨论。
+> **架构收敛结论（Thin Harness + Smart Orchestrator Agent）**：停止在 Hub 侧堆叠确定性正则抽取、硬编码进度状态机与单 Case 启发式规则；将跨会话信息获取、长期状态维护与多引擎调度下沉为通用的 **Lework Control Plane MCP (`lework`)**，由轻量快响应的调度 Agent 会话自闭环驱动。
+
+- **全引擎统一注入**：Hub 内嵌环回 Streamable HTTP MCP 网关（`127.0.0.1:<ephemeral>/mcp/<sessionId>`，Bearer 鉴权，仅对 `owner` 会话开放），自动注入 Claude / AGY / DSH / Codex，并以直连桥接方式提供给嵌入式 Pi 引擎。
+- **正交原语（零业务硬编码）**：
+  - **读信息（只读自动放行）**：`lework_status`、`lework_sessions_list`、`lework_session_read`（流式分片合并为紧凑轮次）、`lework_session_search`、`lework_session_artifact_read`、`lework_session_wait`、`lework_topics_list`、`lework_topic_read`、`lework_watch_list`。
+  - **跨会话调度与自闭环唤醒（遵循审批与安全红线）**：`lework_session_spawn`、`lework_session_send`、`lework_session_cancel`、`lework_watch_set` / `lework_watch_cancel`（事件或定时异步唤醒当前会话，零 Token 等待）、`lework_topic_write`（读写受 `PathGuard` 保护的 Markdown 简报与会话分组）、`lework_notify`。
+- **安全与防失控红线**：仅 `owner` 可用；禁止权限升级与越权目录创建；嵌套派发深度上限 `2`；连续无人介入自动唤醒熔断上限 `12` 次（人工发消息即重置）；通知按分钟限流。

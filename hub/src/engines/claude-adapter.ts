@@ -22,6 +22,7 @@ import {
 } from '../storage/host-history/engine-settings.ts'
 import { HUB_VERSION } from '../version.ts'
 import {
+  buildBuiltInHttpMcpServers,
   buildElicitationStepPermissionPayload,
   extractAcpLocations,
   extractAcpMcpToolCall,
@@ -34,6 +35,7 @@ import {
   pickAcpAllowOnceOption,
   resolveAcpElicitationStepAnswer,
   shouldAutoApproveBuiltInBrowserPermission,
+  shouldAutoApproveBuiltInControlPermission,
   type AcpTurnUsage,
   type ParsedAcpConfigOption,
   type ParsedAcpMcpToolCall,
@@ -283,19 +285,10 @@ class ClaudeAcpSession implements EngineSession {
     let upstreamId: string | null = null
     const resumeTarget = this.lastNativeSessionId ?? this.init.resumeNativeId
 
-    const mcpServers = this.init.browserMcp
-      ? [
-          {
-            type: 'http',
-            name: this.init.browserMcp.serverName,
-            url: this.init.browserMcp.url,
-            headers: [
-              { name: 'Authorization', value: `Bearer ${this.init.browserMcp.token}` },
-              { name: 'X-Lework-Session-Id', value: this.sessionId },
-            ],
-          },
-        ]
-      : []
+    const mcpServers = buildBuiltInHttpMcpServers(this.sessionId, {
+      browserMcp: this.init.browserMcp,
+      controlMcp: this.init.controlMcp,
+    })
     this.lastMcpServers = mcpServers
     const extraDirs =
       this.supportsAdditionalDirs && this.init.additionalWorkspaces?.length
@@ -1063,12 +1056,21 @@ class ClaudeAcpSession implements EngineSession {
       )
     }
 
+    const trackedMcpCall = toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined
+    const hasRegisteredServer = (name: string | undefined) =>
+      Boolean(name && this.lastMcpServers.some(s => s.name === name))
     if (
       shouldAutoApproveBuiltInBrowserPermission({
         browserMcp: this.init.browserMcp,
-        browserMcpRegistered: this.lastMcpServers.length > 0,
+        browserMcpRegistered: hasRegisteredServer(this.init.browserMcp?.serverName),
         toolCall,
-        trackedMcpCall: toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined,
+        trackedMcpCall,
+      }) ||
+      shouldAutoApproveBuiltInControlPermission({
+        controlMcp: this.init.controlMcp,
+        controlMcpRegistered: hasRegisteredServer(this.init.controlMcp?.serverName),
+        toolCall,
+        trackedMcpCall,
       })
     ) {
       const allowOpt = pickAcpAllowOnceOption(options)

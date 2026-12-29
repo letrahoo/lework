@@ -29,11 +29,12 @@ import type {
 } from './types.ts'
 
 export const CODEX_BROWSER_MCP_TOKEN_ENV = 'LEWORK_BROWSER_MCP_TOKEN'
+export const CODEX_CONTROL_MCP_TOKEN_ENV = 'LEWORK_CONTROL_MCP_TOKEN'
 export const CODEX_SUBAGENT_READ_ONLY = '这个 Codex 子任务只能查看，请回到主会话继续。'
 
 export function buildCodexLaunchArgs(
   baseArgs: string[],
-  init: Pick<EngineSessionInit, 'providerId' | 'env' | 'browserMcp'>,
+  init: Pick<EngineSessionInit, 'providerId' | 'env' | 'browserMcp' | 'controlMcp'>,
 ): string[] {
   const args = [...baseArgs]
   const baseUrl = init.env?.OPENAI_BASE_URL?.trim()
@@ -59,6 +60,14 @@ export function buildCodexLaunchArgs(
       `mcp_servers.lework_browser.url=${JSON.stringify(init.browserMcp.url)}`,
       '-c',
       `mcp_servers.lework_browser.bearer_token_env_var=${JSON.stringify(CODEX_BROWSER_MCP_TOKEN_ENV)}`,
+    )
+  }
+  if (init.controlMcp?.url) {
+    args.push(
+      '-c',
+      `mcp_servers.lework.url=${JSON.stringify(init.controlMcp.url)}`,
+      '-c',
+      `mcp_servers.lework.bearer_token_env_var=${JSON.stringify(CODEX_CONTROL_MCP_TOKEN_ENV)}`,
     )
   }
   return args
@@ -253,6 +262,9 @@ class CodexAppServerSession implements EngineSession {
         ...this.init.env,
         ...(this.init.browserMcp?.token
           ? { [CODEX_BROWSER_MCP_TOKEN_ENV]: this.init.browserMcp.token }
+          : {}),
+        ...(this.init.controlMcp?.token
+          ? { [CODEX_CONTROL_MCP_TOKEN_ENV]: this.init.controlMcp.token }
           : {}),
       }),
       onInbound: msg => {

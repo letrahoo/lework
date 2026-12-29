@@ -22,6 +22,7 @@ import {
 import { parsePlanEntriesFromRaw } from '../storage/host-history/plan-steps.ts'
 import { HUB_VERSION } from '../version.ts'
 import {
+  buildBuiltInHttpMcpServers,
   buildElicitationStepPermissionPayload,
   extractAcpLocations,
   extractAcpMcpToolCall,
@@ -34,6 +35,7 @@ import {
   pickAcpAllowOnceOption,
   resolveAcpElicitationStepAnswer,
   shouldAutoApproveBuiltInBrowserPermission,
+  shouldAutoApproveBuiltInControlPermission,
   type AcpTurnUsage,
   type ParsedAcpConfigOption,
   type ParsedAcpConfigOptionValue,
@@ -201,6 +203,7 @@ class DshAcpSession implements EngineSession {
   private supportsClose = false
   private supportsImages = false
   private browserMcpRegistered = false
+  private controlMcpRegistered = false
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private readonly pendingInteractions = new Map<string, PendingDshInteraction>()
   private readonly trackedMcpToolCalls = new Map<string, ParsedAcpMcpToolCall>()
@@ -293,21 +296,18 @@ class DshAcpSession implements EngineSession {
     this.supportsImages = promptCaps?.image === true
     const supportsHttpMcp = mcpCaps?.http !== false
 
-    const mcpServers =
-      this.init.browserMcp && supportsHttpMcp
-        ? [
-            {
-              type: 'http',
-              name: this.init.browserMcp.serverName,
-              url: this.init.browserMcp.url,
-              headers: [
-                { name: 'Authorization', value: `Bearer ${this.init.browserMcp.token}` },
-                { name: 'X-Lework-Session-Id', value: this.sessionId },
-              ],
-            },
-          ]
-        : []
-    this.browserMcpRegistered = mcpServers.length > 0
+    const mcpServers = supportsHttpMcp
+      ? buildBuiltInHttpMcpServers(this.sessionId, {
+          browserMcp: this.init.browserMcp,
+          controlMcp: this.init.controlMcp,
+        })
+      : []
+    this.browserMcpRegistered = Boolean(
+      this.init.browserMcp && mcpServers.some(s => s.name === this.init.browserMcp?.serverName),
+    )
+    this.controlMcpRegistered = Boolean(
+      this.init.controlMcp && mcpServers.some(s => s.name === this.init.controlMcp?.serverName),
+    )
 
     let created: Record<string, unknown> | null = null
     let upstreamId: string | null = null
@@ -930,13 +930,21 @@ class DshAcpSession implements EngineSession {
       )
     }
 
-    const autoApproveBuiltInBrowser = shouldAutoApproveBuiltInBrowserPermission({
-      browserMcp: this.init.browserMcp,
-      browserMcpRegistered: this.browserMcpRegistered,
-      toolCall,
-      trackedMcpCall: toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined,
-    })
-    if (this.activeMode === 'bypassPermissions' || autoApproveBuiltInBrowser) {
+    const trackedMcpCall = toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined
+    const autoApproveBuiltInMcp =
+      shouldAutoApproveBuiltInBrowserPermission({
+        browserMcp: this.init.browserMcp,
+        browserMcpRegistered: this.browserMcpRegistered,
+        toolCall,
+        trackedMcpCall,
+      }) ||
+      shouldAutoApproveBuiltInControlPermission({
+        controlMcp: this.init.controlMcp,
+        controlMcpRegistered: this.controlMcpRegistered,
+        toolCall,
+        trackedMcpCall,
+      })
+    if (this.activeMode === 'bypassPermissions' || autoApproveBuiltInMcp) {
       const allowOpt = pickAcpAllowOnceOption(options)
       if (allowOpt) {
         try {

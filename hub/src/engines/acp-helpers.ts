@@ -1,6 +1,8 @@
 import type { ModelOption, PermissionOption, ReasoningEffort } from '@lework/protocol'
 import { isTrustedBrowserMcpTool } from '../browser/providers.ts'
 import type { BrowserMcpConnectionInfo } from '../browser/types.ts'
+import { isTrustedReadOnlyControlMcpTool } from '../control-mcp/tools.ts'
+import type { ControlMcpConnectionInfo } from '../control-mcp/types.ts'
 
 export interface ParsedAcpMcpToolCall {
   serverName: string
@@ -715,6 +717,50 @@ export function pickAcpAllowOnceOption(options: readonly PermissionOption[]): Pe
   return options.find(o => o.kind === 'allow_once') ?? options.find(o => o.kind === 'allow_always')
 }
 
+export type AcpHttpMcpServerConfig = {
+  type: 'http'
+  name: string
+  url: string
+  headers: Array<{ name: string; value: string }>
+}
+
+/**
+ * Builds the ACP `mcpServers` list for Hub-hosted built-in loopback HTTP MCP servers
+ * (`lework-browser` and owner-only `lework` Control Plane).
+ */
+export function buildBuiltInHttpMcpServers(
+  sessionId: string,
+  opts: {
+    browserMcp?: BrowserMcpConnectionInfo
+    controlMcp?: ControlMcpConnectionInfo
+  },
+): AcpHttpMcpServerConfig[] {
+  const servers: AcpHttpMcpServerConfig[] = []
+  if (opts.browserMcp) {
+    servers.push({
+      type: 'http',
+      name: opts.browserMcp.serverName,
+      url: opts.browserMcp.url,
+      headers: [
+        { name: 'Authorization', value: `Bearer ${opts.browserMcp.token}` },
+        { name: 'X-Lework-Session-Id', value: sessionId },
+      ],
+    })
+  }
+  if (opts.controlMcp) {
+    servers.push({
+      type: 'http',
+      name: opts.controlMcp.serverName,
+      url: opts.controlMcp.url,
+      headers: [
+        { name: 'Authorization', value: `Bearer ${opts.controlMcp.token}` },
+        { name: 'X-Lework-Session-Id', value: sessionId },
+      ],
+    })
+  }
+  return servers
+}
+
 /**
  * Returns true strictly when an ACP `session/request_permission` callback targets a trusted
  * built-in `lework-browser` tool registered by this Hub session and currently backed by the
@@ -741,4 +787,32 @@ export function shouldAutoApproveBuiltInBrowserPermission(input: {
     return false
   }
   return isTrustedBrowserMcpTool(input.browserMcp, mcpCall.toolName)
+}
+
+/**
+ * Returns true strictly when an ACP `session/request_permission` callback targets a read-only
+ * tool on the Hub-hosted built-in `lework` Control Plane MCP server registered by this session.
+ * Mutating orchestration tools (spawn/send/cancel/watch/topic_write/notify) fail closed so
+ * normal approval policies apply.
+ */
+export function shouldAutoApproveBuiltInControlPermission(input: {
+  controlMcp: ControlMcpConnectionInfo | undefined
+  controlMcpRegistered: boolean
+  toolCall: Record<string, unknown>
+  trackedMcpCall?: ParsedAcpMcpToolCall
+}): boolean {
+  if (!input.controlMcpRegistered || !input.controlMcp) return false
+  const registeredServer = input.controlMcp.serverName.trim()
+  if (!registeredServer) return false
+
+  const directMcp = extractAcpMcpToolCall(input.toolCall)
+  const mcpCall =
+    directMcp ??
+    (!hasConflictingNonMcpToolName(input.toolCall) ? input.trackedMcpCall ?? null : null)
+  if (!mcpCall) return false
+
+  if (!serverNamesEquivalent(mcpCall.serverName, registeredServer)) {
+    return false
+  }
+  return isTrustedReadOnlyControlMcpTool(input.controlMcp, mcpCall.toolName)
 }
