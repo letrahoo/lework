@@ -58,8 +58,8 @@ class TopicGroupingTest {
         val topic = TopicSummary(
             id = "topic_ugc",
             title = "AI UGC 私有预览与发布",
-            primaryWorkspace = "/work/gecko",
-            linkedWorkspaces = listOf("/work/gecko/home-repo/workspaces/online-private-preview"),
+            primaryWorkspace = "/work/sample-app",
+            linkedWorkspaces = listOf("/work/sample-app/home-repo/workspaces/online-private-preview"),
             status = TopicStatus.ACTIVE,
             pinned = true,
             sessionCount = 3,
@@ -74,7 +74,7 @@ class TopicGroupingTest {
 
         val mainSess = session(
             id = "s_main",
-            cwd = "/work/gecko",
+            cwd = "/work/sample-app",
             title = "AI UGC 需求主线",
             engineId = "agy",
             state = SessionState.RUNNING,
@@ -84,7 +84,7 @@ class TopicGroupingTest {
         )
         val designSess = session(
             id = "s_design",
-            cwd = "/work/gecko",
+            cwd = "/work/sample-app",
             title = "AI UGC 技术方案",
             engineId = "codex",
             state = SessionState.RUNNING,
@@ -95,20 +95,20 @@ class TopicGroupingTest {
         // Resides in a linked sub-worktree directory WITHOUT an explicit topicId
         val reviewSess = session(
             id = "s_review",
-            cwd = "/work/gecko/home-repo/workspaces/online-private-preview",
+            cwd = "/work/sample-app/home-repo/workspaces/online-private-preview",
             title = "上线前代码与设计深度评审",
             engineId = "claude",
             updatedAt = 4900L,
         )
         val adHocSess = session(
             id = "s_adhoc",
-            cwd = "/work/gecko",
-            title = "节前封网规定",
+            cwd = "/work/sample-app",
+            title = "发布冻结窗口规定",
             updatedAt = 4000L,
         )
         val noiseSess = session(
             id = "s_probe",
-            cwd = "/work/gecko",
+            cwd = "/work/sample-app",
             title = "Simple Connectivity Test",
             engineId = "claude",
             lastSeq = 2,
@@ -120,21 +120,21 @@ class TopicGroupingTest {
             topics = listOf(topic),
         )
 
-        // Sub-worktree review session folded into `/work/gecko` instead of spawning a split project node!
+        // Sub-worktree review session folded into `/work/sample-app` instead of spawning a split project node!
         assertEquals(1, breakdowns.size)
-        val gecko = breakdowns.single()
-        assertEquals("/work/gecko", gecko.projectGroup.fullPath)
-        assertTrue(gecko.hasTopics)
-        assertEquals(1, gecko.topics.size)
+        val sampleApp = breakdowns.single()
+        assertEquals("/work/sample-app", sampleApp.projectGroup.fullPath)
+        assertTrue(sampleApp.hasTopics)
+        assertEquals(1, sampleApp.topics.size)
 
-        val topicBucket = gecko.topics.single()
+        val topicBucket = sampleApp.topics.single()
         assertEquals("topic_ugc", topicBucket.topic.id)
         assertEquals(setOf("s_main", "s_design", "s_review"), topicBucket.sessions.map { it.id }.toSet())
         assertEquals(2, topicBucket.runningCount)
         assertTrue(topicBucket.hasConcurrentWriters)
 
-        assertEquals(listOf("s_adhoc"), gecko.otherSessions.map { it.id })
-        assertEquals(listOf("s_probe"), gecko.collapsibleNoiseSessions.map { it.id })
+        assertEquals(listOf("s_adhoc"), sampleApp.otherSessions.map { it.id })
+        assertEquals(listOf("s_probe"), sampleApp.collapsibleNoiseSessions.map { it.id })
         assertEquals("主线", topicRoleLabel(TopicRole.MAIN))
         assertEquals("评审", topicRoleLabel(TopicRole.REVIEW))
     }
@@ -172,7 +172,7 @@ class TopicGroupingTest {
                   {
                     "id": "topic_1",
                     "title": "AI UGC 私有预览",
-                    "primaryWorkspace": "/work/gecko",
+                    "primaryWorkspace": "/work/sample-app",
                     "linkedWorkspaces": [],
                     "status": "active",
                     "pinned": true,

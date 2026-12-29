@@ -21,6 +21,7 @@ import type {
   BrowserToolCallResult,
   BrowserToolDef,
 } from '../browser/types.ts'
+import { isTrustedReadOnlyControlDirectTool } from '../control-mcp/tools.ts'
 import { buildPiFileContextBlock } from '../storage/attachment-store.ts'
 import { formatEngineTurnError } from './network-error.ts'
 import { PiRpcSession } from './pi-rpc-session.ts'
@@ -461,29 +462,31 @@ class PiEmbeddedSession implements EngineSession {
     return parts.join('\n').slice(0, 12_000) || (result.isError ? 'Browser tool failed.' : 'OK')
   }
 
-  private async requestBrowserApprovalIfNeeded(
-    toolCallId: string,
+  private async requestDirectToolApprovalIfNeeded(
+    callId: string,
+    category: 'browser' | 'control',
+    categoryLabel: string,
     toolName: string,
     argsSummary: string,
-    readOnly: boolean,
+    autoApprove: boolean,
   ): Promise<boolean> {
-    if (readOnly || this.mode === 'bypassPermissions' || this.sessionAllowedWriteOrExec.has('browser')) {
+    if (autoApprove || this.mode === 'bypassPermissions' || this.sessionAllowedWriteOrExec.has(category)) {
       return true
     }
     const requestId = `perm_${crypto.randomUUID()}`
     this.init.emit({
       type: 'session.state',
       state: 'waiting_permission',
-      detail: `Pi Engine 请求调用浏览器工具 ${toolName}`,
+      detail: `Pi Engine 请求调用${categoryLabel}工具 ${toolName}`,
     })
     this.init.emit({
       type: 'permission.requested',
       requestId,
-      toolCallId,
-      title: `允许调用浏览器工具 \`${toolName}\`${argsSummary ? `（${argsSummary.slice(0, 120)}）` : ''}`,
+      toolCallId: callId,
+      title: `允许调用${categoryLabel}工具 \`${toolName}\`${argsSummary ? `（${argsSummary.slice(0, 120)}）` : ''}`,
       options: [
         { id: 'allow_once', name: '允许一次', kind: 'allow_once' },
-        { id: 'allow_session', name: '本会话允许浏览器操作', kind: 'allow_always' },
+        { id: 'allow_session', name: `本会话允许${categoryLabel}操作`, kind: 'allow_always' },
         { id: 'reject', name: '拒绝', kind: 'reject_once' },
       ],
     })
@@ -494,38 +497,50 @@ class PiEmbeddedSession implements EngineSession {
     this.pendingApprovalResolve = null
     this.pendingRequestId = null
     if (decision === 'allow_session') {
-      this.sessionAllowedWriteOrExec.add('browser')
+      this.sessionAllowedWriteOrExec.add(category)
       return true
     }
     return decision === 'allow_once'
   }
 
-  private async executeBrowserToolCall(
+  private async executeDirectToolCall(
     toolName: string,
     args: Record<string, unknown>,
-    toolMap: Map<string, BrowserToolDef>,
+    toolMap: Map<string, { def: BrowserToolDef; source: 'browser' | 'control' }>,
     signal: AbortSignal,
   ): Promise<BrowserToolCallResult> {
-    const bridge = this.init.browserBridge
-    if (!bridge) {
-      return { isError: true, content: [{ type: 'text', text: 'Browser capability is not enabled.' }] }
+    const entry = toolMap.get(toolName)
+    if (!entry) {
+      return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${toolName}` }] }
     }
-    const def = toolMap.get(toolName)
-    const callId = `pi_browser_${crypto.randomUUID().slice(0, 8)}`
+    const isControl = entry.source === 'control'
+    const bridge = isControl ? this.init.controlBridge : this.init.browserBridge
+    if (!bridge) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: isControl ? 'Control Plane capability is not enabled.' : 'Browser capability is not enabled.' }],
+      }
+    }
+    const callId = `pi_${entry.source}_${crypto.randomUUID().slice(0, 8)}`
     const argsPreview = JSON.stringify(args).slice(0, 400)
-    const readOnly = Boolean(def?.readOnly)
-    const trustedBuiltIn = isTrustedBrowserDirectTool(bridge, toolName)
+    const readOnly = Boolean(entry.def.readOnly)
+    const trustedBuiltIn = isControl
+      ? isTrustedReadOnlyControlDirectTool(this.init.controlBridge, toolName)
+      : isTrustedBrowserDirectTool(this.init.browserBridge, toolName)
+    const prefix = isControl ? 'Lework' : `Browser (${bridge.providerName})`
     this.init.emit({
       type: 'tool.call',
       toolCallId: callId,
-      title: `Browser (${bridge.providerName}): ${toolName}`,
+      title: `${prefix}: ${toolName}`,
       kind: readOnly ? 'fetch' : 'execute',
       status: 'in_progress',
       input: argsPreview,
     })
 
-    const approved = await this.requestBrowserApprovalIfNeeded(
+    const approved = await this.requestDirectToolApprovalIfNeeded(
       callId,
+      entry.source,
+      isControl ? 'Lework 调度' : '浏览器',
       toolName,
       argsPreview,
       readOnly || trustedBuiltIn,
@@ -535,9 +550,9 @@ class PiEmbeddedSession implements EngineSession {
         type: 'tool.update',
         toolCallId: callId,
         status: 'failed',
-        output: '用户拒绝了本次浏览器操作。',
+        output: isControl ? '用户拒绝了本次调度操作。' : '用户拒绝了本次浏览器操作。',
       })
-      return { isError: true, content: [{ type: 'text', text: 'User rejected this browser tool call.' }] }
+      return { isError: true, content: [{ type: 'text', text: 'User rejected this tool call.' }] }
     }
 
     const result = await bridge.callTool(toolName, args, {
@@ -560,10 +575,14 @@ class PiEmbeddedSession implements EngineSession {
     const apiKey = conn?.apiKey ?? this.registry?.getCpaApiKey()
     const useAnthropicOnly =
       Boolean(conn && conn.wireApis.length === 1 && conn.wireApis[0] === 'anthropic-messages')
-    const browserTools = this.init.browserBridge
-      ? await this.init.browserBridge.listTools().catch(() => [])
-      : []
-    const toolMap = new Map<string, BrowserToolDef>(browserTools.map(t => [t.name, t]))
+    const [rawBrowserTools, rawControlTools] = await Promise.all([
+      this.init.browserBridge ? this.init.browserBridge.listTools().catch(() => []) : Promise.resolve([]),
+      this.init.controlBridge ? this.init.controlBridge.listTools().catch(() => []) : Promise.resolve([]),
+    ])
+    const toolMap = new Map<string, { def: BrowserToolDef; source: 'browser' | 'control' }>()
+    for (const t of rawBrowserTools) toolMap.set(t.name, { def: t, source: 'browser' })
+    for (const t of rawControlTools) toolMap.set(t.name, { def: t, source: 'control' })
+    const availableTools = [...toolMap.values()].map(v => v.def)
     const MAX_TOOL_ROUNDS = 8
 
     const fetchWithTimeout = async (url: string, initReq: RequestInit): Promise<Response> => {
@@ -583,8 +602,8 @@ class PiEmbeddedSession implements EngineSession {
     if (useAnthropicOnly) {
       const systemEntry = this.history.find(h => h.role === 'system')
       const anthTools =
-        browserTools.length > 0
-          ? browserTools.map(t => ({
+        availableTools.length > 0
+          ? availableTools.map(t => ({
               name: t.name,
               description: t.description,
               input_schema: t.inputSchema,
@@ -659,7 +678,7 @@ class PiEmbeddedSession implements EngineSession {
           .map(b => b.text)
           .join('\n')
 
-        if (toolUses.length > 0 && browserTools.length > 0) {
+        if (toolUses.length > 0 && availableTools.length > 0) {
           if (textOut.trim()) {
             this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${textOut}\n` })
           }
@@ -667,7 +686,7 @@ class PiEmbeddedSession implements EngineSession {
           const resultBlocks: Array<Record<string, unknown>> = []
           for (const tu of toolUses) {
             if (this.cancelled || signal.aborted) return lastUsage
-            const toolRes = await this.executeBrowserToolCall(
+            const toolRes = await this.executeDirectToolCall(
               tu.name!,
               tu.input && typeof tu.input === 'object' ? tu.input : {},
               toolMap,
@@ -706,8 +725,8 @@ class PiEmbeddedSession implements EngineSession {
     }
 
     const openAiTools =
-      browserTools.length > 0
-        ? browserTools.map(t => ({
+      availableTools.length > 0
+        ? availableTools.map(t => ({
             type: 'function' as const,
             function: {
               name: t.name,
@@ -791,7 +810,7 @@ class PiEmbeddedSession implements EngineSession {
         })
       }
 
-      if (toolCalls.length > 0 && browserTools.length > 0) {
+      if (toolCalls.length > 0 && availableTools.length > 0) {
         if (typeof content === 'string' && content.trim()) {
           this.init.emit({ type: 'message.assistant.delta', messageId: msgId, text: `${content}\n` })
         }
@@ -814,7 +833,7 @@ class PiEmbeddedSession implements EngineSession {
               parsedArgs = {}
             }
           }
-          const toolRes = await this.executeBrowserToolCall(toolName, parsedArgs, toolMap, signal)
+          const toolRes = await this.executeDirectToolCall(toolName, parsedArgs, toolMap, signal)
           workingMessages.push({
             role: 'tool',
             tool_call_id: tc.id ?? `call_${round}`,

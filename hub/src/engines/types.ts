@@ -16,6 +16,10 @@ import type {
   BrowserDirectToolBridge,
   BrowserMcpConnectionInfo,
 } from '../browser/types.ts'
+import type {
+  ControlDirectToolBridge,
+  ControlMcpConnectionInfo,
+} from '../control-mcp/types.ts'
 
 export type EmitAgentEvent = (body: AgentEventBody) => void
 
@@ -53,6 +57,10 @@ export interface EngineSessionInit {
   browserMcp?: BrowserMcpConnectionInfo
   /** Optional in-process browser tool bridge for embedded engines (e.g. Pi Engine). */
   browserBridge?: BrowserDirectToolBridge
+  /** Optional Hub-hosted loopback Streamable HTTP MCP gateway for owner-only Lework Control Plane tools. */
+  controlMcp?: ControlMcpConnectionInfo
+  /** Optional in-process Control Plane tool bridge for embedded engines (e.g. Pi Engine). */
+  controlBridge?: ControlDirectToolBridge
   emit: EmitAgentEvent
   onModelsChanged?: (currentModel: string | undefined, models: ModelOption[]) => void
   onNativeSessionLinked?: (nativeId: string) => void

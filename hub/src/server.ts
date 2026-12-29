@@ -77,6 +77,7 @@ import { DeviceFlowAuth } from './auth/device-flow-auth.ts'
 import { PairingTicketManager } from './auth/pair-manager.ts'
 import { TsnetManager } from './auth/tsnet-manager.ts'
 import { BrowserManager } from './browser/index.ts'
+import { ControlMcpManager } from './control-mcp/index.ts'
 import { AttentionRouter } from './notifications/attention.ts'
 import { createApnsProvider } from './notifications/apns.ts'
 import { HostNotificationWatchdog, NotificationService, NotificationStore } from './notifications/index.ts'
@@ -339,6 +340,7 @@ export class HubServer {
   private readonly inlinePlugins: LeworkHubPlugin[]
   private pluginsLoadedPromise: Promise<void> | null = null
   private readonly browserManager: BrowserManager
+  readonly controlMcpManager: ControlMcpManager
   private readonly config: HubConfig
   private bonjour: BonjourAdvertiser | null = null
   private wsHeartbeatTimer: NodeJS.Timeout | null = null
@@ -526,6 +528,59 @@ export class HubServer {
       })
     this.sessionManager.setBrowserManager(this.browserManager, opts.browserDataDir)
 
+    this.controlMcpManager = new ControlMcpManager({
+      getHubInfo: () => this.getHubInfo(),
+      getWorkspaceRoots: () => this.effectiveWorkspaceRoots(),
+      isOwnerSession: sid => this.sessionManager.getSessionOwner(sid).role === 'owner',
+      listEngines: () => this.sessionManager.listEngines(),
+      listSessions: () => this.sessionManager.listSessions(undefined, 'owner'),
+      getSessionMeta: sid => this.sessionManager.getSessionMeta(sid),
+      getSessionSnapshot: (sid, afterSeq = -1) => {
+        try {
+          const snap = this.sessionManager.subscribeSnapshot(sid, afterSeq)
+          return {
+            session: snap.session,
+            events: snap.events,
+            ...(snap.latestPlan ? { latestPlan: snap.latestPlan } : {}),
+          }
+        } catch {
+          return null
+        }
+      },
+      searchSessions: params => this.sessionManager.searchSessions(params, 'owner'),
+      listArtifacts: sid => this.sessionManager.listArtifacts(sid),
+      readArtifact: (sid, artifactId) => this.sessionManager.readArtifact(sid, artifactId),
+      createSession: params =>
+        this.sessionManager.createSession({
+          ...params,
+          viewerRole: 'owner',
+          viewerSubject: OWNER_SUBJECT,
+        }),
+      promptSession: (sid, text) => this.sessionManager.prompt(sid, text),
+      cancelSession: sid => this.sessionManager.cancel(sid),
+      listTopics: () => this.topicStore.listRecords(),
+      getTopic: topicId => this.topicStore.getRecord(topicId),
+      createTopic: input => this.topicStore.create(input, this.effectiveWorkspaceRoots()),
+      updateTopic: (topicId, patch) =>
+        this.topicStore.update(topicId, patch, this.effectiveWorkspaceRoots()),
+      bindSessionToTopic: (sid, topicId) => this.sessionManager.bindSessionToTopic(sid, topicId),
+      onTopicsChanged: () => {
+        this.broadcastTopicsUpdated()
+      },
+      notifyUser: payload =>
+        this.notificationService.notifyCustom({
+          kind: payload.urgency === 'high' ? 'turn_failed' : 'turn_completed',
+          title: payload.title,
+          body: payload.body,
+          urgency: payload.urgency,
+          sessionId: payload.sessionId,
+          sessionTitle: payload.sessionTitle,
+          engineId: payload.engineId,
+        }),
+      listAutomations: () => this.automationManager.listState().automations,
+    })
+    this.sessionManager.setControlMcpManager(this.controlMcpManager)
+
     // TLS terminates here (end-to-end): relays / SSH tunnels only forward ciphertext.
     this.httpServer = https.createServer(
       { key: this.tls.key, cert: this.tls.cert, minVersion: 'TLSv1.2' },
@@ -671,6 +726,7 @@ export class HubServer {
     this.shares.startCleanup()
     this.updateManager.start()
     await this.browserManager.start()
+    await this.controlMcpManager.start()
     this.hostWatchdog.sync()
     if (!this.wsHeartbeatTimer) {
       this.wsHeartbeatTimer = setInterval(() => {
@@ -729,6 +785,7 @@ export class HubServer {
     this.terminalManager.closeAll()
     await this.sessionManager.closeAll()
     await this.pluginRegistry.stopAll()
+    await this.controlMcpManager.stop()
     await this.browserManager.stop()
     this.shares.close()
     await new Promise<void>(resolve => {
@@ -2306,6 +2363,7 @@ export class HubServer {
           if (queued) conn.topicSelections?.delete(p.sessionId)
           throw new HubRpcError(ErrorCode.Conflict, '专题内容已变化，请重新预览后同步。')
         }
+        this.controlMcpManager.onHumanPrompt(p.sessionId)
         const sent = await this.sessionManager.prompt(p.sessionId, p.text, {
           topicSync: selected ? { prefix: selected.preview.promptPrefix, snapshot: selected.snapshot } : undefined,
           answerTo: p.answerTo,
@@ -2502,12 +2560,14 @@ export class HubServer {
         const p = params as { sessionId: string; archived: boolean }
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         const session = this.sessionManager.archiveSession(p.sessionId, p.archived)
+        if (p.archived) this.controlMcpManager.onSessionClosed(p.sessionId)
         return { session }
       }
       case 'session.close': {
         const p = params as { sessionId: string }
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
         conn.subscribedSessions.delete(p.sessionId)
+        this.controlMcpManager.onSessionClosed(p.sessionId)
         await this.sessionManager.closeSession(p.sessionId)
         return { ok: true as const }
       }
@@ -3177,6 +3237,7 @@ export class HubServer {
 
   private broadcastSessionEvent(event: AgentEvent): void {
     this.automationManager?.onAgentEvent(event)
+    this.controlMcpManager.onSessionEvent(event)
     const owner = this.sessionManager.getSessionOwner(event.sessionId)
     if (owner.role === 'owner') {
       this.notificationService.onEvent(event)
@@ -3201,6 +3262,7 @@ export class HubServer {
   }
 
   private broadcastSessionUpdated(session: SessionMeta): void {
+    this.controlMcpManager.onSessionUpdated(session)
     const msg = {
       jsonrpc: '2.0',
       method: 'session.updated',

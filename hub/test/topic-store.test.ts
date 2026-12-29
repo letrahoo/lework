@@ -285,12 +285,12 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
   it('supports full E2E Topic workflow over WebSocket and blocks non-owner access', async () => {
     const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lework-topic-rpc-')))
     const leworkHome = path.join(tmpDir, 'home')
-    const workspace = path.join(tmpDir, 'gecko-like')
+    const workspace = path.join(tmpDir, 'sample-monorepo')
     const subWorktree = path.join(workspace, 'workspaces', 'feature-1')
     fs.mkdirSync(leworkHome, { recursive: true })
     fs.mkdirSync(subWorktree, { recursive: true })
     const briefPath = path.join(subWorktree, 'BRIEF.md')
-    fs.writeFileSync(briefPath, '# 特性真相包\n\n- 封网红线：周五 18:00\n', 'utf8')
+    fs.writeFileSync(briefPath, '# 特性真相包\n\n- 发布截止线：周五 18:00\n', 'utf8')
 
     const prevHome = process.env.LEWORK_HOME
     process.env.LEWORK_HOME = leworkHome
@@ -337,7 +337,7 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
       pinned: true,
     })
     const topicId: string = created.topic.id
-    expect(created.topic.briefContent).toContain('封网红线')
+    expect(created.topic.briefContent).toContain('发布截止线')
     expect(created.topics).toHaveLength(1)
 
     await owner.call('topic.upsertDecision', {
@@ -364,7 +364,7 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
     await new Promise(r => setTimeout(r, 40))
     expect(receivedPrompts[0]).toContain('<topic_context')
     expect(receivedPrompts[0]).toContain('渐进迁移')
-    expect(receivedPrompts[0]).toContain('封网红线')
+    expect(receivedPrompts[0]).toContain('发布截止线')
     expect(receivedPrompts[0]).toContain('开始补齐归属校验')
 
     const current = await owner.call('topic.composeContext', { topicId, sessionId: s1.session.id })

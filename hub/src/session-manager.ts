@@ -69,6 +69,7 @@ export function normalizeViewerIdentity(viewer?: ViewerIdentity | ViewerRole): V
   }
 }
 import type { BrowserManager } from './browser/manager.ts'
+import type { ControlMcpManager } from './control-mcp/manager.ts'
 import { CODEX_SUBAGENT_READ_ONLY } from './engines/codex-adapter.ts'
 import { formatEngineTurnError } from './engines/network-error.ts'
 import { discoverEngineSlashCommands } from './engines/slash-commands.ts'
@@ -231,6 +232,7 @@ export class SessionManager {
   private terminalOccupancyChecker?: (sessionId: string) => boolean
   private browserManager?: BrowserManager
   private browserDataDir?: string
+  private controlMcpManager?: ControlMcpManager
 
   private readonly workspaceRootsProvider: () => string[]
 
@@ -323,15 +325,24 @@ export class SessionManager {
     this.browserDataDir = dataDir
   }
 
-  private async resolveBrowserSessionBinding(sessionId: string) {
-    if (!this.browserManager) return {}
-    const [browserMcp, browserBridge] = await Promise.all([
-      this.browserManager.getSessionMcpConfig(sessionId).catch(() => null),
-      this.browserManager.getDirectToolBridge(sessionId).catch(() => null),
-    ])
+  setControlMcpManager(manager: ControlMcpManager): void {
+    this.controlMcpManager = manager
+  }
+
+  private async resolveSessionMcpBindings(sessionId: string) {
+    const [browserMcp, browserBridge] = this.browserManager
+      ? await Promise.all([
+          this.browserManager.getSessionMcpConfig(sessionId).catch(() => null),
+          this.browserManager.getDirectToolBridge(sessionId).catch(() => null),
+        ])
+      : [null, null]
+    const controlMcp = this.controlMcpManager?.getSessionMcpConfig(sessionId) ?? null
+    const controlBridge = this.controlMcpManager?.getDirectToolBridge(sessionId) ?? null
     return {
       ...(browserMcp ? { browserMcp } : {}),
       ...(browserBridge ? { browserBridge } : {}),
+      ...(controlMcp ? { controlMcp } : {}),
+      ...(controlBridge ? { controlBridge } : {}),
     }
   }
 
@@ -888,7 +899,7 @@ export class SessionManager {
     this.sessions.set(sessionId, managed)
 
     try {
-      const browserBinding = await this.resolveBrowserSessionBinding(sessionId)
+      const mcpBindings = await this.resolveSessionMcpBindings(sessionId)
       const handle = await adapter.openSession({
         sessionId,
         cwd: realCwd,
@@ -899,7 +910,7 @@ export class SessionManager {
         mode: params.mode,
         resumeNativeId: params.resumeNativeId,
         env: extraEnv,
-        ...browserBinding,
+        ...mcpBindings,
         emit: body => this.appendEvent(managed, body),
         onModelsChanged: (currentModel, models) => {
           if (managed.closed) return
@@ -1579,7 +1590,7 @@ export class SessionManager {
       this.tasks.set(id, current)
       this.callbacks.onSessionUpdated(next.meta)
     }
-    const browserBinding = await this.resolveBrowserSessionBinding(id)
+    const mcpBindings = await this.resolveSessionMcpBindings(id)
     const handle = await adapter.openSession({
       sessionId: id,
       cwd: openCwd,
@@ -1590,7 +1601,7 @@ export class SessionManager {
       reasoningEffort: meta.reasoningEffort,
       ...(resumeNativeId ? { resumeNativeId } : {}),
       env,
-      ...browserBinding,
+      ...mcpBindings,
       emit: body => {
         if (next.closed) return
         if (committed) this.appendEvent(next, body)
@@ -1676,7 +1687,7 @@ export class SessionManager {
     const prevHandle = managed.handle
     await prevHandle?.close().catch(() => undefined)
     try {
-      const browserBinding = await this.resolveBrowserSessionBinding(sessionId)
+      const mcpBindings = await this.resolveSessionMcpBindings(sessionId)
       const freshHandle = await adapter.openSession({
         sessionId,
         cwd: this.resolveAdapterOpenCwd(adapter, managed.meta.cwd),
@@ -1689,7 +1700,7 @@ export class SessionManager {
         mode: managed.meta.mode,
         resumeNativeId: managed.nativeId,
         env: managed.extraEnv,
-        ...browserBinding,
+        ...mcpBindings,
         emit: body => this.appendEvent(managed, body),
         onModelsChanged: (currentModel, models) => {
           if (managed.closed) return

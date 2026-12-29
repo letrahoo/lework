@@ -450,6 +450,11 @@ export class TopicStore {
     }
   }
 
+  listRecords(): PersistedTopicRecord[] {
+    this.ensureLoaded()
+    return [...this.topics.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
   listSummaries(
     allSessions: SessionMeta[],
     opts?: { workspace?: string; includeArchived?: boolean },

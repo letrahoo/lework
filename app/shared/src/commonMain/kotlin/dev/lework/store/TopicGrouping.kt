@@ -87,7 +87,7 @@ private val ROLE_REVIEW_REGEX = Regex("评审|审阅|代码审核|架构审核|�
 private val ROLE_DEBUG_REGEX = Regex("排障|排查|定位|报错|异常|崩溃|故障|超时|失败|\\b(403|404|500|502|503)\\b|\\bdebug\\b|bugfix|\\bcrash\\b|troubleshoot", RegexOption.IGNORE_CASE)
 private val ROLE_DESIGN_REGEX = Regex("技术方案|架构方案|方案设计|设计方案|方案概览|方案校准|选型|\\brfc\\b|\\bspec\\b|\\bdesign\\b|画板|改造链路|原型", RegexOption.IGNORE_CASE)
 private val ROLE_RESEARCH_REGEX = Regex("调研|研究|对比|原理|机制|分析|探索|\\bresearch\\b|\\binvestigate\\b|\\bbenchmark\\b|\\bopenapi\\b", RegexOption.IGNORE_CASE)
-private val ROLE_OPS_REGEX = Regex("发布|上线|部署|运维|封网|回滚|灰度|\\bdeploy\\b|\\brelease\\b|\\brollout\\b|\\bops\\b", RegexOption.IGNORE_CASE)
+private val ROLE_OPS_REGEX = Regex("发布|上线|部署|运维|回滚|灰度|\\bdeploy\\b|\\brelease\\b|\\brollout\\b|\\bops\\b", RegexOption.IGNORE_CASE)
 
 /** Conservative client-side mirror of Hub `inferTopicRoleFromText` for instant UI suggestions. */
 internal fun inferTopicRoleFromTitleHint(title: String): TopicRole? {

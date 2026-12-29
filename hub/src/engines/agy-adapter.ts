@@ -29,10 +29,12 @@ import { isPlanStepToolName, parsePlanEntriesFromRaw } from '../storage/host-his
 import { buildPromptTextWithAttachments, buildTerminalImagePrompt } from '../storage/attachment-store.ts'
 import { HUB_VERSION } from '../version.ts'
 import {
+  buildBuiltInHttpMcpServers,
   extractAcpMcpToolCall,
   extractAcpTurnUsage,
   pickAcpAllowOnceOption,
   shouldAutoApproveBuiltInBrowserPermission,
+  shouldAutoApproveBuiltInControlPermission,
   type ParsedAcpMcpToolCall,
 } from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
@@ -564,20 +566,12 @@ class AgyAcpSession implements EngineSession {
           ? (agentCaps.mcpCapabilities as Record<string, unknown>)
           : undefined
       const supportsHttpMcp = mcpCaps?.http !== false
-      const mcpServers =
-        this.init.browserMcp && supportsHttpMcp
-          ? [
-              {
-                type: 'http',
-                name: this.init.browserMcp.serverName,
-                url: this.init.browserMcp.url,
-                headers: [
-                  { name: 'Authorization', value: `Bearer ${this.init.browserMcp.token}` },
-                  { name: 'X-Lework-Session-Id', value: this.sessionId },
-                ],
-              },
-            ]
-          : []
+      const mcpServers = supportsHttpMcp
+        ? buildBuiltInHttpMcpServers(this.sessionId, {
+            browserMcp: this.init.browserMcp,
+            controlMcp: this.init.controlMcp,
+          })
+        : []
       this.lastMcpServers = mcpServers
       const extraDirs =
         this.supportsAdditionalDirs && this.init.additionalWorkspaces?.length
@@ -1571,14 +1565,24 @@ class AgyAcpSession implements EngineSession {
     }
 
     // Auto-approve in `bypassPermissions` mode, or when invoking a trusted built-in
-    // `lework-browser` MCP tool registered by this Hub session (always reply `allow_once`).
-    const autoApproveBuiltInBrowser = shouldAutoApproveBuiltInBrowserPermission({
-      browserMcp: this.init.browserMcp,
-      browserMcpRegistered: this.lastMcpServers.length > 0,
-      toolCall,
-      trackedMcpCall: toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined,
-    })
-    if (this.activeMode === 'bypassPermissions' || autoApproveBuiltInBrowser) {
+    // `lework-browser` tool or read-only `lework` Control Plane tool registered by this Hub session.
+    const trackedMcpCall = toolCallId ? this.trackedMcpToolCalls.get(toolCallId) : undefined
+    const hasRegisteredServer = (name: string | undefined) =>
+      Boolean(name && this.lastMcpServers.some(s => s.name === name))
+    const autoApproveBuiltInMcp =
+      shouldAutoApproveBuiltInBrowserPermission({
+        browserMcp: this.init.browserMcp,
+        browserMcpRegistered: hasRegisteredServer(this.init.browserMcp?.serverName),
+        toolCall,
+        trackedMcpCall,
+      }) ||
+      shouldAutoApproveBuiltInControlPermission({
+        controlMcp: this.init.controlMcp,
+        controlMcpRegistered: hasRegisteredServer(this.init.controlMcp?.serverName),
+        toolCall,
+        trackedMcpCall,
+      })
+    if (this.activeMode === 'bypassPermissions' || autoApproveBuiltInMcp) {
       const allowOpt = pickAcpAllowOnceOption(options)
       if (allowOpt) {
         try {

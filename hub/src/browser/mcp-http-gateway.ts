@@ -63,11 +63,16 @@ function parseSessionIdFromPath(pathname: string): string | undefined {
 export class BrowserMcpHttpGateway {
   private readonly server: http.Server
   private readonly token: string
+  private readonly serverName: string
   private readonly mcpSessions = new Set<string>()
   private port = 0
   private started = false
 
-  constructor(private readonly delegate: BrowserMcpGatewayDelegate) {
+  constructor(
+    private readonly delegate: BrowserMcpGatewayDelegate,
+    opts?: { serverName?: string },
+  ) {
+    this.serverName = opts?.serverName?.trim() || 'lework-browser'
     this.token = crypto.randomBytes(32).toString('hex')
     this.server = http.createServer((req, res) => {
       void this.handleRequest(req, res)
@@ -230,55 +235,72 @@ export class BrowserMcpHttpGateway {
     const messages = Array.isArray(parsed) ? parsed : [parsed]
     const responses: Array<Record<string, unknown>> = []
     let issuedMcpSessionId: string | undefined
-
-    for (const msg of messages) {
-      if (!msg || typeof msg !== 'object') {
-        responses.push({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32600, message: 'Invalid Request' },
-        })
-        continue
-      }
-      const rpc = msg as JsonRpcRequest
-      const isNotification = rpc.id === undefined
-      const rpcMethod = typeof rpc.method === 'string' ? rpc.method : ''
-      if (!rpcMethod) {
-        if (!isNotification) {
-          responses.push({
-            jsonrpc: '2.0',
-            id: rpc.id ?? null,
-            error: { code: -32600, message: 'Invalid Request: missing method' },
-          })
-        }
-        continue
-      }
-
-      if (rpcMethod === 'notifications/initialized' || rpcMethod === 'notifications/cancelled') {
-        continue
-      }
-
-      try {
-        const result = await this.dispatchRpc(rpcMethod, rpc.params, leworkSessionId, id => {
-          issuedMcpSessionId = id
-        })
-        if (!isNotification) {
-          responses.push({ jsonrpc: '2.0', id: rpc.id ?? null, result })
-        }
-      } catch (err) {
-        if (!isNotification) {
-          const code = (err as { rpcCode?: number }).rpcCode ?? -32603
-          responses.push({
-            jsonrpc: '2.0',
-            id: rpc.id ?? null,
-            error: {
-              code,
-              message: err instanceof Error ? err.message : 'Internal error',
-            },
-          })
-        }
-      }
+    const reqAbort = new AbortController()
+    const onReqClose = () => {
+      if (!res.writableEnded) reqAbort.abort()
     }
+    req.once('close', onReqClose)
+
+    try {
+      for (const msg of messages) {
+        if (!msg || typeof msg !== 'object') {
+          responses.push({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: 'Invalid Request' },
+          })
+          continue
+        }
+        const rpc = msg as JsonRpcRequest
+        const isNotification = rpc.id === undefined
+        const rpcMethod = typeof rpc.method === 'string' ? rpc.method : ''
+        if (!rpcMethod) {
+          if (!isNotification) {
+            responses.push({
+              jsonrpc: '2.0',
+              id: rpc.id ?? null,
+              error: { code: -32600, message: 'Invalid Request: missing method' },
+            })
+          }
+          continue
+        }
+
+        if (rpcMethod === 'notifications/initialized' || rpcMethod === 'notifications/cancelled') {
+          continue
+        }
+
+        try {
+          const result = await this.dispatchRpc(
+            rpcMethod,
+            rpc.params,
+            leworkSessionId,
+            id => {
+              issuedMcpSessionId = id
+            },
+            reqAbort.signal,
+          )
+          if (!isNotification) {
+            responses.push({ jsonrpc: '2.0', id: rpc.id ?? null, result })
+          }
+        } catch (err) {
+          if (!isNotification) {
+            const code = (err as { rpcCode?: number }).rpcCode ?? -32603
+            responses.push({
+              jsonrpc: '2.0',
+              id: rpc.id ?? null,
+              error: {
+                code,
+                message: err instanceof Error ? err.message : 'Internal error',
+              },
+            })
+          }
+        }
+      }
+    } finally {
+      req.removeListener('close', onReqClose)
+    }
+
+    if (res.writableEnded || res.destroyed) return
 
     const extraHeaders: Record<string, string> = {}
     const sidHeader = issuedMcpSessionId ?? existingMcpSessionId
@@ -300,6 +322,7 @@ export class BrowserMcpHttpGateway {
     rawParams: unknown,
     leworkSessionId: string | undefined,
     onIssueMcpSessionId: (id: string) => void,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const params =
       rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)
@@ -321,7 +344,7 @@ export class BrowserMcpHttpGateway {
             tools: { listChanged: true },
           },
           serverInfo: {
-            name: 'lework-browser',
+            name: this.serverName,
             version: HUB_VERSION,
           },
         }
@@ -353,6 +376,7 @@ export class BrowserMcpHttpGateway {
             : {}
         const result = await this.delegate.callActiveTool(name, args, {
           sessionId: leworkSessionId,
+          signal,
         })
         return {
           content: result.content,
@@ -365,3 +389,5 @@ export class BrowserMcpHttpGateway {
     }
   }
 }
+
+export { BrowserMcpHttpGateway as LoopbackMcpHttpGateway }
