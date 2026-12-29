@@ -1,6 +1,8 @@
 package dev.lework.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -349,6 +351,56 @@ internal fun TopicInspectorSheet(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                             )
                         }
+                    }
+                }
+
+                // Real-time progress bar (shown whenever topic tracks items)
+                if (detail.items.isNotEmpty()) {
+                    TopicInspectorProgressBlock(detail = detail)
+                }
+
+                // Live auto-sync status strip (shown when sessions are running or after automatic sync)
+                val runningInTopic = detail.sessions.count {
+                    it.archived != true &&
+                        (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION)
+                }
+                val liveStatusLabel = when {
+                    runningInTopic > 0 ->
+                        "$runningInTopic 个会话执行中 · 进度将随简报与对话自动同步"
+                    !detail.lastAutoSyncSummary.isNullOrBlank() ->
+                        detail.lastAutoSyncSummary
+                    else -> null
+                }
+                if (!liveStatusLabel.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("topic_inspector_autosync_status"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (runningInTopic > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Everforest.Aqua),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = Everforest.CodeGreen,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        Text(
+                            text = liveStatusLabel,
+                            fontSize = 10.5.sp,
+                            color = if (runningInTopic > 0) Everforest.Aqua else Everforest.CommentGrey,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
@@ -1318,6 +1370,60 @@ private fun <T> TopicStatusMenu(
     }
 }
 
+@Composable
+private fun TopicInspectorProgressBlock(detail: TopicDetail) {
+    val totalCount = detail.items.size
+    val doneCount = detail.items.count { it.status == TopicItemStatus.DONE }
+    val percent = if (totalCount > 0) ((doneCount * 100) / totalCount) else 0
+    val targetFraction = if (totalCount > 0) doneCount.toFloat() / totalCount.toFloat() else 0f
+    val animatedFraction by animateFloatAsState(targetValue = targetFraction.coerceIn(0f, 1f))
+    val allDone = totalCount > 0 && doneCount == totalCount
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("topic_inspector_progress_card"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (allDone) "全部已闭环" else "完成进度",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (allDone) Everforest.CodeGreen else Everforest.Grey1,
+            )
+            Text(
+                text = "$doneCount/$totalCount ($percent%)",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+                color = if (allDone) Everforest.CodeGreen else Everforest.Fg,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Everforest.Bg3),
+        ) {
+            if (animatedFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedFraction)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (allDone) Everforest.CodeGreen else Everforest.Green),
+                )
+            }
+        }
+    }
+}
+
 private fun statusPillColor(status: TopicItemStatus): Pair<Color, Color> = when (status) {
     TopicItemStatus.NEEDS_CONFIRMATION -> Everforest.BgYellow to Everforest.BoldGold
     TopicItemStatus.IN_PROGRESS -> Everforest.BgBlue to Everforest.Aqua
@@ -1338,10 +1444,14 @@ internal fun TopicDetail.toTopicSummary(): TopicSummary = TopicSummary(
     activeWriterSessionId = activeWriterSessionId,
     sessionCount = sessionCount,
     openItemCount = openItemCount,
+    doneItemCount = doneItemCount,
+    pendingVerifyCount = pendingVerifyCount,
     needsConfirmationCount = needsConfirmationCount,
     p0Count = p0Count,
     waitingCount = waitingCount,
     decisionCount = decisionCount,
+    lastAutoSyncAt = lastAutoSyncAt,
+    lastAutoSyncSummary = lastAutoSyncSummary,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )

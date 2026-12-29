@@ -1578,6 +1578,7 @@ class ConsoleStore(
             if (unreadPrefsChanged) {
                 persistCurrentPrefs()
             }
+            topicController.onHostSessionUpdated(realHubId, updated)
             return
         }
 
@@ -1694,6 +1695,7 @@ class ConsoleStore(
         if (unreadPrefsChanged) {
             persistCurrentPrefs()
         }
+        topicController.onHostSessionUpdated(realHubId, updated)
         reconcileDesktopRunningWarmSubscriptions(_state.value.sessions)
         if (transitionedToIdle && _state.value.activeSessionId == updated.id) {
             scope.launch {
