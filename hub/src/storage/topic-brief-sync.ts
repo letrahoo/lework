@@ -343,6 +343,26 @@ function buildEntryKey(title: string, codes: string[]): string {
   return `title:${normalizeTopicTitleKey(title)}`
 }
 
+/** Keep a paragraph break where a fenced example was removed. */
+export function topicProseLines(markdown: string): string[] {
+  const prose: string[] = []
+  let openFence = ''
+  for (const line of markdown.split(/\r?\n/)) {
+    const match = /^(`{3,}|~{3,})(.*)$/.exec(line.trimStart())
+    const marker = match?.[1]
+    const rest = match?.[2] ?? ''
+    if (openFence) {
+      if (marker?.startsWith(openFence) && /^[ \t]*$/.test(rest)) openFence = ''
+    } else if (marker && !(marker.startsWith('`') && rest.includes('`'))) {
+      openFence = marker
+      prose.push('')
+    } else {
+      prose.push(line)
+    }
+  }
+  return prose
+}
+
 /**
  * Deterministically parses progress & task entries from a bound Markdown brief (`BRIEF.md` / `TASK.md`):
  * 1. GFM task checkboxes (`- [x] ...`, `- [ ] ...`, `- [~] ...`)
@@ -350,11 +370,9 @@ function buildEntryKey(title: string, codes: string[]): string {
  * 3. Strikethrough or explicit-status bullet lines (used to reconcile existing TopicItems)
  */
 export function parseBriefProgressEntries(markdown: string): ParsedBriefEntry[] {
-  const lines = markdown.split(/\r?\n/)
+  const lines = topicProseLines(markdown)
   const entries: ParsedBriefEntry[] = []
   const seenKeys = new Set<string>()
-  let inFence = false
-  let fenceChar = ''
   let currentHeading = ''
 
   const pushEntry = (entry: ParsedBriefEntry) => {
@@ -367,21 +385,6 @@ export function parseBriefProgressEntries(markdown: string): ParsedBriefEntry[] 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] ?? ''
     const trimmed = rawLine.trim()
-
-    // Skip fenced code blocks
-    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/)
-    if (fenceMatch) {
-      const marker = fenceMatch[1]![0]!
-      if (!inFence) {
-        inFence = true
-        fenceChar = marker
-      } else if (marker === fenceChar) {
-        inFence = false
-        fenceChar = ''
-      }
-      continue
-    }
-    if (inFence) continue
 
     if (!trimmed) continue
 

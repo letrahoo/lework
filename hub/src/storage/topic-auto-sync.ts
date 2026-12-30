@@ -21,6 +21,7 @@ import {
   NEGATED_OR_OPEN_STATUS_RE,
   PENDING_VERIFY_STATUS_RE,
   stripMarkdownFormatting,
+  topicProseLines,
 } from './topic-brief-sync.ts'
 import type { PersistedTopicRecord, TopicStore } from './topic-store.ts'
 
@@ -166,7 +167,7 @@ function extractLatestTurnSlice(events: AgentEvent[]): TurnSlice | null {
 
   const chosenMap = finalByMsgId.size > 0 ? finalByMsgId : fallbackByMsgId
   const assistantParts = [...chosenMap.values()]
-  const assistantText = assistantParts.map(p => p.text).join('\n').trim()
+  const assistantText = assistantParts.map(p => topicProseLines(p.text).join('\n')).join('\n').trim()
   const lastAssistant = assistantParts.at(-1)
 
   if (!assistantText && planEntries.length === 0 && editedFiles.size === 0) {
@@ -175,37 +176,13 @@ function extractLatestTurnSlice(events: AgentEvent[]): TurnSlice | null {
 
   return {
     lastSeq,
-    userText: userText.trim(),
+    userText: topicProseLines(userText).join('\n').trim(),
     assistantText,
     assistantSeq: lastAssistant?.seq,
     assistantTs: lastAssistant?.ts ?? lastTs,
     planEntries,
     editedFiles: [...editedFiles].slice(0, 16),
   }
-}
-
-function stripFencedCodeBlocks(text: string): string {
-  const lines = text.split(/\r?\n/)
-  const kept: string[] = []
-  let inFence = false
-  let fenceChar = ''
-  for (const line of lines) {
-    const trimmed = line.trim()
-    const m = trimmed.match(/^(`{3,}|~{3,})/)
-    if (m) {
-      const ch = m[1]![0]!
-      if (!inFence) {
-        inFence = true
-        fenceChar = ch
-      } else if (ch === fenceChar) {
-        inFence = false
-        fenceChar = ''
-      }
-      continue
-    }
-    if (!inFence) kept.push(line)
-  }
-  return kept.join('\n')
 }
 
 function statusRank(status: TopicItemStatus): number {
@@ -281,8 +258,7 @@ export function analyzeCompletedTurnForTopic(
   }
 
   // 2. Assistant reply lines & contrast-isolated clauses
-  const prose = stripFencedCodeBlocks(slice.assistantText)
-  const lines = prose.split(/\r?\n/)
+  const lines = slice.assistantText.split('\n')
   const DONE_LIST_HEADER_RE =
     /^(?:#{1,4}\s+)?(?:本次|本轮|刚刚|目前|当前)?(?:已|全部|均已)?(?:完成|闭环|修复|解决|合入|合并|迁移|收口)(?:了)?(?:以下|如下|的)?[^。？?]{0,36}[:：]\s*$/
   const SUGGESTION_OR_QUESTION_RE = /(?:可以|建议|如果|需要|能否|是否|应该|计划|准备)/

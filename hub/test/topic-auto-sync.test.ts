@@ -120,6 +120,21 @@ describe('BRIEF.md parser & conflict-safe reconciliation', () => {
     expect(migB?.status).toBe('in_progress')
   })
 
+  it.each(['`', '~'])('ignores nested examples within a longer %s fence', marker => {
+    const fence = marker.repeat(4)
+    const brief = [
+      fence + 'markdown',
+      marker.repeat(3),
+      '- [x] Example inside a shorter fence',
+      fence + 'text',
+      '- [x] Example after a fence with trailing text',
+      fence + marker + '  ',
+      '- [ ] Track the real release',
+    ].join('\n')
+
+    expect(parseBriefProgressEntries(brief).map(entry => entry.title)).toEqual(['Track the real release'])
+  })
+
   it('reconciles BRIEF.md updates, auto-unlocks dependents, respects UI done edits, and honors deletion tombstones', () => {
     const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lework-brief-sync-')))
     cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }))
@@ -254,6 +269,10 @@ describe('Deterministic & LLM post-turn automatic progress sync', () => {
           messageId: 'a1',
           text: [
             'P0-2 和 P1-2 已闭环，但 P1-1 尚未修复。',
+            '````markdown',
+            '```',
+            '- [x] P1-1 去主库 OR 慢查已完成',
+            '````',
             '后续如果继续收口 BRIEF.md 里剩余的上线前高危 P1（如 P1-1 去主库 OR 慢查、P1-3 拦截已 ALL_OFFLINED 重发），随时叫我处理。',
             '',
             '本次已完成以下事项：',
@@ -283,9 +302,10 @@ describe('Deterministic & LLM post-turn automatic progress sync', () => {
     const itemB = store.upsertItem(topic.id, { title: '灰度验证告警指标', status: 'in_progress' }).item
 
     const changedTopics: string[] = []
-    const mockFetch = (async () => ({
-      ok: true,
-      json: async () => ({
+    const requests: string[] = []
+    const mockFetch: typeof fetch = async (_url, init) => {
+      requests.push(String(init?.body))
+      return Response.json({
         choices: [
           {
             message: {
@@ -299,8 +319,8 @@ describe('Deterministic & LLM post-turn automatic progress sync', () => {
             },
           },
         ],
-      }),
-    })) as unknown as typeof fetch
+      })
+    }
 
     const coordinator = new TopicAutoSyncCoordinator({
       topicStore: store,
@@ -325,7 +345,7 @@ describe('Deterministic & LLM post-turn automatic progress sync', () => {
             ts: 1200,
             type: 'message.assistant.delta',
             messageId: 'a1',
-            text: '刚刚把业务方流量全部切到了新版私有接口并发布成功，灰度告警面板已经挂好，接下来只需要在观察窗口里盯一下指标确认即可。',
+            text: '刚刚把业务方流量全部切到了新版私有接口并发布成功，灰度告警面板已经挂好，接下来只需要在观察窗口里盯一下指标确认即可。\n```markdown\n- [x] EXAMPLE_ONLY\n```',
           },
         ],
       }),
@@ -350,6 +370,9 @@ describe('Deterministic & LLM post-turn automatic progress sync', () => {
 
     coordinator.onSessionTurnDone(topic.id, 'sess_llm')
     await waitFor(() => changedTopics.includes(topic.id))
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toContain('业务方流量')
+    expect(requests[0]).not.toContain('EXAMPLE_ONLY')
 
     const refreshed = store.requireRecord(topic.id)
     expect(refreshed.items.find(i => i.id === itemA.id)?.status).toBe('done')
