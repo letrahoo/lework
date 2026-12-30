@@ -984,8 +984,10 @@ export class TopicStore {
     }
 
     // Pass 2: Auto-import genuine GFM checkbox tasks (`- [ ]` / `- [x]`) not yet tracked or dismissed
+    // (skip already-done entries inside historical archive/snapshot sections so they never spam duplicate cards)
     for (const entry of entries) {
       if (entry.sourceKind !== 'checkbox') continue
+      if (entry.fromArchiveSection && entry.status === 'done') continue
       if (entry.title.length < 4 || nextItems.length >= 60) continue
       const alreadyMatched = matchCandidateToTopicItem(entry.matchText, nextItems, { codes: entry.codes })
       if (alreadyMatched) continue

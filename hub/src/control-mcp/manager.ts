@@ -1,7 +1,21 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AgentEvent, SessionMeta, SessionMode, TopicStatus } from '@lework/protocol'
+import type {
+  AgentEvent,
+  SessionMeta,
+  SessionMode,
+  TopicDecisionInput,
+  TopicDecisionStatus,
+  TopicEvidenceRef,
+  TopicExternalLink,
+  TopicItem,
+  TopicItemInput,
+  TopicItemKind,
+  TopicItemPriority,
+  TopicItemStatus,
+  TopicStatus,
+} from '@lework/protocol'
 import { LoopbackMcpHttpGateway } from '../browser/mcp-http-gateway.ts'
 import { assertNotSensitive, resolveAllowedWorkspacePath } from '../security/path-guard.ts'
 import { readContainedBriefContent, type PersistedTopicRecord } from '../storage/topic-store.ts'
@@ -37,6 +51,65 @@ const MAX_BRIEF_BYTES = 128 * 1024
 const ALLOWED_BRIEF_EXTS = new Set(['.md', '.markdown', '.txt'])
 const VALID_WATCH_EVENTS = new Set<WatchEventKind>(['idle', 'error', 'waiting_permission'])
 const ELEVATED_MODES = new Set<SessionMode>(['bypassPermissions', 'fullAccess'])
+const VALID_TOPIC_STATUSES = new Set<TopicStatus>(['active', 'archived'])
+const VALID_ITEM_STATUSES = new Set<TopicItemStatus>([
+  'needs_confirmation',
+  'in_progress',
+  'waiting',
+  'pending_verify',
+  'done',
+])
+const VALID_ITEM_KINDS = new Set<TopicItemKind>([
+  'risk',
+  'requirement',
+  'decision',
+  'followup',
+  'cleanup',
+  'verification',
+])
+const VALID_ITEM_PRIORITIES = new Set<TopicItemPriority>(['p0', 'p1', 'p2'])
+const VALID_DECISION_STATUSES = new Set<TopicDecisionStatus>([
+  'active',
+  'needs_confirmation',
+  'superseded',
+])
+const ITEM_STATUS_SORT_ORDER: Record<TopicItemStatus, number> = {
+  needs_confirmation: 0,
+  in_progress: 1,
+  pending_verify: 2,
+  waiting: 3,
+  done: 4,
+}
+const ITEM_PRIORITY_SORT_ORDER: Record<TopicItemPriority, number> = {
+  p0: 0,
+  p1: 1,
+  p2: 2,
+}
+
+function compareControlTopicItems(a: TopicItem, b: TopicItem): number {
+  const sa = ITEM_STATUS_SORT_ORDER[a.status] ?? 9
+  const sb = ITEM_STATUS_SORT_ORDER[b.status] ?? 9
+  if (sa !== sb) return sa - sb
+  const pa = ITEM_PRIORITY_SORT_ORDER[a.priority] ?? 9
+  const pb = ITEM_PRIORITY_SORT_ORDER[b.priority] ?? 9
+  if (pa !== pb) return pa - pb
+  return b.updatedAt - a.updatedAt
+}
+
+function computeTopicCounts(rec: PersistedTopicRecord) {
+  const openItems = rec.items.filter(it => it.status !== 'done')
+  return {
+    openItemCount: openItems.length,
+    doneItemCount: rec.items.length - openItems.length,
+    pendingVerifyCount: openItems.filter(it => it.status === 'pending_verify').length,
+    needsConfirmationCount:
+      openItems.filter(it => it.status === 'needs_confirmation').length +
+      rec.decisions.filter(d => d.status === 'needs_confirmation').length,
+    p0Count: openItems.filter(it => it.priority === 'p0').length,
+    waitingCount: openItems.filter(it => it.status === 'waiting').length,
+    decisionCount: rec.decisions.filter(d => d.status !== 'superseded').length,
+  }
+}
 
 interface ActiveWaiter {
   id: string
@@ -360,7 +433,7 @@ export class ControlMcpManager {
         case 'lework_topic_read':
           return this.handleTopicRead(args)
         case 'lework_topic_write':
-          return this.handleTopicWrite(args)
+          return this.handleTopicWrite(callerSessionId, args)
         case 'lework_notify':
           return await this.handleNotify(callerSessionId, args)
         default:
@@ -909,6 +982,19 @@ export class ControlMcpManager {
     const includeArchived = args.includeArchived === true
     const sessions = this.deps.listSessions()
 
+    let anyReconciled = false
+    if (this.deps.reconcileTopicBrief) {
+      for (const rec of this.deps.listTopics()) {
+        if (rec.status === 'active' && rec.briefPath) {
+          const res = this.deps.reconcileTopicBrief(rec.id)
+          if (res.changed) anyReconciled = true
+        }
+      }
+      if (anyReconciled) {
+        this.deps.onTopicsChanged?.()
+      }
+    }
+
     let topics = this.deps.listTopics()
     if (!includeArchived) topics = topics.filter(t => t.status !== 'archived')
     if (workspace) {
@@ -930,6 +1016,9 @@ export class ControlMcpManager {
         ...(t.briefPath ? { briefPath: t.briefPath } : {}),
         status: t.status,
         pinned: t.pinned,
+        ...computeTopicCounts(t),
+        ...(t.lastAutoSyncAt !== undefined ? { lastAutoSyncAt: t.lastAutoSyncAt } : {}),
+        ...(t.lastAutoSyncSummary ? { lastAutoSyncSummary: t.lastAutoSyncSummary } : {}),
         sessionIds: sessions.filter(s => s.topicId === t.id && !s.archived).map(s => s.id),
         updatedAt: t.updatedAt,
       })),
@@ -939,9 +1028,18 @@ export class ControlMcpManager {
   private handleTopicRead(args: Record<string, unknown>): ControlToolCallResult {
     const topicId = asNonEmptyString(args.topicId)
     if (!topicId) return errorTextResult('topicId is required.')
-    const rec = this.deps.getTopic(topicId)
-    if (!rec) return errorTextResult(`Topic not found: ${topicId}`)
+    const initial = this.deps.getTopic(topicId)
+    if (!initial) return errorTextResult(`Topic not found: ${topicId}`)
 
+    if (initial.briefPath && this.deps.reconcileTopicBrief) {
+      const syncRes = this.deps.reconcileTopicBrief(topicId)
+      if (syncRes.changed) {
+        this.deps.onTopicsChanged?.()
+      }
+    }
+    const rec = this.deps.getTopic(topicId) ?? initial
+
+    const includeDoneItems = args.includeDoneItems !== false
     const allowedRoots = this.deps.getWorkspaceRoots()
     const brief = rec.briefPath ? readContainedBriefContent(rec.briefPath, allowedRoots) : {}
     const sessions = this.deps
@@ -956,6 +1054,11 @@ export class ControlMcpManager {
         updatedAt: s.updatedAt,
       }))
 
+    const sortedDecisions = [...rec.decisions].sort((a, b) => b.updatedAt - a.updatedAt)
+    const sortedItems = [...rec.items]
+      .filter(it => includeDoneItems || it.status !== 'done')
+      .sort(compareControlTopicItems)
+
     return jsonTextResult({
       topic: {
         id: rec.id,
@@ -966,19 +1069,111 @@ export class ControlMcpManager {
         ...(rec.briefPath ? { briefPath: rec.briefPath } : {}),
         status: rec.status,
         pinned: rec.pinned,
+        ...computeTopicCounts(rec),
+        ...(rec.lastAutoSyncAt !== undefined ? { lastAutoSyncAt: rec.lastAutoSyncAt } : {}),
+        ...(rec.lastAutoSyncSummary ? { lastAutoSyncSummary: rec.lastAutoSyncSummary } : {}),
         updatedAt: rec.updatedAt,
       },
+      decisions: sortedDecisions,
+      items: sortedItems,
+      links: [...rec.links],
       sessions,
       ...(brief.content !== undefined ? { briefContent: brief.content } : {}),
       ...(brief.truncated ? { briefTruncated: true } : {}),
     })
   }
 
-  private handleTopicWrite(args: Record<string, unknown>): ControlToolCallResult {
+  private handleTopicWrite(
+    callerSessionId: string,
+    args: Record<string, unknown>,
+  ): ControlToolCallResult {
     const allowedRoots = this.deps.getWorkspaceRoots()
     const existingId = asNonEmptyString(args.topicId)
     const rawBriefPath = asNonEmptyString(args.briefPath)
     const briefContent = typeof args.briefContent === 'string' ? args.briefContent : undefined
+
+    const statusRaw = asNonEmptyString(args.status)
+    if (statusRaw && !VALID_TOPIC_STATUSES.has(statusRaw as TopicStatus)) {
+      return errorTextResult(`Invalid topic status: ${statusRaw}`)
+    }
+
+    const rawUpsertItems = Array.isArray(args.upsertItems) ? args.upsertItems.slice(0, 32) : []
+    const deleteItemIds = asStringArray(args.deleteItemIds, 32)
+    const rawUpsertDecisions = Array.isArray(args.upsertDecisions)
+      ? args.upsertDecisions.slice(0, 16)
+      : []
+    const deleteDecisionIds = asStringArray(args.deleteDecisionIds, 16)
+    const rawAddLinks = Array.isArray(args.addLinks) ? args.addLinks.slice(0, 16) : []
+
+    if (rawUpsertItems.length > 0 && !this.deps.upsertTopicItem) {
+      return errorTextResult('Structured topic item updates are not configured on this Hub.')
+    }
+    if (deleteItemIds.length > 0 && !this.deps.deleteTopicItem) {
+      return errorTextResult('Structured topic item deletion is not configured on this Hub.')
+    }
+    if (rawUpsertDecisions.length > 0 && !this.deps.upsertTopicDecision) {
+      return errorTextResult('Structured topic decision updates are not configured on this Hub.')
+    }
+    if (deleteDecisionIds.length > 0 && !this.deps.deleteTopicDecision) {
+      return errorTextResult('Structured topic decision deletion is not configured on this Hub.')
+    }
+
+    // Validate structured item & decision payloads before performing disk writes
+    for (const raw of rawUpsertItems) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return errorTextResult('Each entry in upsertItems must be an object.')
+      }
+      const obj = raw as Record<string, unknown>
+      const itemStatus = asNonEmptyString(obj.status)
+      if (itemStatus && !VALID_ITEM_STATUSES.has(itemStatus as TopicItemStatus)) {
+        return errorTextResult(`Invalid item status: ${itemStatus}`)
+      }
+      const itemKind = asNonEmptyString(obj.kind)
+      if (itemKind && !VALID_ITEM_KINDS.has(itemKind as TopicItemKind)) {
+        return errorTextResult(`Invalid item kind: ${itemKind}`)
+      }
+      const itemPriority = asNonEmptyString(obj.priority)
+      if (itemPriority && !VALID_ITEM_PRIORITIES.has(itemPriority as TopicItemPriority)) {
+        return errorTextResult(`Invalid item priority: ${itemPriority}`)
+      }
+      if (!asNonEmptyString(obj.id) && !asNonEmptyString(obj.title)) {
+        return errorTextResult('Each new item in upsertItems requires a non-empty title.')
+      }
+    }
+
+    for (const raw of rawUpsertDecisions) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return errorTextResult('Each entry in upsertDecisions must be an object.')
+      }
+      const obj = raw as Record<string, unknown>
+      const decStatus = asNonEmptyString(obj.status)
+      if (decStatus && !VALID_DECISION_STATUSES.has(decStatus as TopicDecisionStatus)) {
+        return errorTextResult(`Invalid decision status: ${decStatus}`)
+      }
+      if (!asNonEmptyString(obj.id) && (!asNonEmptyString(obj.title) || !asNonEmptyString(obj.summary))) {
+        return errorTextResult('Each new decision in upsertDecisions requires both title and summary.')
+      }
+    }
+
+    const parsedAddLinks: TopicExternalLink[] = []
+    for (const raw of rawAddLinks) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return errorTextResult('Each entry in addLinks must be an object with label and url.')
+      }
+      const obj = raw as Record<string, unknown>
+      const label = asNonEmptyString(obj.label)
+      const url = asNonEmptyString(obj.url)
+      if (!label || !url) {
+        return errorTextResult('Each entry in addLinks requires both label and url.')
+      }
+      const kind = asNonEmptyString(obj.kind)
+      parsedAddLinks.push({ label, url, ...(kind ? { kind } : {}) })
+    }
+
+    const existingBefore = existingId ? this.deps.getTopic(existingId) : undefined
+    if (existingId && !existingBefore) {
+      return errorTextResult(`Topic not found: ${existingId}`)
+    }
 
     let resolvedBriefPath = rawBriefPath
     let writtenBriefPath: string | undefined
@@ -986,8 +1181,7 @@ export class ControlMcpManager {
     // If briefContent is provided along with a path (or on an existing topic with briefPath), write it first
     // so TopicStore validation sees the file on disk.
     if (briefContent !== undefined) {
-      const existingTopic = existingId ? this.deps.getTopic(existingId) : undefined
-      const targetPath = rawBriefPath ?? existingTopic?.briefPath
+      const targetPath = rawBriefPath ?? existingBefore?.briefPath
       if (!targetPath) {
         return errorTextResult(
           'briefPath is required when writing briefContent to a topic without an existing brief file.',
@@ -998,17 +1192,34 @@ export class ControlMcpManager {
     }
 
     let topic: PersistedTopicRecord
-    if (existingId) {
-      const existing = this.deps.getTopic(existingId)
-      if (!existing) return errorTextResult(`Topic not found: ${existingId}`)
-      const statusRaw = asNonEmptyString(args.status) as TopicStatus | undefined
-      topic = this.deps.updateTopic(existingId, {
-        ...(asNonEmptyString(args.title) ? { title: asNonEmptyString(args.title) } : {}),
-        ...(typeof args.goal === 'string' ? { goal: args.goal } : {}),
-        ...(resolvedBriefPath ? { briefPath: resolvedBriefPath } : {}),
-        ...(statusRaw ? { status: statusRaw } : {}),
-        ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
-      })
+    if (existingId && existingBefore) {
+      const patch: {
+        title?: string
+        goal?: string
+        briefPath?: string
+        status?: TopicStatus
+        pinned?: boolean
+        links?: TopicExternalLink[]
+      } = {}
+      const nextTitle = asNonEmptyString(args.title)
+      if (nextTitle) patch.title = nextTitle
+      if (typeof args.goal === 'string') patch.goal = args.goal
+      if (resolvedBriefPath && resolvedBriefPath !== existingBefore.briefPath) {
+        patch.briefPath = resolvedBriefPath
+      }
+      if (statusRaw) patch.status = statusRaw as TopicStatus
+      if (typeof args.pinned === 'boolean') patch.pinned = args.pinned
+      if (parsedAddLinks.length > 0) {
+        const mergedByUrl = new Map<string, TopicExternalLink>()
+        for (const existingLink of existingBefore.links) {
+          mergedByUrl.set(existingLink.url, existingLink)
+        }
+        for (const added of parsedAddLinks) {
+          mergedByUrl.set(added.url, added)
+        }
+        patch.links = [...mergedByUrl.values()]
+      }
+      topic = Object.keys(patch).length > 0 ? this.deps.updateTopic(existingId, patch) : existingBefore
     } else {
       const title = asNonEmptyString(args.title)
       const primaryWorkspace = asNonEmptyString(args.primaryWorkspace)
@@ -1023,6 +1234,141 @@ export class ControlMcpManager {
         ...(resolvedBriefPath ? { briefPath: resolvedBriefPath } : {}),
         ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
       })
+      if (parsedAddLinks.length > 0) {
+        topic = this.deps.updateTopic(topic.id, { links: parsedAddLinks })
+      }
+    }
+
+    // Reconcile written briefContent immediately BEFORE explicit structured mutations so that:
+    // 1. briefSyncState captures the new content hash (preventing trailing fs.watch clobbering), and
+    // 2. explicit structured upsertItems/deleteItemIds always take precedence over heuristic brief parsing.
+    let briefReconcileSummary: string | undefined
+    if (writtenBriefPath && this.deps.reconcileTopicBrief) {
+      const syncRes = this.deps.reconcileTopicBrief(topic.id)
+      if (syncRes.summary) briefReconcileSummary = syncRes.summary
+      topic = this.deps.getTopic(topic.id) ?? topic
+    }
+
+    const callerMeta = this.deps.getSessionMeta(callerSessionId)
+    const buildCallerEvidence = (note?: string): TopicEvidenceRef => ({
+      sessionId: callerSessionId,
+      ...(callerMeta?.title ? { sessionTitle: callerMeta.title } : {}),
+      ts: Date.now(),
+      ...(note ? { note: note.slice(0, 400) } : {}),
+    })
+
+    const upsertedItems: Array<{ id: string; title: string; status: TopicItemStatus; priority: TopicItemPriority }> = []
+    const unlockedItemIdSet = new Set<string>()
+    for (const raw of rawUpsertItems) {
+      const obj = raw as Record<string, unknown>
+      const itemId = asNonEmptyString(obj.id)
+      const currentRecord = this.deps.getTopic(topic.id) ?? topic
+      const existingItem = itemId ? currentRecord.items.find(it => it.id === itemId) : undefined
+      if (itemId && !existingItem) {
+        return errorTextResult(`Item not found in topic ${topic.id}: ${itemId}`)
+      }
+      const title = asNonEmptyString(obj.title) ?? existingItem?.title
+      if (!title) {
+        return errorTextResult('Item title is required.')
+      }
+      const nextStatus = asNonEmptyString(obj.status) as TopicItemStatus | undefined
+      const evidenceNote = asNonEmptyString(obj.evidenceNote)
+      const shouldAttachEvidence =
+        Boolean(evidenceNote) ||
+        (obj.attachCallerEvidence !== false &&
+          (!existingItem || (nextStatus !== undefined && nextStatus !== existingItem.status)))
+      const mergedEvidence = shouldAttachEvidence
+        ? [...(existingItem?.evidence ?? []), buildCallerEvidence(evidenceNote)]
+        : undefined
+
+      const itemInput: TopicItemInput = {
+        ...(itemId ? { id: itemId } : {}),
+        title,
+        ...(typeof obj.summary === 'string' ? { summary: obj.summary } : {}),
+        ...(asNonEmptyString(obj.kind) ? { kind: asNonEmptyString(obj.kind) as TopicItemKind } : {}),
+        ...(asNonEmptyString(obj.priority)
+          ? { priority: asNonEmptyString(obj.priority) as TopicItemPriority }
+          : {}),
+        ...(nextStatus ? { status: nextStatus } : {}),
+        ...(typeof obj.waitingFor === 'string' ? { waitingFor: obj.waitingFor } : {}),
+        ...(Array.isArray(obj.blockedByIds)
+          ? { blockedByIds: asStringArray(obj.blockedByIds, 32) }
+          : {}),
+        ...(typeof obj.acceptanceCriteria === 'string'
+          ? { acceptanceCriteria: obj.acceptanceCriteria }
+          : {}),
+        ...(mergedEvidence ? { evidence: mergedEvidence } : {}),
+      }
+
+      const res = this.deps.upsertTopicItem!(topic.id, itemInput)
+      topic = res.topic
+      upsertedItems.push({
+        id: res.item.id,
+        title: res.item.title,
+        status: res.item.status,
+        priority: res.item.priority,
+      })
+      for (const uid of res.unlockedItemIds) unlockedItemIdSet.add(uid)
+    }
+
+    const deletedItemIds: string[] = []
+    for (const itemId of deleteItemIds) {
+      topic = this.deps.deleteTopicItem!(topic.id, itemId)
+      deletedItemIds.push(itemId)
+    }
+
+    const upsertedDecisions: Array<{ id: string; title: string; status: TopicDecisionStatus }> = []
+    for (const raw of rawUpsertDecisions) {
+      const obj = raw as Record<string, unknown>
+      const decId = asNonEmptyString(obj.id)
+      const currentRecord = this.deps.getTopic(topic.id) ?? topic
+      const existingDecision = decId
+        ? currentRecord.decisions.find(d => d.id === decId)
+        : undefined
+      if (decId && !existingDecision) {
+        return errorTextResult(`Decision not found in topic ${topic.id}: ${decId}`)
+      }
+      const title = asNonEmptyString(obj.title) ?? existingDecision?.title
+      const summary =
+        typeof obj.summary === 'string' && obj.summary.trim().length > 0
+          ? obj.summary
+          : existingDecision?.summary
+      if (!title || !summary) {
+        return errorTextResult('Decision title and summary are required.')
+      }
+      const nextStatus = asNonEmptyString(obj.status) as TopicDecisionStatus | undefined
+      const evidenceNote = asNonEmptyString(obj.evidenceNote)
+      const shouldAttachEvidence =
+        Boolean(evidenceNote) ||
+        (obj.attachCallerEvidence !== false &&
+          (!existingDecision || (nextStatus !== undefined && nextStatus !== existingDecision.status)))
+      const mergedEvidence = shouldAttachEvidence
+        ? [...(existingDecision?.evidence ?? []), buildCallerEvidence(evidenceNote)]
+        : undefined
+
+      const decisionInput: TopicDecisionInput = {
+        ...(decId ? { id: decId } : {}),
+        title,
+        summary,
+        ...(nextStatus ? { status: nextStatus } : {}),
+        ...(typeof obj.rationale === 'string' ? { rationale: obj.rationale } : {}),
+        ...(typeof obj.supersededById === 'string' ? { supersededById: obj.supersededById } : {}),
+        ...(mergedEvidence ? { evidence: mergedEvidence } : {}),
+      }
+
+      const res = this.deps.upsertTopicDecision!(topic.id, decisionInput)
+      topic = res.topic
+      upsertedDecisions.push({
+        id: res.decision.id,
+        title: res.decision.title,
+        status: res.decision.status,
+      })
+    }
+
+    const deletedDecisionIds: string[] = []
+    for (const decId of deleteDecisionIds) {
+      topic = this.deps.deleteTopicDecision!(topic.id, decId)
+      deletedDecisionIds.push(decId)
     }
 
     const bound: string[] = []
@@ -1037,17 +1383,28 @@ export class ControlMcpManager {
     }
     this.deps.onTopicsChanged?.()
 
+    const finalTopic = this.deps.getTopic(topic.id) ?? topic
+    const unlockedItemIds = [...unlockedItemIdSet]
+
     return jsonTextResult({
       topic: {
-        id: topic.id,
-        title: topic.title,
-        ...(topic.goal ? { goal: topic.goal } : {}),
-        primaryWorkspace: topic.primaryWorkspace,
-        ...(topic.briefPath ? { briefPath: topic.briefPath } : {}),
-        status: topic.status,
-        pinned: topic.pinned,
+        id: finalTopic.id,
+        title: finalTopic.title,
+        ...(finalTopic.goal ? { goal: finalTopic.goal } : {}),
+        primaryWorkspace: finalTopic.primaryWorkspace,
+        ...(finalTopic.briefPath ? { briefPath: finalTopic.briefPath } : {}),
+        status: finalTopic.status,
+        pinned: finalTopic.pinned,
+        ...computeTopicCounts(finalTopic),
       },
       ...(writtenBriefPath ? { briefWrittenPath: writtenBriefPath } : {}),
+      ...(briefReconcileSummary ? { briefReconcileSummary } : {}),
+      ...(upsertedItems.length > 0 ? { upsertedItems } : {}),
+      ...(unlockedItemIds.length > 0 ? { unlockedItemIds } : {}),
+      ...(deletedItemIds.length > 0 ? { deletedItemIds } : {}),
+      ...(upsertedDecisions.length > 0 ? { upsertedDecisions } : {}),
+      ...(deletedDecisionIds.length > 0 ? { deletedDecisionIds } : {}),
+      ...(parsedAddLinks.length > 0 ? { addedLinksCount: parsedAddLinks.length } : {}),
       ...(bound.length > 0 ? { boundSessionIds: bound } : {}),
       ...(unbound.length > 0 ? { unboundSessionIds: unbound } : {}),
     })

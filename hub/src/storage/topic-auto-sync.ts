@@ -526,6 +526,16 @@ export function parseLlmReconcileResponse(
   return out
 }
 
+function excerptAssistantForReconcile(text: string, maxChars = 2800): string {
+  const trimmed = text.trim()
+  if (trimmed.length <= maxChars) return trimmed
+  // Multi-step tool turns put progress chatter at the start and final verdicts at the end.
+  const headLen = 400
+  const separator = '\n…（中间过程略）…\n'
+  const tailLen = Math.max(400, maxChars - headLen - separator.length)
+  return `${trimmed.slice(0, headLen)}${separator}${trimmed.slice(-tailLen)}`
+}
+
 export interface TopicAutoSyncCoordinatorDeps {
   topicStore: TopicStore
   getAllowedRoots: () => string[]
@@ -682,7 +692,7 @@ export class TopicAutoSyncCoordinator {
       promptParts.push(`本轮修改文件：${slice.editedFiles.join(', ')}`)
     }
     if (slice.assistantText) {
-      promptParts.push(`本轮助手回复：\n${slice.assistantText.slice(0, 2400)}`)
+      promptParts.push(`本轮助手回复：\n${excerptAssistantForReconcile(slice.assistantText, 2800)}`)
     }
 
     const userMessage = promptParts.join('\n\n')

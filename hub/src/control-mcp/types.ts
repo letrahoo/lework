@@ -10,6 +10,11 @@ import type {
   SessionMode,
   SessionSearchParams,
   SessionSearchResult,
+  TopicDecision,
+  TopicDecisionInput,
+  TopicExternalLink,
+  TopicItem,
+  TopicItemInput,
   TopicStatus,
 } from '@lework/protocol'
 import type {
@@ -17,6 +22,7 @@ import type {
   BrowserToolCallResult,
   BrowserToolDef,
 } from '../browser/types.ts'
+import type { TopicBriefReconcileResult } from '../storage/topic-brief-sync.ts'
 import type { PersistedTopicRecord } from '../storage/topic-store.ts'
 
 export const LEWORK_CONTROL_MCP_SERVER_NAME = 'lework'
@@ -112,8 +118,20 @@ export interface ControlMcpDependencies {
       briefPath?: string
       status?: TopicStatus
       pinned?: boolean
+      links?: TopicExternalLink[]
     },
   ) => PersistedTopicRecord
+  reconcileTopicBrief?: (topicId: string) => TopicBriefReconcileResult
+  upsertTopicItem?: (
+    topicId: string,
+    input: TopicItemInput,
+  ) => { item: TopicItem; unlockedItemIds: string[]; topic: PersistedTopicRecord }
+  deleteTopicItem?: (topicId: string, itemId: string) => PersistedTopicRecord
+  upsertTopicDecision?: (
+    topicId: string,
+    input: TopicDecisionInput,
+  ) => { decision: TopicDecision; topic: PersistedTopicRecord }
+  deleteTopicDecision?: (topicId: string, decisionId: string) => PersistedTopicRecord
   bindSessionToTopic: (sessionId: string, topicId: string | undefined) => SessionMeta
   onTopicsChanged?: () => void
   notifyUser?: (payload: {
