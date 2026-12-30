@@ -968,38 +968,8 @@ internal fun DesktopConsoleApp(
                         } else {
                             null
                         },
-                        onDistillSessionToTopic = if (
-                            topActiveSess != null &&
-                            state.activeHubSupportsTopics &&
-                            state.topicsForHost(state.effectiveActiveHostId).isNotEmpty()
-                        ) {
-                            {
-                                store.topicController.openDistillDialog(
-                                    sessionId = topActiveSess.id,
-                                    hostId = state.effectiveActiveHostId,
-                                    targetTopicId = state.activeSessionTopic?.id,
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onSyncActiveTopicToSession = if (
-                            topActiveSess != null &&
-                            state.activeHubSupportsTopics &&
-                            state.activeSessionTopic != null
-                        ) {
-                            {
-                                state.activeSessionTopic?.let { topic ->
-                                    store.topicController.syncTopicToSession(
-                                        topicId = topic.id,
-                                        sessionId = topActiveSess.id,
-                                        hostId = state.effectiveActiveHostId,
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
+                        onDistillSessionToTopic = null,
+                        onSyncActiveTopicToSession = null,
                         onToggleArchiveSession = {
                             if (topActiveSess != null) {
                                 store.archiveSession(topActiveSess.id, !topActiveSess.archived)

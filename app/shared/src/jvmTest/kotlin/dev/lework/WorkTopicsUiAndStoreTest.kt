@@ -273,11 +273,10 @@ class WorkTopicsUiAndStoreTest {
     }
 
     @Test
-    fun composerTopicStripExpandsContextPreviewAndInspectorAddsItem() = runComposeUiTest {
+    fun composerTopicStripExpandsContextPreviewAndInspectorEditsBriefAndConsolidatesLegacy() = runComposeUiTest {
         val detail = sampleTopicDetail()
         var includeFlag: Boolean? = null
         var cleared = false
-        var addedItemTitle: String? = null
 
         val draftState = ConsoleUiState(
             hasEnteredWorkspace = true,
@@ -337,38 +336,47 @@ class WorkTopicsUiAndStoreTest {
         onNodeWithTag("draft_topic_clear_btn").performClick()
         assertTrue(cleared)
 
-        // Verify TopicInspectorSheet renders and allows adding an item
+        // Verify simplified 2-tab TopicInspectorSheet renders brief, supports inline edit, and preserves legacy items
+        var savedBriefContent: String? = null
+        var consolidatedTopicId: String? = null
+        val detailWithBriefAndLegacy = detail.copy(
+            briefPath = "/work/demo/BRIEF.md",
+            briefContent = "# 多端同步重构\n\n- [ ] 核对边界",
+        )
         setContent {
             MaterialTheme {
                 Box(modifier = Modifier.size(420.dp, 700.dp)) {
                     TopicInspectorSheet(
-                        topicsUi = draftState.topicsUi,
+                        topicsUi = draftState.topicsUi.copy(inspectedTopic = detailWithBriefAndLegacy),
                         activeSession = null,
                         onRefresh = {},
                         onNewSessionInTopic = { _ -> },
                         onOpenSession = {},
                         onUnbindSession = {},
-                        onOpenDistillSession = { _, _ -> },
                         onOpenBriefFile = {},
+                        onSaveBrief = { _, content -> savedBriefContent = content },
+                        onConsolidateLegacy = { d -> consolidatedTopicId = d.id },
                         onEditTopic = {},
                         onTogglePin = {},
                         onToggleArchive = {},
                         onRequestDeleteTopic = {},
-                        onUpsertItem = { _, input -> addedItemTitle = input.title },
-                        onDeleteItem = { _, _ -> },
-                        onUpsertDecision = { _, _ -> },
-                        onDeleteDecision = { _, _ -> },
                         onDismissFeedback = {},
                     )
                 }
             }
         }
 
-        onNodeWithTag("topic_item_item_1").assertExists()
-        onNodeWithTag("topic_btn_add_item").performClick()
-        onNodeWithTag("topic_add_item_title").performTextInput("发布前确认权限配置")
-        onNodeWithTag("topic_add_item_submit").performClick()
-        assertEquals("发布前确认权限配置", addedItemTitle)
+        onNodeWithTag("topic_tab_brief").assertExists()
+        onNodeWithTag("topic_tab_sessions").assertExists()
+        onNodeWithTag("topic_brief_markdown").assertExists()
+        onNodeWithTag("topic_legacy_preservation_card").assertExists()
+        onNodeWithTag("topic_consolidate_legacy_btn").performClick()
+        assertEquals(detail.id, consolidatedTopicId)
+
+        onNodeWithTag("topic_brief_edit_btn").performClick()
+        onNodeWithTag("topic_brief_editor").assertExists()
+        onNodeWithTag("topic_brief_save_btn").performClick()
+        assertEquals("# 多端同步重构\n\n- [ ] 核对边界", savedBriefContent)
     }
 
     @Test

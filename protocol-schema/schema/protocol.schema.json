@@ -34580,6 +34580,13 @@
             "clearBriefPath": {
               "type": "boolean"
             },
+            "briefContent": {
+              "type": "string",
+              "maxLength": 131072
+            },
+            "clearLegacyTracked": {
+              "type": "boolean"
+            },
             "status": {
               "type": "string",
               "enum": [
