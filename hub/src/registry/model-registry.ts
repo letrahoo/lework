@@ -286,6 +286,52 @@ export class ModelRegistry {
     return [...this.getEffectiveProviderModels(cpa, state)]
   }
 
+  /**
+   * Returns readiness for a specific configured external provider routed by `engineId`,
+   * based on its latest probe state from `refreshProviders`.
+   */
+  getExternalProviderStatus(
+    providerId: string,
+    engineId: string,
+  ): {
+    ready: boolean
+    providerName?: string
+    authStatus?: 'authenticated' | 'required' | 'unknown'
+    error?: string
+  } {
+    const provider = this.getProviderConfig(providerId)
+    if (!provider || !provider.enabled) {
+      return { ready: false, error: '模型服务未配置或已停用' }
+    }
+    if (!provider.enabledEngines.includes(engineId) || !isEngineCompatibleWithWireApis(engineId, provider.wireApis)) {
+      return {
+        ready: false,
+        providerName: provider.name,
+        error: `模型服务「${provider.name}」未启用或不支持 ${engineId} 引擎`,
+      }
+    }
+    const state = this.probeStates.get(provider.id)
+    const effective = this.getEffectiveProviderModels(provider, state)
+    if (effective.length > 0) {
+      return {
+        ready: true,
+        providerName: provider.name,
+        authStatus: state?.authStatus,
+      }
+    }
+    const error =
+      state?.error ??
+      (state?.healthy
+        ? `模型服务「${provider.name}」当前未勾选可用模型`
+        : `模型服务「${provider.name}」暂不可用`)
+    return {
+      ready: false,
+      providerName: provider.name,
+      authStatus: state?.authStatus,
+      error,
+    }
+  }
+
   getExternalModelsForEngine(engineId: string): ExternalEngineModelEntry[] {
     if (engineId === 'agy') return []
     const out: ExternalEngineModelEntry[] = []

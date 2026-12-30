@@ -716,26 +716,81 @@ export class SessionManager {
       throw new HubRpcError(ErrorCode.EngineUnavailable, `Unknown engine "${params.engineId}"`)
     }
 
-    // Enforce compliance & provider/model guardrails BEFORE probing local CLI binaries so invalid
-    // provider combinations deterministically reject with InvalidParams on any host.
-    const proxyRoute = params.providerId === 'cpa_local' && (adapter.id === 'claude' || adapter.id === 'codex')
-    if (proxyRoute || adapter.id === 'pi') await this.registry?.refreshCpaModels()
+    const requestedProviderId = params.providerId?.trim() || undefined
+    const isExternalProvider = isExternalProviderId(requestedProviderId)
+    const externalCliRoute = Boolean(
+      this.registry && isExternalProvider && (adapter.id === 'claude' || adapter.id === 'codex'),
+    )
+
+    // Enforce compliance & provider/model guardrails BEFORE probing external providers or local
+    // CLI binaries so invalid/disabled/incompatible combinations deterministically reject with InvalidParams.
     let extraEnv: NodeJS.ProcessEnv = {}
     if (this.registry) {
       try {
-        extraEnv = this.registry.resolveSessionEnv(params.engineId, params.providerId, params.modelId)
+        extraEnv = this.registry.resolveSessionEnv(params.engineId, requestedProviderId, params.modelId)
       } catch (err) {
         throw new HubRpcError(
           ErrorCode.InvalidParams,
           err instanceof Error ? err.message : String(err),
         )
       }
+      if (externalCliRoute && requestedProviderId) {
+        await this.registry.refreshProviders(requestedProviderId)
+        if (!params.modelId?.trim()) {
+          extraEnv = this.registry.resolveSessionEnv(params.engineId, requestedProviderId, params.modelId)
+        }
+      } else if (adapter.id === 'pi' && (isExternalProvider || adapter.kind === 'embedded')) {
+        await this.registry.refreshProviders(isExternalProvider ? requestedProviderId : undefined)
+      }
+    }
+
+    const formatExternalProviderUnavailable = (ext: {
+      providerName?: string
+      error?: string
+    }): string => {
+      if (!ext.error) return `Engine "${adapter.displayName}" is not ready`
+      if (ext.providerName && !ext.error.includes(ext.providerName)) {
+        return `模型服务「${ext.providerName}」不可用：${ext.error}`
+      }
+      return ext.error
     }
 
     const status = await adapter.probe()
-    const canStart = proxyRoute
-      ? Boolean(this.registry?.getCachedCpaModels().length)
-      : status.ready || status.authStatus === 'unknown'
+    if (externalCliRoute && this.registry && requestedProviderId) {
+      if (!status.installed) {
+        throw new HubRpcError(
+          ErrorCode.EngineUnavailable,
+          `Engine "${adapter.displayName}" is not ready`,
+        )
+      }
+      const extStatus = this.registry.getExternalProviderStatus(requestedProviderId, adapter.id)
+      if (!extStatus.ready) {
+        throw new HubRpcError(
+          ErrorCode.EngineUnavailable,
+          formatExternalProviderUnavailable(extStatus),
+        )
+      }
+      return { adapter, extraEnv }
+    }
+
+    if (adapter.id === 'pi' && this.registry && isExternalProvider && requestedProviderId) {
+      if (adapter.kind === 'cli' && !status.installed) {
+        throw new HubRpcError(
+          ErrorCode.EngineUnavailable,
+          `Engine "${adapter.displayName}" is not ready`,
+        )
+      }
+      const extStatus = this.registry.getExternalProviderStatus(requestedProviderId, adapter.id)
+      if (!extStatus.ready) {
+        throw new HubRpcError(
+          ErrorCode.EngineUnavailable,
+          formatExternalProviderUnavailable(extStatus),
+        )
+      }
+      return { adapter, extraEnv }
+    }
+
+    const canStart = status.ready || status.authStatus === 'unknown'
     if (!status.installed || !canStart) {
       throw new HubRpcError(
         ErrorCode.EngineUnavailable,
