@@ -2222,7 +2222,7 @@ class FakeHubTransport : HubTransport {
     ): TopicContextPreview {
         composeTopicContextCalls.add(topicId to intent)
         val t = fakeTopics.firstOrNull { it.id == topicId }
-        val effIntent = intent ?: TopicIntent.CODING
+        val effIntent = intent ?: TopicIntent.GENERAL
         return TopicContextPreview(
             topicId = topicId,
             topicTitle = t?.title ?: "Topic",

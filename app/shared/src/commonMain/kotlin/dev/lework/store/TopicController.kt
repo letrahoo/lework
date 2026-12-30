@@ -37,7 +37,7 @@ data class DraftTopicBinding(
     val topicTitle: String,
     val hostId: String?,
     val primaryWorkspace: String,
-    val intent: TopicIntent = TopicIntent.CODING,
+    val intent: TopicIntent = TopicIntent.GENERAL,
     val role: TopicRole? = null,
     val includeContext: Boolean = true,
     val preview: TopicContextPreview? = null,
@@ -801,7 +801,7 @@ internal class TopicController(
     fun startNewDraftInTopic(
         topic: TopicSummary,
         hostId: String? = null,
-        intent: TopicIntent = TopicIntent.CODING,
+        intent: TopicIntent = TopicIntent.GENERAL,
         role: TopicRole? = null,
     ) {
         val targetHostId = hostId?.takeIf { it.isNotBlank() } ?: state.value.effectiveActiveHostId
@@ -820,19 +820,6 @@ internal class TopicController(
             s.copy(topicsUi = s.topicsUi.copy(draftBinding = binding))
         }
         loadDraftContextPreview(binding)
-    }
-
-    fun setDraftTopicIntent(intent: TopicIntent) {
-        val cur = state.value.topicsUi.draftBinding ?: return
-        if (cur.intent == intent && cur.preview != null) return
-        val next = cur.copy(
-            intent = intent,
-            includeContext = true,
-            previewLoading = true,
-            previewError = null,
-        )
-        state.update { it.copy(topicsUi = it.topicsUi.copy(draftBinding = next)) }
-        loadDraftContextPreview(next)
     }
 
     fun setDraftTopicRole(role: TopicRole?) {

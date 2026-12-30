@@ -989,7 +989,6 @@ private fun MobileConsoleApp(
                         dismissKeyboard()
                         store.openDraftForkMemoryPreview()
                     },
-                    onSelectDraftTopicIntent = store.topicController::setDraftTopicIntent,
                     onToggleDraftTopicIncludeContext = store.topicController::setDraftTopicIncludeContext,
                     onOpenDraftTopicInspector = {
                         dismissKeyboard()
@@ -1445,12 +1444,11 @@ private fun MobileConsoleApp(
                 TopicInspectorPanel(
                     state = state,
                     store = store,
-                    onNewSessionInTopic = { topic, intent ->
+                    onNewSessionInTopic = { topic ->
                         store.topicController.closeTopicInspector()
                         store.topicController.startNewDraftInTopic(
                             topic = topic,
                             hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                            intent = intent,
                         )
                     },
                     onEditTopic = { detail ->

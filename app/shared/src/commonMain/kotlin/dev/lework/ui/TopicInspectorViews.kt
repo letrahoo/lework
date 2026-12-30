@@ -43,7 +43,7 @@ private enum class TopicInspectorSection(val label: String) {
 internal fun TopicInspectorPanel(
     state: ConsoleUiState,
     store: ConsoleStore,
-    onNewSessionInTopic: (TopicSummary, TopicIntent) -> Unit,
+    onNewSessionInTopic: (TopicSummary) -> Unit,
     onEditTopic: (TopicDetail) -> Unit,
     onRequestDeleteTopic: (TopicDetail) -> Unit,
     onNavigate: () -> Unit = {},
@@ -114,7 +114,7 @@ internal fun TopicInspectorSheet(
     activeSession: SessionMeta?,
     otherHostName: String? = null,
     onRefresh: () -> Unit,
-    onNewSessionInTopic: (TopicSummary, TopicIntent) -> Unit,
+    onNewSessionInTopic: (TopicSummary) -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenEvidence: (TopicEvidenceRef) -> Unit = { onOpenSession(it.sessionId) },
     onUnbindSession: (String) -> Unit,
@@ -452,7 +452,7 @@ internal fun TopicInspectorSheet(
                         border = BorderStroke(1.dp, Everforest.Green.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onNewSessionInTopic(summary, TopicIntent.CODING) }
+                            .clickable { onNewSessionInTopic(summary) }
                             .testTag("topic_inspector_new_session"),
                     ) {
                         Row(

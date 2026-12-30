@@ -91,28 +91,22 @@ class WorkTopicsUiAndStoreTest {
             assertEquals(1, store.state.value.topics.size)
             val topicSummary = store.state.value.topics.single()
 
-            // Start draft bound to Topic -> composes CODING context
-            store.topicController.startNewDraftInTopic(topicSummary, intent = TopicIntent.CODING)
+            // Start draft bound to Topic -> composes neutral GENERAL context by default (no manual intent selection)
+            store.topicController.startNewDraftInTopic(topicSummary)
             runCurrent()
             val binding = store.state.value.activeDraftTopicBinding
             assertNotNull(binding)
             assertEquals("topic_alpha", binding.topicId)
-            assertEquals(TopicIntent.CODING, binding.intent)
+            assertEquals(TopicIntent.GENERAL, binding.intent)
             assertNotNull(binding.preview)
-            assertTrue(binding.preview.promptPrefix.contains("coding"))
+            assertTrue(binding.preview.promptPrefix.contains("general"))
 
-            // Switch intent -> re-composes REVIEW context
-            store.topicController.setDraftTopicIntent(TopicIntent.REVIEW)
-            runCurrent()
-            assertEquals(TopicIntent.REVIEW, store.state.value.activeDraftTopicBinding?.intent)
-            assertTrue(store.state.value.activeDraftTopicBinding?.preview?.promptPrefix.orEmpty().contains("review"))
-
-            // Sending prompt creates session bound to Topic and clears draftBinding
+            // Sending prompt creates session bound to Topic with neutral GENERAL intent and clears draftBinding
             store.sendPrompt("请帮我评审当前改动")
             runCurrent()
             assertEquals(1, transport.createSessionInTopicCalls.size)
             assertEquals("topic_alpha", transport.createSessionInTopicCalls.single().first)
-            assertEquals(TopicIntent.REVIEW, transport.createSessionInTopicCalls.single().third)
+            assertEquals(TopicIntent.GENERAL, transport.createSessionInTopicCalls.single().third)
             assertNull(store.state.value.activeDraftTopicBinding)
 
             // Normal new draft session stays completely standalone (does not bind to any Topic)
@@ -281,7 +275,6 @@ class WorkTopicsUiAndStoreTest {
     @Test
     fun composerTopicStripExpandsContextPreviewAndInspectorAddsItem() = runComposeUiTest {
         val detail = sampleTopicDetail()
-        var selectedIntent: TopicIntent? = null
         var includeFlag: Boolean? = null
         var cleared = false
         var addedItemTitle: String? = null
@@ -298,12 +291,11 @@ class WorkTopicsUiAndStoreTest {
                     topicTitle = detail.title,
                     hostId = null,
                     primaryWorkspace = detail.primaryWorkspace,
-                    intent = TopicIntent.CODING,
                     includeContext = true,
                     preview = TopicContextPreview(
                         topicId = detail.id,
                         topicTitle = detail.title,
-                        intent = TopicIntent.CODING,
+                        intent = TopicIntent.GENERAL,
                         promptPrefix = "<topic_context>\n# 多端同步重构\n</topic_context>",
                         decisionCount = 1,
                         itemCount = 1,
@@ -328,7 +320,6 @@ class WorkTopicsUiAndStoreTest {
                         onRemoveImage = {},
                         onSelectMentionFile = {},
                         onDismissMention = {},
-                        onSelectDraftTopicIntent = { selectedIntent = it },
                         onToggleDraftTopicIncludeContext = { includeFlag = it },
                         onClearDraftTopicBinding = { cleared = true },
                     )
@@ -337,10 +328,10 @@ class WorkTopicsUiAndStoreTest {
         }
 
         onNodeWithTag("draft_topic_composer_strip").assertExists()
+        onNodeWithTag("draft_topic_intent_coding").assertDoesNotExist()
+        onNodeWithTag("draft_topic_intent_review").assertDoesNotExist()
         onNodeWithTag("draft_topic_preview_toggle").performClick()
         onNodeWithTag("draft_topic_context_preview_box").assertExists()
-        onNodeWithTag("draft_topic_intent_review").performClick()
-        assertEquals(TopicIntent.REVIEW, selectedIntent)
         onNodeWithTag("draft_topic_include_toggle").performClick()
         assertEquals(false, includeFlag)
         onNodeWithTag("draft_topic_clear_btn").performClick()
@@ -354,7 +345,7 @@ class WorkTopicsUiAndStoreTest {
                         topicsUi = draftState.topicsUi,
                         activeSession = null,
                         onRefresh = {},
-                        onNewSessionInTopic = { _, _ -> },
+                        onNewSessionInTopic = { _ -> },
                         onOpenSession = {},
                         onUnbindSession = {},
                         onOpenDistillSession = { _, _ -> },
@@ -480,7 +471,7 @@ class WorkTopicsUiAndStoreTest {
 
             // 1. Disabling includeContext sends skipTopicContext = true
             val summary = store.state.value.topics.single()
-            store.topicController.startNewDraftInTopic(summary, intent = TopicIntent.CODING)
+            store.topicController.startNewDraftInTopic(summary)
             runCurrent()
             store.topicController.setDraftTopicIncludeContext(false)
             runCurrent()

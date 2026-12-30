@@ -109,7 +109,7 @@ class TopicAutoProgressUiTest {
 
             // Inspect topic and start a draft bound to it
             store.topicController.openTopicInspector("topic_auto")
-            store.topicController.startNewDraftInTopic(store.state.value.topics.first(), intent = TopicIntent.CODING)
+            store.topicController.startNewDraftInTopic(store.state.value.topics.first())
             runCurrent()
             assertEquals(1, store.state.value.topicsUi.inspectedTopic?.doneItemCount)
             val initialComposeCalls = transport.composeTopicContextCalls.size
@@ -246,7 +246,7 @@ class TopicAutoProgressUiTest {
                         ),
                         activeSession = null,
                         onRefresh = {},
-                        onNewSessionInTopic = { _, _ -> },
+                        onNewSessionInTopic = { _ -> },
                         onOpenSession = {},
                         onUnbindSession = {},
                         onOpenDistillSession = { _, _ -> },

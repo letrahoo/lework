@@ -57,7 +57,6 @@ import dev.lework.platform.canPickImages
 import dev.lework.protocol.SessionForkStrategy
 import dev.lework.protocol.SessionMode
 import dev.lework.protocol.SessionState
-import dev.lework.protocol.TopicIntent
 import dev.lework.store.ConsoleUiState
 import dev.lework.store.HostConnectionPhase
 import dev.lework.store.externalProviderLabel
@@ -105,7 +104,6 @@ internal fun DesktopComposer(
     onClearForkOrigin: () -> Unit = {},
     onToggleForkStrategy: (SessionForkStrategy) -> Unit = {},
     onPreviewForkMemory: () -> Unit = {},
-    onSelectDraftTopicIntent: (TopicIntent) -> Unit = {},
     onToggleDraftTopicIncludeContext: (Boolean) -> Unit = {},
     onOpenDraftTopicInspector: () -> Unit = {},
     onClearDraftTopicBinding: () -> Unit = {},
@@ -342,7 +340,6 @@ internal fun DesktopComposer(
                 state.activeDraftTopicBinding?.let { topicBinding ->
                     TopicDraftComposerStrip(
                         binding = topicBinding,
-                        onSelectIntent = onSelectDraftTopicIntent,
                         onToggleIncludeContext = onToggleDraftTopicIncludeContext,
                         onOpenTopicInspector = onOpenDraftTopicInspector,
                         onClear = onClearDraftTopicBinding,
