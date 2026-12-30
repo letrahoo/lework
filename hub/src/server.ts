@@ -597,8 +597,16 @@ export class HubServer {
       createTopic: input => this.topicStore.create(input, this.effectiveWorkspaceRoots()),
       updateTopic: (topicId, patch) =>
         this.topicStore.update(topicId, patch, this.effectiveWorkspaceRoots()),
+      reconcileTopicBrief: topicId =>
+        this.topicStore.reconcileBrief(topicId, this.effectiveWorkspaceRoots()),
+      upsertTopicItem: (topicId, input) => this.topicStore.upsertItem(topicId, input),
+      deleteTopicItem: (topicId, itemId) => this.topicStore.deleteItem(topicId, itemId),
+      upsertTopicDecision: (topicId, input) => this.topicStore.upsertDecision(topicId, input),
+      deleteTopicDecision: (topicId, decisionId) =>
+        this.topicStore.deleteDecision(topicId, decisionId),
       bindSessionToTopic: (sid, topicId) => this.sessionManager.bindSessionToTopic(sid, topicId),
       onTopicsChanged: () => {
+        this.syncTopicBriefWatches()
         this.broadcastTopicsUpdated()
       },
       notifyUser: payload =>

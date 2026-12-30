@@ -21,6 +21,7 @@ export interface ParsedBriefEntry {
   priority: TopicItemPriority
   kind: TopicItemKind
   waitingFor?: string
+  fromArchiveSection?: boolean
 }
 
 export interface PersistedBriefSyncState {
@@ -101,14 +102,22 @@ export function extractStructuredCodes(text: string): string[] {
   return out
 }
 
+const ARCHIVE_SECTION_HEADING_RE =
+  /(?:已闭环.*快照|已完成.*快照|历史.*快照|历史记录|已完成.*归档|变更日志|changelog|completed\s+snapshot|\barchive\b)/i
+
+const LEADING_STATUS_EMOJI_RE = /^(?:[✅☑✔⏳🔄🚧❌⚠️]\uFE0F?\s*)+/
+const LEADING_BRACKET_TAG_RE = /^(\[([^\]]{1,48})\]|【([^】]{1,48})】)\s*/
+const STATUS_TAG_CONTENT_RE =
+  /(?:已完成|已闭环|已收尾|已修复|已解决|已合入|已合并|已上线|已发布|已拍板|已确认|进行中|待确认|待拍板|待验收|待复测|待验证|等待中|阻塞中|done|wip|open|closed|pending|verified)/i
+
 export function stripMarkdownFormatting(raw: string): string {
   return raw
-    .replace(/^[-*•+]\s*(?:\[[ xX~/-]\]\s*)?/, '')
-    .replace(/^\d+[.)、]\s*(?:\[[ xX~/-]\]\s*)?/, '')
+    .replace(/^[-*•+]\s+(?:\[[ xX~/-]\]\s+)?/, '')
+    .replace(/^\d+[.)、]\s+(?:\[[ xX~/-]\]\s+)?/, '')
     .replace(/^#{1,6}\s+/, '')
     .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\s+/g, ' ')
@@ -117,11 +126,17 @@ export function stripMarkdownFormatting(raw: string): string {
 
 export function stripTrailingStatusAnnotations(raw: string): string {
   let s = stripMarkdownFormatting(raw)
-  // Strip leading bracketed status/priority badges like "[已完成]" or "[进行中]"
-  s = s.replace(
-    /^(?:✅|☑|✔|⏳|🔄|🚧|❌)?\s*(?:\[(?:已完成|已闭环|进行中|待确认|待验收|等待中|done|wip|open|closed)\]\s*)+/i,
-    '',
-  )
+  // Strip leading status emojis and bracketed status/lifecycle badges like "[已完成]" or "【已闭环 · 12/30 ...】"
+  for (let guard = 0; guard < 4; guard++) {
+    s = s.replace(LEADING_STATUS_EMOJI_RE, '')
+    const m = s.match(LEADING_BRACKET_TAG_RE)
+    if (!m) break
+    const inner = (m[2] ?? m[3] ?? '').trim()
+    if (!STATUS_TAG_CONTENT_RE.test(inner)) break
+    const rest = s.slice(m[0].length).trim()
+    if (rest.length < 3) break
+    s = rest
+  }
   // Strip trailing status remarks like "— ✅ 已闭环" or "（19:46 已闭环）"
   s = s.replace(
     /\s*(?:—|--|\||·)\s*(?:✅|☑|✔|⏳|🔄|🚧)?\s*(?:已闭环|已完成|已修复|已解决|已合入|已合并|待验收|待复测|待确认|进行中|等待中|done|closed|fixed|resolved|wip).*$/i,
@@ -133,6 +148,20 @@ export function stripTrailingStatusAnnotations(raw: string): string {
   )
   s = s.replace(/[✅☑✔⏳🔄🚧]+/g, '').replace(/\s+/g, ' ').trim()
   return s
+}
+
+function extractConciseBriefTitle(rawBody: string): string {
+  const fullClean = stripTrailingStatusAnnotations(rawBody)
+  if (fullClean.length <= 64) return fullClean.slice(0, 180)
+  const boldLead = rawBody.trim().match(/^(?:~~)?\*\*(.+?)\*\*(?:~~)?\s*(?:[:：]|（|\()/)
+  if (boldLead?.[1]) {
+    const leadClean = stripTrailingStatusAnnotations(boldLead[1])
+    const withoutCodes = leadClean.replace(/(?:P[012]-\d+|#\d+|[A-Z]{1,6}-\d+)/gi, '').trim()
+    if (leadClean.length >= 6 && withoutCodes.length >= 4 && leadClean.length <= 160) {
+      return leadClean
+    }
+  }
+  return fullClean.slice(0, 180)
 }
 
 export function normalizeTopicTitleKey(raw: string): string {
@@ -368,9 +397,10 @@ export function parseBriefProgressEntries(markdown: string): ParsedBriefEntry[] 
       const mark = checkboxMatch[1]!
       const body = checkboxMatch[2]!.trim()
       const hasStrike = /^~~.+~~/.test(body)
-      const cleanTitle = stripTrailingStatusAnnotations(body).slice(0, 180)
+      const cleanTitle = extractConciseBriefTitle(body)
       const codes = extractStructuredCodes(body)
       const inlineStatus = detectExplicitStatus(body)
+      const fromArchiveSection = ARCHIVE_SECTION_HEADING_RE.test(currentHeading)
 
       let status: TopicItemStatus
       let explicitStatusTag = false
@@ -402,6 +432,7 @@ export function parseBriefProgressEntries(markdown: string): ParsedBriefEntry[] 
         priority: inferPriorityFromText(`${currentHeading} ${body}`),
         kind: inferKindFromText(body, currentHeading),
         ...(status === 'waiting' ? { waitingFor: stripMarkdownFormatting(body).slice(0, 240) } : {}),
+        ...(fromArchiveSection ? { fromArchiveSection: true } : {}),
       })
       continue
     }
@@ -489,8 +520,9 @@ export function parseBriefProgressEntries(markdown: string): ParsedBriefEntry[] 
       }
     }
 
-    // 3. Strikethrough or explicit-status bullet lines (reconcile existing items only)
-    const bulletMatch = rawLine.match(/^\s*(?:[-*•+]|\d+[.)])\s+(.+)$/)
+    // 3. Top-level strikethrough or explicit-status bullet lines (reconcile existing items only;
+    //    indented sub-bullets under a checkbox/item are detail notes, not standalone progress entries)
+    const bulletMatch = rawLine.match(/^\s{0,1}(?:[-*•+]|\d+[.)])\s+(.+)$/)
     if (bulletMatch?.[1]) {
       const body = bulletMatch[1].trim()
       const hasStrike = /~~[^~]{3,}~~/.test(body)
@@ -498,7 +530,7 @@ export function parseBriefProgressEntries(markdown: string): ParsedBriefEntry[] 
         ? { status: 'done' as TopicItemStatus, explicit: true }
         : detectExplicitStatus(body)
       if (explicit) {
-        const cleanTitle = stripTrailingStatusAnnotations(body).slice(0, 180)
+        const cleanTitle = extractConciseBriefTitle(body)
         const codes = extractStructuredCodes(body)
         if (cleanTitle.length >= 4 || codes.length > 0) {
           pushEntry({

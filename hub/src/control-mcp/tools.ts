@@ -391,7 +391,7 @@ export const CONTROL_MCP_TOOLS: ControlToolDef[] = [
     name: 'lework_topics_list',
     readOnly: true,
     description:
-      'List lightweight Work Topics (session groups + bound Markdown brief paths) on this Hub.',
+      'List Work Topics (with open/done/pending-verify counts, session groups, and bound Markdown brief paths) on this Hub.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -411,7 +411,7 @@ export const CONTROL_MCP_TOOLS: ControlToolDef[] = [
     name: 'lework_topic_read',
     readOnly: true,
     description:
-      'Read a Work Topic metadata, its associated sessions, and the full content of its bound Markdown brief file (if configured).',
+      'Read a Work Topic including its structured follow-up items (with IDs, statuses, priorities, dependencies, and evidence), decisions, external links, associated sessions, and bound Markdown brief file.',
     inputSchema: {
       type: 'object',
       required: ['topicId'],
@@ -419,6 +419,10 @@ export const CONTROL_MCP_TOOLS: ControlToolDef[] = [
         topicId: {
           type: 'string',
           description: 'Topic ID to read.',
+        },
+        includeDoneItems: {
+          type: 'boolean',
+          description: 'Include completed follow-up items (default true).',
         },
       },
       additionalProperties: false,
@@ -428,7 +432,7 @@ export const CONTROL_MCP_TOOLS: ControlToolDef[] = [
     name: 'lework_topic_write',
     readOnly: false,
     description:
-      'Create or update a lightweight Work Topic, attach/detach sessions, or write its bound Markdown brief file inside an allowed workspace root so all agents share one plain-text source of truth.',
+      'Create or update a Work Topic: modify metadata, upsert or delete structured follow-up items (e.g., transition pending_verify -> done with caller evidence) and decisions, add external links, attach/detach sessions, or write its bound Markdown brief file inside an allowed workspace root.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -464,12 +468,144 @@ export const CONTROL_MCP_TOOLS: ControlToolDef[] = [
         },
         status: {
           type: 'string',
-          enum: ['active', 'paused', 'done', 'archived'],
+          enum: ['active', 'archived'],
           description: 'Optional topic lifecycle status.',
         },
         pinned: {
           type: 'boolean',
           description: 'Optional pin flag.',
+        },
+        upsertItems: {
+          type: 'array',
+          maxItems: 32,
+          description:
+            'Create or update structured follow-up items on this topic. Provide id to update an existing item (title is optional when updating by id); omit id to create a new item.',
+          items: {
+            type: 'object',
+            properties: {
+              id: {
+                type: 'string',
+                description: 'Existing item ID from lework_topic_read to update. Omit to create a new item.',
+              },
+              title: {
+                type: 'string',
+                description: 'Concise item title (required when creating; optional when updating an existing item by id).',
+              },
+              summary: {
+                type: 'string',
+                description: 'Optional concise item details or resolution summary.',
+              },
+              kind: {
+                type: 'string',
+                enum: ['risk', 'requirement', 'decision', 'followup', 'cleanup', 'verification'],
+                description: 'Item kind.',
+              },
+              priority: {
+                type: 'string',
+                enum: ['p0', 'p1', 'p2'],
+                description: 'Item priority.',
+              },
+              status: {
+                type: 'string',
+                enum: ['needs_confirmation', 'in_progress', 'waiting', 'pending_verify', 'done'],
+                description: 'Target item status (marking done automatically unlocks dependent waiting items).',
+              },
+              waitingFor: {
+                type: 'string',
+                description: 'Optional external blocker description when status is waiting.',
+              },
+              blockedByIds: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Optional prerequisite item IDs that unlock this item once all reach done.',
+              },
+              acceptanceCriteria: {
+                type: 'string',
+                description: 'Optional concrete acceptance criteria.',
+              },
+              evidenceNote: {
+                type: 'string',
+                description: 'Optional concise objective evidence note attached from the caller session (preserves existing evidence).',
+              },
+              attachCallerEvidence: {
+                type: 'boolean',
+                description: 'Attach caller session provenance as evidence when creating or changing status (default true).',
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+        deleteItemIds: {
+          type: 'array',
+          maxItems: 32,
+          items: { type: 'string' },
+          description: 'Optional follow-up item IDs to delete (records tombstones so brief sync will not resurrect them).',
+        },
+        upsertDecisions: {
+          type: 'array',
+          maxItems: 16,
+          description:
+            'Create or update structured decisions on this topic. Provide id to update an existing decision (title and summary are optional when updating by id).',
+          items: {
+            type: 'object',
+            properties: {
+              id: {
+                type: 'string',
+                description: 'Existing decision ID from lework_topic_read to update. Omit to create a new decision.',
+              },
+              title: {
+                type: 'string',
+                description: 'Decision title (required when creating; optional when updating by id).',
+              },
+              summary: {
+                type: 'string',
+                description: 'Decision conclusion summary (required when creating; optional when updating by id).',
+              },
+              status: {
+                type: 'string',
+                enum: ['active', 'needs_confirmation', 'superseded'],
+                description: 'Decision status.',
+              },
+              rationale: {
+                type: 'string',
+                description: 'Optional rationale or trade-off basis.',
+              },
+              supersededById: {
+                type: 'string',
+                description: 'Optional replacement decision ID when status is superseded.',
+              },
+              evidenceNote: {
+                type: 'string',
+                description: 'Optional objective evidence note attached from the caller session.',
+              },
+              attachCallerEvidence: {
+                type: 'boolean',
+                description: 'Attach caller session provenance as evidence when creating or changing status (default true).',
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+        deleteDecisionIds: {
+          type: 'array',
+          maxItems: 16,
+          items: { type: 'string' },
+          description: 'Optional decision IDs to delete.',
+        },
+        addLinks: {
+          type: 'array',
+          maxItems: 16,
+          description: 'Optional external reference links to append/deduplicate on this topic.',
+          items: {
+            type: 'object',
+            required: ['label', 'url'],
+            properties: {
+              label: { type: 'string', description: 'Human-readable link label.' },
+              url: { type: 'string', description: 'Target URL.' },
+              kind: { type: 'string', description: 'Optional link category (e.g., "doc", "mr", "pr", "issue").' },
+            },
+            additionalProperties: false,
+          },
         },
         bindSessionIds: {
           type: 'array',

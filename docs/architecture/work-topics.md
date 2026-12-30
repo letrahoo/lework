@@ -109,6 +109,6 @@ Host（Lework Hub 主机）
 
 - **全引擎统一注入**：Hub 内嵌环回 Streamable HTTP MCP 网关（`127.0.0.1:<ephemeral>/mcp/<sessionId>`，Bearer 鉴权，仅对 `owner` 会话开放），自动注入 Claude / AGY / DSH / Codex，并以直连桥接方式提供给嵌入式 Pi 引擎。
 - **正交原语（零业务硬编码）**：
-  - **读信息（只读自动放行）**：`lework_status`、`lework_sessions_list`、`lework_session_read`（流式分片合并为紧凑轮次）、`lework_session_search`、`lework_session_artifact_read`、`lework_session_wait`、`lework_topics_list`、`lework_topic_read`、`lework_watch_list`。
-  - **跨会话调度与自闭环唤醒（遵循审批与安全红线）**：`lework_session_spawn`、`lework_session_send`、`lework_session_cancel`、`lework_watch_set` / `lework_watch_cancel`（事件或定时异步唤醒当前会话，零 Token 等待）、`lework_topic_write`（读写受 `PathGuard` 保护的 Markdown 简报与会话分组）、`lework_notify`。
+  - **读信息（只读自动放行）**：`lework_status`、`lework_sessions_list`、`lework_session_read`（流式分片合并为紧凑轮次）、`lework_session_search`、`lework_session_artifact_read`、`lework_session_wait`、`lework_topics_list`、`lework_topic_read`（返回结构化待跟进事项、决策、外链、关联会话与简报正文）、`lework_watch_list`。
+  - **跨会话调度与自闭环唤醒（遵循审批与安全红线）**：`lework_session_spawn`、`lework_session_send`、`lework_session_cancel`、`lework_watch_set` / `lework_watch_cancel`（事件或定时异步唤醒当前会话，零 Token 等待）、`lework_topic_write`（读写受 `PathGuard` 保护的 Markdown 简报、增改删结构化待跟进事项/决策/外链并自动附带来源会话证据与解锁依赖链、维护会话分组）、`lework_notify`。
 - **安全与防失控红线**：仅 `owner` 可用；禁止权限升级与越权目录创建；嵌套派发深度上限 `2`；连续无人介入自动唤醒熔断上限 `12` 次（人工发消息即重置）；通知按分钟限流。
