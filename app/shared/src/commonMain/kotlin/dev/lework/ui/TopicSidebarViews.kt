@@ -1,9 +1,7 @@
 package dev.lework.ui
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
@@ -47,7 +45,6 @@ import dev.lework.ui.desktop.LeworkContextMenuEntry
 import dev.lework.ui.desktop.LeworkDesktopContextMenuHost
 import dev.lework.ui.desktop.LeworkIconActionButton
 import dev.lework.ui.desktop.LeworkPinIcon
-import dev.lework.ui.desktop.LeworkTooltip
 
 /** Crisp Lucide-style stacked-layers vector glyph for Work Topics (matches `LeworkPinIcon`). */
 internal val LeworkTopicIcon: ImageVector by lazy {
@@ -248,11 +245,7 @@ internal fun DesktopTopicSidebarRow(
                         Icon(
                             imageVector = LeworkTopicIcon,
                             contentDescription = null,
-                            tint = when {
-                                inspected -> Everforest.BoldGold
-                                topic.p0Count > 0 -> Everforest.SoftRed
-                                else -> Everforest.Aqua
-                            },
+                            tint = if (inspected) Everforest.BoldGold else Everforest.Aqua,
                             modifier = Modifier.size(13.5.dp),
                         )
                     }
@@ -285,37 +278,12 @@ internal fun DesktopTopicSidebarRow(
                             Text(
                                 text = metaLine,
                                 fontSize = 10.5.sp,
-                                color = if (topic.openItemCount == 0 && topic.doneItemCount > 0) {
-                                    Everforest.CodeGreen
-                                } else {
-                                    Everforest.CommentGrey
-                                },
+                                color = Everforest.CommentGrey,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-
-                    if (group.hasConcurrentWriters && !hovered) {
-                        LeworkTooltip(
-                            label = "多个会话并发运行中",
-                            subtitle = "同一专题当前有 ${group.runningCount + group.waitingPermissionCount} 个活跃会话，注意避免同时修改同一文件",
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = Everforest.BgYellow,
-                            ) {
-                                Text(
-                                    text = "并发",
-                                    fontSize = 9.5.sp,
-                                    color = Everforest.BoldGold,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    TopicRiskPill(topic = topic)
 
                     SidebarHeaderActivityBadges(
                         runningCount = group.runningCount,
@@ -344,14 +312,6 @@ internal fun DesktopTopicSidebarRow(
                         )
                     }
                 }
-                TopicCardProgressTrack(
-                    doneCount = topic.doneItemCount,
-                    openCount = topic.openItemCount,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
-                        .testTag("topic_progress_bar_${topic.id}"),
-                )
             }
         }
     }
@@ -429,7 +389,7 @@ internal fun MobileTopicSidebarRow(
                     Icon(
                         imageVector = LeworkTopicIcon,
                         contentDescription = null,
-                        tint = if (topic.p0Count > 0) Everforest.SoftRed else Everforest.Aqua,
+                        tint = if (inspected) Everforest.BoldGold else Everforest.Aqua,
                         modifier = Modifier.size(14.dp),
                     )
                 }
@@ -448,18 +408,12 @@ internal fun MobileTopicSidebarRow(
                         Text(
                             text = meta,
                             fontSize = 10.5.sp,
-                            color = if (topic.openItemCount == 0 && topic.doneItemCount > 0) {
-                                Everforest.CodeGreen
-                            } else {
-                                Everforest.CommentGrey
-                            },
+                            color = Everforest.CommentGrey,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-
-                TopicRiskPill(topic = topic)
 
                 Box(
                     modifier = Modifier
@@ -549,49 +503,6 @@ internal fun MobileTopicSidebarRow(
                     }
                 }
             }
-            TopicCardProgressTrack(
-                doneCount = topic.doneItemCount,
-                openCount = topic.openItemCount,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 5.dp)
-                    .testTag("mobile_topic_progress_bar_${topic.id}"),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun TopicRiskPill(topic: TopicSummary) {
-    when {
-        topic.p0Count > 0 -> {
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = Everforest.BgRed,
-            ) {
-                Text(
-                    text = "P0·${topic.p0Count}",
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    color = Everforest.SoftRed,
-                    modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp),
-                )
-            }
-        }
-        topic.needsConfirmationCount > 0 -> {
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = Everforest.BgYellow,
-            ) {
-                Text(
-                    text = "待定·${topic.needsConfirmationCount}",
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Everforest.BoldGold,
-                    modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp),
-                )
-            }
         }
     }
 }
@@ -668,11 +579,7 @@ internal fun TopicHeaderStatusPill(
         color = if (active) Everforest.Bg2 else Everforest.Bg1,
         border = BorderStroke(
             width = 1.dp,
-            color = when {
-                active -> Everforest.BoldGold.copy(alpha = 0.65f)
-                topic.p0Count > 0 -> Everforest.SoftRed.copy(alpha = 0.45f)
-                else -> Everforest.Aqua.copy(alpha = 0.35f)
-            },
+            color = if (active) Everforest.BoldGold.copy(alpha = 0.65f) else Everforest.Aqua.copy(alpha = 0.35f),
         ),
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -687,7 +594,7 @@ internal fun TopicHeaderStatusPill(
             Icon(
                 imageVector = LeworkTopicIcon,
                 contentDescription = null,
-                tint = if (topic.p0Count > 0) Everforest.SoftRed else Everforest.Aqua,
+                tint = if (active) Everforest.BoldGold else Everforest.Aqua,
                 modifier = Modifier.size(13.dp),
             )
             Text(
@@ -697,75 +604,13 @@ internal fun TopicHeaderStatusPill(
                 color = if (active) Everforest.BoldGold else Everforest.Fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 132.dp),
-            )
-            TopicRiskPill(topic = topic)
-            val totalItems = topic.openItemCount + topic.doneItemCount
-            if (totalItems > 0 && topic.p0Count == 0 && topic.needsConfirmationCount == 0) {
-                val allDone = topic.openItemCount == 0
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = if (allDone) Everforest.BgGreen else Everforest.Bg2,
-                ) {
-                    Text(
-                        text = if (allDone) "✓ ${topic.doneItemCount}/${totalItems}" else "${topic.doneItemCount}/${totalItems}",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (allDone) Everforest.CodeGreen else Everforest.Grey1,
-                        modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TopicCardProgressTrack(
-    doneCount: Int,
-    openCount: Int,
-    modifier: Modifier = Modifier,
-) {
-    val total = doneCount + openCount
-    if (total <= 0) return
-    val targetProgress = (doneCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-    val animatedProgress by animateFloatAsState(targetValue = targetProgress)
-    val allDone = openCount == 0 && doneCount > 0
-
-    Box(
-        modifier = modifier
-            .height(2.5.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(Everforest.Bg3.copy(alpha = 0.7f)),
-    ) {
-        if (animatedProgress > 0f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(animatedProgress)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (allDone) Everforest.CodeGreen else Everforest.Green),
+                modifier = Modifier.widthIn(max = 148.dp),
             )
         }
     }
 }
 
 private fun buildTopicSubtitleLine(group: TopicSidebarGroup): String {
-    val t = group.topic
-    val parts = mutableListOf<String>()
-    val totalItems = t.openItemCount + t.doneItemCount
-    if (totalItems > 0) {
-        if (t.openItemCount == 0) {
-            parts.add("已全部闭环 ${t.doneItemCount}/$totalItems")
-        } else {
-            parts.add("进度 ${t.doneItemCount}/$totalItems")
-        }
-    }
-    if (t.waitingCount > 0) parts.add("等待前置 ${t.waitingCount}")
-    if (t.decisionCount > 0) parts.add("决策 ${t.decisionCount}")
-    if (parts.isEmpty() && !t.goal.isNullOrBlank()) {
-        return t.goal
-    }
-    return parts.joinToString(" · ")
+    val goal = group.topic.goal?.trim().orEmpty()
+    return goal
 }

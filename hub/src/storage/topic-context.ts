@@ -17,7 +17,6 @@ import type {
   TopicRole,
 } from '@lework/protocol'
 import { extractForkMemorySnapshot } from './session-memory-fork.ts'
-import { matchCandidateToTopicItem } from './topic-brief-sync.ts'
 import { readContainedBriefContent, type PersistedTopicRecord } from './topic-store.ts'
 
 const MAX_TOPIC_CONTEXT_CHARS = 8_000
@@ -155,6 +154,7 @@ export function composeTopicContext(
   opts: {
     intent?: TopicIntent
     includeBrief?: boolean
+    briefContentOverride?: string
     focus?: string
     mode?: 'create' | 'sync'
     since?: TopicContextSnapshot
@@ -225,6 +225,12 @@ export function composeTopicContext(
     const path = brief.content === undefined ? '当前无法读取专题简报。' : `本地文件：\`${topic.briefPath}\``
     const line = [path, excerpt, truncated ? '…（简报已截断，完整内容请直接读取本地文件）' : ''].filter(Boolean).join('\n')
     add('brief', 'brief', 6, '专题简报', line, [topic.briefPath, brief.content, brief.truncated])
+  } else if (opts.briefContentOverride?.trim()) {
+    const text = opts.briefContentOverride.trim()
+    const excerpt = text.slice(0, MAX_BRIEF_EXCERPT_CHARS)
+    const truncated = excerpt.length < text.length
+    const line = [excerpt, truncated ? '…（简报已截断，完整内容可调用 lework_topic_read 查看）' : ''].filter(Boolean).join('\n')
+    add('brief', 'brief', 6, '专题简报', line, ['hosted', text])
   }
 
   // An omitted row is not a deletion. Only retract entries previously delivered
@@ -389,7 +395,7 @@ export function extractTopicUpdatesFromSession(
     if (clean.length < 4 || isDismissedLine(entry.content, clean)) continue
     const title = clean.slice(0, 180)
     const key = normalizeTitleKey(title)
-    if (!key || seenItemKeys.has(key) || matchCandidateToTopicItem(clean, topic.items)) continue
+    if (!key || seenItemKeys.has(key)) continue
     seenItemKeys.add(key)
     items.push({
       title,
@@ -451,8 +457,7 @@ export function extractTopicUpdatesFromSession(
         if (
           key &&
           key.length >= 4 &&
-          !seenItemKeys.has(key) &&
-          !matchCandidateToTopicItem(clean, topic.items)
+          !seenItemKeys.has(key)
         ) {
           seenItemKeys.add(key)
           const isWaiting = /迁移后|等待|完成后再/.test(clean)

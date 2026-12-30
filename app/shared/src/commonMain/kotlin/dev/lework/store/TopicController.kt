@@ -14,6 +14,7 @@ import dev.lework.protocol.TopicExtractedItemDraft
 import dev.lework.protocol.TopicExtractedUpdates
 import dev.lework.protocol.TopicIntent
 import dev.lework.protocol.TopicItemInput
+import dev.lework.protocol.TopicItemStatus
 import dev.lework.protocol.TopicRole
 import dev.lework.protocol.TopicStatus
 import dev.lework.protocol.TopicSummary
@@ -27,9 +28,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 data class DraftTopicBinding(
@@ -104,53 +102,6 @@ internal class TopicController(
     private var discoverJob: Job? = null
     private var distillJob: Job? = null
     private val dismissed = mutableMapOf<String, String>()
-
-    private data class PreviewTarget(
-        val host: String?,
-        val session: String,
-        val topic: String,
-        val updated: Long,
-        val retryIntent: TopicIntent?,
-    )
-
-    private fun ConsoleUiState.previewTarget(): PreviewTarget? {
-        if (connectionStatus != ConnectionStatus.CONNECTED || !hostSupportsTopicChanges()) return null
-        val session = activeSession ?: return null
-        if (session.archived || !session.state.isInactiveTurnState() || activePendingTopicSync != null) return null
-        val topic = activeSessionTopic?.takeIf { it.status == TopicStatus.ACTIVE } ?: return null
-        val rejected = topicsUi.rejectedSync?.takeIf {
-            it.hostId == effectiveActiveHostId && it.sessionId == session.id && it.topicId == topic.id
-        }
-        return PreviewTarget(effectiveActiveHostId, session.id, topic.id, topic.updatedAt, rejected?.preview?.intent)
-    }
-
-    init {
-        // A preview only compares saved topic records. Never inspect a transcript or start a turn.
-        scope.launch {
-            state.map { it.previewTarget() }.distinctUntilChanged().collectLatest { target ->
-                state.update { it.copy(topicsUi = it.topicsUi.copy(suggestedSync = null)) }
-                if (target == null) return@collectLatest
-                val preview = try {
-                    transportForHost(target.host).previewTopicChanges(
-                        target.topic, target.session, target.retryIntent ?: TopicIntent.GENERAL,
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    return@collectLatest // manual refresh remains available
-                }
-                if (preview.hasChanges != true || preview.revision == null) return@collectLatest
-                // A rejected first sync also needs an updated preview, with explicit approval.
-                if (target.retryIntent == null && (preview.incremental != true ||
-                    dismissed[hostScopedKey(target.host, target.session)] == preview.revision)
-                ) return@collectLatest
-                val suggestion = PendingTopicSyncState(target.topic, preview.topicTitle, target.session, target.host, preview)
-                state.update { s ->
-                    if (s.previewTarget() != target) s else s.copy(topicsUi = s.topicsUi.copy(suggestedSync = suggestion))
-                }
-            }
-        }
-    }
 
     fun dismissSuggestedChanges() {
         val sync = state.value.activeSuggestedTopicSync ?: return
@@ -492,10 +443,13 @@ internal class TopicController(
         linkedWorkspaces: List<String>? = null,
         briefPath: String? = null,
         clearBriefPath: Boolean? = null,
+        briefContent: String? = null,
+        clearLegacyTracked: Boolean? = null,
         status: TopicStatus? = null,
         pinned: Boolean? = null,
         links: List<TopicExternalLink>? = null,
         hostId: String? = null,
+        noticeOverride: String? = null,
         onUpdated: ((TopicDetail) -> Unit)? = null,
     ) {
         val targetHostId = hostId?.takeIf { it.isNotBlank() } ?: state.value.effectiveActiveHostId
@@ -511,6 +465,8 @@ internal class TopicController(
                         linkedWorkspaces = linkedWorkspaces,
                         briefPath = briefPath?.trim()?.takeIf { it.isNotEmpty() },
                         clearBriefPath = clearBriefPath,
+                        briefContent = briefContent,
+                        clearLegacyTracked = clearLegacyTracked,
                         status = status,
                         pinned = pinned,
                         links = links,
@@ -534,7 +490,7 @@ internal class TopicController(
                             busy = false,
                             inspectedTopic = nextInspected,
                             draftBinding = nextDraft,
-                            noticeText = when {
+                            noticeText = noticeOverride ?: when {
                                 status == TopicStatus.ARCHIVED -> "已归档专题「${res.topic.title}」"
                                 status == TopicStatus.ACTIVE -> "已恢复专题「${res.topic.title}」"
                                 pinned == true -> "已置顶专题「${res.topic.title}」"
@@ -558,6 +514,42 @@ internal class TopicController(
                 }
             }
         }
+    }
+
+    fun saveTopicBrief(
+        topicId: String,
+        briefContent: String,
+        clearLegacyTracked: Boolean = false,
+        hostId: String? = null,
+        onSaved: ((TopicDetail) -> Unit)? = null,
+    ) {
+        updateTopic(
+            topicId = topicId,
+            briefContent = briefContent,
+            clearLegacyTracked = if (clearLegacyTracked) true else null,
+            hostId = hostId,
+            noticeOverride = if (clearLegacyTracked) "已将历史待跟进合并进专题简报" else "已保存专题简报",
+            onUpdated = onSaved,
+        )
+    }
+
+    /**
+     * Zero-data-loss consolidation: appends legacy structured decisions / items / links onto the
+     * topic's Markdown brief and clears redundant legacy arrays only after the brief is saved.
+     */
+    fun consolidateLegacyTrackedToBrief(
+        detail: TopicDetail,
+        hostId: String? = null,
+        onConsolidated: ((TopicDetail) -> Unit)? = null,
+    ) {
+        val merged = buildConsolidatedTopicBriefMarkdown(detail)
+        saveTopicBrief(
+            topicId = detail.id,
+            briefContent = merged,
+            clearLegacyTracked = true,
+            hostId = hostId,
+            onSaved = onConsolidated,
+        )
     }
 
     fun deleteTopic(topicId: String, hostId: String? = null, onDeleted: (() -> Unit)? = null) {
@@ -1233,5 +1225,59 @@ internal class TopicController(
                 connectedHosts = nextConnected,
             )
         }
+    }
+}
+
+/**
+ * Formats any remaining legacy structured decisions / items / links on a [TopicDetail] into clean
+ * Markdown appended to its existing brief so zero tracked follow-ups can ever be lost.
+ */
+internal fun buildConsolidatedTopicBriefMarkdown(detail: TopicDetail): String {
+    val existing = detail.briefContent?.trimEnd().orEmpty()
+    val appended = buildString {
+        if (existing.isBlank()) {
+            append("# ").append(detail.title).append('\n')
+            if (!detail.goal.isNullOrBlank()) {
+                append("\n> ").append(detail.goal.trim()).append('\n')
+            }
+        }
+        val activeDecisions = detail.decisions.filter { it.status != TopicDecisionStatus.SUPERSEDED }
+        if (activeDecisions.isNotEmpty()) {
+            append("\n## 关键决策\n")
+            for (d in activeDecisions) {
+                val tag = topicDecisionStatusLabel(d.status)
+                val rationale = d.rationale?.takeIf { it.isNotBlank() }?.let { "（依据：$it）" }.orEmpty()
+                append("- [").append(tag).append("] **").append(d.title).append("**：")
+                    .append(d.summary).append(rationale).append('\n')
+            }
+        }
+        if (detail.items.isNotEmpty()) {
+            val titleById = detail.items.associate { it.id to it.title }
+            append("\n## 待跟进事项\n")
+            for (it in detail.items) {
+                val box = if (it.status == TopicItemStatus.DONE) "[x]" else "[ ]"
+                val prio = it.priority.name
+                val st = topicItemStatusLabel(it.status)
+                val summary = it.summary?.takeIf { s -> s.isNotBlank() }?.let { s -> " — $s" }.orEmpty()
+                val blockers = it.blockedByIds.mapNotNull(titleById::get).joinToString("、")
+                val waitText = it.waitingFor?.takeIf { w -> w.isNotBlank() } ?: blockers
+                val waitNote = if (waitText.isNotBlank()) " · 等待：$waitText" else ""
+                val acceptNote = it.acceptanceCriteria?.takeIf { a -> a.isNotBlank() }?.let { a -> " · 验收：$a" }.orEmpty()
+                append("- ").append(box).append(" [").append(prio).append('/').append(st).append("] **")
+                    .append(it.title).append("**").append(summary).append(waitNote).append(acceptNote).append('\n')
+            }
+        }
+        if (detail.links.isNotEmpty()) {
+            append("\n## 关联资料\n")
+            for (l in detail.links) {
+                append("- [").append(l.label).append("](").append(l.url).append(")\n")
+            }
+        }
+    }.trim()
+
+    return when {
+        existing.isBlank() -> "$appended\n"
+        appended.isBlank() -> "$existing\n"
+        else -> "$existing\n\n$appended\n"
     }
 }

@@ -115,8 +115,6 @@ import {
   inferTopicRoleFromIntent,
   inferTopicRoleFromText,
 } from './storage/topic-context.ts'
-import { TopicAutoSyncCoordinator } from './storage/topic-auto-sync.ts'
-import { TopicBriefWatcher } from './storage/topic-brief-sync.ts'
 import { TopicStore } from './storage/topic-store.ts'
 import type { HostTaskInspector } from './storage/host-history.ts'
 import {
@@ -296,8 +294,6 @@ export interface HubServerOptions {
   browserDataDir?: string
   /** Optional isolated directory for work topics persistence (used in tests). */
   topicDataDir?: string
-  /** Optional fetch override for TopicAutoSyncCoordinator LLM reconciliation (used in tests). */
-  topicAutoSyncFetchFn?: typeof fetch
 }
 
 const HELLO_DEADLINE_MS = 10_000
@@ -327,10 +323,7 @@ export class HubServer {
   private readonly sessionManager: SessionManager
   private readonly shares: ConversationShares
   private readonly topicStore: TopicStore
-  private readonly topicBriefWatcher: TopicBriefWatcher
-  private readonly topicAutoSync: TopicAutoSyncCoordinator
   private readonly lastTopicSessionState = new Map<string, SessionMeta['state']>()
-  private readonly pendingEditToolPaths = new Map<string, { paths: string[]; cwd?: string }>()
   private readonly registry: ModelRegistry
   private readonly usageService: UsageService
   private readonly githubService: GitHubService
@@ -409,29 +402,6 @@ export class HubServer {
         ? null
         : undefined
     this.topicStore = new TopicStore(topicFilePath)
-    this.topicAutoSync = new TopicAutoSyncCoordinator({
-      topicStore: this.topicStore,
-      getAllowedRoots: () => this.effectiveWorkspaceRoots(),
-      getSessionContext: sid => {
-        try {
-          const snap = this.sessionManager.getSessionContextForTopic(sid)
-          return { meta: snap.meta, events: snap.events }
-        } catch {
-          return null
-        }
-      },
-      resolveHttpModelCandidate: () => {
-        const cand = this.registry.resolveAutoTitleCandidate()
-        return cand && cand.kind !== 'claude-cli' ? cand : undefined
-      },
-      onTopicChanged: () => {
-        this.broadcastTopicsUpdated()
-      },
-      ...(opts.topicAutoSyncFetchFn ? { fetchFn: opts.topicAutoSyncFetchFn } : {}),
-    })
-    this.topicBriefWatcher = new TopicBriefWatcher(topicId => {
-      this.topicAutoSync.reconcileBriefNow(topicId)
-    })
     const sessionSnapshotProvider = (sessionId: string) => {
       try {
         const snap = this.sessionManager.subscribeSnapshot(sessionId, -1)
@@ -594,19 +564,12 @@ export class HubServer {
       cancelSession: sid => this.sessionManager.cancel(sid),
       listTopics: () => this.topicStore.listRecords(),
       getTopic: topicId => this.topicStore.getRecord(topicId),
+      readTopicBrief: rec => this.topicStore.readBriefContent(rec, this.effectiveWorkspaceRoots()),
       createTopic: input => this.topicStore.create(input, this.effectiveWorkspaceRoots()),
       updateTopic: (topicId, patch) =>
         this.topicStore.update(topicId, patch, this.effectiveWorkspaceRoots()),
-      reconcileTopicBrief: topicId =>
-        this.topicStore.reconcileBrief(topicId, this.effectiveWorkspaceRoots()),
-      upsertTopicItem: (topicId, input) => this.topicStore.upsertItem(topicId, input),
-      deleteTopicItem: (topicId, itemId) => this.topicStore.deleteItem(topicId, itemId),
-      upsertTopicDecision: (topicId, input) => this.topicStore.upsertDecision(topicId, input),
-      deleteTopicDecision: (topicId, decisionId) =>
-        this.topicStore.deleteDecision(topicId, decisionId),
       bindSessionToTopic: (sid, topicId) => this.sessionManager.bindSessionToTopic(sid, topicId),
       onTopicsChanged: () => {
-        this.syncTopicBriefWatches()
         this.broadcastTopicsUpdated()
       },
       notifyUser: payload =>
@@ -770,12 +733,6 @@ export class HubServer {
     await this.browserManager.start()
     await this.controlMcpManager.start()
     this.hostWatchdog.sync()
-    try {
-      this.topicStore.reconcileAllActiveBriefs(this.effectiveWorkspaceRoots())
-      this.syncTopicBriefWatches()
-    } catch {
-      // An unreadable topics store must not prevent Hub startup.
-    }
     if (!this.wsHeartbeatTimer) {
       this.wsHeartbeatTimer = setInterval(() => {
         for (const c of this.clients) {
@@ -817,8 +774,6 @@ export class HubServer {
     }
     await this.automationManager.stop()
     this.hostWatchdog.stop()
-    this.topicBriefWatcher.stop()
-    this.topicAutoSync.stop()
     this.notificationService.dispose()
     this.apns?.dispose()
     this.bonjour?.stop()
@@ -2296,16 +2251,18 @@ export class HubServer {
           if (conn.viewerRole !== 'owner') {
             throw new HubRpcError(ErrorCode.Unauthorized, '仅主机所有者可在专题中创建会话')
           }
-          const briefSync = this.topicStore.reconcileBrief(p.topicId, this.effectiveWorkspaceRoots())
-          if (briefSync.changed) {
-            this.broadcastTopicsUpdated()
-          }
           const topic = this.topicStore.requireRecord(p.topicId)
           if (!p.skipTopicContext) {
+            const allowedRoots = this.effectiveWorkspaceRoots()
+            const hostedRead = !topic.briefPath
+              ? this.topicStore.readBriefContent(topic, allowedRoots)
+              : undefined
+            const hostedBrief = hostedRead && !hostedRead.synthesized ? hostedRead.content : undefined
             const preview = composeTopicContext(topic, {
               intent: p.topicIntent ?? 'general',
               includeBrief: true,
-              allowedRoots: this.effectiveWorkspaceRoots(),
+              briefContentOverride: hostedBrief,
+              allowedRoots,
             })
             initialTopic = { prefix: preview.promptPrefix, snapshot: preview.snapshot }
           }
@@ -3048,7 +3005,6 @@ export class HubServer {
       }
       case 'topic.list': {
         const p = (params ?? {}) as { workspace?: string; includeArchived?: boolean }
-        this.topicStore.reconcileAllActiveBriefs(this.effectiveWorkspaceRoots())
         const allSessions = this.sessionManager.listSessions(undefined, this.viewerOf(conn))
         return {
           topics: this.topicStore.listSummaries(allSessions, {
@@ -3059,11 +3015,7 @@ export class HubServer {
       }
       case 'topic.get': {
         const p = params as { topicId: string }
-        const syncRes = this.topicStore.reconcileBrief(p.topicId, this.effectiveWorkspaceRoots())
         const rec = this.topicStore.requireRecord(p.topicId)
-        if (syncRes.changed) {
-          this.broadcastTopicsUpdated()
-        }
         return { topic: this.buildTopicDetail(rec, this.viewerOf(conn)) }
       }
       case 'topic.create': {
@@ -3087,7 +3039,6 @@ export class HubServer {
             // ignore missing/unresolvable sessionId during batch creation
           }
         })
-        this.syncTopicBriefWatches()
         const topics = this.broadcastTopicsUpdated()
         return { topic: this.buildTopicDetail(rec, this.viewerOf(conn)), topics }
       }
@@ -3100,6 +3051,8 @@ export class HubServer {
           linkedWorkspaces?: string[]
           briefPath?: string
           clearBriefPath?: boolean
+          briefContent?: string
+          clearLegacyTracked?: boolean
           status?: TopicStatus
           pinned?: boolean
           activeWriterSessionId?: string
@@ -3107,7 +3060,6 @@ export class HubServer {
           links?: TopicExternalLink[]
         }
         const rec = this.topicStore.update(p.topicId, p, this.effectiveWorkspaceRoots())
-        this.syncTopicBriefWatches()
         const topics = this.broadcastTopicsUpdated()
         return { topic: this.buildTopicDetail(rec, this.viewerOf(conn)), topics }
       }
@@ -3116,7 +3068,6 @@ export class HubServer {
         this.topicStore.requireRecord(p.topicId)
         this.topicStore.delete(p.topicId)
         this.sessionManager.unbindSessionsFromTopic(p.topicId)
-        this.syncTopicBriefWatches()
         const topics = this.broadcastTopicsUpdated()
         return { ok: true as const, topics }
       }
@@ -3167,19 +3118,21 @@ export class HubServer {
           includeBrief?: boolean
           focus?: string
         }
-        const syncRes = this.topicStore.reconcileBrief(p.topicId, this.effectiveWorkspaceRoots())
-        if (syncRes.changed) {
-          this.broadcastTopicsUpdated()
-        }
         if (p.sessionId) {
           return this.previewTopicChanges(p.sessionId, p.topicId, p.intent, p.focus, p.includeBrief).preview
         }
         const topic = this.topicStore.requireRecord(p.topicId)
+        const allowedRoots = this.effectiveWorkspaceRoots()
+        const hostedRead = !topic.briefPath
+          ? this.topicStore.readBriefContent(topic, allowedRoots)
+          : undefined
+        const hostedBrief = hostedRead && !hostedRead.synthesized ? hostedRead.content : undefined
         return composeTopicContext(topic, {
           intent: p.intent,
           includeBrief: p.includeBrief,
+          briefContentOverride: hostedBrief,
           focus: p.focus,
-          allowedRoots: this.effectiveWorkspaceRoots(),
+          allowedRoots,
         })
       }
       case 'topic.extractUpdates': {
@@ -3209,10 +3162,6 @@ export class HubServer {
         if (p.clear) {
           conn.topicSelections?.delete(p.sessionId)
           return { ok: true as const, cleared: true }
-        }
-        const syncRes = this.topicStore.reconcileBrief(p.topicId, this.effectiveWorkspaceRoots())
-        if (syncRes.changed) {
-          this.broadcastTopicsUpdated()
         }
         const selected = this.previewTopicChanges(p.sessionId, p.topicId, p.intent, p.focus)
         const pending = conn.topicSelections ??= new Map()
@@ -3245,8 +3194,20 @@ export class HubServer {
       throw new HubRpcError(ErrorCode.Conflict, '会话不在此专题中，请先确认会话归属。')
     }
     const since = this.sessionManager.topicSnapshot(sessionId, topicId)
-    const { snapshot, ...content } = composeTopicContext(this.topicStore.requireRecord(topicId), {
-      intent, focus, includeBrief, mode: 'sync', since, allowedRoots: this.effectiveWorkspaceRoots(),
+    const topic = this.topicStore.requireRecord(topicId)
+    const allowedRoots = this.effectiveWorkspaceRoots()
+    const hostedRead = !topic.briefPath
+      ? this.topicStore.readBriefContent(topic, allowedRoots)
+      : undefined
+    const hostedBrief = hostedRead && !hostedRead.synthesized ? hostedRead.content : undefined
+    const { snapshot, ...content } = composeTopicContext(topic, {
+      intent,
+      focus,
+      includeBrief,
+      briefContentOverride: hostedBrief,
+      mode: 'sync',
+      since,
+      allowedRoots,
     })
     const revision = crypto.createHash('sha256').update(JSON.stringify([sessionId, content.promptPrefix, snapshot])).digest('hex')
     return { snapshot, focus, preview: { ...content, incremental: !!since, revision } }
@@ -3305,67 +3266,12 @@ export class HubServer {
     return count
   }
 
-  private syncTopicBriefWatches(): void {
-    this.topicBriefWatcher.syncWatches(this.topicStore.listActiveBriefWatchTargets())
-  }
-
-  private handleTopicAutoSyncForEvent(event: AgentEvent): void {
-    if (this.stopping) return
-    if (event.type === 'tool.call') {
-      if (event.kind === 'edit' || event.kind === 'move' || event.kind === 'other') {
-        const paths = extractPathsFromToolEvent(event.locations, event.input)
-        if (paths.length > 0) {
-          const cwd = this.sessionManager.getSessionMeta(event.sessionId)?.cwd
-          if (event.status === 'completed') {
-            for (const p of paths) this.topicBriefWatcher.notifyFileTouched(p, cwd)
-          } else {
-            if (this.pendingEditToolPaths.size > 128) this.pendingEditToolPaths.clear()
-            this.pendingEditToolPaths.set(event.toolCallId, { paths, cwd })
-          }
-        }
-      }
-      return
-    }
-    if (event.type === 'tool.update') {
-      if (event.status === 'completed') {
-        const tracked = this.pendingEditToolPaths.get(event.toolCallId)
-        if (tracked) {
-          this.pendingEditToolPaths.delete(event.toolCallId)
-          for (const p of tracked.paths) this.topicBriefWatcher.notifyFileTouched(p, tracked.cwd)
-        }
-      } else if (event.status === 'failed') {
-        this.pendingEditToolPaths.delete(event.toolCallId)
-      }
-      return
-    }
-    if (
-      event.type === 'turn.done' &&
-      event.stopReason !== 'cancelled' &&
-      event.stopReason !== 'error'
-    ) {
-      const meta = this.sessionManager.getSessionMeta(event.sessionId)
-      const resolvedTopicId = meta
-        ? (() => {
-            try {
-              return this.topicStore.resolveSessionTopicId(meta)
-            } catch {
-              return undefined
-            }
-          })()
-        : undefined
-      if (resolvedTopicId) {
-        this.topicAutoSync.onSessionTurnDone(resolvedTopicId, event.sessionId)
-      }
-    }
-  }
-
   private broadcastSessionEvent(event: AgentEvent): void {
     this.automationManager?.onAgentEvent(event)
     this.controlMcpManager.onSessionEvent(event)
     const owner = this.sessionManager.getSessionOwner(event.sessionId)
     if (owner.role === 'owner') {
       this.notificationService.onEvent(event)
-      this.handleTopicAutoSyncForEvent(event)
     } else {
       this.notificationService.onScopedEvent?.(event, owner.subject)
     }
@@ -3410,10 +3316,6 @@ export class HubServer {
         const prevState = this.lastTopicSessionState.get(session.id)
         this.lastTopicSessionState.set(session.id, session.state)
         if (prevState !== session.state) {
-          const wasActive = prevState === 'running' || prevState === 'waiting_permission'
-          if (wasActive && session.state === 'idle') {
-            this.topicAutoSync.onSessionTurnDone(resolvedTopicId, session.id)
-          }
           this.broadcastTopicsUpdated()
         }
       }
@@ -3559,28 +3461,6 @@ export class HubServer {
       ws.send(JSON.stringify(payload, enumFilter))
     }
   }
-}
-
-function extractPathsFromToolEvent(locations?: string[], rawInput?: string): string[] {
-  const out = new Set<string>()
-  for (const loc of locations ?? []) {
-    if (loc.trim()) out.add(loc.trim())
-  }
-  if (rawInput) {
-    const trimmed = rawInput.trim()
-    if (trimmed.startsWith('{') && trimmed.length <= 16_000) {
-      try {
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>
-        for (const key of ['path', 'file_path', 'filePath', 'TargetFile', 'AbsolutePath', 'Path']) {
-          const val = parsed[key]
-          if (typeof val === 'string' && val.trim()) out.add(val.trim())
-        }
-      } catch {
-        // ignore non-json tool input
-      }
-    }
-  }
-  return [...out]
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {

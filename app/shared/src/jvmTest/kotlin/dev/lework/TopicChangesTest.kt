@@ -1,14 +1,15 @@
 package dev.lework
 
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.test.*
-import dev.lework.platform.JvmPlatformTestHooks
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.runComposeUiTest
 import dev.lework.protocol.*
 import dev.lework.store.*
-import dev.lework.transport.HubTransport
-import dev.lework.transport.RpcCallException
 import dev.lework.ui.TopicSyncComposerStrip
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -16,37 +17,40 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlin.test.*
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
-@OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalTestApi::class)
 class TopicChangesTest {
-    @BeforeTest fun setUp() = JvmPlatformTestHooks.reset()
-    @AfterTest fun tearDown() = JvmPlatformTestHooks.reset()
-
     private val topic = TopicSummary(
-        id = "one", title = "迁移", primaryWorkspace = "/project", linkedWorkspaces = listOf("/task"),
-        createdAt = 5, updatedAt = 9,
+        id = "t1", title = "专题一", primaryWorkspace = "/project",
+        status = TopicStatus.ACTIVE, createdAt = 1, updatedAt = 5,
     )
     private val session = SessionMeta(
-        id = "s", title = "设计", engineId = "claude", cwd = "/task", state = SessionState.IDLE,
-        createdAt = 100, updatedAt = 200, lastSeq = 1,
+        id = "s1", engineId = "codex", title = "主线", cwd = "/project",
+        state = SessionState.IDLE, lastSeq = 0, createdAt = 1, updatedAt = 5,
     )
     private val preview = TopicContextPreview(
-        topicId = topic.id, topicTitle = topic.title, intent = TopicIntent.GENERAL, promptPrefix = "本轮新增验收事项",
-        hasChanges = true, incremental = true, revision = "revision-1", itemCount = 1,
+        topicId = "t1", topicTitle = "专题一", intent = TopicIntent.GENERAL,
+        promptPrefix = "<topic_context>delta</topic_context>",
+        incremental = true, hasChanges = true, revision = "revision-1",
     )
 
     @Test
     fun manualChoiceBeatsLinkedWorkspacesAndAmbiguityNeverDependsOnOrdering() {
-        val other = topic.copy(id = "two")
-        fun match(s: SessionMeta, vararg topics: TopicSummary) = resolveEffectiveTopicForSession(s, topics.toList())?.id
-        assertEquals(topic.id, match(session, topic))
-        assertNull(match(session, topic, other))
-        assertNull(match(session, other, topic))
-        assertNull(match(session.copy(topicExcluded = true), topic))
-        assertNull(match(session.copy(topicId = "missing"), topic))
-        assertEquals(topic.id, match(session.copy(topicId = topic.id), other, topic))
-        assertEquals(topic.id, match(session.copy(cwd = "/other", workspaces = listOf("/other", "/task")), topic))
+        val first = topic.copy(id = "a", linkedWorkspaces = listOf("/project/worktrees/shared"))
+        val second = topic.copy(id = "b", linkedWorkspaces = listOf("/project/worktrees/shared"))
+        fun match(session: SessionMeta, vararg topics: TopicSummary) =
+            resolveEffectiveTopicForSession(session, topics.toList())?.id
+        assertEquals("a", match(session.copy(cwd = "/project/worktrees/shared"), first))
+        assertEquals("b", match(session.copy(cwd = "/project/worktrees/shared", topicId = "b"), first, second))
+        assertNull(match(session.copy(cwd = "/project/worktrees/shared", topicExcluded = true), first))
+        assertNull(match(session.copy(cwd = "/project/worktrees/shared"), first, second))
+        assertNull(match(session.copy(cwd = "/project/worktrees/shared"), second, first))
+        assertNull(match(session.copy(cwd = "/home/alice"), first.copy(linkedWorkspaces = listOf("/home/alice"))))
         assertNull(match(session, topic.copy(status = TopicStatus.ARCHIVED)))
     }
 
@@ -73,117 +77,77 @@ class TopicChangesTest {
     }
 
     @Test
-    fun previewIsReadOnlyAndSelectionTravelsWithTheActualPrompt() = runTest {
+    fun saveTopicBriefAndConsolidateLegacyTrackedPreserveAllFollowUpItems() = runTest {
+        val legacyDetail = TopicDetail(
+            id = topic.id,
+            title = topic.title,
+            goal = "统一简报为唯一真相",
+            primaryWorkspace = "/project",
+            briefPath = "/project/BRIEF.md",
+            briefContent = "# 专题一\n\n既有背景说明。",
+            decisions = listOf(
+                TopicDecision(
+                    id = "d1",
+                    title = "采用控制面 MCP",
+                    summary = "移除后台正则自动同步",
+                    status = TopicDecisionStatus.ACTIVE,
+                    rationale = "零后台烧 Token",
+                    createdAt = 1,
+                    updatedAt = 2,
+                ),
+            ),
+            items = listOf(
+                TopicItem(
+                    id = "i1",
+                    title = "补齐并发写保护",
+                    summary = "避免多会话同时改写同一文件",
+                    kind = TopicItemKind.RISK,
+                    priority = TopicItemPriority.P0,
+                    status = TopicItemStatus.IN_PROGRESS,
+                    acceptanceCriteria = "单测覆盖",
+                    createdAt = 1,
+                    updatedAt = 2,
+                ),
+                TopicItem(
+                    id = "i2",
+                    title = "清理旧接口",
+                    kind = TopicItemKind.CLEANUP,
+                    priority = TopicItemPriority.P1,
+                    status = TopicItemStatus.WAITING,
+                    blockedByIds = listOf("i1"),
+                    createdAt = 1,
+                    updatedAt = 2,
+                ),
+            ),
+            links = listOf(TopicExternalLink(label = "PR #234", url = "https://github.com/letrahoo/lework/pull/234")),
+            createdAt = 5,
+            updatedAt = 9,
+        )
         val fake = FakeHubTransport().apply {
-            customCapabilities = listOf("stream", "approvals", WORK_TOPICS_CAPABILITY, TOPIC_CHANGES_CAPABILITY)
-            sessions.add(session.copy(topicId = topic.id))
-            fakeTopics.add(TopicDetail(id = topic.id, title = topic.title, primaryWorkspace = "/project", createdAt = 5, updatedAt = 9))
-        }
-        val sent = mutableListOf<SessionPromptParams>()
-        var current = preview
-        val transport = object : HubTransport by fake {
-            override suspend fun previewTopicChanges(topicId: String, sessionId: String, intent: TopicIntent) = current
-            override suspend fun sendPromptWithTopic(params: SessionPromptParams): String {
-                sent += params
-                current = current.copy(hasChanges = false)
-                return "t"
-            }
+            customCapabilities = listOf("stream", "approvals", WORK_TOPICS_CAPABILITY)
+            fakeTopics.add(legacyDetail)
         }
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
-            val store = ConsoleStore(scope, transport)
+            val store = ConsoleStore(scope, fake)
             store.bootstrapOrConnect()
             runCurrent()
-            store.selectSession(session.id)
+            store.topicController.openTopicInspector(topic.id)
             runCurrent()
-            assertNotNull(store.state.value.activeSuggestedTopicSync)
-            assertNull(store.state.value.activePendingTopicSync)
-            store.topicController.dismissSuggestedChanges()
-            assertNull(store.state.value.activeSuggestedTopicSync)
-            current = current.copy(revision = "revision-2")
-            store.topicController.onHostTopicsUpdated(store.state.value.effectiveActiveHostId.orEmpty(), listOf(topic.copy(updatedAt = 10)))
-            runCurrent()
-            store.topicController.applySuggestedChanges()
-            runCurrent()
-            assertEquals(current, store.state.value.activePendingTopicSync?.preview)
-            store.topicController.clearPendingTopicSync(topic.id, session.id)
-            runCurrent()
-            assertNull(store.state.value.activePendingTopicSync)
-            assertTrue(fake.syncTopicToSessionCalls.isEmpty())
-            store.topicController.syncTopicToSession(topic.id, session.id)
-            runCurrent()
-            store.sendPrompt("继续")
-            runCurrent()
-            assertEquals("revision-2", sent.single().topicSync?.revision)
-            assertEquals("继续", sent.single().text)
-            assertNull(store.state.value.activePendingTopicSync)
-            assertNull(store.state.value.activeSuggestedTopicSync)
-        } finally {
-            scope.cancel()
-        }
-    }
 
-    @Test
-    fun slowAcknowledgementPreservesTheNextChoiceAndConflictRequiresNewApproval() = runTest {
-        val fake = FakeHubTransport().apply {
-            customCapabilities = listOf("stream", "approvals", WORK_TOPICS_CAPABILITY, TOPIC_CHANGES_CAPABILITY)
-            sessions.add(session.copy(topicId = topic.id))
-            fakeTopics.add(TopicDetail(id = topic.id, title = topic.title, primaryWorkspace = "/project", createdAt = 5, updatedAt = 9))
-        }
-        val sent = mutableListOf<SessionPromptParams>()
-        val firstResponse = CompletableDeferred<Unit>()
-        var current = preview.copy(incremental = false)
-        val transport = object : HubTransport by fake {
-            override suspend fun previewTopicChanges(topicId: String, sessionId: String, intent: TopicIntent) =
-                current.copy(intent = intent)
+            store.topicController.consolidateLegacyTrackedToBrief(legacyDetail)
+            runCurrent()
 
-            override suspend fun sendPromptWithTopic(params: SessionPromptParams): String {
-                sent += params
-                when (sent.size) {
-                    1 -> firstResponse.await()
-                    2 -> {
-                        current = current.copy(revision = "revision-3", promptPrefix = "需要重新确认的变更")
-                        throw RpcCallException(ErrorCode.CONFLICT, "专题内容已变化，请重新预览后同步。")
-                    }
-                    else -> current = current.copy(hasChanges = false)
-                }
-                return "t"
-            }
-        }
-        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
-        try {
-            val store = ConsoleStore(scope, transport)
-            store.bootstrapOrConnect()
-            runCurrent()
-            store.selectSession(session.id)
-            runCurrent()
-            store.topicController.syncTopicToSession(topic.id, session.id)
-            runCurrent()
-            store.sendPrompt("第一条")
-            runCurrent()
-            assertEquals("revision-1", sent.single().topicSync?.revision)
-            current = current.copy(revision = "revision-2")
-            store.topicController.syncTopicToSession(topic.id, session.id, intent = TopicIntent.REVIEW)
-            runCurrent()
-            firstResponse.complete(Unit)
-            runCurrent()
-            assertEquals("revision-2", store.state.value.activePendingTopicSync?.preview?.revision)
-            store.sendPrompt("第二条")
-            runCurrent()
-            assertEquals("revision-2", sent.last().topicSync?.revision)
-            assertEquals("第二条", store.state.value.turnRecoveryBanner?.failedPromptText)
-            assertNull(store.state.value.activePendingTopicSync)
-            val fresh = assertNotNull(store.state.value.activeSuggestedTopicSync)
-            assertEquals("revision-3", fresh.preview.revision)
-            assertEquals(TopicIntent.REVIEW, fresh.preview.intent)
-            assertEquals(2, sent.size)
-            store.topicController.applySuggestedChanges()
-            store.retryLastTurn()
-            runCurrent()
-            assertEquals("第二条", sent.last().text)
-            assertEquals("revision-3", sent.last().topicSync?.revision)
-            assertNull(store.state.value.activePendingTopicSync)
-            assertNull(store.state.value.turnRecoveryBanner)
+            val updated = store.state.value.topicsUi.inspectedTopic!!
+            assertTrue(updated.decisions.isEmpty())
+            assertTrue(updated.items.isEmpty())
+            val brief = updated.briefContent.orEmpty()
+            assertTrue(brief.contains("既有背景说明"))
+            assertTrue(brief.contains("采用控制面 MCP"))
+            assertTrue(brief.contains("补齐并发写保护"))
+            assertTrue(brief.contains("清理旧接口"))
+            assertTrue(brief.contains("等待：补齐并发写保护"))
+            assertTrue(brief.contains("PR #234"))
         } finally {
             scope.cancel()
         }

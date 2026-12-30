@@ -97,7 +97,7 @@ internal fun TopicDraftComposerStrip(
                         binding.preview != null -> {
                             val chars = binding.preview.promptPrefix.length
                             Text(
-                                text = "· 已装配 ${binding.preview.decisionCount} 决策 / ${binding.preview.itemCount} 待跟进 (~${chars}字)",
+                                text = "· 将携带简报上下文 (~${chars}字)",
                                 fontSize = 10.5.sp,
                                 color = Everforest.CodeGreen,
                                 maxLines = 1,
