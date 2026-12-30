@@ -1353,7 +1353,6 @@ internal fun DesktopConsoleApp(
                             onClearForkOrigin = store::clearDraftForkOrigin,
                             onToggleForkStrategy = store::setDraftForkStrategy,
                             onPreviewForkMemory = store::openDraftForkMemoryPreview,
-                            onSelectDraftTopicIntent = store.topicController::setDraftTopicIntent,
                             onToggleDraftTopicIncludeContext = store.topicController::setDraftTopicIncludeContext,
                             onOpenDraftTopicInspector = {
                                 state.activeDraftTopicBinding?.let { b ->
@@ -1460,11 +1459,10 @@ internal fun DesktopConsoleApp(
                         onRequestDeleteTopic = { detail ->
                             deletingTopicTarget = detail.toTopicSummary() to (state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId)
                         },
-                        onNewSessionInTopic = { topic, intent ->
+                        onNewSessionInTopic = { topic ->
                             store.topicController.startNewDraftInTopic(
                                 topic = topic,
                                 hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                intent = intent,
                             )
                             focusComposerNonce++
                         },
@@ -1545,12 +1543,11 @@ internal fun DesktopConsoleApp(
                         DesktopInspectorTab.TOPIC -> TopicInspectorPanel(
                             state = state,
                             store = store,
-                            onNewSessionInTopic = { topic, intent ->
+                            onNewSessionInTopic = { topic ->
                                 activeInspectorTab = null
                                 store.topicController.startNewDraftInTopic(
                                     topic = topic,
                                     hostId = state.topicsUi.inspectedTopicHostId ?: state.effectiveActiveHostId,
-                                    intent = intent,
                                 )
                                 focusComposerNonce++
                             },
@@ -2179,7 +2176,7 @@ private fun DesktopRightInspectorPane(
     onPrefillRevisePrompt: (String) -> Unit,
     onEditTopic: (dev.lework.protocol.TopicDetail) -> Unit = {},
     onRequestDeleteTopic: (dev.lework.protocol.TopicDetail) -> Unit = {},
-    onNewSessionInTopic: (TopicSummary, dev.lework.protocol.TopicIntent) -> Unit = { _, _ -> },
+    onNewSessionInTopic: (TopicSummary) -> Unit = {},
     store: ConsoleStore,
     modifier: Modifier = Modifier,
 ) {

@@ -82,7 +82,6 @@ internal fun ClaudeStyleComposer(
     onClearForkOrigin: () -> Unit = {},
     onToggleForkStrategy: (SessionForkStrategy) -> Unit = {},
     onPreviewForkMemory: () -> Unit = {},
-    onSelectDraftTopicIntent: (TopicIntent) -> Unit = {},
     onToggleDraftTopicIncludeContext: (Boolean) -> Unit = {},
     onOpenDraftTopicInspector: () -> Unit = {},
     onClearDraftTopicBinding: () -> Unit = {},
@@ -244,7 +243,6 @@ internal fun ClaudeStyleComposer(
                 state.activeDraftTopicBinding?.let { topicBinding ->
                     TopicDraftComposerStrip(
                         binding = topicBinding,
-                        onSelectIntent = onSelectDraftTopicIntent,
                         onToggleIncludeContext = onToggleDraftTopicIncludeContext,
                         onOpenTopicInspector = onOpenDraftTopicInspector,
                         onClear = onClearDraftTopicBinding,

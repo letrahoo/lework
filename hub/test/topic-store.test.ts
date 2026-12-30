@@ -214,6 +214,17 @@ describe('TopicStore & topic-context unit behavior', () => {
     expect(preview.promptPrefix).toContain('双桶隔离')
     expect(preview.decisionCount).toBe(1)
     expect(preview.itemCount).toBe(1)
+
+    // Default composition uses neutral 'general' guidance referencing the context above
+    const neutralPreview = composeTopicContext(reloaded.requireRecord(topic.id), {
+      includeBrief: true,
+      allowedRoots: [workspace],
+    })
+    expect(neutralPreview.intent).toBe('general')
+    expect(neutralPreview.promptPrefix).toContain('intent="general"')
+    expect(neutralPreview.promptPrefix).toContain('请基于上方专题上下文')
+    expect(neutralPreview.decisionCount).toBe(1)
+    expect(neutralPreview.itemCount).toBe(1)
   })
 
   it('extracts deduplicated P0 risks, decisions, plan steps, and links with message provenance', () => {

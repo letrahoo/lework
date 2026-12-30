@@ -83,7 +83,7 @@ class TopicProgressTest {
             MaterialTheme {
                 TopicInspectorSheet(
                     topicsUi = ui, activeSession = null, onRefresh = {},
-                    onNewSessionInTopic = { _, _ -> }, onOpenSession = { session = it },
+                    onNewSessionInTopic = { _ -> }, onOpenSession = { session = it },
                     onOpenEvidence = { openedSource = it }, onUnbindSession = {},
                     onOpenDistillSession = { _, _ -> }, onOpenBriefFile = {}, onEditTopic = {},
                     onTogglePin = {}, onToggleArchive = {}, onRequestDeleteTopic = {},
@@ -142,7 +142,7 @@ class TopicProgressTest {
             MaterialTheme(colorScheme = EverforestColorScheme) {
                 Box(Modifier.size(360.dp, 700.dp).background(Everforest.Bg1).testTag("topic_progress_preview")) {
                     TopicInspectorPanel(
-                        state = state, store = store, onNewSessionInTopic = { _, _ -> },
+                        state = state, store = store, onNewSessionInTopic = { _ -> },
                         onEditTopic = {}, onRequestDeleteTopic = {},
                     )
                 }

@@ -25,13 +25,12 @@ import dev.lework.store.*
 
 /**
  * Compact inline strip above Desktop & Mobile composers when drafting a new session bound to
- * a Topic. Displays intent-scoped `<topic_context>` preview, intent switchers, and a 1-click
- * toggle to include/omit context injection or detach back into a standalone session.
+ * a Topic. Displays neutral `<topic_context>` preview and a 1-click toggle to include/omit
+ * context injection or detach back into a standalone session.
  */
 @Composable
 internal fun TopicDraftComposerStrip(
     binding: DraftTopicBinding,
-    onSelectIntent: (TopicIntent) -> Unit,
     onToggleIncludeContext: (Boolean) -> Unit,
     onOpenTopicInspector: () -> Unit,
     onClear: () -> Unit,
@@ -143,24 +142,6 @@ internal fun TopicDraftComposerStrip(
                         .clickable(onClick = onClear)
                         .testTag("draft_topic_clear_btn"),
                 )
-            }
-
-            if (binding.includeContext) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("目标：", fontSize = 10.5.sp, color = Everforest.CommentGrey)
-                    for (intent in TopicIntent.entries) {
-                        TopicChoiceChip(
-                            label = topicIntentLabel(intent),
-                            selected = binding.intent == intent,
-                            onClick = { onSelectIntent(intent) },
-                            modifier = Modifier.testTag("draft_topic_intent_${intent.name.lowercase()}"),
-                        )
-                    }
-                }
             }
 
             if (previewExpanded && binding.includeContext && binding.preview != null) {

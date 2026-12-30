@@ -3,7 +3,6 @@ package dev.lework.store
 import dev.lework.protocol.SessionMeta
 import dev.lework.protocol.SessionState
 import dev.lework.protocol.TopicDecisionStatus
-import dev.lework.protocol.TopicIntent
 import dev.lework.protocol.TopicItemKind
 import dev.lework.protocol.TopicItemPriority
 import dev.lework.protocol.TopicItemStatus
@@ -102,15 +101,6 @@ internal fun inferTopicRoleFromTitleHint(title: String): TopicRole? {
         ROLE_OPS_REGEX.containsMatchIn(s) -> TopicRole.OPS
         else -> null
     }
-}
-
-internal fun topicIntentLabel(intent: TopicIntent): String = when (intent) {
-    TopicIntent.CODING -> "开发"
-    TopicIntent.DESIGN -> "方案"
-    TopicIntent.REVIEW -> "评审"
-    TopicIntent.DEBUG -> "排障"
-    TopicIntent.VERIFY -> "验收"
-    TopicIntent.GENERAL -> "通用"
 }
 
 internal fun topicItemStatusLabel(status: TopicItemStatus): String = when (status) {
