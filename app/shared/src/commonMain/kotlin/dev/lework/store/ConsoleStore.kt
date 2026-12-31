@@ -2003,6 +2003,7 @@ class ConsoleStore(
 
         val recoveringTarget = hostPool.slotFor(targetHubId)?.reconnectJob?.isActive == true
         if (switchingHost) {
+            if (current.hostDirBrowserOpen) closeHostDirectoryBrowser()
             resumeJob?.cancel()
             hostPool.resetReconnectBackoff(targetHubId)
             switchSubscriptionTo(targetSessionId, nextHostId = targetHubId)
@@ -5320,6 +5321,7 @@ class ConsoleStore(
                     hostDirBrowserOpen = if (switchedDifferentHost) false else it.hostDirBrowserOpen,
                     hostDirBrowserLoading = if (switchedDifferentHost) false else it.hostDirBrowserLoading,
                     hostDirBrowserPath = if (switchedDifferentHost) "" else it.hostDirBrowserPath,
+                    hostDirBrowserWritableHostId = if (switchedDifferentHost) null else it.hostDirBrowserWritableHostId,
                     hostDirBrowserParentPath = if (switchedDifferentHost) null else it.hostDirBrowserParentPath,
                     hostDirBrowserHomePath = if (switchedDifferentHost) "" else it.hostDirBrowserHomePath,
                     hostDirBrowserIsGitRepo = if (switchedDifferentHost) false else it.hostDirBrowserIsGitRepo,
@@ -6992,12 +6994,14 @@ class ConsoleStore(
     }
 
     fun closeHostDirectoryBrowser() {
+        ++hostDirBrowseRequestToken
         hostDirBrowseJob?.cancel()
         hostDirBrowseJob = null
         _state.update {
             it.copy(
                 hostDirBrowserOpen = false,
                 hostDirBrowserLoading = false,
+                hostDirBrowserWritableHostId = null,
                 hostDirBrowserError = null,
             )
         }
@@ -7006,22 +7010,44 @@ class ConsoleStore(
     fun browseHostDirectories(path: String? = null, hostId: String? = null) {
         val target = path?.trim()?.takeIf { it.isNotEmpty() }
         val targetTransport = transportForHost(hostId)
+        val listingHostId = (hostId ?: _state.value.effectiveActiveHostId)?.takeIf { hostPool.transportFor(it) === targetTransport }
+        requestHostDirectory(listingHostId) { targetTransport.browseHostDirectories(target) }
+    }
+
+    fun createHostDirectory(parentPath: String, name: String, onError: (String) -> Unit) {
+        val current = _state.value
+        if (!current.hostDirBrowserOpen || !current.canCreateHostDirectory || current.hostDirBrowserLoading ||
+            current.workspaceActionBusy || current.hostDirBrowserPath != parentPath || name.isBlank()
+        ) return
+        val hostId = current.hostDirBrowserWritableHostId ?: return
+        // Never fall back to a different active connection for a filesystem write.
+        val targetTransport = hostPool.transportFor(hostId) ?: return onError("与这台主机的连接已断开，请重新连接后再试")
+        requestHostDirectory(hostId, onError) { targetTransport.createHostDirectory(parentPath, name.trim()) }
+    }
+
+    private fun requestHostDirectory(
+        hostId: String?,
+        onCreateError: ((String) -> Unit)? = null,
+        request: suspend () -> HostDirBrowseResult,
+    ) {
         val token = ++hostDirBrowseRequestToken
         hostDirBrowseJob?.cancel()
         _state.update {
             it.copy(
                 hostDirBrowserLoading = true,
+                hostDirBrowserWritableHostId = if (onCreateError != null) it.hostDirBrowserWritableHostId else null,
                 hostDirBrowserError = null,
             )
         }
         hostDirBrowseJob = scope.launch {
             try {
-                val res = targetTransport.browseHostDirectories(target)
+                val res = request()
                 if (token != hostDirBrowseRequestToken) return@launch
                 _state.update {
                     it.copy(
                         hostDirBrowserLoading = false,
                         hostDirBrowserPath = res.path,
+                        hostDirBrowserWritableHostId = hostId.takeIf { res.canCreateDirectory },
                         hostDirBrowserParentPath = res.parentPath,
                         hostDirBrowserHomePath = res.homePath,
                         hostDirBrowserIsGitRepo = res.isGitRepo == true,
@@ -7034,12 +7060,14 @@ class ConsoleStore(
                 throw ce
             } catch (t: Throwable) {
                 if (token != hostDirBrowseRequestToken) return@launch
+                val message = workspaceManageErrorText(t)
                 _state.update {
                     it.copy(
                         hostDirBrowserLoading = false,
-                        hostDirBrowserError = workspaceManageErrorText(t),
+                        hostDirBrowserError = if (onCreateError == null) message else null,
                     )
                 }
+                onCreateError?.invoke(message)
             }
         }
     }

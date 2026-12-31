@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { ErrorCode, PROTOCOL_VERSION, type Workspace } from '@lework/protocol'
 import { loadOrCreateConfig } from '../src/config.ts'
@@ -74,6 +74,7 @@ describe('Workspace directory browsing, hot-add/remove & config compatibility', 
       const dir = tempDirs.pop()!
       fs.rmSync(dir, { recursive: true, force: true })
     }
+    vi.unstubAllEnvs()
   })
 
   it('preserves backward compatibility with legacy config.json without projects and avoids expanding Git repo roots', () => {
@@ -139,6 +140,7 @@ describe('Workspace directory browsing, hot-add/remove & config compatibility', 
   it('browses host subdirectories safely, hot-adds/removes projects without restarting Hub, persists config, and broadcasts updates', async () => {
     const root = makeTempDir('lework-ws-manage-')
     const fakeHome = path.join(root, 'home-user')
+    vi.stubEnv('HOME', fakeHome)
     const leworkHome = path.join(root, 'lework-data')
     const workDir = path.join(fakeHome, 'work')
     const existingRepo = path.join(workDir, 'existing-repo')
@@ -219,6 +221,30 @@ describe('Workspace directory browsing, hot-add/remove & config compatibility', 
       expect(homeBrowse.entries.map((e: any) => e.name)).toEqual(['custom-space', 'work'])
       expect(homeBrowse.quickPaths.map((q: any) => q.name)).toContain('~')
       expect(homeBrowse.quickPaths.map((q: any) => q.name)).toContain('work')
+
+      // Creating in home is distinct from adding a project or granting general file access.
+      expect(homeBrowse.canCreateDirectory).toBe(true)
+      const previousUpdates = c1.workspaceNotifications.length
+      const newDir = await c1.call('host.createDir', { parentPath: homeBrowse.path, name: 'new-project' })
+      expect(newDir).toMatchObject({ path: path.join(fakeHome, 'new-project'), parentPath: fakeHome, entries: [] })
+      expect((await c1.call('workspace.list')).workspaces.map((w: Workspace) => w.path)).not.toContain(newDir.path)
+      expect(c1.workspaceNotifications).toHaveLength(previousUpdates)
+      expect(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).projects).toBeUndefined()
+      await expect(c1.call('fs.mkdir', { parentPath: newDir.path, name: 'unregistered' })).rejects.toMatchObject({
+        code: ErrorCode.PathNotAllowed,
+      })
+
+      const gate = server['sessionManager'].updateGate
+      gate.enterFence()
+      try {
+        expect((await c1.call('host.browseDirs', { path: newDir.path })).path).toBe(newDir.path)
+        await expect(c1.call('host.createDir', { parentPath: newDir.path, name: 'later' })).rejects.toMatchObject({
+          code: ErrorCode.Conflict,
+        })
+        expect(fs.readdirSync(newDir.path)).toEqual([])
+      } finally {
+        gate.releaseFence()
+      }
 
       // 2. Supports ~/... expansion & flags Git repositories
       const subBrowse = await c1.call('host.browseDirs', { path: '~/custom-space' })

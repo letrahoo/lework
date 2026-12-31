@@ -432,8 +432,14 @@ export const HostDirBrowseResult = z.object({
   isGitRepo: z.boolean().optional(),
   quickPaths: z.array(HostDirEntry).optional(),
   entries: z.array(HostDirEntry),
+  canCreateDirectory: z.boolean().optional(),
 })
 export type HostDirBrowseResult = z.infer<typeof HostDirBrowseResult>
+
+const FsMkdirParams = z.object({
+  parentPath: z.string().min(1).max(4096),
+  name: z.string().min(1).max(120),
+})
 
 export const FsEntry = z.object({
   name: z.string(),
@@ -2183,6 +2189,7 @@ export const Methods = {
       .optional(),
     result: HostDirBrowseResult,
   },
+  'host.createDir': { params: FsMkdirParams, result: HostDirBrowseResult },
   'workspace.files': {
     params: z.object({
       path: z.string().min(1).max(4096),
@@ -2209,10 +2216,7 @@ export const Methods = {
     }),
   },
   'fs.mkdir': {
-    params: z.object({
-      parentPath: z.string().min(1).max(4096),
-      name: z.string().min(1).max(120),
-    }),
+    params: FsMkdirParams,
     result: z.object({
       path: z.string(),
       entry: FsEntry,

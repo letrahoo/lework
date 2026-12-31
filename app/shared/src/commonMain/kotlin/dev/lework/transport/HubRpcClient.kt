@@ -188,6 +188,9 @@ interface HubTransport {
     suspend fun browseHostDirectories(path: String? = null): HostDirBrowseResult {
         throw UnsupportedOperationException("host.browseDirs not implemented in this transport")
     }
+    suspend fun createHostDirectory(parentPath: String, name: String): HostDirBrowseResult {
+        throw UnsupportedOperationException("host.createDir not implemented in this transport")
+    }
     suspend fun searchWorkspaceFiles(
         path: String,
         query: String? = null,
@@ -1149,6 +1152,9 @@ class HubRpcClient(
 
     override suspend fun browseHostDirectories(path: String?): HostDirBrowseResult =
         call("host.browseDirs", encodeParams(HostDirBrowseParams(path = path)))
+
+    override suspend fun createHostDirectory(parentPath: String, name: String): HostDirBrowseResult =
+        call("host.createDir", encodeParams(FsMkdirParams(parentPath = parentPath, name = name)))
 
     override suspend fun searchWorkspaceFiles(
         path: String,

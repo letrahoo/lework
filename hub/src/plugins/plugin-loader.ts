@@ -45,6 +45,7 @@ const OWNER_ONLY_KERNEL_METHODS = new Set<string>([
   'provider.probe',
   'workspace.add',
   'workspace.remove',
+  'host.createDir',
   'checkpoint.list',
   'checkpoint.create',
   'checkpoint.restore',
