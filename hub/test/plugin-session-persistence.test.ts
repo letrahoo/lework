@@ -118,11 +118,14 @@ describe('Plugin and non-owner session persistence across Hub restarts', () => {
       port: 0,
       host: '127.0.0.1',
       workspaceRoots: [params.ownerProject],
+      // Title regeneration must not probe a contributor's running model provider.
+      cpaEndpoint: 'http://127.0.0.1:1',
     })
     cfg.projects = [params.ownerProject]
     const srv = new HubServer({
       config: cfg,
-      hostInspector: new HostTaskInspector(),
+      adapters: [], // Only the engines registered by this test's plugins.
+      hostInspector: new HostTaskInspector({ homeDir: params.fakeHome }),
       plugins: params.plugins,
       configFilePath: null,
     })
