@@ -15,7 +15,8 @@
 
 Lework 由运行在工作站或远端 Linux 开发机上的 **Host Hub** 守护进程（`hubd`，TypeScript / Node 22+）与原生 **macOS / iOS / Android** 客户端（Kotlin Multiplatform + Compose Multiplatform）组成。
 
-- **多引擎接入**：支持 Claude Code、Codex、AGY、内置 Pi 引擎及通用 ACP CLI。
+- **多引擎接入**：支持 Claude Code、Codex、AGY、内置 Pi 引擎及通用 ACP CLI。Claude 适配要求主机上的 Claude Code **2.1.327 或更高版本**；Hub 不会代为安装或升级 CLI。
+- **Claude 会话控制**：从有分支入口的历史消息另开会话，不回退文件；可单独停止引擎允许停止的子任务。[HTML 交互示例](docs/session-controls-demo.html)可下载后离线打开。
 - **本机终端接管**：发现主机正在运行或历史 Shell 会话，支持远程代点 `tmux` / `iTerm2` 审批、排队发送指令及断线按 `seq` 续传。
 - **零配置组网**：
   - **局域网**：Bonjour / mDNS / Android NSD（`_lework._tcp.local`）自动发现。

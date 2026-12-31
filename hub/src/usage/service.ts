@@ -42,6 +42,18 @@ export interface ManagedSessionSnapshot {
   nativeId?: string
 }
 
+function latestReportedContext(snap: ManagedSessionSnapshot | null, since = 0) {
+  if (!snap) return undefined
+  for (let i = snap.events.length - 1; i >= 0; i--) {
+    const ev = snap.events[i]!
+    if (ev.type === 'usage' && ev.ts >= since && ev.contextWindow !== undefined && ev.contextWindow > 0 &&
+        ev.contextTokens !== undefined && ev.contextTokens >= 0) {
+      return { window: ev.contextWindow, used: Math.min(ev.contextWindow, ev.contextTokens) }
+    }
+  }
+  return undefined
+}
+
 function isScannedEngineId(engineId: string): engineId is ScannedEngineId {
   return engineId === 'claude' || engineId === 'codex' || engineId === 'agy' || engineId === 'dsh'
 }
@@ -479,13 +491,11 @@ export class UsageService {
     const acc = this.accumulateRecords(fileEntry.records)
     const last = fileEntry.records[fileEntry.records.length - 1]
     const model = fileEntry.currentModel ?? last?.model ?? managedSnap?.session.model
-    const contextWindow = resolveContextWindow(
-      engineId,
-      model,
-      engineId === 'codex'
-        ? (fileEntry.latestContextWindow ?? last?.reportedContextWindow)
-        : undefined,
-    )
+    // If the CLI continued the session outside the Hub, prefer its newer transcript to a stale gauge.
+    const gauge = engineId === 'claude' ? latestReportedContext(managedSnap, last?.timestamp) : undefined
+    const contextWindow = resolveContextWindow(engineId, model, gauge?.window ?? (
+      engineId === 'codex' ? (fileEntry.latestContextWindow ?? last?.reportedContextWindow) : undefined
+    ))
 
     if (
       engineId === 'agy' &&
@@ -513,9 +523,7 @@ export class UsageService {
 
     let contextTokens = 0
     if (engineId === 'claude' || engineId === 'agy') {
-      contextTokens = last
-        ? last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens
-        : 0
+      contextTokens = gauge?.used ?? (last ? last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens : 0)
     } else if (engineId === 'codex') {
       const rawCtx = fileEntry.latestContextTokens ?? (last ? last.promptContextTokens : 0)
       contextTokens = Math.min(contextWindow, Math.max(0, rawCtx))
@@ -663,41 +671,47 @@ export class UsageService {
   ): SessionUsageResult {
     const engineId = snap.session.engineId
     const model = snap.session.model
-    const contextWindow = resolveContextWindow(engineId, model)
+    const gauge = latestReportedContext(snap)
+    const contextWindow = resolveContextWindow(engineId, model, gauge?.window)
     const usageEvents = snap.events.filter(
-      (ev): ev is Extract<AgentEvent, { type: 'usage' }> => ev.type === 'usage',
+      (ev): ev is Extract<AgentEvent, { type: 'usage' }> => ev.type === 'usage' && (
+        ev.inputTokens !== undefined || ev.outputTokens !== undefined || ev.cacheReadTokens !== undefined ||
+        ev.cacheWriteTokens !== undefined || ev.costUsd !== undefined
+      ),
     )
 
-    let inputTokens = 0
-    let outputTokens = 0
+    let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0
     for (const u of usageEvents) {
       inputTokens += Math.max(0, Math.floor(u.inputTokens ?? 0))
       outputTokens += Math.max(0, Math.floor(u.outputTokens ?? 0))
+      // Claude v1 prompt responses exclude both cache counters from inputTokens. Other
+      // engines may already include them in inputTokens (e.g. an OpenAI-compatible Pi route).
+      if (engineId === 'claude') {
+        cacheReadTokens += Math.max(0, Math.floor(u.cacheReadTokens ?? 0))
+        cacheWriteTokens += Math.max(0, Math.floor(u.cacheWriteTokens ?? 0))
+      }
     }
-    const totalTokens = inputTokens + outputTokens
+    const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
     const turnDoneCount = snap.events.filter(e => e.type === 'turn.done').length
     const requests = usageEvents.length > 0 ? usageEvents.length : turnDoneCount
     const lastU = usageEvents[usageEvents.length - 1]
     const lastInputTokens = Math.max(0, Math.floor(lastU?.inputTokens ?? 0))
     const lastOutputTokens = Math.max(0, Math.floor(lastU?.outputTokens ?? 0))
 
-    const contextTokens = Math.min(
-      contextWindow,
-      lastInputTokens > 0 ? lastInputTokens : inputTokens,
-    )
+    const contextTokens = gauge?.used ?? Math.min(contextWindow, lastInputTokens > 0 ? lastInputTokens : inputTokens)
     const contextPercent = round1(
       contextWindow > 0 ? Math.min(100, Math.max(0, (contextTokens / contextWindow) * 100)) : 0,
     )
 
     const cost =
       totalTokens > 0
-        ? calculateTokenCostUsd(model, { inputTokens, outputTokens }, this.dataDir)
+        ? calculateTokenCostUsd(model, { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }, this.dataDir)
         : requests === 0
           ? 0
           : undefined
 
     const hasCompletedWithoutUsage = usageEvents.length === 0 && turnDoneCount > 0
-    const supported = !hasCompletedWithoutUsage
+    const supported = Boolean(gauge) || !hasCompletedWithoutUsage
 
     return {
       sessionId,
@@ -709,11 +723,14 @@ export class UsageService {
       contextPercent,
       lastInputTokens,
       lastOutputTokens,
+      ...(cacheReadTokens + cacheWriteTokens > 0 ? {
+        cacheHitPercent: round1(100 * cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)),
+      } : {}),
       totals: {
         inputTokens,
         outputTokens,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
+        cacheReadTokens,
+        cacheWriteTokens,
         totalTokens,
         requests,
         ...(cost !== undefined ? { estimatedCostUsd: roundUsd(cost) } : {}),

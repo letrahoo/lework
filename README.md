@@ -15,7 +15,8 @@
 
 Lework pairs a lightweight **Host Hub** daemon (`hubd`, TypeScript / Node 22+) on your workstation or Linux devbox with native **macOS, iOS, and Android** clients (Kotlin Multiplatform + Compose Multiplatform).
 
-- **Multi-engine**: Claude Code, Codex, AGY, built-in Pi engine, and generic ACP CLIs.
+- **Multi-engine**: Claude Code, Codex, AGY, built-in Pi engine, and generic ACP CLIs. The Claude bridge requires host Claude Code **2.1.327 or newer**; it does not install or update that CLI.
+- **Claude session controls**: Branch before an eligible message without reverting files, or stop an individual task when the engine offers that action. Download the [interactive HTML demo](docs/session-controls-demo.html) to try both offline.
 - **Terminal takeover**: Discover running/recent shell sessions on the host, approve `tmux` / `iTerm2` prompts remotely, queue follow-ups, and resume streams across disconnects.
 - **Zero-config networking**:
   - **LAN**: Bonjour / mDNS / Android NSD (`_lework._tcp.local`).

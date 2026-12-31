@@ -16,6 +16,7 @@ import {
   ReasoningEffort,
   RpcRequest,
   SESSION_MEMORY_FORK_CAPABILITY,
+  SESSION_CURSOR_FORK_CAPABILITY,
   TERMINAL_CAPABILITY,
   TOPIC_CHANGES_CAPABILITY,
   WORK_TOPICS_CAPABILITY,
@@ -169,6 +170,7 @@ const UPDATE_FENCE_BYPASS_METHODS = new Set<MethodName>([
   'session.search',
   'session.forkPreview',
   'session.cancel',
+  'session.stopSubagent',
   'artifact.list',
   'artifact.read',
   'stream.subscribe',
@@ -1896,6 +1898,7 @@ export class HubServer {
             'feature.search.v1',
             'feature.conversation-share.v1',
             SESSION_MEMORY_FORK_CAPABILITY,
+            SESSION_CURSOR_FORK_CAPABILITY,
             'feature.automations.v1',
             'hub.observability.v1',
             HUB_PLUGINS_CAPABILITY,
@@ -2404,6 +2407,11 @@ export class HubServer {
         await this.sessionManager.cancel(p.sessionId)
         return { ok: true as const }
       }
+      case 'session.stopSubagent': {
+        const p = params as MethodParams<'session.stopSubagent'>
+        await this.sessionManager.stopSubagent(p.sessionId, p.subagentId, p.stopToken, this.viewerOf(conn))
+        return { ok: true as const }
+      }
       case 'session.cancelQueued': {
         const p = params as { sessionId: string; index?: number; all?: boolean }
         this.sessionManager.assertViewerCanAccessSession(p.sessionId, this.viewerOf(conn))
@@ -2478,6 +2486,14 @@ export class HubServer {
           focus: p.focus,
         })
       }
+      case 'session.forkPoints': {
+        const { sessionId } = params as MethodParams<'session.forkPoints'>
+        const viewer = this.viewerOf(conn)
+        this.sessionManager.assertViewerCanAccessSession(sessionId, viewer)
+        const roots = conn.viewerRole === 'owner' ? undefined : await this.resolveViewerScopedRoots(viewer)
+        return { messageIds: await this.sessionManager.listForkPoints(sessionId, roots) }
+      }
+      case 'session.forkAt':
       case 'session.fork': {
         const p = params as SessionForkParams
         const viewer = this.viewerOf(conn)
@@ -3266,13 +3282,13 @@ export class HubServer {
   }
 
   private broadcastSessionEvent(event: AgentEvent): void {
-    this.automationManager?.onAgentEvent(event)
-    this.controlMcpManager.onSessionEvent(event)
-    const owner = this.sessionManager.getSessionOwner(event.sessionId)
-    if (owner.role === 'owner') {
-      this.notificationService.onEvent(event)
-    } else {
-      this.notificationService.onScopedEvent?.(event, owner.subject)
+    // Inspector-only streams are not top-level tasks or destinations for session deep links.
+    if (!event.sessionId.startsWith('live:claude-subagent:')) {
+      this.automationManager?.onAgentEvent(event)
+      this.controlMcpManager.onSessionEvent(event)
+      const owner = this.sessionManager.getSessionOwner(event.sessionId)
+      if (owner.role === 'owner') this.notificationService.onEvent(event)
+      else this.notificationService.onScopedEvent?.(event, owner.subject)
     }
     const msg = {
       jsonrpc: '2.0',

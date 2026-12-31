@@ -868,8 +868,15 @@ function mergeCancelledMarks(
   return sorted.length > 64 ? sorted.slice(sorted.length - 64) : sorted
 }
 
+// Live child handles (including their per-delegation stop grants) never belong in durable history.
+export function withoutLiveSubagents(meta: SessionMeta): SessionMeta {
+  if (!meta.subagents?.some(s => s.id.startsWith('live:claude-subagent:'))) return meta
+  const subagents = meta.subagents.filter(s => !s.id.startsWith('live:claude-subagent:'))
+  return { ...meta, subagents: subagents.length ? subagents : undefined }
+}
+
 function stripOverrides(meta: SessionMeta, overrideId: string): SessionMeta {
-  const copy: SessionMeta = { ...meta, id: overrideId }
+  const copy: SessionMeta = { ...withoutLiveSubagents(meta), id: overrideId }
   delete copy.customTitle
   delete copy.customCwd
   delete copy.autoTitle

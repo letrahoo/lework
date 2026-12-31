@@ -31,6 +31,7 @@ import { HUB_VERSION } from '../version.ts'
 import {
   buildBuiltInHttpMcpServers,
   extractAcpMcpToolCall,
+  extractAcpToolOutput,
   extractAcpTurnUsage,
   pickAcpAllowOnceOption,
   shouldAutoApproveBuiltInBrowserPermission,
@@ -1998,36 +1999,6 @@ function extractAcpLocations(raw: unknown): string[] {
     }
   }
   return out
-}
-
-function extractAcpToolOutput(update: Record<string, unknown>): string | undefined {
-  if (Array.isArray(update.content)) {
-    const parts: string[] = []
-    for (const item of update.content) {
-      if (!item || typeof item !== 'object') continue
-      const obj = item as Record<string, unknown>
-      if (obj.type === 'diff') {
-        const diffPath = typeof obj.path === 'string' ? obj.path : 'file'
-        const newText = typeof obj.newText === 'string' ? obj.newText : ''
-        const oldText = typeof obj.oldText === 'string' ? obj.oldText : ''
-        const summaryLines = newText ? newText.split('\n').length : 0
-        const removedLines = oldText ? oldText.split('\n').length : 0
-        parts.push(`已更新 ${diffPath} (+${summaryLines} / -${removedLines} 行)`)
-      } else if (typeof obj.text === 'string') {
-        parts.push(obj.text)
-      } else if (obj.content && typeof obj.content === 'object') {
-        const inner = obj.content as Record<string, unknown>
-        if (typeof inner.text === 'string') parts.push(inner.text)
-      }
-    }
-    if (parts.length > 0) return parts.join('\n')
-  }
-  if (update.rawOutput !== undefined) {
-    return typeof update.rawOutput === 'string'
-      ? update.rawOutput
-      : JSON.stringify(update.rawOutput)
-  }
-  return undefined
 }
 
 function normalizeAcpToolKind(

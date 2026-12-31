@@ -5,6 +5,7 @@ import type { AgentEvent, SessionMeta, ViewerRole } from '@lework/protocol'
 import type { TopicContextSnapshot } from './topic-context.ts'
 import { defaultDataDir } from '../platform/index.ts'
 import { extractIndexableMessages } from './search-index.ts'
+import { withoutLiveSubagents } from './session-metadata.ts'
 
 /** The previous engine can be offline or out of quota. Build the first prompt entirely locally. */
 export function handoffContext(events: AgentEvent[]): string {
@@ -60,7 +61,7 @@ export class HandoffHistory {
     const db = this.open()
     db.exec('BEGIN')
     try {
-      db.prepare('INSERT OR REPLACE INTO tasks VALUES (?,?)').run(record.meta.id, JSON.stringify(record))
+      db.prepare('INSERT OR REPLACE INTO tasks VALUES (?,?)').run(record.meta.id, JSON.stringify({ ...record, meta: withoutLiveSubagents(record.meta) }))
       const insert = db.prepare('INSERT OR REPLACE INTO events VALUES (?,?,?)')
       for (const ev of events) insert.run(ev.sessionId, ev.seq, JSON.stringify(ev))
       db.exec('COMMIT')

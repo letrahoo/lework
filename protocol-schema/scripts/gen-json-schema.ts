@@ -29,6 +29,7 @@ import {
   SessionWorktreeInfo,
   AutomationSessionRef,
   SESSION_MEMORY_FORK_CAPABILITY,
+  SESSION_CURSOR_FORK_CAPABILITY,
   WORK_TOPICS_CAPABILITY,
   TOPIC_CHANGES_CAPABILITY,
   TopicStatus,
@@ -448,6 +449,7 @@ import kotlinx.serialization.json.JsonElement
 
 const val PROTOCOL_VERSION: Int = ${PROTOCOL_VERSION}
 const val SESSION_MEMORY_FORK_CAPABILITY: String = "${SESSION_MEMORY_FORK_CAPABILITY}"
+const val SESSION_CURSOR_FORK_CAPABILITY: String = "${SESSION_CURSOR_FORK_CAPABILITY}"
 const val TOPIC_CHANGES_CAPABILITY: String = "${TOPIC_CHANGES_CAPABILITY}"
 const val WORK_TOPICS_CAPABILITY: String = "${WORK_TOPICS_CAPABILITY}"
 
@@ -812,6 +814,7 @@ data class SubagentSummary(
     val depth: Int? = null,
     val stepsDone: Int? = null,
     val stepsTotal: Int? = null,
+    val stopToken: String? = null,
 )
 
 @Serializable
@@ -1120,6 +1123,7 @@ sealed interface AgentEvent {
         val cacheWriteTokens: Int? = null,
         val contextWindow: Int? = null,
         val costUsd: Double? = null,
+        val contextTokens: Int? = null,
     ) : AgentEvent
 
     @Serializable
@@ -1131,6 +1135,7 @@ sealed interface AgentEvent {
         val turnId: String,
         val stopReason: String,
         val error: String? = null,
+        val forkCursorIds: List<String>? = null,
     ) : AgentEvent
 
     @Serializable
@@ -1362,6 +1367,13 @@ data class SessionCancelParams(
 )
 
 @Serializable
+data class SessionStopSubagentParams(
+    val sessionId: String,
+    val subagentId: String,
+    val stopToken: String,
+)
+
+@Serializable
 data class SessionCancelQueuedParams(
     val sessionId: String,
     val index: Int? = null,
@@ -1470,7 +1482,11 @@ data class SessionForkParams(
     val reasoningEffort: ReasoningEffort? = null,
     val mode: SessionMode? = null,
     val initialPrompt: String? = null,
+    val beforeMessageId: String? = null,
 )
+
+@Serializable
+data class SessionForkPointsResult(val messageIds: List<String> = emptyList())
 
 @Serializable
 data class SessionForkResult(

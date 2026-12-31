@@ -1,5 +1,8 @@
 import type {
+  AgentEvent,
   AgentEventBody,
+  SessionMeta,
+  SubagentSummary,
   EngineCapabilities,
   EngineInfo,
   EngineModelSpec,
@@ -67,9 +70,19 @@ export interface EngineSessionInit {
   onSlashCommandsChanged?: (commands: SlashCommandInfo[]) => void
   onModeChanged?: (mode: SessionMode) => void
   onSubagentsHint?: () => void
+  onLiveSubagentsChanged?: () => void
+  onLiveSubagentEvent?: (event: AgentEvent) => void
+}
+
+/** Owned by one live engine handle; never reconstruct controls from a host transcript. */
+export interface LiveSubagents {
+  list(): Array<{ summary: SubagentSummary; historyId?: string }>
+  snapshot(id: string): { session: SessionMeta; events: AgentEvent[] } | undefined
+  stop(id: string, stopToken: string): Promise<void>
 }
 
 export interface EngineSession {
+  readonly liveSubagents?: LiveSubagents
   readonly sessionId: string
   readonly cwd: string
   /**
@@ -99,6 +112,7 @@ export interface EngineSession {
     optionId: string | null,
     customInput?: string,
     optionIds?: string[],
+    subagentId?: string,
   ): Promise<void>
   setModel?(modelId: string): Promise<void>
   setEffort?(effort: ReasoningEffort): Promise<void>
@@ -132,5 +146,10 @@ export interface EngineAdapter {
   }): Promise<EngineAdapterDefaults | undefined> | EngineAdapterDefaults | undefined
   /** Optional isolated directory containing file-based artifacts for a session owned by this engine. */
   resolveArtifactDir?(ctx: { sessionId: string; nativeId?: string }): string | null | undefined
+  /** Read-only until `fork` is invoked. Both operations use the same native session and adapter connection. */
+  withForkCursors?<T>(
+    nativeId: string, cwd: string,
+    visit: (beforeUser: ReadonlyMap<string, string>, fork: (cursorId: string) => Promise<string>) => Promise<T>,
+  ): Promise<T>
   openSession(init: EngineSessionInit): Promise<EngineSession>
 }

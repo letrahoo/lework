@@ -17,8 +17,9 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "^0.108.0",
+    "@agentclientprotocol/claude-agent-acp": "^0.120.1",
     "@lework/protocol": "workspace:*",
+    "diff": "9.0.0",
     "image-size": "^2.3.0",
     "qrcode-terminal": "^0.12.0",
     "ws": "^8.18.0",

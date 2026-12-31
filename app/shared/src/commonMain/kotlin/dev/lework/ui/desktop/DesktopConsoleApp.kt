@@ -1883,6 +1883,7 @@ internal fun DesktopConsoleApp(
                 error = state.inspectedSubagentError,
                 onRefresh = store::refreshInspectedSubagent,
                 onClose = store::closeSubagentInspector,
+                controls = { SubagentControls(state, store, inspectedSub.id) },
             )
         }
 
@@ -2517,6 +2518,7 @@ private fun DesktopActiveConversationSection(
                         onLoadOlder = { store.loadOlderHistory(activeKey) },
                         questionHostId = state.effectiveActiveHostId,
                         onAnswerQuestion = store::answerQuestion,
+                        forkPointStore = store.takeIf { state.canForkActiveMessage },
                         onCancelQueuedPrompt = store::cancelQueuedPrompt,
                         onClearQueuedPrompts = store::clearQueuedPrompts,
                         onEditQueuedPrompt = store::editQueuedPrompt,

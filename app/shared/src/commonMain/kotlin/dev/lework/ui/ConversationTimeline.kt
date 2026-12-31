@@ -205,6 +205,7 @@ internal fun ConversationStreamView(
     onLoadOlder: () -> Unit,
     questionHostId: String? = null,
     onAnswerQuestion: (suspend (String?, String, String, String) -> Unit)? = null,
+    forkPointStore: ConsoleStore? = null,
     onCancelQueuedPrompt: (Int) -> Unit = {},
     onClearQueuedPrompts: () -> Unit = {},
     onEditQueuedPrompt: (Int, String) -> Unit = { _, _ -> },
@@ -240,6 +241,12 @@ internal fun ConversationStreamView(
         transcript.items.firstOrNull { it is ChatTimelineItem.User }?.let { (it as ChatTimelineItem.User).text }
     }
     val hasUserMessages = firstUserMessageText != null
+    val forkPoints by produceState(emptySet<String>(), questionHostId, sessionKey, forkPointStore, activeSession?.lastSeq, hasUserMessages) {
+        value = emptySet()
+        if (forkPointStore != null && activeSession?.id == sessionKey && hasUserMessages) {
+            value = forkPointStore.messageForkPoints(questionHostId, sessionKey)
+        }
+    }
     val segments = remember(transcript.items, isDesktop) { groupTimelineSegments(transcript.items, isDesktop) }
     val reversedSegments = remember(segments) { segments.asReversed() }
     val latestErrorNoticeId = remember(transcript.items) {
@@ -1097,6 +1104,9 @@ internal fun ConversationStreamView(
                             hasUserMessages = hasUserMessages,
                             firstUserMessageText = firstUserMessageText,
                             onOpenParentSession = onOpenParentSession,
+                            onForkBefore = if (forkPointStore != null && segment.item is ChatTimelineItem.User && segment.item.id in forkPoints) {
+                                { text -> forkPointStore.startForkDraft(sessionKey, questionHostId, text, segment.item.id) }
+                            } else null,
                             isTailCancelledNotice = segment.item is ChatTimelineItem.Notice &&
                                 segment.item.kind == TimelineNoticeKind.CANCELLED &&
                                 segment.item.id == latestCancelledTailId,
@@ -1968,6 +1978,7 @@ private fun MessageTimelineRow(
     hasUserMessages: Boolean = true,
     firstUserMessageText: String? = null,
     onOpenParentSession: ((String) -> Unit)? = null,
+    onForkBefore: ((String?) -> Unit)? = null,
     isTailCancelledNotice: Boolean = false,
     onInlineRetry: (() -> Unit)? = null,
 ) {
@@ -2142,6 +2153,13 @@ private fun MessageTimelineRow(
                             }
                         }
                     }
+                }
+                if (onForkBefore != null) {
+                    TextButton(
+                        onClick = { onForkBefore(item.text.takeUnless { isAutoPlaceholderOnly }) },
+                        modifier = Modifier.testTag("fork_before_${item.id}"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text("从这条消息之前开分支", fontSize = 12.sp, color = Everforest.Aqua) }
                 }
                 MessageTimestampCaption(
                     prefix = "发送",

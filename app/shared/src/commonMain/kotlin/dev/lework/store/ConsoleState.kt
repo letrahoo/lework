@@ -530,7 +530,11 @@ data class DraftForkOrigin(
     val strategy: SessionForkStrategy = SessionForkStrategy.MEMORY,
     val nativeForkSupported: Boolean = false,
     val customMemory: String? = null,
-)
+    val beforeMessageId: String? = null,
+) {
+    // Separate from the normal new-session composer and from every other host/parent/message draft.
+    internal val cursorDraftKey: String? get() = beforeMessageId?.let { "fork:${parentSessionId.length}:$parentSessionId:$it" }
+}
 
 data class ConsoleUiState(
     val hasEnteredWorkspace: Boolean = false,
@@ -948,7 +952,12 @@ data class ConsoleUiState(
         }
     }
 
+    private fun cursorDraftKeyFor(sessionId: String?, hostId: String?): String? =
+        draftForkOrigin?.takeIf { sessionId == null && it.parentHostId == hostId }
+            ?.cursorDraftKey?.let { hostScopedKey(hostId, it) }
+
     private fun resolveDraftLookupKey(sessionId: String?, hostId: String? = effectiveActiveHostId): String {
+        cursorDraftKeyFor(sessionId, hostId)?.let { return it }
         val raw = sessionDraftKey(sessionId)
         if (hostId.isNullOrBlank()) return raw
         val scoped = hostScopedKey(hostId, raw)
@@ -962,6 +971,7 @@ data class ConsoleUiState(
         resolveDraftLookupKey(sessionId, hostId)
 
     internal fun draftKeysFor(sessionId: String?, hostId: String? = effectiveActiveHostId): List<String> {
+        cursorDraftKeyFor(sessionId, hostId)?.let { return listOf(it) }
         val raw = sessionDraftKey(sessionId)
         val scoped = hostId?.takeIf { it.isNotBlank() }?.let { hostScopedKey(it, raw) }
         return if (scoped != null && scoped != raw) listOf(scoped, raw) else listOf(raw)
@@ -1216,6 +1226,13 @@ data class ConsoleUiState(
     val activeSubagents: List<SubagentSummary>
         get() = activeSession?.subagents.orEmpty()
 
+    internal fun controllableSubagent(id: String): SubagentSummary? {
+        val parent = activeSession ?: return null
+        if (viewerRole != ViewerRole.OWNER || connectionStatus != ConnectionStatus.CONNECTED || parent.archived ||
+            parent.state == SessionState.CLOSED || inspectedSubagent?.id != id || !id.startsWith("live:claude-subagent:")) return null
+        return parent.subagents?.firstOrNull { it.id == id && (it.state == SessionState.RUNNING || it.state == SessionState.WAITING_PERMISSION) }
+    }
+
     val inspectedSubagentEvents: List<ChatTimelineItem>
         get() = inspectedSubagentTranscript.items
 
@@ -1333,6 +1350,15 @@ data class ConsoleUiState(
         val caps = key?.let { connectedHosts[it]?.capabilities } ?: hubCapabilities
         return SESSION_MEMORY_FORK_CAPABILITY in caps
     }
+
+    internal val canForkActiveMessage: Boolean
+        get() {
+            val session = activeSession?.takeIf { it.id == activeSessionId } ?: return false
+            val engine = enginesForHost(effectiveActiveHostId).firstOrNull { it.id == session.engineId } ?: return false
+            return connectionStatus == ConnectionStatus.CONNECTED && SESSION_CURSOR_FORK_CAPABILITY in hubCapabilities &&
+                engine.effectiveFamily == "claude" && engine.canStartTask && engine.capabilities.fork == true &&
+                session.state != SessionState.RUNNING && session.state != SessionState.WAITING_PERMISSION
+        }
 
     fun enginesForHost(hostId: String? = null): List<EngineInfo> {
         val key = hostId?.takeIf { it.isNotBlank() } ?: effectiveActiveHostId
@@ -2079,9 +2105,7 @@ fun reduceTranscript(current: SessionTranscript, event: AgentEvent): SessionTran
         is AgentEvent.TurnDone -> {
             perms.clear()
             planHygiene.onTurnEnded()
-            if (event.stopReason == "cancelled") {
-                appendOrDedupCancelledNotice(items, event)
-            }
+            appendTurnEndNotice(items, event)
         }
     }
 
@@ -2259,9 +2283,7 @@ fun reduceTranscriptBatch(initial: SessionTranscript, events: List<AgentEvent>):
             is AgentEvent.TurnDone -> {
                 perms.clear()
                 planHygiene.onTurnEnded()
-                if (event.stopReason == "cancelled") {
-                    appendOrDedupCancelledNotice(items, event)
-                }
+                appendTurnEndNotice(items, event)
             }
             is AgentEvent.PermissionRequested,
             is AgentEvent.PermissionResolved -> Unit
@@ -2406,6 +2428,17 @@ private fun appendOrCollapseErrorNotice(
             seq = event.seq,
         ),
     )
+}
+
+private fun appendTurnEndNotice(items: MutableList<ChatTimelineItem>, event: AgentEvent.TurnDone) {
+    val text = when (event.stopReason) {
+        "cancelled" -> return appendOrDedupCancelledNotice(items, event)
+        "max_turn_requests" -> "已达到本轮执行上限，任务尚未完成。"
+        "max_tokens" -> "回复已达到长度上限，内容可能不完整。"
+        "refusal" -> "引擎未执行本次请求。"
+        else -> return
+    }
+    items.add(ChatTimelineItem.Notice(id = "stop_${event.seq}", text = text, ts = event.ts, seq = event.seq))
 }
 
 private fun appendOrDedupCancelledNotice(

@@ -23,8 +23,10 @@ data class ActionReceipt(
 
 // A draft can change from a raw to a scoped key when another Hub connects.
 // A grant always belongs to exactly one host, viewer and conversation.
-internal fun ConsoleUiState.grantKeyFor(sessionId: String?): String =
-    hostScopedKey(effectiveActiveHostId.orEmpty(), "${viewerRole.name}:${sessionDraftKey(sessionId)}")
+internal fun ConsoleUiState.grantKeyFor(sessionId: String?): String {
+    val cursorDraft = if (sessionId == null) activeDraftForkOrigin?.cursorDraftKey else null
+    return hostScopedKey(effectiveActiveHostId, "${viewerRole.name}:${cursorDraft ?: sessionDraftKey(sessionId)}")
+}
 
 internal data class SidebarPluginScope(
     val hostId: String?,

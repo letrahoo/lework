@@ -372,7 +372,7 @@ describe('Claude Code ACP 0.108 parity', () => {
     expect(onSubagentsHint).toHaveBeenCalled()
     expect(
       events.some(
-        e => e.type === 'tool.update' && e.toolCallId === 'tc_agent_1' && e.output?.includes('已更新 src/app.ts (+3 / -2 行)'),
+        e => e.type === 'tool.update' && e.toolCallId === 'tc_agent_1' && e.output?.includes('已更新 src/app.ts (+1 / -0 行)'),
       ),
     ).toBe(true)
     expect(
@@ -381,6 +381,7 @@ describe('Claude Code ACP 0.108 parity', () => {
       ),
     ).toBe(true)
     expect(events.filter(e => e.type === 'usage')).toEqual([
+      { type: 'usage', contextTokens: 50000, contextWindow: 1000000 },
       { type: 'usage', inputTokens: 1234, outputTokens: 567 },
     ])
     expect(rpcLog.some(r => r.method === 'session/close')).toBe(true)

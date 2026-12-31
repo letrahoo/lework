@@ -1,4 +1,5 @@
 import type { AutomationRunStatus } from '@lework/protocol'
+import { incompleteTurnMessage } from '../engines/turn-outcome.ts'
 
 export const NO_ACTION_SENTINEL = 'LEWORK_NO_ACTION'
 
@@ -94,6 +95,9 @@ export function classifyAutomationRunOutcome(
       summary: (input.error?.trim() || '执行异常中断').slice(0, 220),
     }
   }
+
+  const incomplete = incompleteTurnMessage(input.stopReason)
+  if (incomplete) return { status: 'needs_attention', needsReview: true, summary: incomplete }
 
   const changed = Math.max(0, input.changedFilesCount)
   if (input.smartTriage) {
