@@ -113,7 +113,6 @@ export interface ControlMcpDependencies {
       goal?: string
       briefPath?: string
       briefContent?: string
-      clearLegacyTracked?: boolean
       status?: TopicStatus
       pinned?: boolean
     },

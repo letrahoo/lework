@@ -462,11 +462,6 @@ export const CONTROL_MCP_TOOLS: ControlToolDef[] = [
           description:
             'Optional full Markdown content to write to the topic brief (writes to briefPath if set, otherwise saves as Hub-hosted Markdown brief; max 128KB).',
         },
-        clearLegacyTracked: {
-          type: 'boolean',
-          description:
-            'Set true ONLY after consolidating legacy structured items/decisions into briefContent so duplicate legacy records are cleared cleanly.',
-        },
         status: {
           type: 'string',
           enum: ['active', 'archived'],

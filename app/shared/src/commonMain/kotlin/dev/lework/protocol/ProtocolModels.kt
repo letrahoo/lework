@@ -2981,7 +2981,6 @@ data class TopicUpdateParams(
     val briefPath: String? = null,
     val clearBriefPath: Boolean? = null,
     val briefContent: String? = null,
-    val clearLegacyTracked: Boolean? = null,
     val status: TopicStatus? = null,
     val pinned: Boolean? = null,
     val activeWriterSessionId: String? = null,

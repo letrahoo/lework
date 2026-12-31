@@ -520,15 +520,14 @@ private fun TopicBriefSection(
         }
     }
 
-    // Zero-data-loss preservation card: when a topic has a bound workspace BRIEF.md AND also has
-    // legacy structured items/decisions in topics.json, keep them visible with 1-click consolidation.
-    val legacyOpenItems = detail.items.filter { it.status != TopicItemStatus.DONE }
-    val legacyActiveDecisions = detail.decisions.filter { it.status != TopicDecisionStatus.SUPERSEDED }
-    val showLegacyPreservation = !detail.briefPath.isNullOrBlank() &&
-        (legacyOpenItems.isNotEmpty() || legacyActiveDecisions.isNotEmpty())
-
-    if (showLegacyPreservation) {
-        val totalLegacy = legacyOpenItems.size + legacyActiveDecisions.size
+    // Zero-data-loss preservation card: whenever legacy structured items/decisions exist on a
+    // topic (bound BRIEF.md or Hub-hosted), keep them visible read-only with evidence jumps and
+    // non-destructive copy-to-brief so ordinary brief edits never hide or consume tracked records.
+    val hasLegacyTracked = detail.items.isNotEmpty() || detail.decisions.isNotEmpty()
+    if (hasLegacyTracked) {
+        val totalLegacy = detail.items.size + detail.decisions.size
+        val itemTitleById = detail.items.associate { it.id to it.title }
+        val canCopyToBrief = buildConsolidatedTopicBriefMarkdown(detail).trim() != detail.briefContent?.trim().orEmpty()
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = Everforest.BgYellow.copy(alpha = 0.32f),
@@ -547,84 +546,141 @@ private fun TopicBriefSection(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "历史待跟进与决策（$totalLegacy 条 · 防遗漏）",
+                        text = "历史待跟进与决策（$totalLegacy 条 · 只读保留）",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Everforest.BoldGold,
                     )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Everforest.BgGreen,
-                        border = BorderStroke(0.8.dp, Everforest.Green.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = !busy, onClick = onConsolidateLegacy)
-                            .testTag("topic_consolidate_legacy_btn"),
-                    ) {
-                        Text(
-                            text = "合并进简报",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Everforest.CodeGreen,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
+                    if (canCopyToBrief) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Everforest.BgGreen,
+                            border = BorderStroke(0.8.dp, Everforest.Green.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = !busy, onClick = onConsolidateLegacy)
+                                .testTag("topic_consolidate_legacy_btn"),
+                        ) {
+                            Text(
+                                text = "复制到简报",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Everforest.CodeGreen,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
                     }
                 }
-                for (item in legacyOpenItems) {
+                for (item in detail.items) {
                     val source = item.evidence.lastOrNull()
-                    Row(
+                    val muted = item.status == TopicItemStatus.DONE
+                    val metaParts = buildList {
+                        val blockers = item.blockedByIds
+                            .map { id -> itemTitleById[id] ?: id }
+                            .filter { it.isNotBlank() }
+                            .joinToString("、")
+                        if (blockers.isNotEmpty()) add("依赖：$blockers")
+                        item.waitingFor?.trim()?.takeIf { it.isNotEmpty() }?.let { add("等待：$it") }
+                        item.acceptanceCriteria?.trim()?.takeIf { it.isNotEmpty() }?.let { add("验收：$it") }
+                        if (item.evidence.isNotEmpty()) {
+                            add("出处：${item.evidence.joinToString("；", transform = ::formatTopicEvidenceRef)}")
+                        }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
                             .background(Everforest.Bg0.copy(alpha = 0.7f))
                             .then(if (source != null) Modifier.clickable { onOpenEvidence(source) } else Modifier)
                             .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = "${item.priority.name}/${topicItemStatusLabel(item.status)}",
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (item.priority == TopicItemPriority.P0) Everforest.SoftRed else Everforest.BoldGold,
-                        )
-                        Text(
-                            text = item.title,
-                            fontSize = 11.5.sp,
-                            color = Everforest.Fg,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "${item.priority.name}/${topicItemStatusLabel(item.status)}",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = when {
+                                    muted -> Everforest.Grey1
+                                    item.priority == TopicItemPriority.P0 -> Everforest.SoftRed
+                                    else -> Everforest.BoldGold
+                                },
+                            )
+                            Text(
+                                text = item.title,
+                                fontSize = 11.5.sp,
+                                color = if (muted) Everforest.Grey1 else Everforest.Fg,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString(" · "),
+                                fontSize = 10.5.sp,
+                                color = Everforest.CommentGrey,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-                for (dec in legacyActiveDecisions) {
+                for (dec in detail.decisions) {
                     val source = dec.evidence.lastOrNull()
-                    Row(
+                    val muted = dec.status == TopicDecisionStatus.SUPERSEDED
+                    val metaParts = buildList {
+                        dec.rationale?.trim()?.takeIf { it.isNotEmpty() }?.let { add("依据：$it") }
+                        if (dec.evidence.isNotEmpty()) {
+                            add("出处：${dec.evidence.joinToString("；", transform = ::formatTopicEvidenceRef)}")
+                        }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
                             .background(Everforest.Bg0.copy(alpha = 0.7f))
                             .then(if (source != null) Modifier.clickable { onOpenEvidence(source) } else Modifier)
                             .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = topicDecisionStatusLabel(dec.status),
-                            fontSize = 10.sp,
-                            color = Everforest.Aqua,
-                        )
-                        Text(
-                            text = "${dec.title}：${dec.summary}",
-                            fontSize = 11.5.sp,
-                            color = Everforest.Fg,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = topicDecisionStatusLabel(dec.status),
+                                fontSize = 10.sp,
+                                color = if (muted) Everforest.Grey1 else Everforest.Aqua,
+                            )
+                            Text(
+                                text = "${dec.title}：${dec.summary}",
+                                fontSize = 11.5.sp,
+                                color = if (muted) Everforest.Grey1 else Everforest.Fg,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString(" · "),
+                                fontSize = 10.5.sp,
+                                color = Everforest.CommentGrey,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
+                Text(
+                    text = "原始结构化记录保持只读留存，任何简报编辑都不会清空历史事项。",
+                    fontSize = 10.sp,
+                    color = Everforest.CommentGrey,
+                )
             }
         }
     }

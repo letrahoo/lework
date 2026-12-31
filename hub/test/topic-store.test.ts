@@ -638,4 +638,89 @@ describe('HubServer topic.* RPCs, context injection, fork inheritance, and secur
     expect(deliver).toHaveBeenLastCalledWith(terminal, fresh.promptPrefix + '\n终端继续', '终端继续', expect.anything())
     expect((await read()).hasChanges).toBe(false)
   })
+
+  it('preserves legacy evidence, simultaneous blockers + waitingFor, and never wipes legacy records on update', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lework-topic-legacy-compat-')))
+    const evidence = [
+      {
+        sessionId: 'fixture-source',
+        sessionTitle: '验收会话',
+        messageSeq: 37,
+        note: '复测须保留手工草稿',
+      },
+    ]
+    const manualBrief = '# 已绑定的人工简报\n\n手工补充说明。\n'
+
+    try {
+      for (const bound of [false, true]) {
+        const dir = path.join(root, bound ? 'bound' : 'hosted')
+        fs.mkdirSync(dir)
+        const disk = path.join(dir, 'topics.json')
+        const briefPath = path.join(dir, 'BRIEF.md')
+        if (bound) fs.writeFileSync(briefPath, manualBrief, 'utf8')
+
+        const store = new TopicStore(disk)
+        const topic = store.create(
+          { title: '旧版兼容验证', primaryWorkspace: dir, ...(bound ? { briefPath } : {}) },
+          [dir],
+        )
+        const first = store.upsertItem(topic.id, {
+          title: '检查草稿恢复',
+          status: 'in_progress',
+          priority: 'p0',
+          evidence,
+        }).item
+        const second = store.upsertItem(topic.id, {
+          title: '移除兼容代码',
+          status: 'waiting',
+          blockedByIds: [first.id],
+          waitingFor: '夜班反馈',
+          acceptanceCriteria: '历史草稿可恢复',
+          evidence,
+        }).item
+        const decision = store.upsertDecision(topic.id, {
+          title: '保留手工草稿',
+          summary: '跨版本恢复',
+          evidence,
+        }).decision
+
+        const reloaded = new TopicStore(disk)
+        const before = reloaded.toDetail(reloaded.requireRecord(topic.id), [], { allowedRoots: [dir] })
+        expect(before.items).toHaveLength(2)
+        expect(before.decisions).toHaveLength(1)
+        expect(before.items.find(i => i.id === second.id)).toEqual(second)
+        expect(before.decisions[0]).toEqual(decision)
+
+        if (bound) {
+          expect(before.briefContent).toBe(manualBrief)
+        } else {
+          const lines = (before.briefContent ?? '').split('\n')
+          const secondLine = lines.find(line => line.includes(second.title))
+          expect(secondLine).toBeDefined()
+          expect(secondLine).toContain(`依赖：${first.title}`)
+          expect(secondLine).toContain('等待：夜班反馈')
+          expect(secondLine).toContain('验收：历史草稿可恢复')
+          expect(secondLine).toContain('验收会话 (fixture-source)#37：复测须保留手工草稿')
+          const decLine = lines.find(line => line.includes(decision.title))
+          expect(decLine).toContain('复测须保留手工草稿')
+        }
+
+        // A stale caller passing clearLegacyTracked without briefContent must never wipe legacy records.
+        reloaded.update(topic.id, { clearLegacyTracked: true } as Record<string, unknown>, [dir])
+        // Ordinary brief edits must also leave legacy items/decisions intact across restart.
+        const editedBrief = `${manualBrief}\n下一轮继续核对。\n`
+        reloaded.update(topic.id, { briefContent: editedBrief }, [dir])
+
+        const afterRestart = new TopicStore(disk)
+        const after = afterRestart.toDetail(afterRestart.requireRecord(topic.id), [], { allowedRoots: [dir] })
+        expect(after.briefContent).toBe(editedBrief)
+        expect(after.items).toHaveLength(2)
+        expect(after.decisions).toHaveLength(1)
+        expect(after.items.find(i => i.id === second.id)).toEqual(second)
+        expect(after.decisions[0]).toEqual(decision)
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

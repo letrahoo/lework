@@ -88,9 +88,10 @@ describe('topic context delivery', () => {
     const topic = makeTopic()
     const since = topicContextSnapshot(topic, [])
     topic.links.push({ label: '新文档', url: 'https://example.org/new' })
-    topic.items[1] = { ...item('y'), status: 'waiting', blockedByIds: ['x'] }
+    topic.items[1] = { ...item('y'), status: 'waiting', blockedByIds: ['x'], waitingFor: '外部验收' }
     const changed = composeTopicContext(topic, { ...sync, since })
-    expect(changed.promptPrefix).toContain('等待：验证-x')
+    expect(changed.promptPrefix).toContain('依赖：验证-x')
+    expect(changed.promptPrefix).toContain('等待：外部验收')
     expect(changed.itemCount).toBe(1)
     expect(changed.promptPrefix).toContain('https://example.org/new')
     expect(changed.promptPrefix).not.toContain('参考文档')
