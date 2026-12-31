@@ -77,7 +77,15 @@ class TopicChangesTest {
     }
 
     @Test
-    fun saveTopicBriefAndConsolidateLegacyTrackedPreserveAllFollowUpItems() = runTest {
+    fun saveTopicBriefAndCopyLegacyTrackedPreserveAllFollowUpItemsAndEvidence() = runTest {
+        val evidence = listOf(
+            TopicEvidenceRef(
+                sessionId = "fixture-source",
+                sessionTitle = "验收会话",
+                messageSeq = 37,
+                note = "复测须保留手工草稿",
+            ),
+        )
         val legacyDetail = TopicDetail(
             id = topic.id,
             title = topic.title,
@@ -92,6 +100,7 @@ class TopicChangesTest {
                     summary = "移除后台正则自动同步",
                     status = TopicDecisionStatus.ACTIVE,
                     rationale = "零后台烧 Token",
+                    evidence = evidence,
                     createdAt = 1,
                     updatedAt = 2,
                 ),
@@ -105,6 +114,7 @@ class TopicChangesTest {
                     priority = TopicItemPriority.P0,
                     status = TopicItemStatus.IN_PROGRESS,
                     acceptanceCriteria = "单测覆盖",
+                    evidence = evidence,
                     createdAt = 1,
                     updatedAt = 2,
                 ),
@@ -114,7 +124,10 @@ class TopicChangesTest {
                     kind = TopicItemKind.CLEANUP,
                     priority = TopicItemPriority.P1,
                     status = TopicItemStatus.WAITING,
+                    waitingFor = "夜班反馈",
                     blockedByIds = listOf("i1"),
+                    acceptanceCriteria = "历史草稿可恢复",
+                    evidence = evidence,
                     createdAt = 1,
                     updatedAt = 2,
                 ),
@@ -139,15 +152,24 @@ class TopicChangesTest {
             runCurrent()
 
             val updated = store.state.value.topicsUi.inspectedTopic!!
-            assertTrue(updated.decisions.isEmpty())
-            assertTrue(updated.items.isEmpty())
+            // Non-destructive: original structured records stay intact and readable.
+            assertEquals(1, updated.decisions.size)
+            assertEquals(2, updated.items.size)
             val brief = updated.briefContent.orEmpty()
             assertTrue(brief.contains("既有背景说明"))
             assertTrue(brief.contains("采用控制面 MCP"))
             assertTrue(brief.contains("补齐并发写保护"))
-            assertTrue(brief.contains("清理旧接口"))
-            assertTrue(brief.contains("等待：补齐并发写保护"))
+            val secondLine = brief.lineSequence().firstOrNull { it.contains("清理旧接口") }
+            assertTrue(secondLine != null)
+            assertTrue(secondLine.contains("依赖：补齐并发写保护"))
+            assertTrue(secondLine.contains("等待：夜班反馈"))
+            assertTrue(secondLine.contains("验收：历史草稿可恢复"))
+            assertTrue(secondLine.contains("验收会话 (fixture-source)#37：复测须保留手工草稿"))
             assertTrue(brief.contains("PR #234"))
+
+            // Idempotent: calling again does not duplicate already-copied legacy sections.
+            val secondPass = buildConsolidatedTopicBriefMarkdown(updated)
+            assertEquals(brief.trimEnd(), secondPass.trimEnd())
         } finally {
             scope.cancel()
         }

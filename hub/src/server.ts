@@ -3052,7 +3052,6 @@ export class HubServer {
           briefPath?: string
           clearBriefPath?: boolean
           briefContent?: string
-          clearLegacyTracked?: boolean
           status?: TopicStatus
           pinned?: boolean
           activeWriterSessionId?: string

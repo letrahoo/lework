@@ -8,6 +8,7 @@ import dev.lework.protocol.TopicContextPreview
 import dev.lework.protocol.TopicDecisionStatus
 import dev.lework.protocol.TopicDecisionInput
 import dev.lework.protocol.TopicDetail
+import dev.lework.protocol.TopicEvidenceRef
 import dev.lework.protocol.TopicExternalLink
 import dev.lework.protocol.TopicExtractedDecisionDraft
 import dev.lework.protocol.TopicExtractedItemDraft
@@ -444,7 +445,6 @@ internal class TopicController(
         briefPath: String? = null,
         clearBriefPath: Boolean? = null,
         briefContent: String? = null,
-        clearLegacyTracked: Boolean? = null,
         status: TopicStatus? = null,
         pinned: Boolean? = null,
         links: List<TopicExternalLink>? = null,
@@ -466,7 +466,6 @@ internal class TopicController(
                         briefPath = briefPath?.trim()?.takeIf { it.isNotEmpty() },
                         clearBriefPath = clearBriefPath,
                         briefContent = briefContent,
-                        clearLegacyTracked = clearLegacyTracked,
                         status = status,
                         pinned = pinned,
                         links = links,
@@ -519,23 +518,22 @@ internal class TopicController(
     fun saveTopicBrief(
         topicId: String,
         briefContent: String,
-        clearLegacyTracked: Boolean = false,
         hostId: String? = null,
+        noticeOverride: String? = null,
         onSaved: ((TopicDetail) -> Unit)? = null,
     ) {
         updateTopic(
             topicId = topicId,
             briefContent = briefContent,
-            clearLegacyTracked = if (clearLegacyTracked) true else null,
             hostId = hostId,
-            noticeOverride = if (clearLegacyTracked) "已将历史待跟进合并进专题简报" else "已保存专题简报",
+            noticeOverride = noticeOverride ?: "已保存专题简报",
             onUpdated = onSaved,
         )
     }
 
     /**
-     * Zero-data-loss consolidation: appends legacy structured decisions / items / links onto the
-     * topic's Markdown brief and clears redundant legacy arrays only after the brief is saved.
+     * Non-destructive copy: appends legacy structured decisions / items / links onto the topic's
+     * Markdown brief while keeping original structured records intact and readable.
      */
     fun consolidateLegacyTrackedToBrief(
         detail: TopicDetail,
@@ -546,8 +544,8 @@ internal class TopicController(
         saveTopicBrief(
             topicId = detail.id,
             briefContent = merged,
-            clearLegacyTracked = true,
             hostId = hostId,
+            noticeOverride = "已将历史待跟进复制到专题简报（原记录保留可读）",
             onSaved = onConsolidated,
         )
     }
@@ -1228,56 +1226,89 @@ internal class TopicController(
     }
 }
 
+private val WHITESPACE_RUN = Regex("\\s+")
+
+internal fun formatTopicEvidenceRef(ref: TopicEvidenceRef): String {
+    val title = ref.sessionTitle?.replace(WHITESPACE_RUN, " ")?.trim().orEmpty()
+    val sid = ref.sessionId.trim()
+    val sessionPart = when {
+        title.isNotEmpty() && sid.isNotEmpty() && sid != title -> "$title ($sid)"
+        title.isNotEmpty() -> title
+        else -> sid
+    }
+    val seqPart = ref.messageSeq?.let { "#$it" }.orEmpty()
+    val notePart = ref.note?.replace(WHITESPACE_RUN, " ")?.trim().orEmpty()
+    val head = "$sessionPart$seqPart".trim()
+    return when {
+        head.isNotEmpty() && notePart.isNotEmpty() -> "$head：$notePart"
+        head.isNotEmpty() -> head
+        else -> notePart
+    }
+}
+
+private fun formatTopicEvidenceSuffix(evidence: List<TopicEvidenceRef>): String {
+    val parts = evidence.map(::formatTopicEvidenceRef).filter { it.isNotEmpty() }
+    return if (parts.isNotEmpty()) " · 出处：${parts.joinToString("；")}" else ""
+}
+
+internal fun buildLegacyTopicMarkdownSections(detail: TopicDetail): String {
+    val sections = mutableListOf<String>()
+    if (detail.decisions.isNotEmpty()) {
+        val decisionTitleById = detail.decisions.associate { it.id to it.title }
+        val lines = detail.decisions.map { d ->
+            val tag = topicDecisionStatusLabel(d.status)
+            val rationale = d.rationale?.trim()?.takeIf { it.isNotEmpty() }?.let { "（依据：$it）" }.orEmpty()
+            val replacedBy = d.supersededById?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { decisionTitleById[it] ?: it }
+                ?.let { " · 已被「$it」取代" }
+                .orEmpty()
+            val evidenceNote = formatTopicEvidenceSuffix(d.evidence)
+            "- [$tag] **${d.title}**：${d.summary}$rationale$replacedBy$evidenceNote"
+        }
+        sections += "## 关键决策\n${lines.joinToString("\n")}"
+    }
+    if (detail.items.isNotEmpty()) {
+        val titleById = detail.items.associate { it.id to it.title }
+        val lines = detail.items.map { it ->
+            val box = if (it.status == TopicItemStatus.DONE) "[x]" else "[ ]"
+            val prio = it.priority.name
+            val st = topicItemStatusLabel(it.status)
+            val summary = it.summary?.trim()?.takeIf { s -> s.isNotEmpty() }?.let { s -> " — $s" }.orEmpty()
+            val blockers = it.blockedByIds
+                .map { id -> titleById[id] ?: id }
+                .filter { s -> s.isNotBlank() }
+                .joinToString("、")
+            val blockerNote = if (blockers.isNotEmpty()) " · 依赖：$blockers" else ""
+            val waitNote = it.waitingFor?.trim()?.takeIf { w -> w.isNotEmpty() }?.let { w -> " · 等待：$w" }.orEmpty()
+            val acceptNote = it.acceptanceCriteria?.trim()?.takeIf { a -> a.isNotEmpty() }?.let { a -> " · 验收：$a" }.orEmpty()
+            val evidenceNote = formatTopicEvidenceSuffix(it.evidence)
+            "- $box [$prio/$st] **${it.title}**$summary$blockerNote$waitNote$acceptNote$evidenceNote"
+        }
+        sections += "## 待跟进事项\n${lines.joinToString("\n")}"
+    }
+    if (detail.links.isNotEmpty()) {
+        val lines = detail.links.map { l -> "- [${l.label}](${l.url})" }
+        sections += "## 关联资料\n${lines.joinToString("\n")}"
+    }
+    return sections.joinToString("\n\n")
+}
+
 /**
- * Formats any remaining legacy structured decisions / items / links on a [TopicDetail] into clean
- * Markdown appended to its existing brief so zero tracked follow-ups can ever be lost.
+ * Formats all legacy structured decisions / items / links (including blockers, external waiting
+ * reasons, acceptance criteria, and evidence provenance) into Markdown and idempotently appends
+ * them onto the existing brief without clearing the underlying legacy records.
  */
 internal fun buildConsolidatedTopicBriefMarkdown(detail: TopicDetail): String {
     val existing = detail.briefContent?.trimEnd().orEmpty()
-    val appended = buildString {
-        if (existing.isBlank()) {
-            append("# ").append(detail.title).append('\n')
-            if (!detail.goal.isNullOrBlank()) {
-                append("\n> ").append(detail.goal.trim()).append('\n')
-            }
-        }
-        val activeDecisions = detail.decisions.filter { it.status != TopicDecisionStatus.SUPERSEDED }
-        if (activeDecisions.isNotEmpty()) {
-            append("\n## 关键决策\n")
-            for (d in activeDecisions) {
-                val tag = topicDecisionStatusLabel(d.status)
-                val rationale = d.rationale?.takeIf { it.isNotBlank() }?.let { "（依据：$it）" }.orEmpty()
-                append("- [").append(tag).append("] **").append(d.title).append("**：")
-                    .append(d.summary).append(rationale).append('\n')
-            }
-        }
-        if (detail.items.isNotEmpty()) {
-            val titleById = detail.items.associate { it.id to it.title }
-            append("\n## 待跟进事项\n")
-            for (it in detail.items) {
-                val box = if (it.status == TopicItemStatus.DONE) "[x]" else "[ ]"
-                val prio = it.priority.name
-                val st = topicItemStatusLabel(it.status)
-                val summary = it.summary?.takeIf { s -> s.isNotBlank() }?.let { s -> " — $s" }.orEmpty()
-                val blockers = it.blockedByIds.mapNotNull(titleById::get).joinToString("、")
-                val waitText = it.waitingFor?.takeIf { w -> w.isNotBlank() } ?: blockers
-                val waitNote = if (waitText.isNotBlank()) " · 等待：$waitText" else ""
-                val acceptNote = it.acceptanceCriteria?.takeIf { a -> a.isNotBlank() }?.let { a -> " · 验收：$a" }.orEmpty()
-                append("- ").append(box).append(" [").append(prio).append('/').append(st).append("] **")
-                    .append(it.title).append("**").append(summary).append(waitNote).append(acceptNote).append('\n')
-            }
-        }
-        if (detail.links.isNotEmpty()) {
-            append("\n## 关联资料\n")
-            for (l in detail.links) {
-                append("- [").append(l.label).append("](").append(l.url).append(")\n")
-            }
-        }
-    }.trim()
-
-    return when {
-        existing.isBlank() -> "$appended\n"
-        appended.isBlank() -> "$existing\n"
-        else -> "$existing\n\n$appended\n"
+    val legacySections = buildLegacyTopicMarkdownSections(detail)
+    if (existing.isBlank()) {
+        val parts = mutableListOf("# ${detail.title}")
+        detail.goal?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += "> $it" }
+        if (legacySections.isNotEmpty()) parts += legacySections
+        return "${parts.joinToString("\n\n")}\n"
     }
+    if (legacySections.isBlank() || existing.contains(legacySections)) {
+        return "$existing\n"
+    }
+    return "$existing\n\n$legacySections\n"
 }

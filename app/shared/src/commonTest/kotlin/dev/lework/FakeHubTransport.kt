@@ -2077,8 +2077,6 @@ class FakeHubTransport : HubTransport {
             linkedWorkspaces = params.linkedWorkspaces ?: prev.linkedWorkspaces,
             briefPath = if (params.clearBriefPath == true) null else (params.briefPath ?: prev.briefPath),
             briefContent = params.briefContent ?: prev.briefContent,
-            decisions = if (params.clearLegacyTracked == true) emptyList() else prev.decisions,
-            items = if (params.clearLegacyTracked == true) emptyList() else prev.items,
             status = params.status ?: prev.status,
             pinned = params.pinned ?: prev.pinned,
             updatedAt = prev.updatedAt + 100L,

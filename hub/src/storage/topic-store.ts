@@ -305,10 +305,26 @@ function itemStatusTagZh(status: TopicItem['status']): string {
   }
 }
 
+function formatEvidenceRef(ref: TopicEvidenceRef): string {
+  const title = ref.sessionTitle?.replace(/\s+/g, ' ').trim()
+  const sid = ref.sessionId.trim()
+  const sessionPart = title ? (sid && sid !== title ? `${title} (${sid})` : title) : sid
+  const seqPart = ref.messageSeq !== undefined ? `#${ref.messageSeq}` : ''
+  const notePart = ref.note?.replace(/\s+/g, ' ').trim()
+  const head = `${sessionPart}${seqPart}`.trim()
+  if (head && notePart) return `${head}：${notePart}`
+  return head || notePart || ''
+}
+
+function formatEvidenceSuffix(evidence: TopicEvidenceRef[]): string {
+  const parts = evidence.map(formatEvidenceRef).filter(Boolean)
+  return parts.length > 0 ? ` · 出处：${parts.join('；')}` : ''
+}
+
 /**
- * Renders legacy structured decisions, follow-up items (with priority, blockers, and acceptance
- * criteria), and external links into clean Markdown so no tracked issue is ever lost when moving
- * to a Markdown-first Topic Brief.
+ * Renders legacy structured decisions, follow-up items (with priority, blockers, external waiting
+ * reasons, acceptance criteria, and evidence provenance), and external links into clean Markdown so
+ * no tracked issue is ever lost when viewing a Markdown-first Topic Brief.
  */
 export function renderLegacyTopicMarkdown(rec: PersistedTopicRecord): string {
   const sections: string[] = [`# ${rec.title}`]
@@ -317,10 +333,16 @@ export function renderLegacyTopicMarkdown(rec: PersistedTopicRecord): string {
   }
 
   if (rec.decisions.length > 0) {
+    const decisionTitleById = new Map(rec.decisions.map(d => [d.id, d.title]))
     const sortedDecisions = [...rec.decisions].sort((a, b) => b.updatedAt - a.updatedAt)
     const lines = sortedDecisions.map(d => {
-      const rationale = d.rationale ? `（依据：${d.rationale}）` : ''
-      return `- [${decisionStatusTagZh(d.status)}] **${d.title}**：${d.summary}${rationale}`
+      const rationale = d.rationale?.trim() ? `（依据：${d.rationale.trim()}）` : ''
+      const replacedBy = d.supersededById
+        ? decisionTitleById.get(d.supersededById) ?? d.supersededById
+        : ''
+      const supersededNote = replacedBy ? ` · 已被「${replacedBy}」取代` : ''
+      const evidenceNote = formatEvidenceSuffix(d.evidence)
+      return `- [${decisionStatusTagZh(d.status)}] **${d.title}**：${d.summary}${rationale}${supersededNote}${evidenceNote}`
     })
     sections.push(`## 关键决策\n${lines.join('\n')}`)
   }
@@ -331,12 +353,13 @@ export function renderLegacyTopicMarkdown(rec: PersistedTopicRecord): string {
     const lines = sortedItems.map(it => {
       const box = it.status === 'done' ? '[x]' : '[ ]'
       const tag = `[${it.priority.toUpperCase()}/${itemStatusTagZh(it.status)}]`
-      const summary = it.summary ? ` — ${it.summary}` : ''
-      const blockers = it.blockedByIds.map(id => titleById.get(id)).filter(Boolean).join('、')
-      const waiting = it.waitingFor || blockers
-      const waitNote = waiting ? ` · 等待：${waiting}` : ''
-      const acceptNote = it.acceptanceCriteria ? ` · 验收：${it.acceptanceCriteria}` : ''
-      return `- ${box} ${tag} **${it.title}**${summary}${waitNote}${acceptNote}`
+      const summary = it.summary?.trim() ? ` — ${it.summary.trim()}` : ''
+      const blockers = it.blockedByIds.map(id => titleById.get(id) ?? id).filter(Boolean).join('、')
+      const blockerNote = blockers ? ` · 依赖：${blockers}` : ''
+      const waitNote = it.waitingFor?.trim() ? ` · 等待：${it.waitingFor.trim()}` : ''
+      const acceptNote = it.acceptanceCriteria?.trim() ? ` · 验收：${it.acceptanceCriteria.trim()}` : ''
+      const evidenceNote = formatEvidenceSuffix(it.evidence)
+      return `- ${box} ${tag} **${it.title}**${summary}${blockerNote}${waitNote}${acceptNote}${evidenceNote}`
     })
     sections.push(`## 待跟进事项\n${lines.join('\n')}`)
   }
@@ -820,7 +843,6 @@ export class TopicStore {
       briefPath?: string
       clearBriefPath?: boolean
       briefContent?: string
-      clearLegacyTracked?: boolean
       status?: TopicStatus
       pinned?: boolean
       activeWriterSessionId?: string
@@ -890,14 +912,12 @@ export class TopicStore {
       status: patch.status ?? prev.status,
       pinned: patch.pinned !== undefined ? patch.pinned : prev.pinned,
       ...(nextWriter ? { activeWriterSessionId: nextWriter } : {}),
-      ...(patch.clearLegacyTracked ? { decisions: [], items: [] } : {}),
       links: patch.links !== undefined ? dedupeLinks(patch.links) : prev.links,
       updatedAt: Date.now(),
     }
     if (!nextGoal) delete updated.goal
     if (!nextBriefPath) delete updated.briefPath
     if (!nextWriter) delete updated.activeWriterSessionId
-    delete updated.briefSyncState
 
     this.save(updated)
     return this.requireRecord(updated.id)

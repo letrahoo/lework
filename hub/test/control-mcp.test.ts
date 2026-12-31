@@ -628,47 +628,65 @@ describe('Lework Control Plane MCP (self-looping orchestration)', () => {
     })
     const bridge = adapter.openedInits.get(coord.id)!.controlBridge!
 
-    // 1. Simulate a pre-existing legacy topic with structured decisions & items and NO repo briefPath
+    // 1. Simulate a pre-existing legacy topic with structured decisions & items (including
+    // evidence, simultaneous blockedByIds + waitingFor, and acceptanceCriteria) and NO repo briefPath
     const topicStore = (server as any).topicStore
     const legacyTopic = topicStore.create(
       { title: '老专题零丢失验证', goal: '保留全部历史待跟进', primaryWorkspace: workspace },
       [workspace],
     )
+    const evidence = [
+      {
+        sessionId: 'sess_evidence_src',
+        sessionTitle: '验收会话',
+        messageSeq: 37,
+        note: '复测须保留手工草稿',
+      },
+    ]
     topicStore.upsertDecision(legacyTopic.id, {
       title: '默认走控制面 MCP',
       summary: '移除后台正则自动同步',
       status: 'active',
       rationale: '避免后台持续烧 Token',
+      evidence,
     })
     const itemA = topicStore.upsertItem(legacyTopic.id, {
       title: '确认权限边界单测',
       priority: 'p0',
       status: 'in_progress',
       acceptanceCriteria: 'CI 全绿',
+      evidence,
     }).item
     topicStore.upsertItem(legacyTopic.id, {
       title: '清理旧过渡代码',
       priority: 'p1',
       status: 'waiting',
       blockedByIds: [itemA.id],
+      waitingFor: '等待灰度观察完成',
+      acceptanceCriteria: '历史草稿可恢复',
+      evidence,
     })
 
     // 2. lework_topic_read automatically synthesizes ALL legacy decisions/items into briefContent
-    // AND exposes legacyItems/legacyDecisions read-only so nothing is ever lost!
+    // (preserving dependencies, external waiting reason, acceptance criteria, and evidence) AND
+    // exposes legacyItems/legacyDecisions read-only so nothing is ever lost!
     const read1 = JSON.parse(((await bridge.callTool('lework_topic_read', { topicId: legacyTopic.id })).content[0] as any).text)
     expect(read1.briefContent).toContain('默认走控制面 MCP')
     expect(read1.briefContent).toContain('确认权限边界单测')
     expect(read1.briefContent).toContain('清理旧过渡代码')
-    expect(read1.briefContent).toContain('等待：确认权限边界单测')
+    expect(read1.briefContent).toContain('依赖：确认权限边界单测')
+    expect(read1.briefContent).toContain('等待：等待灰度观察完成')
+    expect(read1.briefContent).toContain('验收：历史草稿可恢复')
+    expect(read1.briefContent).toContain('验收会话 (sess_evidence_src)#37：复测须保留手工草稿')
     expect(read1.legacyItems).toHaveLength(2)
     expect(read1.legacyDecisions).toHaveLength(1)
 
-    // 3. lework_topic_write saves directly to Hub-hosted Markdown brief WITHOUT needing a repo briefPath
+    // 3. Ordinary lework_topic_write saves directly to Hub-hosted Markdown brief WITHOUT needing
+    // a repo briefPath, and NEVER clears or consumes legacy structured items/decisions.
     const writeRes = JSON.parse(
       ((await bridge.callTool('lework_topic_write', {
         topicId: legacyTopic.id,
         briefContent: `${read1.briefContent}\n- [x] 新增进展：已完成整合\n`,
-        clearLegacyTracked: true,
       })).content[0] as any).text,
     )
     expect(writeRes.briefSaved).toBe(true)
@@ -677,7 +695,7 @@ describe('Lework Control Plane MCP (self-looping orchestration)', () => {
     const read2 = JSON.parse(((await bridge.callTool('lework_topic_read', { topicId: legacyTopic.id })).content[0] as any).text)
     expect(read2.briefContent).toContain('新增进展：已完成整合')
     expect(read2.briefContent).toContain('确认权限边界单测')
-    expect(read2.legacyItems).toBeUndefined()
-    expect(read2.legacyDecisions).toBeUndefined()
+    expect(read2.legacyItems).toHaveLength(2)
+    expect(read2.legacyDecisions).toHaveLength(1)
   })
 })

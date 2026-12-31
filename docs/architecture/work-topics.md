@@ -25,10 +25,10 @@ Host（Lework Hub 主机）
 ## 2. 唯一真相与零丢数据兼容（Zero-Data-Loss）
 
 - **唯一真相文件**：每个专题的真相直接以普通 Markdown 维护（仓库内 `briefPath` 或 Hub 托管 `topic-briefs/<topicId>.md`），人和任意引擎（Claude / Codex / AGY / DSH / Pi）均可直接读写。
-- **老数据 100% 兼容不丢项**：
-  - 协议层保留 `TopicDecision` / `TopicItem` 兼容字段，不破坏老版本 Mobile / Desktop 客户端。
-  - 若旧专题存在历史 `decisions` / `items` / `links` 且未绑定仓库文件，Hub 自动将其完整渲染进托管 Markdown 简报（含优先级、状态、等待依赖与验收条件）。
-  - 若旧专题已绑定仓库 `BRIEF.md` 且同时存在历史结构化事项，客户端在简报下方显式展示「历史待跟进与决策（防遗漏）」，支持来源跳转与一键「合并进简报」；`lework_topic_read` 同步以只读字段返回给 Agent，确保零遗漏。
+- **老数据 100% 兼容不丢项（无破坏性清空开关）**：
+  - 协议层保留 `TopicDecision` / `TopicItem` 兼容字段，不破坏老版本 Mobile / Desktop 客户端；原始结构化记录始终保留可读，任何普通简报编辑都不会消费或清空历史记录。
+  - 若旧专题存在历史 `decisions` / `items` / `links` 且未绑定仓库文件，Hub 自动将其完整渲染进托管 Markdown 简报（完整保留优先级、状态、依赖 `blockedByIds`、外部等待 `waitingFor`、验收条件与会话出处 `evidence`）。
+  - 凡仍包含历史结构化事项的专题（无论已绑定仓库 `BRIEF.md` 还是 Hub 托管），客户端在简报下方显式展示只读「历史待跟进与决策」，支持来源跳转与无损「复制到简报」；`lework_topic_read` 同步以只读字段返回给 Agent，确保零遗漏。
 
 ---
 

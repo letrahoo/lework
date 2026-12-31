@@ -2734,7 +2734,6 @@ export const Methods = {
       briefPath: z.string().max(4096).optional(),
       clearBriefPath: z.boolean().optional(),
       briefContent: z.string().max(131072).optional(),
-      clearLegacyTracked: z.boolean().optional(),
       status: TopicStatus.optional(),
       pinned: z.boolean().optional(),
       activeWriterSessionId: z.string().min(1).max(256).optional(),

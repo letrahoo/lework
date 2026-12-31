@@ -926,7 +926,6 @@ export class ControlMcpManager {
     const existingId = asNonEmptyString(args.topicId)
     const rawBriefPath = asNonEmptyString(args.briefPath)
     const briefContent = typeof args.briefContent === 'string' ? args.briefContent : undefined
-    const clearLegacyTracked = args.clearLegacyTracked === true
 
     const statusRaw = asNonEmptyString(args.status)
     if (statusRaw && !VALID_TOPIC_STATUSES.has(statusRaw as TopicStatus)) {
@@ -942,7 +941,6 @@ export class ControlMcpManager {
         goal?: string
         briefPath?: string
         briefContent?: string
-        clearLegacyTracked?: boolean
         status?: TopicStatus
         pinned?: boolean
       } = {}
@@ -951,7 +949,6 @@ export class ControlMcpManager {
       if (typeof args.goal === 'string') patch.goal = args.goal
       if (rawBriefPath) patch.briefPath = rawBriefPath
       if (briefContent !== undefined) patch.briefContent = briefContent
-      if (clearLegacyTracked) patch.clearLegacyTracked = true
       if (statusRaw) patch.status = statusRaw as TopicStatus
       if (typeof args.pinned === 'boolean') patch.pinned = args.pinned
       topic = Object.keys(patch).length > 0 ? this.deps.updateTopic(existingId, patch) : existing

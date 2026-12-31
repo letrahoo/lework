@@ -203,14 +203,14 @@ export function composeTopicContext(
     const key = `item:${item.id}`
     if (item.status === 'done' && !prior?.[key]) continue
     const summary = item.summary ? ` — ${item.summary.slice(0, 220)}` : ''
-    const blockers = item.status === 'waiting' ? item.blockedByIds.map(id => itemTitles.get(id)).filter(Boolean) : []
-    const waitingFor = item.waitingFor || blockers.join('、')
-    const wait = item.status === 'waiting' && waitingFor ? ` · 等待：${waitingFor.slice(0, 100)}` : ''
+    const blockers = item.blockedByIds.map(id => itemTitles.get(id) ?? id).filter(Boolean).join('、')
+    const blockerNote = blockers ? ` · 依赖：${blockers.slice(0, 100)}` : ''
+    const waitNote = item.waitingFor?.trim() ? ` · 等待：${item.waitingFor.trim().slice(0, 100)}` : ''
     const accept = item.acceptanceCriteria ? ` · 验收：${item.acceptanceCriteria.slice(0, 140)}` : ''
     const tag = `${item.priority.toUpperCase()}/${itemStatusTag(item.status)}`
     add('item', key, itemRank(item, intent), item.title,
-      `- [${tag}] **${item.title}**${summary}${wait}${accept}`,
-      [item.title, item.summary, tag, waitingFor, item.acceptanceCriteria, item.blockedByIds])
+      `- [${tag}] **${item.title}**${summary}${blockerNote}${waitNote}${accept}`,
+      [item.title, item.summary, tag, item.waitingFor, item.acceptanceCriteria, item.blockedByIds])
   }
   for (const link of topic.links) {
     add('link', `link:${fingerprint(link.url)}`, 5, link.label === link.url ? '关联链接' : link.label, `- ${link.label}: ${link.url}`)
