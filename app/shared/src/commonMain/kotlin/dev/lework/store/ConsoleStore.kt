@@ -112,6 +112,7 @@ class ConsoleStore(
             selectedModelId = initialPrefs.modelId,
             selectedEffort = parseEffort(initialPrefs.reasoningEffort),
             selectedMode = parseMode(initialPrefs.mode),
+            lastModelByEngine = initialPrefs.lastModelByEngine,
             favoriteModelKeys = initialPrefs.favoriteModelKeys,
             pinnedSessionIds = initialPrefs.pinnedSessionIds,
             pinnedPortals = sanitizePinnedPortals(initialPrefs.pinnedPortals),
@@ -2012,11 +2013,12 @@ class ConsoleStore(
         val chosenEngine = targetMeta?.engineId?.let { eid -> uiEngines.firstOrNull { it.id == eid } }
             ?: uiEngines.draftEngine(current.selectedEngineId)
         val chosenEngineId = targetMeta?.engineId ?: chosenEngine?.id.orEmpty()
-        val chosenModelId = targetMeta?.model ?: chosenEngine?.defaultModel ?: chosenEngine?.draftDefaultModel()?.id
-        val chosenProviderId = targetMeta?.providerId
+        val draftModel = if (targetSessionId == null) current.modelForNewTask(chosenEngine) else null
+        val chosenModelId = targetMeta?.model ?: draftModel?.id ?: chosenEngine?.defaultModel ?: chosenEngine?.draftDefaultModel()?.id
+        val chosenProviderId = if (draftModel != null) draftModel.providerId else targetMeta?.providerId
             ?: chosenEngine?.models?.firstOrNull { !isExternalProviderId(it.providerId) && it.id == chosenModelId }?.providerId
             ?: chosenEngine?.models?.firstOrNull { it.id == chosenModelId }?.providerId
-        val chosenEffort = targetMeta?.reasoningEffort ?: chosenEngine?.defaultEffort ?: ReasoningEffort.MEDIUM
+        val chosenEffort = targetMeta?.reasoningEffort ?: draftModel.compatibleEffort(chosenEngine?.defaultEffort ?: ReasoningEffort.MEDIUM)
         val chosenMode = targetMeta?.mode ?: chosenEngine?.defaultMode ?: SessionMode.AUTO
         val resolvedWorkspace = targetWorkspacePath?.takeIf { it.isNotBlank() }
             ?: targetMeta?.cwd?.takeIf { it.isNotBlank() }
@@ -2856,6 +2858,7 @@ class ConsoleStore(
                 reasoningEffort = effortToWire(st.selectedEffort),
                 mode = modeToWire(st.selectedMode.asDefaultMode),
                 workspacePath = st.selectedWorkspacePath,
+                lastModelByEngine = st.lastModelByEngine,
                 favoriteModelKeys = st.favoriteModelKeys,
                 pinnedSessionIds = st.pinnedSessionIds,
                 pinnedPortals = sanitizePinnedPortals(st.pinnedPortals),
@@ -5117,11 +5120,12 @@ class ConsoleStore(
                 current.hub?.id == status.hub.id && current.selectedEngineId == chosenEngine.id &&
                     it.id == current.selectedModelId && it.providerId == current.selectedProviderId
             }
+            val draftModel = if (resolvedActiveId == null) current.modelForNewTask(chosenEngine) else null
             val chosenModel = if (preserveCurrentSelection) {
                 previousModel ?: chosenEngine?.models?.firstOrNull { it.id == resolvedActiveSession?.model }
-                    ?: chosenEngine?.draftDefaultModel()
+                    ?: draftModel ?: chosenEngine?.draftDefaultModel()
             } else {
-                chosenEngine?.models?.firstOrNull { it.id == chosenEngine.defaultModel } ?: previousModel
+                draftModel ?: chosenEngine?.models?.firstOrNull { it.id == chosenEngine.defaultModel } ?: previousModel
                     ?: chosenEngine?.draftDefaultModel()
             }
             val chosenEffort = if (userManuallyPickedEffort || preserveCurrentSelection) {
@@ -5136,9 +5140,7 @@ class ConsoleStore(
                     current.selectedEffort
                 }
             } else {
-                chosenEngine?.defaultEffort
-                    ?: chosenModel?.defaultEffort
-                    ?: current.selectedEffort
+                chosenModel.compatibleEffort(chosenEngine?.defaultEffort ?: chosenModel?.defaultEffort ?: current.selectedEffort)
             }
             val chosenMode = if (current.selectedMode.codexOnly && switchedDifferentHost) {
                 chosenEngine?.defaultMode ?: SessionMode.DEFAULT
@@ -6463,9 +6465,7 @@ class ConsoleStore(
         switchSubscriptionTo(null)
         _state.update { s ->
             val eng = s.taskEngines.draftEngine(s.selectedEngineId)
-            val defaultModel = eng?.models?.firstOrNull { it.id == eng.defaultModel }
-                ?: eng?.models?.firstOrNull { eng.id == s.selectedEngineId && it.id == s.selectedModelId && it.providerId == s.selectedProviderId }
-                ?: eng?.draftDefaultModel()
+            val defaultModel = s.modelForNewTask(eng)
             s.copy(
                 activeSessionId = null,
                 draftForkOrigin = null,
@@ -6497,7 +6497,7 @@ class ConsoleStore(
                 selectedEngineId = eng?.id.orEmpty(),
                 selectedProviderId = defaultModel?.providerId,
                 selectedModelId = defaultModel?.id,
-                selectedEffort = eng?.defaultEffort ?: defaultModel?.defaultEffort ?: s.selectedEffort,
+                selectedEffort = defaultModel.compatibleEffort(eng?.defaultEffort ?: defaultModel?.defaultEffort ?: s.selectedEffort),
                 selectedMode = (eng?.defaultMode ?: s.selectedMode).asDefaultMode.forEngine(eng),
             )
         }
@@ -6650,9 +6650,7 @@ class ConsoleStore(
 
         _state.update { s ->
             val eng = s.engines.firstOrNull { it.id == engineId }
-            val chosenModel = modelSpec
-                ?: eng?.models?.firstOrNull { it.id == eng.defaultModel }
-                ?: eng?.draftDefaultModel()
+            val chosenModel = modelSpec ?: s.modelForNewTask(eng)
             val supportedEfforts = chosenModel?.efforts.orEmpty()
             val nextEffort = when {
                 effort != null && (supportedEfforts.isEmpty() || effort in supportedEfforts) -> effort
@@ -6696,6 +6694,8 @@ class ConsoleStore(
                 }
             }
             s.copy(
+                lastModelByEngine = if (modelSpec == null) s.lastModelByEngine else
+                    s.lastModelByEngine + (engineId to SavedModelChoice(modelSpec.id, modelSpec.providerId)),
                 sessions = updatedSessions,
                 draftForkOrigin = nextForkOrigin,
                 selectedEngineId = engineId,
