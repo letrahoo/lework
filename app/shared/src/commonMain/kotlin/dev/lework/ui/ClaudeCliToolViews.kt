@@ -54,6 +54,7 @@ internal data class ParsedSubagentToolMeta(
     val brief: String?,
     val referencedId: String?,
     val targetCount: Int?,
+    val historyId: String? = null,
 )
 
 private val SUBAGENT_DISPATCH_TOOL_NAMES = setOf(
@@ -146,7 +147,7 @@ internal fun parseSubagentToolMeta(item: ChatTimelineItem.Tool): ParsedSubagentT
             ?: descField?.takeIf { !it.equals(primaryTitle, ignoreCase = true) }
         )?.trim()?.takeIf { it.isNotBlank() }
 
-    val referencedId = item.output?.let { out ->
+    val referencedId = jsonObj?.str("subagentId") ?: item.output?.let { out ->
         SUBAGENT_CONVERSATION_ID_RE.find(out)?.groupValues?.getOrNull(1)?.trim()
     }
 
@@ -157,6 +158,7 @@ internal fun parseSubagentToolMeta(item: ChatTimelineItem.Tool): ParsedSubagentT
         brief = brief,
         referencedId = referencedId,
         targetCount = targetCount,
+        historyId = jsonObj?.str("historySubagentId"),
     )
 }
 
@@ -1479,12 +1481,19 @@ internal fun parseAskQuestionEntries(jsonObj: JsonObject?): List<ParsedAskQuesti
     return arr.mapNotNull { el ->
         val obj = el as? JsonObject ?: return@mapNotNull null
         val question = obj.str("question")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val options = (obj["options"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
-            .orEmpty()
-        val isMultiSelect =
-            (obj["is_multi_select"] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true ||
-                (obj["isMultiSelect"] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true
+        val options = (obj["options"] as? JsonArray).orEmpty().mapNotNull { choice ->
+            when (choice) {
+                is JsonPrimitive -> choice.content.trim().takeIf { choice.isString && it.isNotEmpty() }
+                is JsonObject -> choice.str("label")?.trim()?.takeIf { it.isNotEmpty() }?.let { label ->
+                    val description = choice.str("description")?.trim()
+                    if (description.isNullOrEmpty() || description == label) label else "$label · $description"
+                }
+                else -> null
+            }
+        }
+        val isMultiSelect = listOf("multiSelect", "isMultiSelect", "is_multi_select").any { key ->
+            (obj[key] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true
+        }
         ParsedAskQuestionEntry(
             question = question,
             options = options,
@@ -1543,20 +1552,17 @@ internal fun formatAskQuestionOutput(rawOutput: String?): String {
     }
     val contentObj = obj["content"] as? JsonObject
     if (action == "accept" && contentObj != null && contentObj.isNotEmpty()) {
-        val keys = contentObj.keys.toList()
-        val keySet = keys.toSet()
-        val otherKeys = keys.filter { it.endsWith("_other") && it.removeSuffix("_other") in keySet }.toSet()
-        val orderedBases = keys
-            .filterNot { it in otherKeys }
-            .sortedWith(
-                compareBy<String>(
-                    { Regex("^q(\\d+)(?:_other)?$", RegexOption.IGNORE_CASE).matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE },
-                    { it },
-                ),
-            )
+        val questionKey = Regex("^(?:q|question_)(\\d+)$", RegexOption.IGNORE_CASE)
+        val orderedBases = contentObj.keys.map { key ->
+            val base = key.removeSuffix("_other").removeSuffix("_custom")
+            if (base in contentObj || questionKey.matches(base)) base else key
+        }.distinct().sortedWith(compareBy<String>(
+            { questionKey.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE }, { it },
+        ))
         val formatted = orderedBases.mapNotNull { key ->
             val baseVal = formatElicitationContentValue(contentObj[key])
-            val otherVal = formatElicitationContentValue(contentObj["${key}_other"])
+            val otherVal = formatElicitationContentValue(contentObj["${key}_custom"])
+                ?: formatElicitationContentValue(contentObj["${key}_other"])
             when {
                 baseVal != null && otherVal != null -> "$baseVal；补充：$otherVal"
                 baseVal != null -> baseVal

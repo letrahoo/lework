@@ -45,7 +45,9 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 internal object ConversationSelectionKeys {
-    fun userMessageId(itemId: String): String = "user:$itemId"
+    private const val USER_PREFIX = "user:"
+    fun userMessageId(itemId: String): String = USER_PREFIX + itemId
+    fun isUserMessage(key: String): Boolean = key.startsWith(USER_PREFIX)
     fun assistantMessageId(itemId: String): String = "assistant:$itemId"
     fun noticeMessageId(itemId: String): String = "notice:$itemId"
     const val PLAN_MESSAGE_ID: String = "plan:steps"

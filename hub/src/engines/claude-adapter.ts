@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
+  AgentEventBody,
   EngineCapabilities,
   EngineModelSpec,
   EngineStatus,
@@ -42,7 +43,10 @@ import {
   type PendingAcpElicitation,
 } from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
+import { ClaudeSubagentSessions } from './claude-subagent-sessions.ts'
 import { probeCliAuth } from './cli-auth-status.ts'
+import { LiveClaudeForkCursors, withClaudeForkCursors } from './claude-fork-cursors.ts'
+import { ClaudeCompactionEvents, readClaudeContextGauge } from './claude-turn-updates.ts'
 import { formatEngineTurnError } from './network-error.ts'
 import { discoverEngineSlashCommands, mergeSlashCommands, parseAcpAvailableCommands } from './slash-commands.ts'
 import type {
@@ -72,7 +76,7 @@ interface PendingPermission {
   options: PermissionOption[]
 }
 
-type PendingClaudeInteraction = PendingPermission | PendingAcpElicitation
+type PendingClaudeInteraction = (PendingPermission | PendingAcpElicitation) & { child?: string }
 
 const DEFAULT_CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
 
@@ -132,12 +136,8 @@ export class ClaudeCodeAdapter implements EngineAdapter {
     }
   }
 
-  async openSession(init: EngineSessionInit): Promise<EngineSession> {
-    const acpBin = this.resolveAcpBinary()
-    if (!acpBin) {
-      throw new Error('claude-agent-acp binary is not available')
-    }
-    const mergedEnv: NodeJS.ProcessEnv = { ...this.opts.env, ...init.env }
+  private sessionEnvironment(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const mergedEnv: NodeJS.ProcessEnv = { ...this.opts.env, ...overrides }
     // In zero-source Hub runtime bundles, the ~350MB platform-specific SDK binary is omitted;
     // point claude-agent-acp at the host's installed `claude` CLI when not already configured.
     if (!mergedEnv.CLAUDE_CODE_EXECUTABLE && !process.env.CLAUDE_CODE_EXECUTABLE) {
@@ -154,7 +154,21 @@ export class ClaudeCodeAdapter implements EngineAdapter {
         }
       }
     }
-    const session = new ClaudeAcpSession(init, acpBin, this.opts.acpArgs ?? [], mergedEnv)
+    return mergedEnv
+  }
+
+  async withForkCursors<T>(nativeId: string, cwd: string,
+    visit: (beforeUser: ReadonlyMap<string, string>, fork: (cursorId: string) => Promise<string>) => Promise<T>,
+  ): Promise<T> {
+    const bin = this.resolveAcpBinary()
+    if (!bin) throw new Error('claude-agent-acp binary is not available')
+    return withClaudeForkCursors(bin, this.opts.acpArgs ?? [], mergeSessionEnv(process.env, this.sessionEnvironment()), nativeId, cwd, visit)
+  }
+
+  async openSession(init: EngineSessionInit): Promise<EngineSession> {
+    const acpBin = this.resolveAcpBinary()
+    if (!acpBin) throw new Error('claude-agent-acp binary is not available')
+    const session = new ClaudeAcpSession(init, acpBin, this.opts.acpArgs ?? [], this.sessionEnvironment(init.env))
     await session.start()
     return session
   }
@@ -178,11 +192,14 @@ class ClaudeAcpSession implements EngineSession {
   private supportsAdditionalDirs = false
   private supportsSteering = false
   private lastMcpServers: Array<Record<string, unknown>> = []
+  private readonly forkCursors = new LiveClaudeForkCursors()
+  readonly liveSubagents: ClaudeSubagentSessions
+  private asyncMsgId?: string
   private currentMsgId = `msg_${crypto.randomUUID()}`
   private readonly pendingInteractions = new Map<string, PendingClaudeInteraction>()
   private readonly trackedMcpToolCalls = new Map<string, ParsedAcpMcpToolCall>()
   private readonly activeSubagentToolIds = new Set<string>()
-  private readonly seenCompactions = new Set<string>()
+  private readonly compactions = new ClaudeCompactionEvents()
   private latestTurnUsage: AcpTurnUsage | null = null
   private lastSubagentsHintAt = 0
   private syncingInitialConfig = false
@@ -198,6 +215,10 @@ class ClaudeAcpSession implements EngineSession {
   ) {
     this.sessionId = init.sessionId
     this.cwd = init.cwd
+    this.liveSubagents = new ClaudeSubagentSessions(init, native => {
+      if (!this.isAlive() || !this.rpc || native === this.acpSessionId) throw new Error('子任务连接已结束。')
+      this.rpc.notify('session/cancel', { sessionId: native })
+    }, id => this.clearPendingInteractions(true, false, p => p.child === id))
     this.lastNativeSessionId = init.resumeNativeId
     this.selectedModel = init.modelId
     this.selectedEffort = init.reasoningEffort
@@ -209,6 +230,7 @@ class ClaudeAcpSession implements EngineSession {
   }
 
   async start(): Promise<void> {
+    this.forkCursors.reset()
     const childEnv: NodeJS.ProcessEnv = mergeSessionEnv(process.env, this.extraEnv)
     // Enable Claude Code's native Artifact toolset by default unless explicitly opted out (`CLAUDE_CODE_ARTIFACT=0`)
     if (childEnv.CLAUDE_CODE_ARTIFACT === undefined) {
@@ -219,12 +241,12 @@ class ClaudeAcpSession implements EngineSession {
       args: this.acpArgs,
       cwd: this.cwd,
       env: childEnv,
-      onInbound: msg => this.handleInbound(msg),
+      onInbound: msg => { if (this.rpc === rpc && !this.closed) this.handleInbound(msg) },
       onExit: (code, signal) => {
+        if (this.rpc !== rpc) return
         this.clearPendingInteractions(!this.closed, false)
-        if (this.rpc === rpc) {
-          this.acpSessionId = null
-        }
+        this.acpSessionId = null
+        this.liveSubagents.begin()
         if (!this.closed && !this.activeTurn) {
           const detail = formatEngineTurnError(
             new Error(`Claude ACP process exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`),
@@ -248,8 +270,9 @@ class ClaudeAcpSession implements EngineSession {
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
+          subagents: {},
           elicitation: { form: {} },
-          session: { compaction: {} },
+          session: { compaction: {}, cursors: {} },
         },
         clientInfo: {
           name: 'lework',
@@ -284,6 +307,14 @@ class ClaudeAcpSession implements EngineSession {
     let created: Record<string, unknown> | null = null
     let upstreamId: string | null = null
     const resumeTarget = this.lastNativeSessionId ?? this.init.resumeNativeId
+    this.liveSubagents.begin(resumeTarget)
+    const openBoundary = (result: unknown) => {
+      const id = (result as { sessionId?: unknown } | null)?.sessionId ?? resumeTarget
+      if (typeof id === 'string' && id) {
+        this.acpSessionId = id
+        this.liveSubagents.opened(id)
+      }
+    }
 
     const mcpServers = buildBuiltInHttpMcpServers(this.sessionId, {
       browserMcp: this.init.browserMcp,
@@ -307,7 +338,7 @@ class ClaudeAcpSession implements EngineSession {
             mcpServers,
             ...additionalDirsParam,
           },
-          30_000,
+          30_000, openBoundary,
         )) as Record<string, unknown> | null
         upstreamId = typeof created?.sessionId === 'string' ? created.sessionId : resumeTarget
       } catch (err) {
@@ -326,7 +357,7 @@ class ClaudeAcpSession implements EngineSession {
               mcpServers,
               ...additionalDirsParam,
             },
-            30_000,
+            30_000, openBoundary,
           )) as Record<string, unknown> | null
           upstreamId = typeof created?.sessionId === 'string' ? created.sessionId : resumeTarget
         } catch (loadErr) {
@@ -353,7 +384,7 @@ class ClaudeAcpSession implements EngineSession {
           mcpServers,
           ...additionalDirsParam,
         },
-        30_000,
+        30_000, openBoundary,
       )) as Record<string, unknown> | null
       upstreamId = typeof created?.sessionId === 'string' ? created.sessionId : null
     }
@@ -459,13 +490,14 @@ class ClaudeAcpSession implements EngineSession {
     images?: StagedPromptImage[],
     files?: StagedPromptFile[],
   ): Promise<void> {
+    this.asyncMsgId = undefined
     this.currentMsgId = `msg_${turnId}`
     this.activeTurn = true
     this.cancelled = false
     this.latestTurnUsage = null
     this.trackedMcpToolCalls.clear()
     this.activeSubagentToolIds.clear()
-    this.seenCompactions.clear()
+    this.compactions.clear()
     this.init.emit({ type: 'session.state', state: 'running' })
 
     const promptBlocks: Array<Record<string, unknown>> = []
@@ -489,6 +521,7 @@ class ClaudeAcpSession implements EngineSession {
         throw new Error('Claude ACP session is not initialized')
       }
       rpc.clearStderrTail()
+      this.forkCursors.startPrompt()
 
       // Pass timeoutMs=0 so active long-running tasks and interactive approvals never hit a fixed cutoff.
       const res = (await rpc.request(
@@ -497,7 +530,7 @@ class ClaudeAcpSession implements EngineSession {
           sessionId: acpSessionId,
           prompt: promptBlocks,
         },
-        0,
+        0, () => { this.activeTurn = false },
       )) as Record<string, unknown> | null
 
       const resultUsage = extractAcpTurnUsage(res)
@@ -507,28 +540,29 @@ class ClaudeAcpSession implements EngineSession {
       this.flushLatestTurnUsage()
 
       if (this.pendingInteractions.size > 0) {
-        this.clearPendingInteractions(true, false)
+        this.clearPendingInteractions(true, false, p => !p.child)
       }
 
       const rawStop = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
       const stopReason = this.cancelled
         ? 'cancelled'
-        : rawStop === 'cancelled' || rawStop === 'max_tokens' || rawStop === 'refusal'
+        : rawStop === 'cancelled' || rawStop === 'max_tokens' || rawStop === 'max_turn_requests' || rawStop === 'refusal'
           ? rawStop
           : 'end_turn'
 
-      this.init.emit({ type: 'turn.done', turnId, stopReason })
+      this.init.emit({ type: 'turn.done', turnId, stopReason, ...this.forkCursors.finishPrompt() })
       this.init.emit({ type: 'session.state', state: 'idle' })
     } catch (err) {
       const stderr = this.rpc?.getStderrTail()
-      this.clearPendingInteractions(true, false)
+      const cursors = this.forkCursors.finishPrompt()
+      this.clearPendingInteractions(true, false, p => !p.child)
       if (this.cancelled) {
-        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled' })
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled', ...cursors })
         this.init.emit({ type: 'session.state', state: 'idle' })
       } else {
         const msg = formatEngineTurnError(err, stderr)
         this.init.emit({ type: 'error', message: msg })
-        this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg })
+        this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg, ...cursors })
         this.init.emit({ type: 'session.state', state: 'idle' })
       }
     } finally {
@@ -591,13 +625,14 @@ class ClaudeAcpSession implements EngineSession {
     if (!forkedId) {
       throw new Error('Claude ACP session/fork did not return a valid sessionId')
     }
+    this.liveSubagents.excludeRoot(forkedId)
     return { nativeSessionId: forkedId }
   }
 
   async cancel(): Promise<void> {
     this.cancelled = true
     if (!this.rpc || !this.acpSessionId) return
-    this.clearPendingInteractions(true, true)
+    this.clearPendingInteractions(true, true, p => !p.child)
     try {
       this.rpc.notify('session/cancel', { sessionId: this.acpSessionId })
     } catch {
@@ -610,103 +645,40 @@ class ClaudeAcpSession implements EngineSession {
     optionId: string | null,
     customInput?: string,
     selectedOptionIds?: string[],
+    child?: string,
   ): Promise<void> {
     const pending = this.pendingInteractions.get(requestId)
-    if (!pending || !this.rpc) {
+    if (!pending || pending.child !== child || !this.rpc) {
       throw new Error(`No pending permission request with id "${requestId}"`)
     }
 
-    if (pending.kind === 'permission') {
-      if (optionId === null) {
-        this.pendingInteractions.delete(requestId)
-        this.rpc.respond(pending.upstreamId, { outcome: { outcome: 'cancelled' } })
-        this.init.emit({
-          type: 'permission.resolved',
-          requestId,
-          optionId: null,
-          outcome: 'cancelled',
-        })
-      } else {
-        const matched = pending.options.find(o => o.id === optionId)
-        if (!matched) {
-          throw new Error(`Invalid permission option "${optionId}"`)
-        }
-        this.pendingInteractions.delete(requestId)
-        this.rpc.respond(pending.upstreamId, {
-          outcome: { outcome: 'selected', optionId: matched.id },
-        })
-        this.init.emit({
-          type: 'permission.resolved',
-          requestId,
-          optionId: matched.id,
-          outcome: 'selected',
-        })
-      }
-
-      if (this.pendingInteractions.size === 0) {
-        this.init.emit({ type: 'session.state', state: 'running' })
-      }
-      return
-    }
-
-    // Elicitation (`AskUserQuestion` / MCP form / refusal fallback)
-    const question = pending.questions[pending.currentIndex]
-    if (!question) {
+    const resolved = (selected: string | null, outcome: 'cancelled' | 'selected') => {
       this.pendingInteractions.delete(requestId)
-      this.rpc.respond(pending.upstreamId, { action: 'decline' })
-      this.init.emit({
-        type: 'permission.resolved',
-        requestId,
-        optionId: null,
-        outcome: 'cancelled',
-      })
-      if (this.pendingInteractions.size === 0) {
-        this.init.emit({ type: 'session.state', state: 'running' })
+      this.emitFor(child, { type: 'permission.resolved', requestId, optionId: selected, outcome })
+    }
+    if (pending.kind === 'permission') {
+      if (optionId !== null && !pending.options.some(o => o.id === optionId)) throw new Error(`Invalid permission option "${optionId}"`)
+      const outcome = optionId === null ? 'cancelled' : 'selected'
+      this.rpc.respond(pending.upstreamId, { outcome: optionId === null ? { outcome } : { outcome, optionId } })
+      resolved(optionId, outcome)
+    } else {
+      const question = pending.questions[pending.currentIndex]
+      const step = question && resolveAcpElicitationStepAnswer(question, optionId, customInput, selectedOptionIds)
+      if (!step || step.action === 'decline') {
+        this.rpc.respond(pending.upstreamId, { action: 'decline' })
+        resolved(step?.resolvedOptionId ?? null, !step || optionId === null ? 'cancelled' : 'selected')
+      } else {
+        Object.assign(pending.answers, step.answerPatch)
+        resolved(step.resolvedOptionId, 'selected')
+        if (++pending.currentIndex < pending.questions.length) {
+          this.presentElicitationStep(pending)
+          return
+        }
+        this.rpc.respond(pending.upstreamId, { action: 'accept', content: pending.answers })
       }
-      return
     }
-
-    const stepResult = resolveAcpElicitationStepAnswer(
-      question,
-      optionId,
-      customInput,
-      selectedOptionIds,
-    )
-    this.pendingInteractions.delete(requestId)
-
-    if (stepResult.action === 'decline') {
-      this.rpc.respond(pending.upstreamId, { action: 'decline' })
-      this.init.emit({
-        type: 'permission.resolved',
-        requestId,
-        optionId: stepResult.resolvedOptionId,
-        outcome: optionId === null ? 'cancelled' : 'selected',
-      })
-      if (this.pendingInteractions.size === 0) {
-        this.init.emit({ type: 'session.state', state: 'running' })
-      }
-      return
-    }
-
-    Object.assign(pending.answers, stepResult.answerPatch)
-    this.init.emit({
-      type: 'permission.resolved',
-      requestId,
-      optionId: stepResult.resolvedOptionId,
-      outcome: 'selected',
-    })
-
-    if (pending.currentIndex + 1 < pending.questions.length) {
-      pending.currentIndex += 1
-      this.presentElicitationStep(pending)
-      return
-    }
-
-    this.rpc.respond(pending.upstreamId, {
-      action: 'accept',
-      content: pending.answers,
-    })
-    if (this.pendingInteractions.size === 0) {
+    // Child lifecycle belongs to its parent's subagent_update, never to the root prompt.
+    if (!child && this.activeTurn && ![...this.pendingInteractions.values()].some(p => !p.child)) {
       this.init.emit({ type: 'session.state', state: 'running' })
     }
   }
@@ -753,6 +725,7 @@ class ClaudeAcpSession implements EngineSession {
   async close(): Promise<void> {
     this.closed = true
     this.clearPendingInteractions(false, true)
+    this.liveSubagents.begin()
     if (this.supportsClose && this.rpc?.isAlive() && this.acpSessionId) {
       await this.rpc
         .request('session/close', { sessionId: this.acpSessionId }, 2_000)
@@ -763,8 +736,14 @@ class ClaudeAcpSession implements EngineSession {
     this.acpSessionId = null
   }
 
-  private clearPendingInteractions(emitEvents: boolean, respondUpstream: boolean): void {
+  private emitFor(child: string | undefined, body: AgentEventBody): void {
+    if (child) this.liveSubagents.emit(child, body)
+    else this.init.emit(body)
+  }
+
+  private clearPendingInteractions(emitEvents: boolean, respondUpstream: boolean, include: (p: PendingClaudeInteraction) => boolean = () => true): void {
     for (const [reqId, pending] of this.pendingInteractions.entries()) {
+      if (!include(pending)) continue
       this.pendingInteractions.delete(reqId)
       if (respondUpstream) {
         try {
@@ -778,7 +757,7 @@ class ClaudeAcpSession implements EngineSession {
         }
       }
       if (emitEvents) {
-        this.init.emit({
+        this.emitFor(pending.child, {
           type: 'permission.resolved',
           requestId: reqId,
           optionId: null,
@@ -792,14 +771,7 @@ class ClaudeAcpSession implements EngineSession {
     const u = this.latestTurnUsage
     this.latestTurnUsage = null
     if (!u) return
-    const hasInput = typeof u.inputTokens === 'number' && u.inputTokens > 0
-    const hasOutput = typeof u.outputTokens === 'number' && u.outputTokens > 0
-    if (!hasInput && !hasOutput) return
-    this.init.emit({
-      type: 'usage',
-      ...(hasInput ? { inputTokens: u.inputTokens } : {}),
-      ...(hasOutput ? { outputTokens: u.outputTokens } : {}),
-    })
+    this.init.emit({ type: 'usage', ...u })
   }
 
   private handleInbound(msg: JsonRpcInbound): void {
@@ -808,12 +780,29 @@ class ClaudeAcpSession implements EngineSession {
         msg.params.update && typeof msg.params.update === 'object'
           ? (msg.params.update as Record<string, unknown>)
           : msg.params
-      this.handleSessionUpdate(update)
+      const owner = msg.params.sessionId
+      if (typeof owner !== 'string' || !owner) return
+      if (owner === (this.acpSessionId ?? this.lastNativeSessionId)) this.forkCursors.observe(update)
+      if (update.sessionUpdate === 'subagent_update') this.liveSubagents.update(owner, update)
+      else if (update.sessionUpdate === 'session_message') this.liveSubagents.message(owner, update)
+      else if (owner === this.acpSessionId) this.handleSessionUpdate(update)
+      else {
+        const child = this.liveSubagents.idFor(owner)
+        if (child) this.liveSubagents.traffic(child, update)
+      }
       return
     }
-
+    if (msg.kind === 'notification' && msg.method === '$/cancel_request') {
+      this.clearPendingInteractions(true, false, p => p.upstreamId === msg.params.requestId)
+      return
+    }
+    const child = this.liveSubagents.idFor(msg.params.sessionId)
+    if (msg.kind === 'request' && (!this.acpSessionId || (child ? !this.liveSubagents.acceptsInput(child) : msg.params.sessionId !== this.acpSessionId))) {
+      this.rpc?.respondError(msg.id, -32602, 'Unknown ACP session')
+      return
+    }
     if (msg.kind === 'request' && msg.method === 'session/request_permission') {
-      this.handlePermissionRequest(msg.id, msg.params)
+      this.handlePermissionRequest(msg.id, msg.params, child)
       return
     }
 
@@ -821,7 +810,7 @@ class ClaudeAcpSession implements EngineSession {
       msg.kind === 'request' &&
       (msg.method === 'elicitation/create' || msg.method === 'session/create_elicitation')
     ) {
-      this.handleElicitationRequest(msg.id, msg.params)
+      this.handleElicitationRequest(msg.id, msg.params, child)
       return
     }
 
@@ -865,58 +854,29 @@ class ClaudeAcpSession implements EngineSession {
       return
     }
 
-    // Suppress replay notifications during session/load or idle config sync so they do not
-    // duplicate transcript events already loaded from host disk history.
-    if (!this.activeTurn) return
-
+    // A resumed or reset session can report its window before the first prompt. It is not turn usage.
     if (kind === 'usage_update') {
-      const usage = extractAcpTurnUsage(update)
-      if (usage) {
-        this.latestTurnUsage = {
-          ...(usage.inputTokens !== undefined
-            ? { inputTokens: usage.inputTokens }
-            : this.latestTurnUsage?.inputTokens !== undefined
-              ? { inputTokens: this.latestTurnUsage.inputTokens }
-              : {}),
-          ...(usage.outputTokens !== undefined
-            ? { outputTokens: usage.outputTokens }
-            : this.latestTurnUsage?.outputTokens !== undefined
-              ? { outputTokens: this.latestTurnUsage.outputTokens }
-              : {}),
-        }
+      const gauge = readClaudeContextGauge(update)
+      if (gauge) this.init.emit({ type: 'usage', ...gauge })
+      // Never add cumulativeUsage or replayed usage to a new turn.
+      const usage = this.activeTurn ? extractAcpTurnUsage(update) : null
+      if (usage) this.latestTurnUsage = { ...this.latestTurnUsage, ...usage }
+      return
+    }
+
+    // v1 allows the root's own summary to follow the prompt response when background work ends.
+    // handleInbound filters out replay and other sessions before dispatching here.
+    if (!this.activeTurn) {
+      if (this.liveSubagents.hasChildren && (kind === 'agent_message_chunk' || kind === 'agent_message')) {
+        const text = extractTextContent(update)
+        if (text) this.init.emit({ type: 'message.assistant.delta', delivery: 'async', text,
+          messageId: typeof update.messageId === 'string' ? update.messageId : (this.asyncMsgId ??= `async_${crypto.randomUUID()}`) })
       }
       return
     }
 
-    if (kind === 'compaction_update') {
-      const compId = `compact_${typeof update.id === 'string' && update.id ? update.id : this.currentMsgId}`
-      const rawStatus = typeof update.status === 'string' ? update.status : 'in_progress'
-      const status: 'in_progress' | 'completed' | 'failed' =
-        rawStatus === 'completed'
-          ? 'completed'
-          : rawStatus === 'failed' || rawStatus === 'cancelled'
-            ? 'failed'
-            : 'in_progress'
-      const summary = typeof update.summary === 'string' && update.summary.trim() ? update.summary.trim() : undefined
-      if (!this.seenCompactions.has(compId)) {
-        this.seenCompactions.add(compId)
-        this.init.emit({
-          type: 'tool.call',
-          toolCallId: compId,
-          title: 'Compact',
-          kind: 'think',
-          status: status === 'in_progress' ? 'in_progress' : 'in_progress',
-        })
-      }
-      if (status !== 'in_progress' || summary) {
-        this.init.emit({
-          type: 'tool.update',
-          toolCallId: compId,
-          title: 'Compact',
-          status,
-          output: summary ?? (status === 'completed' ? '已完成上下文压缩' : status === 'failed' ? '上下文压缩未完成' : undefined),
-        })
-      }
+    if (kind === 'compaction_update' || kind === 'compaction_summary_chunk') {
+      this.compactions.accept(update, kind, this.currentMsgId, this.init.emit)
       return
     }
 
@@ -1025,7 +985,7 @@ class ClaudeAcpSession implements EngineSession {
     this.init.onSubagentsHint?.()
   }
 
-  private handlePermissionRequest(upstreamId: string | number, params: Record<string, unknown>): void {
+  private handlePermissionRequest(upstreamId: string | number, params: Record<string, unknown>, child?: string): void {
     const toolCall =
       params.toolCall && typeof params.toolCall === 'object'
         ? (params.toolCall as Record<string, unknown>)
@@ -1060,7 +1020,7 @@ class ClaudeAcpSession implements EngineSession {
     const hasRegisteredServer = (name: string | undefined) =>
       Boolean(name && this.lastMcpServers.some(s => s.name === name))
     if (
-      shouldAutoApproveBuiltInBrowserPermission({
+      !child && (shouldAutoApproveBuiltInBrowserPermission({
         browserMcp: this.init.browserMcp,
         browserMcpRegistered: hasRegisteredServer(this.init.browserMcp?.serverName),
         toolCall,
@@ -1071,7 +1031,7 @@ class ClaudeAcpSession implements EngineSession {
         controlMcpRegistered: hasRegisteredServer(this.init.controlMcp?.serverName),
         toolCall,
         trackedMcpCall,
-      })
+      }))
     ) {
       const allowOpt = pickAcpAllowOnceOption(options)
       if (allowOpt) {
@@ -1087,9 +1047,9 @@ class ClaudeAcpSession implements EngineSession {
     }
 
     const requestId = `perm_${crypto.randomUUID()}`
-    this.pendingInteractions.set(requestId, { kind: 'permission', upstreamId, options })
-    this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: title })
-    this.init.emit({
+    this.pendingInteractions.set(requestId, { kind: 'permission', upstreamId, options, child })
+    if (!child) this.init.emit({ type: 'session.state', state: 'waiting_permission', detail: title })
+    this.emitFor(child, {
       type: 'permission.requested',
       requestId,
       toolCallId,
@@ -1100,7 +1060,7 @@ class ClaudeAcpSession implements EngineSession {
     })
   }
 
-  private handleElicitationRequest(upstreamId: string | number, params: Record<string, unknown>): void {
+  private handleElicitationRequest(upstreamId: string | number, params: Record<string, unknown>, child?: string): void {
     const questions = parseAcpElicitationQuestions(params)
     if (questions.length === 0) {
       this.rpc?.respondError(upstreamId, -32602, 'Unsupported elicitation schema')
@@ -1110,9 +1070,9 @@ class ClaudeAcpSession implements EngineSession {
       typeof params.toolCallId === 'string' && params.toolCallId.trim()
         ? params.toolCallId.trim()
         : undefined
-    const state: PendingAcpElicitation = {
+    const state: PendingAcpElicitation & { child?: string } = {
       kind: 'elicitation',
-      upstreamId,
+      upstreamId, child,
       ...(toolCallId ? { toolCallId } : {}),
       questions,
       currentIndex: 0,
@@ -1121,14 +1081,14 @@ class ClaudeAcpSession implements EngineSession {
     this.presentElicitationStep(state)
   }
 
-  private presentElicitationStep(state: PendingAcpElicitation): void {
+  private presentElicitationStep(state: PendingAcpElicitation & { child?: string }): void {
     const q = state.questions[state.currentIndex]
     if (!q) return
     const requestId = `elicit_${crypto.randomUUID()}`
     this.pendingInteractions.set(requestId, state)
     const { detail, event } = buildElicitationStepPermissionPayload(state, requestId)
-    this.init.emit({ type: 'session.state', state: 'waiting_permission', detail })
-    this.init.emit(event)
+    if (!state.child) this.init.emit({ type: 'session.state', state: 'waiting_permission', detail })
+    this.emitFor(state.child, event)
   }
 
   private extractSessionMetadata(payload: Record<string, unknown>): {

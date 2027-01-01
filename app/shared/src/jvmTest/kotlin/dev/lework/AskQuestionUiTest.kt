@@ -106,6 +106,20 @@ class AskQuestionUiTest {
     }
 
     @Test
+    fun `native Claude question replays object choices multiSelect and scoped notes`() {
+        val tool = ChatTimelineItem.Tool(
+            id = "q", title = "AskUserQuestion", kind = ToolKind.OTHER, status = ToolStatus.COMPLETED,
+            input = """{"questions":[{"question":"要验证哪些端？","multiSelect":true,"options":[{"label":"桌面","description":"键盘操作"},{"label":"手机"}]}]}""",
+        )
+        val question = parseCliTool(tool).askQuestions.single()
+        assertTrue(question.isMultiSelect)
+        assertEquals(listOf("桌面 · 键盘操作", "手机"), question.options)
+        assertEquals("1. 桌面、手机；补充：检查草稿\n2. 稍后再定", formatAskQuestionOutput(
+            """{"action":"accept","content":{"question_10_custom":"稍后再定","question_2":["桌面","手机"],"question_2_custom":"检查草稿"}}""",
+        ))
+    }
+
+    @Test
     fun `expanded ClaudeCliToolCallRow renders structured question options and recommended badge without raw JSON`() = runComposeUiTest {
         val rawJson = """
             {"questions":[{"is_multi_select":false,"question":"手机端「服务与快捷入口」的呈现位置希望怎么优化？","options":["(Recommended) 顶栏右上角快捷图标弹出独立底部面板","保留抽屉内分组卡片"]}]}

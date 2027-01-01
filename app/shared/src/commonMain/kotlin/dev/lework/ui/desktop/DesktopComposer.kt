@@ -1090,7 +1090,7 @@ internal fun DesktopComposer(
                             val sendEnabled = hasDraft && !state.draftForkingInProgress
                             LeworkTooltip(
                                 label = when {
-                                    state.draftForkingInProgress -> "正在按需压缩记忆并发送…"
+                                    state.draftForkingInProgress -> "正在开启分支并发送…"
                                     canQueueWhileRunning -> "加入待发队列"
                                     else -> "发送消息"
                                 },

@@ -5974,6 +5974,7 @@ class ConsoleStore(
         sessionId: String? = null,
         hostId: String? = null,
         initialPromptText: String? = null,
+        beforeMessageId: String? = null,
     ) {
         val cur = _state.value
         val resolvedHostId = hostId?.takeIf { it.isNotBlank() }
@@ -5986,11 +5987,20 @@ class ConsoleStore(
             cur.activeSession?.takeIf { it.id == cur.activeSessionId }
         } ?: return
 
+        if (beforeMessageId != null) {
+            if (!cur.canForkActiveMessage || targetSession.id != cur.activeSessionId || resolvedHostId != cur.effectiveActiveHostId) return
+            if (cur.draftForkingInProgress) return
+            // A normal blank composer has a separate draft key. Never replace another uncommitted binding.
+            if ((cur.draftForkOrigin != null && cur.draftForkOrigin.beforeMessageId == null) || cur.topicsUi.draftBinding != null) {
+                showPromptNotice("新会话里已有草稿，请先处理草稿，再从这条消息开分支。")
+                return
+            }
+        }
         if (!cur.canForkSession(targetSession, resolvedHostId)) {
             showPromptNotice("当前主机或引擎暂不支持会话分叉")
             return
         }
-        if (!cur.hostSupportsMemoryFork(resolvedHostId)) {
+        if (beforeMessageId == null && !cur.hostSupportsMemoryFork(resolvedHostId)) {
             forkSessionDirect(targetSession, resolvedHostId, initialPromptText)
             return
         }
@@ -6026,8 +6036,8 @@ class ConsoleStore(
                 ?: s.selectedEffort
             val resolvedMode = (targetSession.mode ?: parentEng?.defaultMode ?: s.selectedMode).forEngine(parentEng)
 
-            val baseCwd = targetSession.worktree?.baseRepoPath?.takeIf { it.isNotBlank() }
-                ?: targetSession.cwd
+            val baseCwd = if (beforeMessageId != null) targetSession.cwd else
+                targetSession.worktree?.baseRepoPath?.takeIf { it.isNotBlank() } ?: targetSession.cwd
             val extraWs = targetSession.workspaces.orEmpty()
                 .filter { it.isNotBlank() && it != targetSession.cwd && it != baseCwd }
                 .distinct()
@@ -6047,11 +6057,13 @@ class ConsoleStore(
                 parentHostId = resolvedHostId ?: s.effectiveActiveHostId,
                 parentCwd = baseCwd,
                 parentWorkspaces = extraWs,
-                strategy = defaultStrategy,
+                strategy = if (beforeMessageId != null) SessionForkStrategy.NATIVE else defaultStrategy,
                 nativeForkSupported = nativeSupported,
+                beforeMessageId = beforeMessageId,
             )
-            val draftKey = s.draftKeyFor(null, resolvedHostId ?: s.effectiveActiveHostId)
-            val nextDrafts = if (cleanInitialPrompt.isNotEmpty()) {
+            val draftKey = forkOrigin.cursorDraftKey?.let { hostScopedKey(forkOrigin.parentHostId, it) }
+                ?: s.copy(draftForkOrigin = null).draftKeyFor(null, forkOrigin.parentHostId)
+            val nextDrafts = if (cleanInitialPrompt.isNotEmpty() && (beforeMessageId == null || draftKey !in s.sessionDrafts)) {
                 s.sessionDrafts + (draftKey to cleanInitialPrompt)
             } else {
                 s.sessionDrafts
@@ -6098,6 +6110,17 @@ class ConsoleStore(
         }
     }
 
+    internal suspend fun messageForkPoints(hostId: String?, sessionId: String): Set<String> {
+        fun stillHere() = _state.value.let { it.canForkActiveMessage && it.effectiveActiveHostId == hostId && it.activeSessionId == sessionId }
+        if (!stillHere()) return emptySet()
+        val source = transportForHost(hostId)
+        return try {
+            val ids = source.listForkPoints(sessionId)
+            if (stillHere() && transportForHost(hostId) === source) ids.toSet() else emptySet()
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { emptySet() } // An unsupported or stale menu target is never a whole-session fork.
+    }
+
     fun clearDraftForkOrigin() {
         _state.update { s ->
             if (s.draftForkOrigin == null) s else s.copy(draftForkOrigin = null, draftForkingInProgress = false)
@@ -6107,6 +6130,7 @@ class ConsoleStore(
     fun setDraftForkStrategy(strategy: SessionForkStrategy) {
         _state.update { s ->
             val origin = s.draftForkOrigin ?: return@update s
+            if (origin.beforeMessageId != null) return@update s
             val resolved = if (
                 strategy == SessionForkStrategy.NATIVE &&
                 (!origin.nativeForkSupported || s.selectedEngineId != origin.parentEngineId)
@@ -6122,6 +6146,7 @@ class ConsoleStore(
     fun openDraftForkMemoryPreview() {
         val cur = _state.value
         val origin = cur.activeDraftForkOrigin ?: return
+        if (origin.beforeMessageId != null) return
         val draftFocus = cur.activeDraftText.trim().takeIf { it.isNotEmpty() }
         openForkSessionDialog(
             sessionId = origin.parentSessionId,
@@ -6638,6 +6663,11 @@ class ConsoleStore(
         effort: ReasoningEffort? = null,
     ) {
         val snapshot = _state.value
+        val origin = snapshot.activeDraftForkOrigin
+        if (origin?.beforeMessageId != null && engineId != origin.parentEngineId) {
+            showPromptNotice("从历史消息之前开分支需要继续使用原引擎。")
+            return
+        }
         if (snapshot.activeSession?.engineId != engineId) {
             val target = snapshot.taskEngines.firstOrNull { it.id == engineId && it.canStartTask } ?: return
             if (modelSpec != null && modelSpec !in target.models) return
@@ -8644,6 +8674,7 @@ class ConsoleStore(
         attachedImages: List<PromptImageAttachment>,
         attachedFiles: List<PromptFileAttachment>,
         snapshot: PromptDispatchSnapshot,
+        onCreated: (String) -> Unit = {},
     ): String {
         val cur = _state.value
         val targetHostId = snapshot.targetHostId ?: cur.effectiveActiveHostId
@@ -8658,7 +8689,12 @@ class ConsoleStore(
             val forkOrigin = snapshot.draftForkOrigin
             val created: SessionMeta = if (forkOrigin != null) {
                 val isCrossEngine = snapshot.engineId.isNotBlank() && snapshot.engineId != forkOrigin.parentEngineId
-                val effectiveStrategy = if (isCrossEngine || !forkOrigin.nativeForkSupported) {
+                val effectiveStrategy = if (forkOrigin.beforeMessageId != null) {
+                    check(!isCrossEngine && forkOrigin.parentHostId == targetHostId && SESSION_CURSOR_FORK_CAPABILITY in cur.hubCapabilities) {
+                        "从这条消息之前开分支需要连接原主机并使用原引擎。"
+                    }
+                    SessionForkStrategy.NATIVE
+                } else if (isCrossEngine || !forkOrigin.nativeForkSupported) {
                     SessionForkStrategy.MEMORY
                 } else {
                     forkOrigin.strategy
@@ -8667,8 +8703,9 @@ class ConsoleStore(
                     SessionForkParams(
                         sessionId = forkOrigin.parentSessionId,
                         strategy = effectiveStrategy,
+                        beforeMessageId = forkOrigin.beforeMessageId,
                         memory = if (effectiveStrategy == SessionForkStrategy.MEMORY) forkOrigin.customMemory else null,
-                        focus = trimmed.take(2000).takeIf { it.isNotEmpty() },
+                        focus = trimmed.take(2000).takeIf { it.isNotEmpty() && forkOrigin.beforeMessageId == null },
                         engineId = snapshot.engineId.takeIf { it.isNotBlank() },
                         providerId = snapshot.providerId,
                         modelId = snapshot.modelId,
@@ -8676,6 +8713,11 @@ class ConsoleStore(
                         mode = snapshot.mode,
                     ),
                 )
+                if (forkOrigin.beforeMessageId != null) {
+                    check(forkedResult.strategy == SessionForkStrategy.NATIVE && forkedResult.session.id != forkOrigin.parentSessionId) {
+                        "主机没有确认独立的历史分支，消息未发送。"
+                    }
+                }
                 forkedResult.session
             } else {
                 val hostWorkspaces = targetHostId?.let { cur.connectedHosts[it]?.workspaces } ?: cur.workspaces
@@ -8724,7 +8766,9 @@ class ConsoleStore(
                     )
                 }
             }
-            val stillOnSameHostDraft = _state.value.activeSessionId == null &&
+            onCreated(created.id)
+            fun ownsDraft(st: ConsoleUiState) = forkOrigin?.beforeMessageId == null || st.draftForkOrigin == forkOrigin
+            val stillOnSameHostDraft = _state.value.activeSessionId == null && ownsDraft(_state.value) &&
                 (targetHostId == null || _state.value.effectiveActiveHostId == targetHostId)
             if (stillOnSameHostDraft) {
                 switchSubscriptionTo(created.id, nextHostId = targetHostId)
@@ -8733,7 +8777,7 @@ class ConsoleStore(
             }
             _state.update { st ->
                 val sameHost = targetHostId == null || st.effectiveActiveHostId == targetHostId
-                val stayOnCreated = sameHost && st.activeSessionId == null
+                val stayOnCreated = sameHost && st.activeSessionId == null && ownsDraft(st)
                 val nextConnected = targetHostId?.let { hid ->
                     st.connectedHosts[hid]?.let { entry ->
                         st.connectedHosts + (
@@ -8755,7 +8799,7 @@ class ConsoleStore(
                     currentBrowsePath = if (stayOnCreated) created.cwd else st.currentBrowsePath,
                     currentDiffWorkspacePath = if (stayOnCreated) created.cwd else st.currentDiffWorkspacePath,
                     draftWorktreeBranch = if (sameHost) "" else st.draftWorktreeBranch,
-                    draftForkOrigin = if (forkOrigin != null && sameHost) null else st.draftForkOrigin,
+                    draftForkOrigin = if (forkOrigin != null && sameHost && ownsDraft(st)) null else st.draftForkOrigin,
                     draftForkingInProgress = if (forkOrigin != null) false else st.draftForkingInProgress,
                     topicsUi = if (snapshot.draftTopicBinding != null && sameHost) {
                         st.topicsUi.copy(draftBinding = null)
@@ -8842,7 +8886,7 @@ class ConsoleStore(
             }
             // If `sessionId` was a pre-restart `sess_*` ID that is now persisted on disk as `host:*`,
             // remap strictly to its matching `host:*` counterpart (never hijacking another same-cwd session).
-            if (e.code == ErrorCode.NOT_FOUND && sessionId.startsWith("sess_")) {
+            if (snapshot.draftForkOrigin?.beforeMessageId == null && e.code == ErrorCode.NOT_FOUND && sessionId.startsWith("sess_")) {
                 val prevMeta = snapshot.targetSessionMeta ?: cur.sessions.firstOrNull { it.id == sessionId }
                 val freshList = targetTransport.listSessions()
                 val remapped = findRemappedHostSession(
@@ -8891,6 +8935,54 @@ class ConsoleStore(
         transportForHost(hostId).answerQuestion(sessionId, messageId, text)
     }
 
+    // Unlike session.prompt, an unacknowledged fork cannot be replayed safely. Keep this draft until
+    // both steps succeed; if only the fork succeeded, retry in that child, never by creating another.
+    private fun sendCursorForkDraft(
+        state: ConsoleUiState, snapshot: PromptDispatchSnapshot, text: String,
+        images: List<PromptImageAttachment>, files: List<PromptFileAttachment>,
+    ) {
+        if (state.draftForkingInProgress) return
+        val key = state.activeDraftKey
+        val original = state.sessionDrafts[key] ?: text
+        val grantKey = state.grantKeyFor(null)
+        _state.update { it.copy(draftForkingInProgress = true, promptErrorText = null, turnRecoveryBanner = null,
+            sessionDrafts = it.sessionDrafts + (key to original)) }
+        scope.launch {
+            var child: String? = null
+            fun keepUnsentDraft(error: Exception) {
+                _state.update { st ->
+                    val childKey = child?.let { hostScopedKey(snapshot.targetHostId, it) }
+                    val detail = error.message?.takeIf { it.isNotBlank() } ?: "请检查主机连接。"
+                    val notice = if (childKey == null) "未确认创建分支，草稿已保留：$detail" else "已创建分支，但未确认消息送达，请检查分支后再发送：$detail"
+                    st.copy(
+                        sessionDrafts = if (childKey != null && childKey !in st.sessionDrafts) st.sessionDrafts + (childKey to text) else st.sessionDrafts,
+                        sessionAttachedImages = if (childKey != null && images.isNotEmpty() && childKey !in st.sessionAttachedImages) st.sessionAttachedImages + (childKey to images) else st.sessionAttachedImages,
+                        sessionAttachedFiles = if (childKey != null && files.isNotEmpty() && childKey !in st.sessionAttachedFiles) st.sessionAttachedFiles + (childKey to files) else st.sessionAttachedFiles,
+                        promptErrorText = if (st.effectiveActiveHostId == snapshot.targetHostId &&
+                            (st.activeDraftForkOrigin == snapshot.draftForkOrigin || st.activeSessionId == child && child != null)) notice else st.promptErrorText,
+                    )
+                }
+            }
+            try {
+                check(ensureConnectedForSend(forceReconnect = false)) { "请检查主机连接后重试。" }
+                val sent = dispatchPromptRpc(text, images, files, snapshot) { child = it }
+                if (text.isNotEmpty()) lastSubmittedPromptBySession[sent] = text
+                _state.update { st -> st.copy(
+                    sessionDrafts = if (st.sessionDrafts[key] == original) st.sessionDrafts - key else st.sessionDrafts,
+                    sessionAttachedImages = if (st.sessionAttachedImages[key] == images) st.sessionAttachedImages - key else st.sessionAttachedImages,
+                    sessionAttachedFiles = if (st.sessionAttachedFiles[key] == files) st.sessionAttachedFiles - key else st.sessionAttachedFiles,
+                    enabledTurnGrantsByDraft = st.enabledTurnGrantsByDraft - grantKey,
+                    turnGrantSelectionsByDraft = st.turnGrantSelectionsByDraft - grantKey,
+                ) }
+            } catch (e: CancellationException) {
+                if (!isActive) throw e
+                keepUnsentDraft(e)
+            } catch (e: Exception) {
+                keepUnsentDraft(e)
+            } finally { _state.update { it.copy(draftForkingInProgress = false) } }
+        }
+    }
+
     fun sendPrompt(text: String) {
         val trimmed = text.trim()
         val s = _state.value
@@ -8901,6 +8993,10 @@ class ConsoleStore(
         val attachedFiles = s.attachedFilesFor(originatingSessionId, originatingHostId)
         if (trimmed.isEmpty() && attachedImages.isEmpty() && attachedFiles.isEmpty()) return
         val dispatchSnapshot = capturePromptDispatchSnapshot(s, originatingSessionId)
+        if (dispatchSnapshot.draftForkOrigin?.beforeMessageId != null) {
+            sendCursorForkDraft(s, dispatchSnapshot, trimmed, attachedImages, attachedFiles)
+            return
+        }
         logRuntimeEvent(
             "PROMPT",
             "send sid=${originatingSessionId ?: "new"} engine=${dispatchSnapshot.engineId} len=${trimmed.length} images=${attachedImages.size} files=${attachedFiles.size}",
@@ -11279,6 +11375,23 @@ class ConsoleStore(
             )
         }
         loadSubagentTranscript(subagent.id, reqToken)
+    }
+
+    internal suspend fun stopInspectedSubagent(hostId: String?, parentId: String, childId: String, token: String) {
+        val current = _state.value
+        check(current.effectiveActiveHostId == hostId && current.activeSessionId == parentId &&
+            current.controllableSubagent(childId)?.stopToken == token) { "子任务状态已变化，请重新查看。" }
+        val target = rpc // Capture the focused host before suspending.
+        target.stopSubagent(parentId, childId, token)
+    }
+
+    internal suspend fun answerInspectedSubagent(hostId: String?, parentId: String, childId: String,
+        requestId: String, optionId: String?, customInput: String?, optionIds: List<String>?) {
+        val current = _state.value
+        check(current.effectiveActiveHostId == hostId && current.activeSessionId == parentId &&
+            current.controllableSubagent(childId) != null &&
+            current.inspectedSubagentTranscript.pendingPermissions.any { it.requestId == requestId }) { "该确认请求已失效。" }
+        rpc.respondApproval(childId, requestId, optionId, customInput, optionIds)
     }
 
     fun refreshInspectedSubagent() {

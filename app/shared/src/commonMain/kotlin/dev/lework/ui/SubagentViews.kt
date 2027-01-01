@@ -57,7 +57,7 @@ private fun SubagentSummary.accentColor(): Color = when (state) {
 
 private fun SubagentSummary.displayStatusLabel(): String =
     // Older Hubs also used idle for stale tasks and labeled them completed.
-    statusText?.trim()?.takeIf { state != SessionState.IDLE && it.isNotEmpty() } ?: when (state) {
+    statusText?.trim()?.takeIf { (state != SessionState.IDLE || id.startsWith("live:claude-subagent:")) && it.isNotEmpty() } ?: when (state) {
         SessionState.RUNNING -> "运行中…"
         SessionState.WAITING_PERMISSION -> "等待审批…"
         SessionState.ERROR -> "执行出错"
@@ -87,6 +87,9 @@ internal fun matchSubagentForToolCall(
     if (subagents.isEmpty()) return null
     val refId = meta.referencedId
     if (!refId.isNullOrBlank()) {
+        if (refId.startsWith("live:claude-subagent:")) {
+            return subagents.firstOrNull { it.id == refId } ?: subagents.firstOrNull { it.id == meta.historyId }
+        }
         subagents.firstOrNull { sub ->
             sub.id == refId || sub.id.endsWith(":$refId") || sub.id.endsWith(refId)
         }?.let { return it }
@@ -781,6 +784,7 @@ internal fun SubagentInspectorDialog(
     error: String?,
     onRefresh: () -> Unit,
     onClose: () -> Unit,
+    controls: @Composable () -> Unit = {},
 ) {
     val accent = subagent.accentColor()
     val nowMs = rememberLiveSubagentNowMs(subagent.isActive(), subagent.id)
@@ -798,7 +802,7 @@ internal fun SubagentInspectorDialog(
     }
     val syntheticSession = remember(subagent, transcript.lastSeq) {
         val inferredEngineId = when {
-            subagent.id.startsWith("host:claude") -> "claude"
+            subagent.id.startsWith("host:claude") || subagent.id.startsWith("live:claude-subagent:") -> "claude"
             subagent.id.startsWith("host:codex") -> "codex"
             subagent.id.startsWith("host:dsh") -> "dsh"
             subagent.id.startsWith("host:pi") -> "pi"
@@ -1013,6 +1017,7 @@ internal fun SubagentInspectorDialog(
 
                 HorizontalDivider(color = Everforest.Bg2, thickness = 1.dp)
 
+                controls()
                 // Transcript body
                 Box(
                     modifier = Modifier

@@ -41,7 +41,7 @@ internal fun ForkDraftComposerStrip(
     onClear: () -> Unit,
 ) {
     val isCrossEngine = selectedEngineId.isNotBlank() && selectedEngineId != origin.parentEngineId
-    val canSwitchToNative = origin.nativeForkSupported && !isCrossEngine
+    val canSwitchToNative = origin.beforeMessageId == null && origin.nativeForkSupported && !isCrossEngine
     val effectiveStrategy = if (isCrossEngine || !origin.nativeForkSupported) {
         SessionForkStrategy.MEMORY
     } else {
@@ -120,6 +120,7 @@ internal fun ForkDraftComposerStrip(
                     } else {
                         Text(
                             text = when {
+                                origin.beforeMessageId != null -> "· 仅继承所选消息之前的对话"
                                 effectiveStrategy == SessionForkStrategy.NATIVE -> "· 原生分支（复用缓存）"
                                 !origin.customMemory.isNullOrBlank() -> "· 已自定义记忆"
                                 else -> "· 发送时按需压缩"
@@ -262,6 +263,8 @@ internal fun ForkDraftEmptyState(
                         "正在克隆父会话上下文并发送你的消息…"
                     state.draftForkingInProgress ->
                         "正在结合你的消息按需提炼父会话记忆并开启新会话，完成后立即开始回答…"
+                    origin.beforeMessageId != null ->
+                        "新会话只继承所选消息之前的对话。可以改写提问再发送，旧附件不会自动发送。原会话和当前工作文件保持不变。"
                     effectiveStrategy == SessionForkStrategy.NATIVE ->
                         "输入下一条消息并发送，将在 ${shortEngineLabel(origin.parentEngineId)} 内开启独立分支对话并复用上下文缓存；原对话保持不变，取消分叉零开销。"
                     else ->

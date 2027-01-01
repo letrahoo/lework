@@ -949,7 +949,7 @@ private fun MobileConsoleApp(
                             store.dismissMentionSuggestions()
                             runMobileLocalSlash(localAct)
                         } else {
-                            promptField = TextFieldValue("")
+                            if (state.activeDraftForkOrigin?.beforeMessageId == null) promptField = TextFieldValue("")
                             store.dismissMentionSuggestions()
                             store.sendPrompt(msg)
                         }
@@ -1604,6 +1604,7 @@ private fun MobileConsoleApp(
                 error = state.inspectedSubagentError,
                 onRefresh = store::refreshInspectedSubagent,
                 onClose = store::closeSubagentInspector,
+                controls = { SubagentControls(state, store, inspectedSub.id) },
             )
         }
 
@@ -2520,6 +2521,7 @@ private fun MobileActiveConversationSection(
                         onLoadOlder = { store.loadOlderHistory(activeKey) },
                         questionHostId = state.effectiveActiveHostId,
                         onAnswerQuestion = store::answerQuestion,
+                        forkPointStore = store.takeIf { state.canForkActiveMessage },
                         onCancelQueuedPrompt = store::cancelQueuedPrompt,
                         onClearQueuedPrompts = store::clearQueuedPrompts,
                         onEditQueuedPrompt = store::editQueuedPrompt,

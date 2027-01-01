@@ -6,9 +6,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
@@ -145,7 +148,8 @@ internal fun Modifier.mobileConversationSelection(
     onDragStateChange: (MobileActiveDragState?) -> Unit,
     onAutoScrollVelocityChange: (Float) -> Unit,
     onUpdateAutoScrollTarget: (fixedAnchor: DocTextPosition?, baseSpan: Pair<DocTextPosition, DocTextPosition>?, aimRoot: Offset?) -> Unit,
-): Modifier = this.pointerInput(sessionKey, controller, density.density) {
+    onHeldUserBubble: ((String?) -> Unit)? = null,
+): Modifier = this.pointerInput(sessionKey, controller, density.density, onHeldUserBubble) {
     val pxDensity = density.density.coerceAtLeast(1f)
     val handleRadiusPx = MOBILE_HANDLE_RADIUS_DP * pxDensity
     val handleHitRadiusPx = MOBILE_HANDLE_HIT_RADIUS_DP * pxDensity
@@ -190,6 +194,7 @@ internal fun Modifier.mobileConversationSelection(
             if (pressedChanges.size != 1) continue
             val down = pressedChanges.first()
             val downRoot = toRoot(down.position)
+            onHeldUserBubble?.invoke(null)
             if (controller.isPointInExcludedRegion(downRoot)) continue
 
             // Path A: Active selection handle drag (consumed immediately in Initial pass so
@@ -273,13 +278,16 @@ internal fun Modifier.mobileConversationSelection(
             // Path B: Press outside handles — never consume Press so links, buttons, and scrolls
             // behave natively; escalate into selection mode only on confirmed long-press.
             val directHit = controller.hitTestPosition(downRoot, strictDirectHitOnly = true)
+            val bubbleKey = if (directHit == null && onHeldUserBubble != null) {
+                controller.hitTestMessageKey(downRoot)?.takeIf(ConversationSelectionKeys::isUserMessage)
+            } else null
             val touchSlop = viewConfiguration.touchSlop
             val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
             val downTime = down.uptimeMillis
             var lastSeenTime = downTime
             var longPressTriggered = false
 
-            if (directHit != null) {
+            if (directHit != null || bubbleKey != null) {
                 while (true) {
                     val elapsed = (lastSeenTime - downTime).coerceAtLeast(0L)
                     val remaining = longPressTimeoutMs - elapsed
@@ -335,6 +343,17 @@ internal fun Modifier.mobileConversationSelection(
                 }
             }
 
+            if (longPressTriggered && bubbleKey != null) {
+                // Padding and attachment-only bubbles have no text hit; the bubble still has an exact message ID.
+                controller.clearSelection()
+                runCatching { hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress) }
+                onDismissKeyboard()
+                if (!controller.selectEntireMessage(bubbleKey)) onHeldUserBubble?.invoke(bubbleKey)
+                do {
+                    val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    ch.consume()
+                } while (ch.pressed)
+            }
             if (longPressTriggered && directHit != null) {
                 val baseSpan = controller.selectTouchWordAt(directHit)
                 if (baseSpan != null) {
@@ -598,12 +617,13 @@ internal fun MobileSelectionDragPreviewPill(
 @Composable
 internal fun MobileSelectionActionBar(
     controller: ConversationSelectionController,
-    stats: SelectionSummaryStats,
+    stats: SelectionSummaryStats?,
     onCopySmart: () -> Boolean,
     onCopyMarkdown: () -> Boolean,
     onSelectEntireMessage: (String) -> Unit,
     onSelectAllConversation: () -> Unit,
     onClear: () -> Unit,
+    onForkBefore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val primaryMsg = controller.primarySelectedMessage()
@@ -611,11 +631,12 @@ internal fun MobileSelectionActionBar(
     val isEntireConversationSelected = controller.isEntireConversationSelected()
     val showMarkdownCopy = controller.selectionContainsAssistantMarkdown()
     val showSelectEntireMsg = primaryMsg != null && !isEntirePrimaryMsgSelected
-    val showSelectAllConversation = !showSelectEntireMsg &&
+    val showSelectAllConversation = stats != null && !showSelectEntireMsg &&
         !isEntireConversationSelected &&
         controller.selectableMessageCount > 1
 
     val summaryCaption = when {
+        stats == null -> null
         stats.spansMultipleMessages -> "已选 ${stats.messageCount} 条对话 · ${stats.charCount} 字"
         isEntirePrimaryMsgSelected -> {
             val roleLabel = when (primaryMsg.role) {
@@ -661,20 +682,22 @@ internal fun MobileSelectionActionBar(
                 )
             }
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                MobileSelectionBarButton(
-                    icon = Icons.Rounded.ContentCopy,
-                    label = "复制",
-                    accent = true,
-                    testTag = "mobile_selection_copy_btn",
-                    onClick = {
-                        if (onCopySmart()) {
-                            onClear()
-                        }
-                    },
-                )
+                if (stats != null) {
+                    MobileSelectionBarButton(
+                        icon = Icons.Rounded.ContentCopy, label = "复制", accent = true,
+                        testTag = "mobile_selection_copy_btn", onClick = { if (onCopySmart()) onClear() },
+                    )
+                }
+                if (onForkBefore != null) {
+                    MobileSelectionBarButton(
+                        icon = Icons.Rounded.AccountTree, label = "从这里开分支", accent = false,
+                        testTag = "mobile_fork_message", onClick = onForkBefore,
+                    )
+                }
 
                 if (showMarkdownCopy) {
                     MobileSelectionBarButton(

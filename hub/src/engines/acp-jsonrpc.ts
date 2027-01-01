@@ -101,7 +101,7 @@ export class StdioJsonRpcProcess {
     })
   }
 
-  request(method: string, params: unknown, timeoutMs = 60_000): Promise<unknown> {
+  request(method: string, params: unknown, timeoutMs = 60_000, onResult?: (result: unknown) => void): Promise<unknown> {
     const id = this.nextId++
     return new Promise<unknown>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -112,7 +112,11 @@ export class StdioJsonRpcProcess {
         }, timeoutMs)
         timer.unref?.()
       }
-      this.pending.set(id, { resolve, reject, timer })
+      // Run boundary hooks before the next frame, even when the reply and notifications
+      // arrive in one stdout chunk (Promise continuations run after the whole chunk).
+      this.pending.set(id, { resolve: result => {
+        try { onResult?.(result); resolve(result) } catch (err) { reject(err) }
+      }, reject, timer })
       try {
         this.write({ jsonrpc: '2.0', id, method, params })
       } catch (err) {

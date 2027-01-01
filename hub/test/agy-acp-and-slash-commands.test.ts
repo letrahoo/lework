@@ -426,7 +426,7 @@ describe('AGY native ACP adapter, elicitation ask_question & slash commands', ()
     const diffUpdate = emitted.find(e => e.type === 'tool.update' && e.toolCallId === 'tc_edit')
     expect(diffUpdate).toMatchObject({
       status: 'completed',
-      output: '已更新 src/app.ts (+2 / -1 行)',
+      output: '已更新 src/app.ts (+1 / -0 行)',
     })
 
     // Assistant reply verifies live switches + native image block

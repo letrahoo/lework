@@ -180,6 +180,11 @@ interface ManagedSession {
   ownerSubject?: string
 }
 
+function hasWorkingSubagents(session: ManagedSession): boolean {
+  return session.handle?.liveSubagents?.list().some(({ summary }) =>
+    summary.state === 'running' || summary.state === 'waiting_permission') ?? false
+}
+
 const FORK_HOT_MIN_CHARS_FOR_LLM = 8_000
 const FORK_HOT_MIN_MESSAGES_FOR_LLM = 6
 const FORK_HOT_LLM_TIMEOUT_MS = 5_500
@@ -471,6 +476,10 @@ export class SessionManager {
 
   canViewerAccessSession(sessionId: string, viewerInput: ViewerIdentity | ViewerRole = 'owner'): boolean {
     const viewer = normalizeViewerIdentity(viewerInput)
+    if (sessionId.startsWith('live:claude-subagent:')) {
+      const parent = this.liveSubagentParent(sessionId)
+      return viewer.role === 'owner' && !!parent && this.canViewerAccessSession(parent.meta.id, viewer)
+    }
     if (sessionId.startsWith('host:')) return viewer.role === 'owner'
     return this.resolveSessionOwnerSubject(sessionId) === viewer.subject
   }
@@ -581,7 +590,7 @@ export class SessionManager {
     if (
       managed.meta.state === 'running' ||
       managed.meta.state === 'waiting_permission' ||
-      managed.queuedTurns.length > 0
+      managed.queuedTurns.length > 0 || hasWorkingSubagents(managed)
     ) {
       return
     }
@@ -611,16 +620,42 @@ export class SessionManager {
     return false
   }
 
+  private liveSubagentCallbacks(parent: ManagedSession) {
+    const current = () => !parent.closed && this.sessions.get(parent.meta.id) === parent
+    return {
+      onLiveSubagentsChanged: () => {
+        if (!current() || !parent.handle) return
+        parent.meta = this.decorateManagedMeta(parent)
+        this.callbacks.onSessionUpdated(parent.meta)
+      },
+      onLiveSubagentEvent: (event: AgentEvent) => {
+        if (current() && parent.handle?.liveSubagents?.snapshot(event.sessionId)) this.callbacks.onEvent(event)
+      },
+    }
+  }
+
+  private liveSubagentParent(id: string): ManagedSession | undefined {
+    if (!id.startsWith('live:claude-subagent:')) return undefined
+    return [...this.sessions.values()].find(s => !s.closed && s.handle?.liveSubagents?.snapshot(id))
+  }
+
   private decorateManagedMeta(managed: ManagedSession): SessionMeta {
-    const subagents = managed.nativeId
-      ? this.hostInspector.getDiscoveredSubagents(`host:${managed.meta.engineId}:${managed.nativeId}`)
-      : undefined
+    const disk = managed.nativeId
+      ? this.hostInspector.getDiscoveredSubagents(`host:${managed.meta.engineId}:${managed.nativeId}`) ?? [] : []
+    const live = !managed.closed ? managed.handle?.liveSubagents?.list() ?? [] : []
+    const replaced = new Set(live.map(s => s.historyId))
+    const writable = managed.ownerRole === 'owner' && this.metaStore.get(managed.meta.id)?.archived !== true
+    const diskById = new Map(disk.map(s => [s.id, s]))
+    const subagents = [...live.map(({ summary, historyId }) => ({
+      ...(historyId ? diskById.get(historyId) : undefined), // Retain host step counts when the RFD has none.
+      ...summary, stopToken: writable ? summary.stopToken : undefined,
+    })), ...disk.filter(s => !replaced.has(s.id))]
     const decorated = this.metaStore.applyToMeta({
       ...managed.meta,
       title: managed.autoTitle,
       cwd: managed.originalCwd ?? managed.meta.cwd,
       ...(managed.originalWorkspaces !== undefined ? { workspaces: managed.originalWorkspaces } : {}),
-      ...(subagents && subagents.length > 0 ? { subagents } : {}),
+      subagents: subagents.length ? subagents : undefined,
     })
     if (!this.tasks.has(managed.meta.id)) return decorated
     return {
@@ -667,6 +702,11 @@ export class SessionManager {
 
   private decorateRestoredMeta(record: TaskRecord): SessionMeta {
     const meta = this.metaStore.applyToMeta(record.meta)
+    // Persisted projections carry no authority; live IDs only resolve in their issuing process.
+    if (meta.engineId === 'claude') {
+      const native = this.resolveTaskResumeNativeId(meta.id, meta.engineId, record)
+      return { ...meta, subagents: native ? this.hostInspector.getDiscoveredSubagents(`host:claude:${native}`) : undefined }
+    }
     if (meta.engineId !== 'codex') return meta
     const nativeId = this.resolveTaskResumeNativeId(meta.id, meta.engineId, record)
     if (!nativeId) return meta
@@ -966,6 +1006,7 @@ export class SessionManager {
         resumeNativeId: params.resumeNativeId,
         env: extraEnv,
         ...mcpBindings,
+        ...this.liveSubagentCallbacks(managed),
         emit: body => this.appendEvent(managed, body),
         onModelsChanged: (currentModel, models) => {
           if (managed.closed) return
@@ -1070,7 +1111,10 @@ export class SessionManager {
     }
   }
 
-  private assertCodexThreadWritable(sessionId: string): void {
+  private assertThreadWritable(sessionId: string): void {
+    if (sessionId.startsWith('host:claude-subagent:') || sessionId.startsWith('live:claude-subagent:')) {
+      throw new HubRpcError(ErrorCode.Conflict, '子任务不能作为主会话操作。')
+    }
     if (!sessionId.startsWith('host:codex:') || this.sessions.has(sessionId) || this.tasks.has(sessionId)) return
     // A stale sidebar can send before the first session.list after a Hub restart.
     if (this.hostInspector.getHostSession(sessionId) && this.hostInspector.isSubagentSession(sessionId)) {
@@ -1095,7 +1139,7 @@ export class SessionManager {
       allowedWorkspaceRoots?: string[]
     },
   ): Promise<{ turnId: string }> {
-    this.assertCodexThreadWritable(sessionId)
+    this.assertThreadWritable(sessionId)
     if (this.dispatching.has(sessionId)) {
       throw new HubRpcError(ErrorCode.Conflict, '上一条消息正在发送，请稍后重试。')
     }
@@ -1657,6 +1701,7 @@ export class SessionManager {
       ...(resumeNativeId ? { resumeNativeId } : {}),
       env,
       ...mcpBindings,
+      ...this.liveSubagentCallbacks(next),
       emit: body => {
         if (next.closed) return
         if (committed) this.appendEvent(next, body)
@@ -1756,6 +1801,7 @@ export class SessionManager {
         resumeNativeId: managed.nativeId,
         env: managed.extraEnv,
         ...mcpBindings,
+        ...this.liveSubagentCallbacks(managed),
         emit: body => this.appendEvent(managed, body),
         onModelsChanged: (currentModel, models) => {
           if (managed.closed) return
@@ -2106,7 +2152,22 @@ export class SessionManager {
     return sweepExpiredArchivedAttachments(this.metaStore, retentionMs, now)
   }
 
+  async stopSubagent(sessionId: string, subagentId: string, token: string, viewer: ViewerIdentity): Promise<void> {
+    this.assertViewerCanAccessSession(sessionId, viewer)
+    // Native host CLI sessions are owner-controlled. Never open a saved task, resolve an alias,
+    // or pass the supplied ID to cancel() (which also clears the parent's queue).
+    if (viewer.role !== 'owner') throw new HubRpcError(ErrorCode.Unauthorized, '当前身份无权停止此子任务。')
+    const parent = this.sessions.get(sessionId)
+    if (!parent || parent.closed || parent.meta.archived || !parent.handle?.isAlive?.() || !parent.handle.liveSubagents ||
+        sessionId === subagentId) throw new HubRpcError(ErrorCode.Conflict, '当前会话没有可控制的实时子任务。')
+    try { await parent.handle.liveSubagents.stop(subagentId, token) }
+    catch (err) { throw new HubRpcError(ErrorCode.Conflict, err instanceof Error ? err.message : '未确认子任务已停止。') }
+  }
+
   async cancel(sessionId: string): Promise<void> {
+    if (sessionId.startsWith('live:claude-subagent:') || sessionId.startsWith('host:claude-subagent:')) {
+      throw new HubRpcError(ErrorCode.Conflict, '子任务不能作为主会话停止。请在子任务详情中操作。')
+    }
     const opening = this.openingEngine.get(sessionId)
     opening?.abort()
     if (opening && !this.sessions.has(sessionId)) return
@@ -2447,6 +2508,14 @@ export class SessionManager {
     optionIds?: string[],
   ): Promise<void> {
     const managed = this.sessions.get(sessionId)
+    if (sessionId.startsWith('live:claude-subagent:')) {
+      const parent = this.liveSubagentParent(sessionId)
+      if (!parent || parent.meta.archived) throw new HubRpcError(ErrorCode.Conflict, '该子任务不再接受确认。')
+      try { await parent.handle.respondPermission(requestId, optionId, customInput, optionIds, sessionId) }
+      catch (err) { throw new HubRpcError(ErrorCode.InvalidParams, err instanceof Error ? err.message : '该确认请求已失效。') }
+      return
+    }
+    if (sessionId.startsWith('host:claude-subagent:')) throw new HubRpcError(ErrorCode.Conflict, '历史子任务仅供查看。')
     if (!this.tasks.has(sessionId) && (!managed || requestId.startsWith('tty_perm_')) && sessionId.startsWith('host:')) {
       try {
         await this.hostInspector.respondHostPermission(sessionId, requestId, optionId, customInput, optionIds)
@@ -2738,7 +2807,7 @@ export class SessionManager {
     sessionId: string,
     opts?: { allowedWorkspaceRoots?: string[] },
   ): Promise<ManagedSession> {
-    this.assertCodexThreadWritable(sessionId)
+    this.assertThreadWritable(sessionId)
     const existing = this.sessions.get(sessionId)
     if (existing) return existing
     const saved = this.tasks.get(sessionId)
@@ -2807,7 +2876,9 @@ export class SessionManager {
 
     if (managed) {
       const meta = this.decorateManagedMeta(managed)
-      const events = saved ? this.history.events(sessionId) : managed.events
+      const events = saved ? this.history.events(sessionId) : managed.baseSeq > 0
+        ? [...this.history.events(sessionId).filter(e => e.seq < managed.baseSeq), ...managed.events]
+        : managed.events
       return {
         meta,
         events,
@@ -2847,6 +2918,53 @@ export class SessionManager {
     }
 
     throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
+  }
+
+  private async withMessageForkPoints<T>(
+    source: ReturnType<SessionManager['loadSessionSourceForFork']>, allowedRoots: string[] | undefined,
+    visit: (points: ReadonlyMap<string, string>, fork: (cursorId: string) => Promise<string>) => Promise<T>,
+  ): Promise<T> {
+    const { meta, managed, events } = source
+    const adapter = this.adapters.get(meta.engineId)
+    const nativeId = this.resolveTaskResumeNativeId(meta.id, meta.engineId, this.tasks.get(meta.id), managed)
+    if (!adapter?.withForkCursors || !nativeId || meta.state === 'running' || meta.state === 'waiting_permission' ||
+        events[0]?.seq !== 0 || !events.some(e => e.type === 'message.user')) {
+      return visit(new Map(), async () => { throw new HubRpcError(ErrorCode.Conflict, '当前会话没有可用的分支位置。') })
+    }
+    const cwd = resolveAllowedWorkspacePath(managed?.handle?.cwd ?? meta.cwd, allowedRoots ?? [...this.getWorkspaceRoots(), getManagedWorktreesRoot()])
+    return adapter.withForkCursors(nativeId, cwd, async (native, fork) => {
+      // Disk-backed user events use the native UUID; Hub turns instead carry an opaque live cursor
+      // observed at insertion. Join it against this exact native replay, never against message text.
+      const replayIds = new Set(native.values())
+      const live = new Map<string, string>()
+      for (const e of events) if (e.type === 'turn.done') {
+        const id = e.forkCursorIds?.findLast(id => replayIds.has(id))
+        if (id) live.set(`u_${e.turnId}`, id)
+      }
+      const points = new Map<string, string>()
+      const seen = new Set<string>()
+      for (const e of events) if (e.type === 'message.user') {
+        const id = native.get(e.messageId) ?? live.get(e.messageId)
+        if (id && !seen.has(e.messageId)) points.set(e.messageId, id)
+        else points.delete(e.messageId)
+        seen.add(e.messageId)
+      }
+      return visit(points, fork)
+    })
+  }
+
+  private readonly forkPointReads = new Map<string, Promise<string[]>>()
+
+  async listForkPoints(sessionId: string, allowedRoots?: string[]): Promise<string[]> {
+    // Several devices may open the same timeline. Bound concurrent native readers, and never
+    // share a result across workspace scopes. Executing a fork always performs its own fresh read.
+    const key = JSON.stringify([sessionId, allowedRoots ?? [...this.getWorkspaceRoots(), getManagedWorktreesRoot()]])
+    const pending = this.forkPointReads.get(key)
+    if (pending) return pending
+    if (this.forkPointReads.size >= 4) throw new HubRpcError(ErrorCode.Conflict, '正在读取其他会话，请稍后重试。')
+    const request = this.withMessageForkPoints(this.loadSessionSourceForFork(sessionId), allowedRoots, async points => [...points.keys()])
+    this.forkPointReads.set(key, request)
+    try { return await request } finally { this.forkPointReads.delete(key) }
   }
 
   private isNativeForkAvailableForSource(source: {
@@ -2952,13 +3070,16 @@ export class SessionManager {
     )
 
     const effectiveStrategy: SessionForkStrategy =
-      params.strategy ??
+      params.strategy ?? (params.beforeMessageId !== undefined ? 'native' : undefined) ??
       (hasMemoryOptions
         ? 'memory'
         : this.isNativeForkAvailableForSource(source)
           ? 'native'
           : 'memory')
 
+    if (params.beforeMessageId !== undefined && (effectiveStrategy !== 'native' || params.memory !== undefined)) {
+      throw new HubRpcError(ErrorCode.InvalidParams, '从历史消息之前创建分支不支持压缩记忆。')
+    }
     if (effectiveStrategy === 'native') {
       if (wantsCrossEngine) {
         throw new HubRpcError(
@@ -2973,7 +3094,31 @@ export class SessionManager {
       // Check runtime native-fork capability; if the engine or live ACP session doesn't expose
       // native fork (e.g. older Claude/AGY ACP without `session/fork`), fall back cleanly to fast
       // memory fork instead of failing the user's send.
-      if (this.isNativeForkAvailableForSource(source)) {
+      let childSource: Pick<ManagedSession, 'meta' | 'events' | 'ownerRole' | 'ownerSubject' | 'ownerTokenKid' | 'providerId'> = source
+      let forkedNativeId: string | undefined
+      if (params.beforeMessageId !== undefined) {
+        const beforeId = params.beforeMessageId
+        const cut = source.events.findIndex(e => e.type === 'message.user' && e.messageId === beforeId)
+        if (cut < 0) throw new HubRpcError(ErrorCode.InvalidParams, '这条消息不在原会话中。')
+        childSource = { ...source, events: source.events.slice(0, cut) }
+        const sourceSeq = source.meta.lastSeq
+        try {
+          forkedNativeId = await this.withMessageForkPoints(source, opts?.allowedWorkspaceRoots, async (points, fork) => {
+            const cursorId = points.get(beforeId)
+            if (!cursorId) throw new HubRpcError(ErrorCode.Conflict, '这条消息已没有可用的分支位置，请返回原会话刷新。')
+            const latest = this.loadSessionSourceForFork(params.sessionId)
+            if (latest.managed !== source.managed || latest.meta.engineId !== source.meta.engineId || latest.meta.lastSeq !== sourceSeq ||
+                latest.meta.state === 'running' || latest.meta.state === 'waiting_permission') {
+              throw new HubRpcError(ErrorCode.Conflict, '原会话已变化，请稍后重试。')
+            }
+            return fork(cursorId)
+          })
+        } catch (err) {
+          if (err instanceof HubRpcError) throw err
+          throw new HubRpcError(ErrorCode.EngineError, formatEngineTurnError(err))
+        }
+        if (!forkedNativeId) throw new HubRpcError(ErrorCode.EngineError, '引擎未创建独立会话。')
+      } else if (this.isNativeForkAvailableForSource(source)) {
         const managed = await this.ensureLiveSessionForControl(params.sessionId, {
           ...(opts?.allowedWorkspaceRoots !== undefined
             ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
@@ -2987,72 +3132,40 @@ export class SessionManager {
           (typeof managed.handle.supportsNativeFork !== 'function' || managed.handle.supportsNativeFork())
 
         if (liveSupportsFork) {
-          let forkedNativeId: string | undefined
-          let fallbackToMemory = false
           try {
-            const forked = await managed.handle.fork!()
-            forkedNativeId = forked.nativeSessionId
+            forkedNativeId = (await managed.handle.fork!()).nativeSessionId
+            childSource = managed
           } catch (err) {
-            if (isNativeForkUnsupportedError(err)) {
-              fallbackToMemory = true
-            } else {
-              throw new HubRpcError(ErrorCode.EngineError, formatEngineTurnError(err))
-            }
-          }
-
-          if (!fallbackToMemory && forkedNativeId) {
-            const now = Date.now()
-            const forkedSessionId = `sess_${crypto.randomBytes(8).toString('hex')}`
-            const resolvedTitle =
-              params.title?.trim() || suggestForkSessionTitle(managed.meta.title, 'native', cleanFocus)
-            const forkedFrom: SessionForkOrigin = {
-              parentSessionId: params.sessionId,
-              parentTitle: managed.meta.title,
-              parentEngineId: managed.meta.engineId,
-              strategy: 'native',
-              ...(cleanFocus ? { focus: cleanFocus } : {}),
-              compressedAt: now,
-            }
-            const seedEvents = managed.events.map((ev, index) => ({
-              ...ev,
-              seq: index,
-              sessionId: forkedSessionId,
-            }))
-            const forkedMeta = await this.createSession({
-              engineId: managed.meta.engineId,
-              cwd: managed.meta.cwd,
-              workspaces: managed.meta.workspaces,
-              title: resolvedTitle,
-              providerId: params.providerId ?? managed.providerId ?? managed.meta.providerId,
-              modelId: params.modelId ?? managed.meta.model,
-              reasoningEffort: params.reasoningEffort ?? managed.meta.reasoningEffort,
-              mode: params.mode ?? managed.meta.mode,
-              forkedFrom,
-              ...(managed.meta.topicId ? { topicId: managed.meta.topicId } : {}),
-              ...(managed.meta.topicId && managed.meta.topicRole ? { topicRole: managed.meta.topicRole } : {}),
-              fixedSessionId: forkedSessionId,
-              resumeNativeId: forkedNativeId,
-              seedEvents,
-              viewerRole: managed.ownerRole,
-              viewerSubject: managed.ownerSubject,
-              tokenKid: managed.ownerTokenKid,
-              ...(opts?.allowedWorkspaceRoots !== undefined
-                ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
-                : {}),
-            })
-            const cleanInitialPrompt = params.initialPrompt?.trim()
-            if (cleanInitialPrompt) {
-              await this.prompt(forkedSessionId, cleanInitialPrompt, {
-                turnContext: opts?.turnContext,
-                ...(opts?.allowedWorkspaceRoots !== undefined
-                  ? { allowedWorkspaceRoots: opts.allowedWorkspaceRoots }
-                  : {}),
-              })
-            }
-            const finalMeta = this.sessions.get(forkedSessionId)?.meta ?? forkedMeta
-            return { session: finalMeta, strategy: 'native' }
+            if (!isNativeForkUnsupportedError(err)) throw new HubRpcError(ErrorCode.EngineError, formatEngineTurnError(err))
           }
         }
+      }
+      if (forkedNativeId) {
+        const { meta, events, providerId, ownerRole, ownerSubject, ownerTokenKid } = childSource
+        const forkedSessionId = `sess_${crypto.randomBytes(8).toString('hex')}`
+        const forkedMeta = await this.createSession({
+          engineId: meta.engineId,
+          cwd: meta.cwd,
+          workspaces: meta.workspaces,
+          title: params.title?.trim() || suggestForkSessionTitle(meta.title, 'native', cleanFocus),
+          providerId: params.providerId ?? providerId ?? meta.providerId,
+          modelId: params.modelId ?? meta.model,
+          reasoningEffort: params.reasoningEffort ?? meta.reasoningEffort,
+          mode: params.mode ?? meta.mode,
+          forkedFrom: {
+            parentSessionId: params.sessionId, parentTitle: meta.title, parentEngineId: meta.engineId,
+            strategy: 'native', ...(cleanFocus ? { focus: cleanFocus } : {}), compressedAt: Date.now(),
+          },
+          ...(meta.topicId ? { topicId: meta.topicId, topicRole: meta.topicRole } : {}),
+          fixedSessionId: forkedSessionId,
+          resumeNativeId: forkedNativeId,
+          seedEvents: events.map((ev, seq) => ({ ...ev, seq, sessionId: forkedSessionId })),
+          viewerRole: ownerRole, viewerSubject: ownerSubject, tokenKid: ownerTokenKid,
+          allowedWorkspaceRoots: opts?.allowedWorkspaceRoots,
+        })
+        const cleanInitialPrompt = params.initialPrompt?.trim()
+        if (cleanInitialPrompt) await this.prompt(forkedSessionId, cleanInitialPrompt, opts)
+        return { session: this.sessions.get(forkedSessionId)?.meta ?? forkedMeta, strategy: 'native' }
       }
     }
 
@@ -4024,7 +4137,7 @@ export class SessionManager {
     sessionId: string,
     opts: { releaseIdleHandle: boolean },
   ): Promise<PreparedSessionTerminalContext> {
-    if (opts.releaseIdleHandle) this.assertCodexThreadWritable(sessionId)
+    if (opts.releaseIdleHandle) this.assertThreadWritable(sessionId)
     const allowedRoots = [...new Set([...this.getWorkspaceRoots(), getManagedWorktreesRoot()])]
     const managed = this.sessions.get(sessionId)
 
@@ -4059,7 +4172,7 @@ export class SessionManager {
       const isBusy =
         managed.meta.state === 'running' ||
         managed.meta.state === 'waiting_permission' ||
-        managed.queuedTurns.length > 0
+        managed.queuedTurns.length > 0 || hasWorkingSubagents(managed)
       const hostAliasId =
         managed.nativeId && !sessionId.startsWith('host:')
           ? `host:${managed.meta.engineId}:${managed.nativeId}`
@@ -4343,6 +4456,11 @@ export class SessionManager {
     hasMoreAfter: boolean
     latestPlan?: PlanEntry[]
   } {
+    if (sessionId.startsWith('live:claude-subagent:')) {
+      const child = this.liveSubagentParent(sessionId)?.handle.liveSubagents?.snapshot(sessionId)
+      if (!child) throw new HubRpcError(ErrorCode.NotFound, '实时子任务连接已结束，请从主会话查看历史记录。')
+      return sliceSessionWindow(child.session, child.events, afterSeq, child.events[0]?.seq ?? 0, opts)
+    }
     let managed = this.sessions.get(sessionId)
     const task = this.tasks.get(sessionId)
     if (task) {
@@ -4550,8 +4668,10 @@ export class SessionManager {
           type: 'turn.done',
           turnId: normalizedBody.turnId,
           stopReason: 'cancelled',
+          ...(normalizedBody.forkCursorIds ? { forkCursorIds: normalizedBody.forkCursorIds } : {}),
         }
-      } else if (normalizedBody.stopReason === 'error' || normalizedBody.stopReason === 'cancelled') {
+      } else if (normalizedBody.stopReason !== 'end_turn') {
+        // An incomplete turn must not mark its topic as finished or silently drain queued follow-ups.
         managed.activeTurnFailed = true
       }
       managed.activeTurnDoneEmitted = true

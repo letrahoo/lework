@@ -1,4 +1,5 @@
 import type { ModelOption, PermissionOption, ReasoningEffort } from '@lework/protocol'
+import { diffLines } from 'diff'
 import { isTrustedBrowserMcpTool } from '../browser/providers.ts'
 import type { BrowserMcpConnectionInfo } from '../browser/types.ts'
 import { isTrustedReadOnlyControlMcpTool } from '../control-mcp/tools.ts'
@@ -57,6 +58,8 @@ export interface PendingAcpElicitation {
 export interface AcpTurnUsage {
   inputTokens?: number
   outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -542,10 +545,14 @@ export function extractAcpTurnUsage(payload: Record<string, unknown> | null | un
     const outputTokens = asPositiveInt(
       src.outputTokens ?? src.output_tokens,
     )
-    if (inputTokens !== undefined || outputTokens !== undefined) {
+    const cacheReadTokens = asPositiveInt(src.cachedInputTokens ?? src.cachedReadTokens ?? src.cache_read_input_tokens)
+    const cacheWriteTokens = asPositiveInt(src.cachedWriteTokens ?? src.cache_creation_input_tokens)
+    if (inputTokens !== undefined || outputTokens !== undefined || cacheReadTokens !== undefined || cacheWriteTokens !== undefined) {
       return {
         ...(inputTokens !== undefined ? { inputTokens } : {}),
         ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+        ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
       }
     }
   }
@@ -572,11 +579,19 @@ export function extractAcpToolOutput(update: Record<string, unknown>): string | 
       if (!obj) continue
       if (obj.type === 'diff') {
         const diffPath = typeof obj.path === 'string' ? obj.path : 'file'
-        const newText = typeof obj.newText === 'string' ? obj.newText : ''
-        const oldText = typeof obj.oldText === 'string' ? obj.oldText : ''
-        const added = newText ? newText.split('\n').length : 0
-        const removed = oldText ? oldText.split('\n').length : 0
-        parts.push(`已更新 ${diffPath} (+${added} / -${removed} 行)`)
+        const oldText = obj.oldText ?? '' // null is a newly created file in ACP
+        const newText = obj.newText
+        // A big rewrite must not hold the Hub event loop or invent a count from the full file sizes.
+        const changes = typeof oldText === 'string' && typeof newText === 'string' &&
+          oldText.length + newText.length <= 256 * 1024
+          ? diffLines(oldText, newText, { stripTrailingCr: true, ignoreNewlineAtEof: true, maxEditLength: 1200, timeout: 20 })
+          : undefined
+        let added = 0, removed = 0
+        for (const change of changes ?? []) {
+          if (change.added) added += change.count
+          if (change.removed) removed += change.count
+        }
+        parts.push(changes ? `已更新 ${diffPath} (+${added} / -${removed} 行)` : `已更新 ${diffPath}`)
       } else if (typeof obj.text === 'string') {
         parts.push(obj.text)
       } else {

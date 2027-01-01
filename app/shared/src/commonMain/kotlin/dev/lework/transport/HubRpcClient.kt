@@ -289,6 +289,8 @@ interface HubTransport {
     suspend fun answerQuestion(sessionId: String, messageId: String, text: String)
 
     suspend fun cancelSession(sessionId: String)
+    suspend fun stopSubagent(sessionId: String, subagentId: String, stopToken: String): Unit =
+        throw UnsupportedOperationException("当前主机不支持停止子任务。")
     suspend fun cancelQueuedPrompt(
         sessionId: String,
         index: Int? = null,
@@ -330,7 +332,9 @@ interface HubTransport {
     suspend fun forkSession(sessionId: String, title: String? = null): SessionMeta {
         throw UnsupportedOperationException("session.fork not implemented in this transport")
     }
+    suspend fun listForkPoints(sessionId: String): List<String> = emptyList()
     suspend fun forkSession(params: SessionForkParams): SessionForkResult {
+        check(params.beforeMessageId == null) { "当前主机不支持从这条消息之前开启分支。" }
         return SessionForkResult(session = forkSession(params.sessionId, params.title))
     }
     suspend fun listProviders(): ProviderListResult = ProviderListResult()
@@ -1324,6 +1328,11 @@ class HubRpcClient(
         call<OkResult>("session.cancel", encodeParams(SessionCancelParams(sessionId = sessionId)))
     }
 
+    override suspend fun stopSubagent(sessionId: String, subagentId: String, stopToken: String) {
+        val result = call<OkResult>("session.stopSubagent", encodeParams(SessionStopSubagentParams(sessionId, subagentId, stopToken)))
+        check(result.ok) { "未确认子任务已停止。" }
+    }
+
     override suspend fun cancelQueuedPrompt(
         sessionId: String,
         index: Int?,
@@ -1424,11 +1433,12 @@ class HubRpcClient(
     override suspend fun forkSession(sessionId: String, title: String?): SessionMeta =
         forkSession(SessionForkParams(sessionId = sessionId, title = title)).session
 
+    override suspend fun listForkPoints(sessionId: String): List<String> =
+        call<SessionForkPointsResult>("session.forkPoints", encodeParams(SessionForkParams(sessionId)), timeoutMs = 45_000L).messageIds
+
     override suspend fun forkSession(params: SessionForkParams): SessionForkResult =
-        call<SessionForkResult>(
-            "session.fork",
-            encodeParams(params),
-        )
+        if (params.beforeMessageId == null) call("session.fork", encodeParams(params))
+        else call("session.forkAt", encodeParams(params), timeoutMs = 150_000L)
 
     override suspend fun listProviders(): ProviderListResult =
         call("provider.list")

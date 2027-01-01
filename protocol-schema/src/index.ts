@@ -487,6 +487,8 @@ export const SubagentSummary = z.object({
   depth: z.number().int().nonnegative().optional(),
   stepsDone: z.number().int().nonnegative().optional(),
   stepsTotal: z.number().int().nonnegative().optional(),
+  // Only the live handle grants this for the current delegation; never infer it from state.
+  stopToken: z.string().min(1).max(128).optional(),
 })
 export type SubagentSummary = z.infer<typeof SubagentSummary>
 
@@ -498,6 +500,7 @@ export const AutomationSessionRef = z.object({
 export type AutomationSessionRef = z.infer<typeof AutomationSessionRef>
 
 export const SESSION_MEMORY_FORK_CAPABILITY = 'feature.session-memory-fork.v1'
+export const SESSION_CURSOR_FORK_CAPABILITY = 'feature.session-cursor-fork.v1'
 
 export const SessionForkStrategy = z.enum(['memory', 'native'])
 export type SessionForkStrategy = z.infer<typeof SessionForkStrategy>
@@ -549,6 +552,8 @@ export const SessionForkParams = z.object({
   reasoningEffort: ReasoningEffort.optional(),
   mode: SessionMode.optional(),
   initialPrompt: z.string().max(200_000).optional(),
+  /** Exact Hub timeline identity. Never fall back to the end of the session or a memory fork. */
+  beforeMessageId: z.string().min(1).max(256).optional(),
 })
 export type SessionForkParams = z.infer<typeof SessionForkParams>
 
@@ -1087,11 +1092,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
     cacheReadTokens: z.number().int().optional(),
     cacheWriteTokens: z.number().int().optional(),
     contextWindow: z.number().int().optional(),
+    // Current occupancy paired with contextWindow, not billable input for this turn.
+    contextTokens: z.number().int().nonnegative().optional(),
     costUsd: z.number().optional(),
   }),
   z.object({
     ...base, type: z.literal('turn.done'), turnId: z.string(),
-    stopReason: z.enum(['end_turn', 'cancelled', 'max_tokens', 'refusal', 'error']), error: z.string().optional(),
+    // v1 announces a local prompt's cursor after the preceding entity. A replay must confirm it before use.
+    forkCursorIds: z.array(z.string().min(1).max(256)).max(8).optional(),
+    stopReason: z.enum(['end_turn', 'cancelled', 'max_tokens', 'max_turn_requests', 'refusal', 'error']), error: z.string().optional(),
   }),
   z.object({ ...base, type: z.literal('error'), message: z.string() }),
 ])
@@ -2266,6 +2275,14 @@ export const Methods = {
     params: z.object({ sessionId: z.string() }),
     result: z.object({ ok: z.literal(true) }),
   },
+  'session.stopSubagent': {
+    params: z.object({
+      sessionId: z.string().min(1).max(256),
+      subagentId: z.string().min(1).max(512),
+      stopToken: z.string().min(1).max(128),
+    }),
+    result: z.object({ ok: z.literal(true) }),
+  },
   'session.cancelQueued': {
     params: SessionCancelQueuedParamsSchema,
     result: SessionCancelQueuedResultSchema,
@@ -2315,6 +2332,15 @@ export const Methods = {
   },
   'session.fork': {
     params: SessionForkParams,
+    result: SessionForkResult,
+  },
+  'session.forkPoints': {
+    params: z.object({ sessionId: z.string().min(1).max(256) }),
+    result: z.object({ messageIds: z.array(z.string()) }),
+  },
+  // A separate method fails closed on older Hubs that would strip an unknown parameter from session.fork.
+  'session.forkAt': {
+    params: SessionForkParams.required({ beforeMessageId: true }),
     result: SessionForkResult,
   },
   'session.rename': {

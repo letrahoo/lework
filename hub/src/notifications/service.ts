@@ -15,6 +15,7 @@ import type {
 } from '@lework/protocol'
 import { createDefaultChannelRegistry, type NotificationChannelRegistry } from './registry.ts'
 import { NotificationStore } from './store.ts'
+import { incompleteTurnMessage } from '../engines/turn-outcome.ts'
 import {
   buildSessionDeepLink,
   type StoredNotificationChannel,
@@ -303,13 +304,14 @@ export class NotificationService {
         const subscribers = this.opts.getActiveSubscriberCount(event.sessionId)
         const durationMs = startedAt ? Math.max(0, (event.ts || Date.now()) - startedAt) : 0
 
-        if (event.stopReason === 'error') {
+        const incomplete = incompleteTurnMessage(event.stopReason)
+        if (event.stopReason === 'error' || incomplete) {
           if (!this.isEventEnabled('turn_failed')) return
-          const errText = (event.error || '任务执行中断').replace(/\s+/g, ' ').trim().slice(0, 160)
+          const errText = (event.error || incomplete || '任务执行中断').replace(/\s+/g, ' ').trim().slice(0, 160)
           const alert = this.buildAlert({
             kind: 'turn_failed',
             urgency: 'high',
-            title: `执行异常 · ${sessionTitle}`,
+            title: `${incomplete ? '任务未完成' : '执行异常'} · ${sessionTitle}`,
             body: `${errText}\n主机：${hub.name}`,
             sessionId: event.sessionId,
             sessionTitle,
@@ -444,12 +446,13 @@ export class NotificationService {
         const subscribers = this.opts.getActiveSubscriberCount(event.sessionId)
         const durationMs = startedAt ? Math.max(0, (event.ts || Date.now()) - startedAt) : 0
         const cfg = this.store.getConfig()
-        if (event.stopReason === 'error') {
-          const errText = (event.error || '任务执行中断').replace(/\s+/g, ' ').trim().slice(0, 160)
+        const incomplete = incompleteTurnMessage(event.stopReason)
+        if (event.stopReason === 'error' || incomplete) {
+          const errText = (event.error || incomplete || '任务执行中断').replace(/\s+/g, ' ').trim().slice(0, 160)
           const alert = this.buildAlert({
             kind: 'turn_failed',
             urgency: 'high',
-            title: `执行异常 · ${sessionTitle}`,
+            title: `${incomplete ? '任务未完成' : '执行异常'} · ${sessionTitle}`,
             body: `${errText}\n主机：${hub.name}`,
             sessionId: event.sessionId,
             sessionTitle,
