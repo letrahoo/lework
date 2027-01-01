@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { AgentEvent, SessionMeta, SubagentSummary } from '@lework/protocol'
+import { describeClaudeHistoryRejection, isClaudeHistoryRejection } from '../../engines/claude-history-recovery.ts'
 import type { ClaudeLiveSessionMeta } from '../terminal-bridge.ts'
 import {
   downscaleInlineImageBase64,
@@ -31,6 +32,11 @@ import {
   extractLatestClaudeStepProgress,
   isPlanStepToolName,
 } from './plan-steps.ts'
+
+function replyModel(row: { isApiErrorMessage?: boolean; message?: { model?: string } }): string | undefined {
+  const model = typeof row.message?.model === 'string' ? row.message.model.trim() : ''
+  return !row.isApiErrorMessage && model && model !== '<synthetic>' ? model : undefined
+}
 
 export function scanClaudeSessions(
   homeDir: string,
@@ -72,6 +78,7 @@ export function scanClaudeSessions(
             customTitle?: string
             aiTitle?: string
             summary?: string
+            isApiErrorMessage?: boolean
             cwd?: string
             message?: { role?: string; model?: string; content?: unknown }
           }
@@ -112,7 +119,7 @@ export function scanClaudeSessions(
               }
             }
           }
-          if (o.message?.model) model = o.message.model
+          model = replyModel(o) ?? model
         } catch {
           // ignore
         }
@@ -459,6 +466,7 @@ export function parseClaudeTranscript(
         subtype?: string
         operation?: string
         isMeta?: boolean
+        isApiErrorMessage?: boolean
         content?: unknown
         cwd?: string
         uuid?: string
@@ -481,10 +489,23 @@ export function parseClaudeTranscript(
       if (typeof o.cwd === 'string' && o.cwd.trim()) {
         workspaces.push(o.cwd.trim())
       }
-      if (typeof o.message?.model === 'string' && o.message.model.trim()) {
-        latestModel = o.message.model.trim()
-      }
+      latestModel = replyModel(o) ?? latestModel
       const ts = o.timestamp ? Date.parse(o.timestamp) || Date.now() : Date.now()
+      if (o.type === 'assistant' && (o.isApiErrorMessage === true || o.message?.model === '<synthetic>')) {
+        const detail = extractClaudeText(o.message?.content)
+        if (isClaudeHistoryRejection(detail)) {
+          // Keep a native API failure out of the assistant dialogue used for handoff.
+          isRunning = false
+          turnStartedAt = undefined
+          for (const toolCallId of openTools) {
+            events.push({ seq: seq++, sessionId, ts, type: 'tool.update', toolCallId, status: 'failed', output: '本轮已中断，未收到工具结果' })
+          }
+          openTools.clear()
+          if (planHygiene.onTurnEnded()) emitPlanCleared(ts)
+          events.push({ seq: seq++, sessionId, ts, type: 'error', message: describeClaudeHistoryRejection(detail) })
+          continue
+        }
+      }
       if (o.type === 'queue-operation') {
         if (o.operation === 'enqueue' && typeof o.content === 'string') {
           const cleanQ = o.content.trim()

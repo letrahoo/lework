@@ -43,6 +43,7 @@ import {
   type PendingAcpElicitation,
 } from './acp-helpers.ts'
 import { StdioJsonRpcProcess, type JsonRpcInbound } from './acp-jsonrpc.ts'
+import { describeClaudeHistoryRejection } from './claude-history-recovery.ts'
 import { ClaudeSubagentSessions } from './claude-subagent-sessions.ts'
 import { probeCliAuth } from './cli-auth-status.ts'
 import { LiveClaudeForkCursors, withClaudeForkCursors } from './claude-fork-cursors.ts'
@@ -560,7 +561,7 @@ class ClaudeAcpSession implements EngineSession {
         this.init.emit({ type: 'turn.done', turnId, stopReason: 'cancelled', ...cursors })
         this.init.emit({ type: 'session.state', state: 'idle' })
       } else {
-        const msg = formatEngineTurnError(err, stderr)
+        const msg = describeClaudeHistoryRejection(formatEngineTurnError(err, stderr))
         this.init.emit({ type: 'error', message: msg })
         this.init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: msg, ...cursors })
         this.init.emit({ type: 'session.state', state: 'idle' })

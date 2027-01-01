@@ -405,22 +405,26 @@ interface HostDirectoryOptions {
 function projectCreationScope(parentPath: string, opts: HostDirectoryOptions) {
   const hidden = (p: string) => p.split(/[/\\]+/).some(part => part.startsWith('.') || SKIP_BROWSE_DIR_NAMES.has(part))
   if (opts.jailRoots || !path.isAbsolute(parentPath) || hidden(parentPath)) return
-  const roots: string[] = []
-  for (const dir of [opts.homeDir ?? os.homedir(), ...(opts.workspaceRoots ?? []), ...(opts.projects ?? [])]) {
-    if (!path.isAbsolute(dir)) continue
-    try {
-      const root = fs.realpathSync(dir)
-      if (!isFilesystemRootDir(root)) roots.push(root)
-    } catch { /* stale configured project */ }
-  }
+  let realParent: string
   try {
-    const realParent = resolveAllowedWorkspacePath(parentPath, roots)
-    if (hidden(realParent) || isFilesystemRootDir(realParent)) return
+    realParent = fs.realpathSync(parentPath)
+    if (hidden(realParent) || isFilesystemRootDir(realParent) || isSensitivePath(realParent)) return
     fs.accessSync(realParent, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK)
-    return { realParent, roots }
   } catch {
     return
   }
+  const seen = new Set<string>()
+  for (const dir of [opts.homeDir ?? os.homedir(), ...(opts.workspaceRoots ?? []), ...(opts.projects ?? [])]) {
+    if (!path.isAbsolute(dir) || seen.has(dir)) continue
+    seen.add(dir)
+    try {
+      const root = fs.realpathSync(dir)
+      if (isFilesystemRootDir(root)) continue
+      const allowed = resolveAllowedWorkspacePath(realParent, [root])
+      return { realParent: allowed, roots: [root] }
+    } catch { /* stale or non-matching root */ }
+  }
+  return
 }
 
 /** Creates one child without registering or publishing a project; the picker confirms that separately. */

@@ -70,6 +70,7 @@ export function normalizeViewerIdentity(viewer?: ViewerIdentity | ViewerRole): V
 }
 import type { BrowserManager } from './browser/manager.ts'
 import type { ControlMcpManager } from './control-mcp/manager.ts'
+import { needsClaudeHistoryRecovery } from './engines/claude-history-recovery.ts'
 import { CODEX_SUBAGENT_READ_ONLY } from './engines/codex-adapter.ts'
 import { formatEngineTurnError } from './engines/network-error.ts'
 import { discoverEngineSlashCommands } from './engines/slash-commands.ts'
@@ -153,6 +154,8 @@ interface QueuedTurnItem {
   allowedWorkspaceRoots?: string[]
 }
 
+type HandoffOptions = Partial<QueuedTurnItem> & { recoverRejectedHistory?: boolean }
+
 interface ManagedSession {
   meta: SessionMeta
   autoTitle: string
@@ -167,6 +170,7 @@ interface ManagedSession {
   activeTurnId?: string
   activeTurnDoneEmitted?: boolean
   activeTurnFailed?: boolean
+  activeTurnPauseQueue?: boolean
   activeTopicGeneration?: number
   cancelInFlight?: Promise<void>
   cancelled?: boolean
@@ -1293,7 +1297,8 @@ export class SessionManager {
       managed?.meta ??
       (record ? this.metaStore.applyToMeta(record.meta) : undefined) ??
       (overrides?.engineId ? this.getSessionMeta(sessionId) : undefined)
-    if (source && ((!managed && record) || (overrides?.engineId && overrides.engineId !== source.engineId))) {
+    const recoverManaged = managed?.meta.state === 'idle' && needsClaudeHistoryRecovery(managed.meta.engineId, managed.events)
+    if (source && (recoverManaged || (!managed && record) || (overrides?.engineId && overrides.engineId !== source.engineId))) {
       if (managed?.meta.state === 'running' || managed?.meta.state === 'waiting_permission') {
         if (managed.queuedTurns.length >= 8) throw new HubRpcError(ErrorCode.Conflict, '待执行消息队列已满')
         managed.queuedTurns.push({ ...overrides, turnId, rawText: text, displayUserText, stagedImages, stagedFiles })
@@ -1304,7 +1309,7 @@ export class SessionManager {
       if (!managed && (source.state === 'running' || source.state === 'waiting_permission')) {
         throw new HubRpcError(ErrorCode.Conflict, '当前终端轮次仍在执行，请等待结束后发送。')
       }
-      managed = await this.handoff(source, overrides ?? {}, managed)
+      managed = await this.handoff(source, { ...overrides, recoverRejectedHistory: true }, managed)
     }
 
     const canProbeLiveTerminal = !this.tasks.has(sessionId) &&
@@ -1318,7 +1323,10 @@ export class SessionManager {
         throw new HubRpcError(ErrorCode.NotFound, `Host session "${sessionId}" not found`)
       }
 
-      if (hostLoaded && hostEntry) {
+      if (!managed && hostLoaded?.session.state === 'idle' && needsClaudeHistoryRecovery(hostLoaded.session.engineId, hostLoaded.events)) {
+        // Sending to the old terminal (or resuming its native ID) would replay the same rejected history.
+        managed = await this.handoff(this.metaStore.applyToMeta(hostLoaded.session), { ...overrides, recoverRejectedHistory: true })
+      } else if (hostLoaded && hostEntry) {
         // First: if this `host:*` conversation is actively open in a reachable local `tmux` / `iTerm2`
         // terminal, deliver the prompt directly into that live terminal so computer & phone stay in sync!
         const selection = overrides?.topicSync
@@ -1526,7 +1534,7 @@ export class SessionManager {
     return { turnId }
   }
 
-  private async handoff(source: SessionMeta, opts: Partial<QueuedTurnItem>, previous?: ManagedSession): Promise<ManagedSession> {
+  private async handoff(source: SessionMeta, opts: HandoffOptions, previous?: ManagedSession): Promise<ManagedSession> {
     if (this.openingEngine.has(source.id)) throw new HubRpcError(ErrorCode.Conflict, '正在切换引擎')
     const controller = new AbortController()
     this.openingEngine.set(source.id, controller)
@@ -1537,7 +1545,7 @@ export class SessionManager {
     }
   }
 
-  private async openHandoff(source: SessionMeta, opts: Partial<QueuedTurnItem>, signal: AbortSignal, previous?: ManagedSession): Promise<ManagedSession> {
+  private async openHandoff(source: SessionMeta, opts: HandoffOptions, signal: AbortSignal, previous?: ManagedSession): Promise<ManagedSession> {
     const generation = previous?.turnGeneration
     const lastSeq = source.lastSeq
     const id = source.id
@@ -1649,7 +1657,8 @@ export class SessionManager {
         e.type === 'tool.call' ||
         e.type === 'plan.updated',
     )
-    const resumeNativeId = restoring
+    const recoverHistory = restoring && opts.recoverRejectedHistory && needsClaudeHistoryRecovery(engineId, events)
+    const resumeNativeId = restoring && !recoverHistory
       ? this.resolveTaskResumeNativeId(id, engineId, record, previous)
       : undefined
     const pendingMemoryPrefix = restoring && !hasUserTurn ? record?.pendingMemoryPrefix : undefined
@@ -1737,7 +1746,10 @@ export class SessionManager {
       },
     })
     next.handle = handle
-    if (pendingMemoryPrefix) {
+    if (recoverHistory) {
+      // Only quote visible dialogue. No native history, thinking, tool data, or attachments are replayed.
+      next.handoffPrefix = handoffContext(events.filter(e => e.type === 'message.user' || e.type === 'message.assistant.delta'))
+    } else if (pendingMemoryPrefix) {
       next.handoffPrefix = pendingMemoryPrefix
     } else if (restoring && (Boolean(resumeNativeId) || handle.hasRestoredHistory === true)) {
       next.handoffPrefix = undefined
@@ -1948,6 +1960,7 @@ export class SessionManager {
     managed.activeTurnId = turnId
     managed.activeTurnDoneEmitted = false
     managed.activeTurnFailed = false
+    managed.activeTurnPauseQueue = false
     managed.cancelled = false
     managed.meta.state = 'running'
     managed.meta.liveStatusText = undefined
@@ -2081,8 +2094,7 @@ export class SessionManager {
             this.history.save(task, [])
           }
         }
-        const queuedEngine = managed.queuedTurns[0]?.engineId
-        const nextQueued = (!turnHadError || (queuedEngine && queuedEngine !== managed.meta.engineId)) ? managed.queuedTurns.shift() : undefined
+        const nextQueued = this.canAutoDrainQueued(managed, turnHadError) ? managed.queuedTurns.shift() : undefined
         this.syncManagedQueuedMeta(managed)
         if (nextQueued) {
           this.dispatching.add(sessionId)
@@ -2108,10 +2120,20 @@ export class SessionManager {
       })
   }
 
+  private canAutoDrainQueued(managed: ManagedSession, turnHadError = false): boolean {
+    if (managed.queuedTurns.length === 0) return false
+    const queuedEngine = managed.queuedTurns[0]?.engineId
+    if (queuedEngine && queuedEngine !== managed.meta.engineId) return true
+    if (!turnHadError && !managed.activeTurnPauseQueue) return true
+    // Recovering from a rejected Claude thinking history opens a fresh native session,
+    // so an already-queued user prompt can safely continue once on that fresh session.
+    return !turnHadError && needsClaudeHistoryRecovery(managed.meta.engineId, managed.events)
+  }
+
   private async dispatchQueued(managed: ManagedSession, item: QueuedTurnItem): Promise<void> {
     const id = managed.meta.id
-    if (item.engineId && item.engineId !== managed.meta.engineId) {
-      const next = await this.handoff(managed.meta, item, managed)
+    if ((item.engineId && item.engineId !== managed.meta.engineId) || needsClaudeHistoryRecovery(managed.meta.engineId, managed.events)) {
+      const next = await this.handoff(managed.meta, { ...item, recoverRejectedHistory: true }, managed)
       this.startManagedTurn(next, item)
       return
     }
@@ -2137,6 +2159,8 @@ export class SessionManager {
   getSessionNativeId(sessionId: string): string | undefined {
     const managed = this.sessions.get(sessionId)
     if (managed?.nativeId?.trim()) return managed.nativeId.trim()
+    const saved = this.tasks.get(sessionId)
+    if (saved) return this.resolveTaskResumeNativeId(sessionId, saved.meta.engineId, saved)
     const hostMatch = sessionId.match(/^host:[^:]+:(.+)$/)
     if (hostMatch?.[1]?.trim()) return hostMatch[1].trim()
     const persisted = this.metaStore.get(sessionId)?.nativeId?.trim()
@@ -2605,16 +2629,17 @@ export class SessionManager {
 
     if (managed) {
       const providerChanged = Boolean(cleanProvider && cleanProvider !== managed.providerId)
-      if (providerChanged) {
-        managed.providerId = cleanProvider
-        managed.meta.providerId = cleanProvider
+      const recoverOnSend = managed.meta.state === 'idle' && needsClaudeHistoryRecovery(engineId, managed.events)
+      if (providerChanged || recoverOnSend) {
+        managed.providerId = cleanProvider ?? managed.providerId
+        managed.meta.providerId = managed.providerId
         managed.meta.model = cleanModel
         if (opts?.reasoningEffort) managed.meta.reasoningEffort = opts.reasoningEffort
         if (opts?.mode) managed.meta.mode = opts.mode
         if (resolvedEnv) managed.extraEnv = resolvedEnv
 
         const busy = managed.meta.state === 'running' || managed.meta.state === 'waiting_permission'
-        if (busy) {
+        if (busy || recoverOnSend) {
           managed.pendingProviderReopen = true
         } else {
           managed.pendingProviderReopen = false
@@ -4173,12 +4198,9 @@ export class SessionManager {
         managed.meta.state === 'running' ||
         managed.meta.state === 'waiting_permission' ||
         managed.queuedTurns.length > 0 || hasWorkingSubagents(managed)
-      const hostAliasId =
-        managed.nativeId && !sessionId.startsWith('host:')
-          ? `host:${managed.meta.engineId}:${managed.nativeId}`
-          : sessionId.startsWith('host:')
-            ? sessionId
-            : undefined
+      const hostAliasId = managed.nativeId
+        ? `host:${managed.meta.engineId}:${managed.nativeId}`
+        : sessionId.startsWith('host:') ? sessionId : undefined
       const liveTmux = hostAliasId
         ? await this.hostInspector.resolveLiveSessionTmuxTarget(hostAliasId).catch(() => null)
         : null
@@ -4188,7 +4210,7 @@ export class SessionManager {
           managed.closed = true
           this.sessions.delete(sessionId)
           await managed.handle?.close().catch(() => undefined)
-          this.hostInspector.retainWatch(sessionId)
+          this.hostInspector.retainWatch(hostAliasId ?? sessionId)
         } else {
           await managed.handle?.close().catch(() => undefined)
           if (hostAliasId) {
@@ -4211,19 +4233,23 @@ export class SessionManager {
       }
     }
 
-    if (sessionId.startsWith('host:')) {
-      const hostLoaded = this.hostInspector.readHostSessionEvents(sessionId)
-      const hostEntry = this.hostInspector.getHostSession(sessionId)
-      if (!hostEntry && !hostLoaded) {
+    // A logical task can retain its original host:* ID across native session changes.
+    const saved = this.tasks.get(sessionId)
+    const nativeId = saved && this.getSessionNativeId(sessionId)
+    const hostAliasId = saved
+      ? (nativeId ? `host:${saved.meta.engineId}:${nativeId}` : undefined)
+      : (sessionId.startsWith('host:') ? sessionId : undefined)
+    if (hostAliasId) {
+      const hostLoaded = this.hostInspector.readHostSessionEvents(hostAliasId)
+      const hostEntry = this.hostInspector.getHostSession(hostAliasId)
+      if (!saved && !hostEntry && !hostLoaded) {
         throw new HubRpcError(ErrorCode.NotFound, `Session "${sessionId}" not found`)
       }
-      const baseMeta = this.metaStore.applyToMeta(hostLoaded?.session ?? hostEntry!.meta)
+      const baseMeta = this.metaStore.applyToMeta(saved?.meta ?? hostLoaded?.session ?? hostEntry!.meta)
       const cwd = this.resolveHostMaterializeCwd(baseMeta)
-      const liveTmux = await this.hostInspector
-        .resolveLiveSessionTmuxTarget(sessionId)
-        .catch(() => null)
-      const isBusy =
-        !liveTmux && (baseMeta.state === 'running' || baseMeta.state === 'waiting_permission')
+      const liveTmux = await this.hostInspector.resolveLiveSessionTmuxTarget(hostAliasId).catch(() => null)
+      const state = hostLoaded?.session.state ?? hostEntry?.meta.state ?? baseMeta.state
+      const isBusy = !liveTmux && (state === 'running' || state === 'waiting_permission')
 
       let extraEnv: NodeJS.ProcessEnv | undefined
       if (this.registry && (baseMeta.providerId || baseMeta.model)) {
@@ -4243,14 +4269,14 @@ export class SessionManager {
         if (pendingClose) {
           await pendingClose.catch(() => undefined)
         }
-        this.hostInspector.retainWatch(sessionId)
+        this.hostInspector.retainWatch(hostAliasId)
       }
 
       return {
         sessionId,
-        hostAliasId: sessionId,
+        hostAliasId,
         engineId: baseMeta.engineId,
-        nativeId: hostEntry?.nativeId,
+        nativeId: nativeId ?? hostEntry?.nativeId,
         title: baseMeta.title,
         cwd,
         isBusy,
@@ -4639,13 +4665,12 @@ export class SessionManager {
     }
     if (body.type === 'error') {
       managed.activeTurnFailed = true
+      managed.activeTurnPauseQueue = true
     }
-    const nextQueuedEngine = managed.queuedTurns[0]?.engineId
     const hasAutoQueuedFollowUp =
       !opts?.allowIdleWithQueued &&
       !managed.cancelled &&
-      managed.queuedTurns.length > 0 &&
-      (!managed.activeTurnFailed || Boolean(nextQueuedEngine && nextQueuedEngine !== managed.meta.engineId))
+      this.canAutoDrainQueued(managed)
     if (
       body.type === 'session.state' &&
       body.state === 'idle' &&
@@ -4671,8 +4696,12 @@ export class SessionManager {
           ...(normalizedBody.forkCursorIds ? { forkCursorIds: normalizedBody.forkCursorIds } : {}),
         }
       } else if (normalizedBody.stopReason !== 'end_turn') {
-        // An incomplete turn must not mark its topic as finished or silently drain queued follow-ups.
+        // An incomplete turn must not mark its topic as finished; non-cancel incomplete/error stops
+        // also keep same-engine queued follow-ups parked rather than silently draining them.
         managed.activeTurnFailed = true
+        if (normalizedBody.stopReason !== 'cancelled') {
+          managed.activeTurnPauseQueue = true
+        }
       }
       managed.activeTurnDoneEmitted = true
     }
