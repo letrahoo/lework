@@ -40,6 +40,14 @@ internal fun decodePinnedPortals(raw: String?): List<PinnedPortal>? {
 }
 
 @Serializable
+data class SavedModelChoice(val modelId: String, val providerId: String? = null)
+
+internal fun encodeModelChoices(choices: Map<String, SavedModelChoice>): String = ProtocolJson.encodeToString(choices)
+
+internal fun decodeModelChoices(raw: String?): Map<String, SavedModelChoice> =
+    raw?.let { runCatching { ProtocolJson.decodeFromString<Map<String, SavedModelChoice>>(it) }.getOrNull() }.orEmpty()
+
+@Serializable
 data class SavedSessionPrefs(
     val engineId: String = "claude",
     val providerId: String? = null,
@@ -59,6 +67,7 @@ data class SavedSessionPrefs(
     val localNotificationsEnabled: Boolean = true,
     val notifyWhenFocusedOtherSession: Boolean = true,
     val autoDetectClipboardShare: Boolean = true,
+    val lastModelByEngine: Map<String, SavedModelChoice> = emptyMap(),
 )
 
 @Serializable

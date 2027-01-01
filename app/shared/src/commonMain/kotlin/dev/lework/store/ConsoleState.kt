@@ -3,6 +3,7 @@ package dev.lework.store
 import dev.lework.platform.LocalNotificationPermission
 import dev.lework.platform.MobileTsnetStatus
 import dev.lework.platform.PairedHost
+import dev.lework.platform.SavedModelChoice
 import dev.lework.platform.PinnedPortal
 import dev.lework.platform.canDeliverLocalNotifications
 import dev.lework.platform.isMobileTsnetAvailable
@@ -126,6 +127,22 @@ internal fun EngineInfo.draftDefaultModel(): EngineModelSpec? =
     models.firstOrNull { it.id == defaultModel && !isExternalProviderId(it.providerId) }
         ?: models.firstOrNull { !isExternalProviderId(it.providerId) }
         ?: models.firstOrNull()?.takeIf { id == "pi" || status.authStatus == "required" }
+
+private fun ConsoleUiState.rememberedModel(engine: EngineInfo?): EngineModelSpec? {
+    val choice = lastModelByEngine[engine?.id ?: return null] ?: return null
+    return engine.models.firstOrNull { it.id == choice.modelId && it.providerId == choice.providerId }
+}
+
+internal fun ConsoleUiState.modelForNewTask(engine: EngineInfo?): EngineModelSpec? =
+    rememberedModel(engine) ?: engine?.run {
+        models.firstOrNull { it.id == defaultModel && !it.isExternalProvider() }
+            ?: models.firstOrNull { it.id == defaultModel }
+            ?: draftDefaultModel()
+    }
+
+internal fun EngineModelSpec?.compatibleEffort(preferred: ReasoningEffort): ReasoningEffort =
+    if (this == null || efforts.isEmpty() || preferred in efforts) preferred
+    else defaultEffort?.takeIf { it in efforts } ?: efforts.first()
 
 internal fun List<EngineInfo>.draftEngine(preferred: String): EngineInfo? =
     firstOrNull { it.id == preferred && it.canStartTask } ?: firstOrNull { it.canStartTask && it.status.ready }
@@ -581,6 +598,7 @@ data class ConsoleUiState(
     val selectedModelId: String? = null,
     val selectedEffort: ReasoningEffort = ReasoningEffort.MEDIUM,
     val selectedMode: SessionMode = SessionMode.AUTO,
+    val lastModelByEngine: Map<String, SavedModelChoice> = emptyMap(),
     val favoriteModelKeys: List<String> = emptyList(),
     val pinnedSessionIds: List<String> = emptyList(),
     val pinnedPortals: List<PinnedPortal> = emptyList(),

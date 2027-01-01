@@ -88,13 +88,15 @@ internal class HostServices(
                 if (s.workspaceOwnerId != id) return@update updated
                 val engine = engines.firstOrNull { it.id == s.selectedEngineId }
                 val stillValid = engine?.models?.any {
-                    it.id == s.selectedModelId && (s.selectedProviderId.isNullOrBlank() || it.providerId == s.selectedProviderId)
+                    it.id == s.selectedModelId && it.providerId == s.selectedProviderId
                 } == true
-                val fallback = if (stillValid || s.activeSessionId != null) null else engine?.draftDefaultModel()
+                val replaceDraftModel = !stillValid && s.activeSessionId == null
+                val fallback = if (replaceDraftModel) s.modelForNewTask(engine) else null
                 updated.copy(
                     providers = providers, engines = engines,
-                    selectedProviderId = if (fallback != null) fallback.providerId else s.selectedProviderId,
-                    selectedModelId = fallback?.id ?: s.selectedModelId,
+                    selectedProviderId = if (replaceDraftModel) fallback?.providerId else s.selectedProviderId,
+                    selectedModelId = if (replaceDraftModel) fallback?.id else s.selectedModelId,
+                    selectedEffort = fallback.compatibleEffort(s.selectedEffort),
                 )
             }
             onSuccess()

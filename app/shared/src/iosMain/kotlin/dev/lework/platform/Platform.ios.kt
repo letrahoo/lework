@@ -856,6 +856,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         reasoningEffort = d.stringForKey(KEY_PREF_EFFORT)?.ifBlank { null } ?: "medium",
         mode = d.stringForKey(KEY_PREF_MODE)?.ifBlank { null } ?: "ask",
         workspacePath = d.stringForKey(KEY_PREF_WORKSPACE).orEmpty(),
+        lastModelByEngine = decodeModelChoices(d.stringForKey("lework_pref_engine_models")),
         favoriteModelKeys = favs,
         pinnedSessionIds = pinned,
         pinnedPortals = pinnedPortals,
@@ -873,6 +874,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
 
 actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
     val d = NSUserDefaults.standardUserDefaults
+    d.setObject(encodeModelChoices(prefs.lastModelByEngine), forKey = "lework_pref_engine_models")
     d.setObject(prefs.engineId, forKey = KEY_PREF_ENGINE)
     if (prefs.providerId != null) d.setObject(prefs.providerId, forKey = KEY_PREF_PROVIDER)
     else d.removeObjectForKey(KEY_PREF_PROVIDER)

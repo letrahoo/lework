@@ -1007,6 +1007,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
         reasoningEffort = p.getString("pref_effort", null)?.ifBlank { null } ?: memPrefs.reasoningEffort,
         mode = p.getString("pref_mode", null)?.ifBlank { null } ?: memPrefs.mode,
         workspacePath = p.getString("pref_workspace", null) ?: memPrefs.workspacePath,
+        lastModelByEngine = decodeModelChoices(p.getString("pref_engine_models", null)),
         favoriteModelKeys = favs,
         pinnedSessionIds = pinned,
         pinnedPortals = pinnedPortals,
@@ -1031,6 +1032,7 @@ actual fun loadSessionPrefs(): SavedSessionPrefs {
 actual fun saveSessionPrefs(prefs: SavedSessionPrefs) {
     memPrefs = prefs
     prefs()?.edit()
+        ?.putString("pref_engine_models", encodeModelChoices(prefs.lastModelByEngine))
         ?.putString("pref_engine", prefs.engineId)
         ?.putString("pref_provider", prefs.providerId)
         ?.putString("pref_model", prefs.modelId)
