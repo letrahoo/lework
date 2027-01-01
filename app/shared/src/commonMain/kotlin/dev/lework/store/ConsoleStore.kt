@@ -6107,12 +6107,14 @@ class ConsoleStore(
     }
 
     internal suspend fun messageForkPoints(hostId: String?, sessionId: String): Set<String> {
-        val state = _state.value
-        if (!state.canForkActiveMessage || state.effectiveActiveHostId != hostId || state.activeSessionId != sessionId) return emptySet()
+        fun stillHere() = _state.value.let { it.canForkActiveMessage && it.effectiveActiveHostId == hostId && it.activeSessionId == sessionId }
+        if (!stillHere()) return emptySet()
+        val source = transportForHost(hostId)
         return try {
-            transportForHost(hostId).listForkPoints(sessionId).toSet()
+            val ids = source.listForkPoints(sessionId)
+            if (stillHere() && transportForHost(hostId) === source) ids.toSet() else emptySet()
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { emptySet() } // Older adapters and unreadable archives have no proven points.
+        catch (_: Exception) { emptySet() } // An unsupported or stale menu target is never a whole-session fork.
     }
 
     fun clearDraftForkOrigin() {

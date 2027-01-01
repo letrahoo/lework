@@ -1355,7 +1355,8 @@ data class ConsoleUiState(
         get() {
             val session = activeSession?.takeIf { it.id == activeSessionId } ?: return false
             val engine = enginesForHost(effectiveActiveHostId).firstOrNull { it.id == session.engineId } ?: return false
-            return connectionStatus == ConnectionStatus.CONNECTED && SESSION_CURSOR_FORK_CAPABILITY in hubCapabilities &&
+            return connectionStatus == ConnectionStatus.CONNECTED && viewerRole != ViewerRole.VIEWER && !session.archived &&
+                SESSION_CURSOR_FORK_CAPABILITY in hubCapabilities &&
                 engine.effectiveFamily == "claude" && engine.canStartTask && engine.capabilities.fork == true &&
                 session.state != SessionState.RUNNING && session.state != SessionState.WAITING_PERMISSION
         }

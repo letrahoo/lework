@@ -84,6 +84,7 @@ import dev.lework.ui.desktop.LocalCopyFeedbackController
 import dev.lework.ui.desktop.LocalMarkdownContextTargetRegistry
 import dev.lework.ui.desktop.buildContextMenuEntriesForTarget
 import dev.lework.ui.desktop.desktopPrimaryShortcutSymbol
+import dev.lework.ui.desktop.availabilityInMenu
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
@@ -241,11 +242,16 @@ internal fun ConversationStreamView(
         transcript.items.firstOrNull { it is ChatTimelineItem.User }?.let { (it as ChatTimelineItem.User).text }
     }
     val hasUserMessages = firstUserMessageText != null
-    val forkPoints by produceState(emptySet<String>(), questionHostId, sessionKey, forkPointStore, activeSession?.lastSeq, hasUserMessages) {
-        value = emptySet()
-        if (forkPointStore != null && activeSession?.id == sessionKey && hasUserMessages) {
-            value = forkPointStore.messageForkPoints(questionHostId, sessionKey)
-        }
+    fun forkActionFor(messageKey: String?): LeworkContextMenuEntry.Action? {
+        val store = forkPointStore ?: return null
+        if (messageKey == null || activeSession?.id != sessionKey) return null
+        val user = transcript.items.firstOrNull { it is ChatTimelineItem.User && ConversationSelectionKeys.userMessageId(it.id) == messageKey }
+            as? ChatTimelineItem.User ?: return null
+        return LeworkContextMenuEntry.Action(
+            id = "fork_before_${user.id}", label = "从这里开分支", icon = Icons.Rounded.AccountTree,
+            availableOnOpen = { user.id in store.messageForkPoints(questionHostId, sessionKey) },
+            onClick = { store.startForkDraft(sessionKey, questionHostId, user.text.takeUnless { user.isAttachmentPlaceholder() }, user.id) },
+        )
     }
     val segments = remember(transcript.items, isDesktop) { groupTimelineSegments(transcript.items, isDesktop) }
     val reversedSegments = remember(segments) { segments.asReversed() }
@@ -788,6 +794,10 @@ internal fun ConversationStreamView(
         Modifier
     }
 
+    var heldBubbleKey by remember(sessionKey, questionHostId, forkPointStore) { mutableStateOf<String?>(null) }
+    val onHeldUserBubble: ((String?) -> Unit)? = remember(sessionKey, questionHostId, forkPointStore) {
+        if (forkPointStore != null) { key: String? -> heldBubbleKey = key } else null
+    }
     val mobilePointerSelectionModifier = if (!isDesktop) {
         Modifier
             .onGloballyPositioned { coords -> streamContainerCoords = coords }
@@ -798,6 +808,7 @@ internal fun ConversationStreamView(
                 hapticFeedback = hapticFeedback,
                 containerCoordsProvider = { streamContainerCoords },
                 onDismissKeyboard = onDismissKeyboard,
+                onHeldUserBubble = onHeldUserBubble,
                 onDragStateChange = { mobileActiveDrag = it },
                 onAutoScrollVelocityChange = { mobileAutoScrollVelocityPxPerSec = it },
                 onUpdateAutoScrollTarget = { fixed, baseSpan, aim ->
@@ -882,6 +893,8 @@ internal fun ConversationStreamView(
                         ),
                     )
                 }
+
+                forkActionFor(hitMsgKey)?.let { add(it) }
 
                 // Discoverable Shift-extend shortcut when an anchor/selection already exists
                 val hitPos = controller.hitTestPosition(rootOffset)
@@ -1104,9 +1117,6 @@ internal fun ConversationStreamView(
                             hasUserMessages = hasUserMessages,
                             firstUserMessageText = firstUserMessageText,
                             onOpenParentSession = onOpenParentSession,
-                            onForkBefore = if (forkPointStore != null && segment.item is ChatTimelineItem.User && segment.item.id in forkPoints) {
-                                { text -> forkPointStore.startForkDraft(sessionKey, questionHostId, text, segment.item.id) }
-                            } else null,
                             isTailCancelledNotice = segment.item is ChatTimelineItem.Notice &&
                                 segment.item.kind == TimelineNoticeKind.CANCELLED &&
                                 segment.item.id == latestCancelledTailId,
@@ -1200,6 +1210,13 @@ internal fun ConversationStreamView(
         if (!isDesktop) selectionController.summaryStats() else null
     }
     val activeDrag = mobileActiveDrag
+    val forkMenuKey = if (!isDesktop && activeDrag == null) {
+        if (mobileSelectionStats == null) heldBubbleKey else selectionController.primarySelectedMessage()?.messageKey
+    } else null
+    val touchFork = remember(forkMenuKey, sessionKey, questionHostId, forkPointStore, activeSession?.lastSeq) {
+        forkActionFor(forkMenuKey)
+    }
+    val onTouchFork = touchFork?.takeIf { it.availabilityInMenu() == true }?.onClick
     val bottomDockZonePx = with(density) { 88.dp.toPx() }
     val topClearancePx = with(density) { 84.dp.toPx() }
     val dockMobileBarAtTop by remember(selectionController, listState, bottomDockZonePx, topClearancePx) {
@@ -1236,6 +1253,7 @@ internal fun ConversationStreamView(
         MobileSelectionActionBar(
             controller = selectionController,
             stats = mobileSelectionStats,
+            onForkBefore = onTouchFork,
             onCopySmart = { copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT) },
             onCopyMarkdown = { copyActiveConversationSelection(ConversationCopyFormat.MARKDOWN) },
             onSelectEntireMessage = { msgKey ->
@@ -1253,7 +1271,8 @@ internal fun ConversationStreamView(
         )
     }
 
-    val showMobileBottomBar = !isDesktop && activeDrag == null && mobileSelectionStats != null && !dockMobileBarAtTop
+    val showMobileBottomBar = !isDesktop && activeDrag == null &&
+        ((mobileSelectionStats != null && !dockMobileBarAtTop) || (mobileSelectionStats == null && onTouchFork != null))
     if (desktopSelectionStats != null || showMobileBottomBar || showJumpLatest) {
         Column(
             modifier = Modifier
@@ -1278,11 +1297,11 @@ internal fun ConversationStreamView(
                     onClear = { selectionController.clearSelection() },
                 )
             }
-            val bottomMobileStats = mobileSelectionStats.takeIf { showMobileBottomBar }
-            if (bottomMobileStats != null) {
+            if (showMobileBottomBar) {
                 MobileSelectionActionBar(
                     controller = selectionController,
-                    stats = bottomMobileStats,
+                    stats = mobileSelectionStats,
+                    onForkBefore = onTouchFork,
                     onCopySmart = { copyActiveConversationSelection(ConversationCopyFormat.SMART_TEXT) },
                     onCopyMarkdown = { copyActiveConversationSelection(ConversationCopyFormat.MARKDOWN) },
                     onSelectEntireMessage = { msgKey ->
@@ -1293,7 +1312,7 @@ internal fun ConversationStreamView(
                         runCatching { hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                         selectionController.selectAllConversation()
                     },
-                    onClear = { selectionController.clearSelection() },
+                    onClear = { selectionController.clearSelection(); heldBubbleKey = null },
                 )
             }
             if (showJumpLatest) {
@@ -1966,6 +1985,9 @@ private fun MessageTimestampCaption(
 private val AUTO_ATTACHMENT_PLACEHOLDER_REGEX =
     Regex("^（已发送\\s*(?:\\d+\\s*张图片(?:、\\d+\\s*个文件)?|\\d+\\s*个文件)）$")
 
+private fun ChatTimelineItem.User.isAttachmentPlaceholder(): Boolean =
+    (imageCount > 0 || imagePreviews.isNotEmpty() || files.isNotEmpty()) && AUTO_ATTACHMENT_PLACEHOLDER_REGEX.matches(text.trim())
+
 @Composable
 private fun MessageTimelineRow(
     item: ChatTimelineItem,
@@ -1978,7 +2000,6 @@ private fun MessageTimelineRow(
     hasUserMessages: Boolean = true,
     firstUserMessageText: String? = null,
     onOpenParentSession: ((String) -> Unit)? = null,
-    onForkBefore: ((String?) -> Unit)? = null,
     isTailCancelledNotice: Boolean = false,
     onInlineRetry: (() -> Unit)? = null,
 ) {
@@ -1989,9 +2010,7 @@ private fun MessageTimelineRow(
             val isDesktop = isDesktopPlatform()
             val hasPreviews = item.imagePreviews.isNotEmpty()
             val hasFiles = item.files.isNotEmpty()
-            val isAutoPlaceholderOnly =
-                (hasPreviews || item.imageCount > 0 || hasFiles) &&
-                    AUTO_ATTACHMENT_PLACEHOLDER_REGEX.matches(item.text.trim())
+            val isAutoPlaceholderOnly = item.isAttachmentPlaceholder()
             val bubbleMaxWidth = when {
                 isDesktop && item.imagePreviews.size > 1 -> 460.dp
                 isDesktop && (hasPreviews || hasFiles) -> 360.dp
@@ -2004,29 +2023,15 @@ private fun MessageTimelineRow(
                 onDispose { selectionController?.unregisterMountedMessageBounds(userMsgKey) }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (selectionController != null) {
-                            Modifier.onGloballyPositioned { coords ->
-                                selectionController.updateMountedMessageBounds(
-                                    instanceKey = userMsgKey,
-                                    messageKey = userMsgKey,
-                                    coords = coords,
-                                )
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                horizontalAlignment = Alignment.End,
-            ) {
+            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                 Surface(
                     color = Everforest.Bg2,
                     shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
                     border = BorderStroke(1.dp, Everforest.Bg3),
-                    modifier = Modifier.widthIn(max = bubbleMaxWidth),
+                    // Register the bubble, not the entire row: empty space beside it is not this prompt.
+                    modifier = Modifier.widthIn(max = bubbleMaxWidth).testTag("user_bubble_${item.id}").onGloballyPositioned { coords ->
+                        selectionController?.updateMountedMessageBounds(userMsgKey, userMsgKey, coords)
+                    },
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2153,13 +2158,6 @@ private fun MessageTimelineRow(
                             }
                         }
                     }
-                }
-                if (onForkBefore != null) {
-                    TextButton(
-                        onClick = { onForkBefore(item.text.takeUnless { isAutoPlaceholderOnly }) },
-                        modifier = Modifier.testTag("fork_before_${item.id}"),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) { Text("从这条消息之前开分支", fontSize = 12.sp, color = Everforest.Aqua) }
                 }
                 MessageTimestampCaption(
                     prefix = "发送",

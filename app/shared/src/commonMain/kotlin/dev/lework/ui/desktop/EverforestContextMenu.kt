@@ -70,6 +70,8 @@ internal sealed interface LeworkContextMenuEntry {
         val accent: Boolean = false,
         val destructive: Boolean = false,
         val enabled: Boolean = true,
+        /** Optional capability check, evaluated only while this specific menu is on screen. */
+        val availableOnOpen: (suspend () -> Boolean)? = null,
         val onClick: () -> Unit,
     ) : LeworkContextMenuEntry
 
@@ -486,17 +488,35 @@ internal class CursorContextMenuPositionProvider(
 }
 
 @Composable
+internal fun LeworkContextMenuEntry.Action.availabilityInMenu(): Boolean? {
+    val check = availableOnOpen ?: return true
+    // null is pending. A new target must not reuse the previous message's confirmed action.
+    return key(check) { produceState<Boolean?>(null) { value = check() }.value }
+}
+
+@Composable
 internal fun EverforestContextMenuPopupContent(
     entries: List<LeworkContextMenuEntry>,
     onDismiss: () -> Unit,
 ) {
-    val sanitized = remember(entries) { sanitizeMenuEntries(entries) }
-    val actionIndices = remember(sanitized) {
-        sanitized.mapIndexedNotNull { idx, entry ->
-            if (entry is LeworkContextMenuEntry.Action && entry.enabled) idx else null
+    var pending = false
+    val visible = entries.filter { entry ->
+        if (entry !is LeworkContextMenuEntry.Action) true else {
+            val available = entry.availabilityInMenu()
+            if (available == null) pending = true
+            available == true
         }
     }
-    var focusedActionIdx by remember(sanitized) { mutableIntStateOf(-1) }
+    val sanitized = sanitizeMenuEntries(visible).ifEmpty {
+        if (pending) listOf(LeworkContextMenuEntry.SectionHeader("正在确认消息操作…")) else emptyList()
+    }
+    if (sanitized.isEmpty()) {
+        LaunchedEffect(entries) { onDismiss() }
+        return
+    }
+    val actions = remember(sanitized) { sanitized.filterIsInstance<LeworkContextMenuEntry.Action>().filter { it.enabled } }
+    var focusedActionId by remember(entries) { mutableStateOf<String?>(null) }
+    val focusedIndex = actions.indexOfFirst { it.id == focusedActionId }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -520,26 +540,16 @@ internal fun EverforestContextMenuPopupContent(
                         true
                     }
                     Key.DirectionDown -> {
-                        if (actionIndices.isNotEmpty()) {
-                            val curPos = actionIndices.indexOf(focusedActionIdx)
-                            focusedActionIdx = actionIndices[(curPos + 1) % actionIndices.size]
-                        }
+                        if (actions.isNotEmpty()) focusedActionId = actions[(focusedIndex + 1) % actions.size].id
                         true
                     }
                     Key.DirectionUp -> {
-                        if (actionIndices.isNotEmpty()) {
-                            val curPos = actionIndices.indexOf(focusedActionIdx)
-                            focusedActionIdx = if (curPos <= 0) {
-                                actionIndices.last()
-                            } else {
-                                actionIndices[curPos - 1]
-                            }
-                        }
+                        if (actions.isNotEmpty()) focusedActionId = actions[if (focusedIndex <= 0) actions.lastIndex else focusedIndex - 1].id
                         true
                     }
                     Key.Enter, Key.NumPadEnter -> {
-                        val target = sanitized.getOrNull(focusedActionIdx) as? LeworkContextMenuEntry.Action
-                        if (target != null && target.enabled) {
+                        val target = actions.getOrNull(focusedIndex)
+                        if (target != null) {
                             onDismiss()
                             target.onClick()
                             true
@@ -558,7 +568,7 @@ internal fun EverforestContextMenuPopupContent(
                 .padding(5.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
-            sanitized.forEachIndexed { idx, entry ->
+            sanitized.forEach { entry ->
                 when (entry) {
                     LeworkContextMenuEntry.Divider -> {
                         HorizontalDivider(
@@ -581,7 +591,7 @@ internal fun EverforestContextMenuPopupContent(
                     is LeworkContextMenuEntry.Action -> {
                         EverforestContextMenuRow(
                             action = entry,
-                            keyboardFocused = idx == focusedActionIdx,
+                            keyboardFocused = entry.id == focusedActionId,
                             onActivate = {
                                 onDismiss()
                                 entry.onClick()
