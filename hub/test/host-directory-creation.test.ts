@@ -78,4 +78,22 @@ describe('project picker directory creation', () => {
       fs.chmodSync(readOnly, 0o700)
     }
   })
+
+  it('does not touch unrelated pinned projects when checking creation under home', () => {
+    const remoteMount = path.join(tmp, 'unreachable-network-mount')
+    const realpathSpy = vi.spyOn(fs, 'realpathSync')
+    try {
+      const view = browseHostDirectories(opts.homeDir, {
+        homeDir: opts.homeDir,
+        workspaceRoots: opts.workspaceRoots,
+        projects: [...opts.projects, remoteMount],
+      })
+      expect(view.canCreateDirectory).toBe(true)
+      const touchedPaths = realpathSpy.mock.calls.map(([p]) => String(p))
+      expect(touchedPaths).not.toContain(remoteMount)
+      expect(touchedPaths).not.toContain(opts.projects[0])
+    } finally {
+      realpathSpy.mockRestore()
+    }
+  })
 })

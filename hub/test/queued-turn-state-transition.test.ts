@@ -35,7 +35,7 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<v
   throw new Error('Timed out waiting for condition')
 }
 
-function createTurnAdapter(opts?: { failFirstTurn?: 'throw' | 'event' }) {
+function createTurnAdapter(opts?: { failFirstTurn?: 'throw' | 'event' | 'max_turn_requests' }) {
   let turnIndex = 0
   let releaseFirstTurn: (() => void) | null = null
 
@@ -73,6 +73,11 @@ function createTurnAdapter(opts?: { failFirstTurn?: 'throw' | 'event' }) {
             if (opts?.failFirstTurn === 'event') {
               init.emit({ type: 'error', message: 'simulated adapter error' })
               init.emit({ type: 'turn.done', turnId, stopReason: 'error', error: 'simulated adapter error' })
+              init.emit({ type: 'session.state', state: 'idle' })
+              return
+            }
+            if (opts?.failFirstTurn === 'max_turn_requests') {
+              init.emit({ type: 'turn.done', turnId, stopReason: 'max_turn_requests' })
               init.emit({ type: 'session.state', state: 'idle' })
               return
             }
@@ -195,6 +200,39 @@ describe('Queued turn state transition hygiene', () => {
     expect(sm.getSessionMeta(sid)?.state).toBe('idle')
     expect(sm.getSessionMeta(sid)?.queuedPrompts).toEqual(['保留在队列里的消息'])
   })
+
+  it.each(['event', 'max_turn_requests'] as const)(
+    'keeps same-engine queued turn parked when Turn 1 ends incomplete (%s)',
+    async mode => {
+      const tmp = mkTmpDir()
+      const leworkHome = path.join(tmp, 'home')
+      const workspace = path.join(tmp, 'ws')
+      fs.mkdirSync(leworkHome, { recursive: true })
+      fs.mkdirSync(workspace, { recursive: true })
+      process.env.LEWORK_HOME = leworkHome
+
+      const events: AgentEvent[] = []
+      const ctl = createTurnAdapter({ failFirstTurn: mode })
+      const sm = new SessionManager([workspace], [ctl.adapter], {
+        onEvent: ev => events.push(ev),
+        onSessionUpdated: () => {},
+      })
+
+      const session = await sm.createSession({ engineId: 'mock', cwd: workspace })
+      const sid = session.id
+
+      await sm.prompt(sid, '未正常结束的第一轮')
+      await sm.prompt(sid, '应当继续排队的后续消息')
+
+      ctl.releaseFirstTurn()
+      await waitUntil(() => events.some(e => e.type === 'session.state' && e.state === 'idle'))
+      await new Promise(r => setTimeout(r, 40))
+
+      expect(sm.getSessionMeta(sid)?.state).toBe('idle')
+      expect(sm.getSessionMeta(sid)?.queuedPrompts).toEqual(['应当继续排队的后续消息'])
+      expect(events.some(e => e.type === 'message.assistant.delta' && e.text.includes('应当继续排队的后续消息'))).toBe(false)
+    },
+  )
 
   it('transitions cleanly to idle when cancelled with queued turns pending', async () => {
     const tmp = mkTmpDir()
