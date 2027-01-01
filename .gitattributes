@@ -1,0 +1,4 @@
+# The protocol generator emits LF; checkouts must match even with core.autocrlf.
+/protocol-schema/schema/protocol.schema.json text eol=lf
+/protocol-schema/fixtures/events.json text eol=lf
+/app/shared/src/commonMain/kotlin/dev/lework/protocol/ProtocolModels.kt text eol=lf

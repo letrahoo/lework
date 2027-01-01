@@ -101,11 +101,13 @@ APPLE_TEAM_ID=<YOUR_TEAM_ID> LEWORK_IOS_BUNDLE_ID=com.letra.lework ./scripts/ios
 ./scripts/apple-setup-secrets.sh --update-ios-env --bundle-id com.letra.lework
 ```
 
-### 3. Verify & Test
+### 3. Verify locally
 
 ```bash
 pnpm verify
 ```
+
+This checks repository metadata, protocol output drift, TypeScript, JVM tests, and desktop compilation. For a docs-only change, run `pnpm verify:meta`. See [CI scopes](docs/CI.md) for platform builds and the [contributing guide](docs/CONTRIBUTING.md) for the PR workflow.
 
 ## Security
 

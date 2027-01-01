@@ -17,6 +17,16 @@ PR 的 `Detect Changed Scope` 摘要会列出预测和实际执行的任务。�
 - 维持 main 的三个必需检查名。iOS 和 macOS 并行构建，原 Apple 检查汇总所有 job。检测失败、计划缺失、取消或意外跳过都会阻止通过。
 - tsnet 仅使用精确命中的目标缓存。构建脚本、源码、依赖、工具链、SDK、OS、架构和目标参与缓存键。命中仍验证产物并运行 Go 测试。发布从受信任分支构建，不下载 PR 构建产物。
 
+## 提 PR 前的本地验证
+
+`pnpm verify` 依次运行以下三组检查，遇错即停。它是本地通用验证，不代替各平台 CI。
+
+- `pnpm verify:meta`：CI 路由与脚本测试、版本一致性、双语 Changelog 校验。仅文档改动可只跑这组。
+- `pnpm verify:ts`：只读比对协议产物，再跑 Protocol / Hub 类型检查与测试。若协议源有意变更，先运行 `pnpm --filter @lework/protocol gen`，检查差异并一同提交。`gen --check` 不会替你改文件。
+- `pnpm verify:jvm`：KMP JVM 测试和桌面 Kotlin 编译。协议或跨模块改动用完整的 `pnpm verify`。
+
+按上方范围补对应端的验证；`pnpm verify` 不包含 Go、Detekt、Android APK、iOS 链接或桌面打包。例如改了 `commonMain` 或平台桥接，在有 SDK 的机器上加跑 `:androidApp:assembleDebug`，在 macOS 上加跑 `:shared:compileKotlinIosSimulatorArm64`。实际 PR 门禁以 CI 为准。
+
 ## 发布与排错
 
 1. main 推送和手动 Release 由 `release.yml` 串行解析版本，调用 `ci.yml` 检查同一提交。通过后才构建签名制品。自动 patch 只在上次版本以来存在产品改动时发布。保留 `[skip release]`、`[no release]` 与手动版本覆盖。

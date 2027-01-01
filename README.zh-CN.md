@@ -94,11 +94,13 @@ pnpm desktop:install
 APPLE_TEAM_ID=<YOUR_TEAM_ID> ./scripts/ios-install.sh --install [DEVICE_UDID]
 ```
 
-### 3. 全量验证
+### 3. 本地验证
 
 ```bash
 pnpm verify
 ```
+
+检查仓库元数据、协议产物零漂移、TypeScript、JVM 测试与桌面编译。仅改文档可用 `pnpm verify:meta`；平台构建见 [CI 范围](docs/CI.md)，PR 交付见[贡献指南](docs/CONTRIBUTING.md)。
 
 ## 安全模型
 
