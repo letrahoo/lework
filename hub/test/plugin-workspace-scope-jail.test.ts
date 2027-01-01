@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { ErrorCode, PROTOCOL_VERSION } from '@lework/protocol'
 import { loadOrCreateConfig } from '../src/config.ts'
@@ -109,6 +109,7 @@ describe('Plugin WorkspaceScopeProvider strict root jail for non-owner viewers',
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+    vi.unstubAllEnvs()
   })
 
   it('enforces realpath root jail on workspace.list, fs.list, fs.read, workspace.files, host.browseDirs, and session cwd while blocking symlink escapes and host methods', async () => {
@@ -142,6 +143,7 @@ describe('Plugin WorkspaceScopeProvider strict root jail for non-owner viewers',
     fs.symlinkSync(ownerProject, symlinkEscapeDir)
 
     process.env.LEWORK_HOME = leworkHome
+    vi.stubEnv('HOME', tmpBase)
     const cfg = loadOrCreateConfig({
       port: 0,
       host: '127.0.0.1',
@@ -263,6 +265,7 @@ describe('Plugin WorkspaceScopeProvider strict root jail for non-owner viewers',
       expect(browseRoot.path).toBe(realFamilyRoot)
       expect(browseRoot.homePath).toBe(realFamilyRoot)
       expect(browseRoot.parentPath).toBeUndefined()
+      expect(browseRoot.canCreateDirectory).not.toBe(true)
       expect(browseRoot.quickPaths.map((q: { path: string }) => q.path)).toEqual([realFamilyRoot])
       expect(browseRoot.entries.map((e: { name: string }) => e.name)).toEqual(['study-notes', 'travel-plan'])
 
@@ -321,6 +324,7 @@ describe('Plugin WorkspaceScopeProvider strict root jail for non-owner viewers',
       for (const [method, params] of [
         ['workspace.add', { path: realFamilySub }],
         ['workspace.remove', { path: realOwnerProject }],
+        ['host.createDir', { parentPath: realFamilyRoot, name: 'not-allowed' }],
         ['terminal.open', { cwd: realFamilySub }],
         ['git.commit', { path: realFamilySub, message: 'blocked' }],
         ['git.push', { path: realFamilySub }],

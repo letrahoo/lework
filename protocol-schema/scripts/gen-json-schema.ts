@@ -754,6 +754,7 @@ data class HostDirBrowseResult(
     val isGitRepo: Boolean? = null,
     val quickPaths: List<HostDirEntry> = emptyList(),
     val entries: List<HostDirEntry> = emptyList(),
+    val canCreateDirectory: Boolean = false,
 )
 
 @Serializable

@@ -394,6 +394,45 @@ export function resolveAddableProjectDirectory(
 const MAX_HOST_BROWSE_DIRS = 200
 const SKIP_BROWSE_DIR_NAMES = new Set(['node_modules', '__pycache__', '.git', '.DS_Store'])
 
+interface HostDirectoryOptions {
+  homeDir?: string
+  workspaceRoots?: string[]
+  projects?: string[]
+  jailRoots?: string[]
+}
+
+/** Browsing is allowed more broadly than writing. Never infer write access from a successful listing. */
+function projectCreationScope(parentPath: string, opts: HostDirectoryOptions) {
+  const hidden = (p: string) => p.split(/[/\\]+/).some(part => part.startsWith('.') || SKIP_BROWSE_DIR_NAMES.has(part))
+  if (opts.jailRoots || !path.isAbsolute(parentPath) || hidden(parentPath)) return
+  const roots: string[] = []
+  for (const dir of [opts.homeDir ?? os.homedir(), ...(opts.workspaceRoots ?? []), ...(opts.projects ?? [])]) {
+    if (!path.isAbsolute(dir)) continue
+    try {
+      const root = fs.realpathSync(dir)
+      if (!isFilesystemRootDir(root)) roots.push(root)
+    } catch { /* stale configured project */ }
+  }
+  try {
+    const realParent = resolveAllowedWorkspacePath(parentPath, roots)
+    if (hidden(realParent) || isFilesystemRootDir(realParent)) return
+    fs.accessSync(realParent, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK)
+    return { realParent, roots }
+  } catch {
+    return
+  }
+}
+
+/** Creates one child without registering or publishing a project; the picker confirms that separately. */
+export function createHostDirectory(parentPath: string, name: string, opts: HostDirectoryOptions): HostDirBrowseResult {
+  const scope = projectCreationScope(parentPath, opts)
+  if (!scope) {
+    throw new HubRpcError(ErrorCode.PathNotAllowed, '此位置不能新建目录，请选择可写的主目录或项目目录。')
+  }
+  const created = createWorkspaceSubdirectory(scope.realParent, name, scope.roots)
+  return browseHostDirectories(created.path, opts)
+}
+
 /**
  * Lists subdirectories on the Hub host so remote clients (Desktop connecting to a cloud devbox,
  * or iOS/Android) can pick a directory to register as a project without needing SSH.
@@ -401,7 +440,7 @@ const SKIP_BROWSE_DIR_NAMES = new Set(['node_modules', '__pycache__', '.git', '.
  */
 export function browseHostDirectories(
   requestedPath: string | undefined,
-  opts: { workspaceRoots?: string[]; homeDir?: string; jailRoots?: string[] } = {},
+  opts: HostDirectoryOptions = {},
 ): HostDirBrowseResult {
   const realJailRoots: string[] = []
   if (opts.jailRoots && opts.jailRoots.length > 0) {
@@ -530,6 +569,7 @@ export function browseHostDirectories(
     ...(isGitDirectory(realDir) ? { isGitRepo: true } : {}),
     ...(quickPaths.length > 0 ? { quickPaths } : {}),
     entries,
+    ...(projectCreationScope(realDir, opts) ? { canCreateDirectory: true } : {}),
   }
 }
 

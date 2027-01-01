@@ -1756,6 +1756,7 @@ internal fun DesktopConsoleApp(
                         )
                     },
                     onDismiss = store::closeHostDirectoryBrowser,
+                    onCreateDirectory = store::createHostDirectory,
                 )
             }
         }

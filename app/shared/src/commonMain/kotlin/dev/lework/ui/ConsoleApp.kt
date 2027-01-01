@@ -1184,6 +1184,7 @@ private fun MobileConsoleApp(
                         )
                     },
                     onDismiss = store::closeHostDirectoryBrowser,
+                    onCreateDirectory = store::createHostDirectory,
                 )
             }
         }

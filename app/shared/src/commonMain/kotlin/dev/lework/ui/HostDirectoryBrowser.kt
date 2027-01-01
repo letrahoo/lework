@@ -20,12 +20,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,11 +53,14 @@ internal fun HostDirectoryBrowserContent(
     emptyHintText: String = "当前目录下没有子目录，可直接点下方「$confirmButtonLabel」",
     allowAlreadyPinned: Boolean = false,
     dismissButtonLabel: String = "取消",
+    onCreateDirectory: ((String, String, (String) -> Unit) -> Unit)? = null,
 ) {
     var pathInput by remember(state.hostDirBrowserPath) {
         mutableStateOf(state.hostDirBrowserPath)
     }
     val currentPath = state.hostDirBrowserPath.trim()
+    val canOfferCreate = onCreateDirectory != null && state.canCreateHostDirectory
+    var namingDirectory by remember(state.effectiveActiveHostId, state.hostDirBrowserPath) { mutableStateOf(false) }
     val normCurrent = normalizeProjectPath(currentPath)
     val normHome = normalizeProjectPath(state.hostDirBrowserHomePath)
     val isHomeOrRoot = normCurrent.isEmpty() || normCurrent == "/" || (normHome.isNotEmpty() && normCurrent == normHome)
@@ -257,6 +264,21 @@ internal fun HostDirectoryBrowserContent(
                     )
                 }
             }
+            if (canOfferCreate) {
+                OutlinedButton(
+                    onClick = { namingDirectory = true },
+                    enabled = !state.hostDirBrowserLoading && !state.workspaceActionBusy && pathInput == state.hostDirBrowserPath,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Everforest.Bg3),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Everforest.CodeGreen),
+                    contentPadding = PaddingValues(horizontal = 9.dp),
+                    modifier = Modifier.height(34.dp).testTag("host_dir_new_btn"),
+                ) {
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新建目录", fontSize = 12.sp, maxLines = 1)
+                }
+            }
         }
 
         // Error banner (including old-Hub compatibility upgrade guidance)
@@ -337,10 +359,11 @@ internal fun HostDirectoryBrowserContent(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (errText != null) {
-                                "无法读取当前目录"
-                            } else {
-                                emptyHintText
+                            text = when {
+                                errText != null -> "无法读取当前目录"
+                                canAddCurrent -> emptyHintText
+                                canOfferCreate -> "这里还没有子目录，可点「新建目录」创建一个"
+                                else -> "当前目录下没有可选择的子目录"
                             },
                             fontSize = 12.sp,
                             color = Everforest.CommentGrey,
@@ -502,6 +525,90 @@ internal fun HostDirectoryBrowserContent(
             }
         }
     }
+
+    if (namingDirectory && canOfferCreate) {
+        NewHostDirectoryDialog(
+            parentPath = state.hostDirBrowserPath,
+            busy = state.hostDirBrowserLoading,
+            onCreate = { name, onError -> onCreateDirectory(state.hostDirBrowserPath, name, onError) },
+            onDismiss = { namingDirectory = false },
+        )
+    }
+}
+
+@Composable
+private fun NewHostDirectoryDialog(
+    parentPath: String,
+    busy: Boolean,
+    onCreate: (String, (String) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember { mutableStateOf(TextFieldValue()) }
+    var serverError by remember { mutableStateOf<String?>(null) }
+    val name = draft.text.trim()
+    val nameError = when {
+        name.startsWith('.') -> "目录名称不能以点开头"
+        name.any { it == '/' || it == '\\' || it.isISOControl() } -> "请输入单个目录名称，不要包含路径或控制字符"
+        name.length > 120 -> "目录名称不能超过 120 个字符"
+        else -> null
+    }
+    val canSubmit = !busy && draft.composition == null && name.isNotEmpty() && nameError == null
+    val submit = {
+        if (canSubmit) {
+            serverError = null
+            onCreate(name) { serverError = it }
+        }
+    }
+    val dismiss = { if (!busy && draft.composition == null) onDismiss() }
+    ModalEscapeEffect(onDismiss = dismiss)
+    AlertDialog(
+        onDismissRequest = dismiss,
+        containerColor = Everforest.Bg1,
+        titleContentColor = Everforest.Fg,
+        title = { Text("新建目录", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("创建位置：$parentPath", fontSize = 12.sp, color = Everforest.Grey1)
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        serverError = null
+                    },
+                    readOnly = busy,
+                    singleLine = true,
+                    label = { Text("目录名称") },
+                    isError = nameError != null || serverError != null,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Everforest.Fg, unfocusedTextColor = Everforest.Fg,
+                        focusedBorderColor = Everforest.CodeGreen, unfocusedBorderColor = Everforest.Bg3,
+                        focusedLabelColor = Everforest.CodeGreen, unfocusedLabelColor = Everforest.Grey1,
+                        cursorColor = Everforest.CodeGreen, errorTextColor = Everforest.Fg,
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter) && draft.composition == null) {
+                            submit()
+                            true
+                        } else false
+                    }.testTag("host_dir_new_name"),
+                )
+                (nameError ?: serverError)?.let { Text(it, fontSize = 12.sp, color = Everforest.SoftRed) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = submit,
+                enabled = canSubmit,
+                colors = ButtonDefaults.buttonColors(containerColor = Everforest.CodeGreen, contentColor = Everforest.BgDim),
+                modifier = Modifier.testTag("host_dir_new_confirm"),
+            ) { Text(if (busy) "正在创建…" else "创建并进入") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消", color = Everforest.Grey1) } },
+    )
 }
 
 @Composable

@@ -584,6 +584,8 @@ data class ConsoleUiState(
     val hostDirBrowserSelectAfterAdd: Boolean = false,
     val hostDirBrowserLoading: Boolean = false,
     val hostDirBrowserPath: String = "",
+    /** Only the Hub that advertised creation for this particular listing may receive the write. */
+    val hostDirBrowserWritableHostId: String? = null,
     val hostDirBrowserParentPath: String? = null,
     val hostDirBrowserHomePath: String = "",
     val hostDirBrowserIsGitRepo: Boolean = false,
@@ -777,6 +779,9 @@ data class ConsoleUiState(
      */
     fun withoutTranscriptsForChrome(): ConsoleUiState =
         if (transcripts.isEmpty()) this else copy(transcripts = emptyMap())
+
+    val canCreateHostDirectory: Boolean
+        get() = hostDirBrowserWritableHostId != null && hostDirBrowserWritableHostId == effectiveActiveHostId && !isFamilyMemberRole
 
     val effectiveActiveHostId: String?
         get() = activeSessionHostId?.takeIf { it.isNotBlank() }

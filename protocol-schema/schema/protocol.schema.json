@@ -2031,6 +2031,9 @@
             ],
             "additionalProperties": false
           }
+        },
+        "canCreateDirectory": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -17815,6 +17818,103 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "canCreateDirectory": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "homePath",
+            "entries"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "host.createDir": {
+        "params": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "parentPath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "required": [
+            "parentPath",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        "result": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "parentPath": {
+              "type": "string"
+            },
+            "homePath": {
+              "type": "string"
+            },
+            "isGitRepo": {
+              "type": "boolean"
+            },
+            "quickPaths": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "isGitRepo": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "path"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "isGitRepo": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "path"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "canCreateDirectory": {
+              "type": "boolean"
             }
           },
           "required": [

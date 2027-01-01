@@ -120,6 +120,7 @@ import type { HostTaskInspector } from './storage/host-history.ts'
 import {
   browseHostDirectories,
   commitWorkspaceChanges,
+  createHostDirectory,
   createWorkspacePullRequest,
   createWorkspaceSubdirectory,
   discardWorkspaceFile,
@@ -631,6 +632,10 @@ export class HubServer {
   /** SHA-256 (hex) of this Hub's TLS leaf certificate — what clients pin. */
   get tlsFingerprint(): string {
     return this.tls.fingerprint
+  }
+
+  private ownerDirectoryBrowserOptions() {
+    return { homeDir: this.browseHomeDir, workspaceRoots: this.config.workspaceRoots, projects: this.config.projects }
   }
 
   private effectiveWorkspaceRoots(): string[] {
@@ -2123,10 +2128,11 @@ export class HubServer {
           const translated = translateVirtualWorkspacePath(p.path, scoped.virtualMounts)
           return browseHostDirectories(translated, { jailRoots: scoped.roots })
         }
-        return browseHostDirectories(p.path, {
-          workspaceRoots: this.config.workspaceRoots,
-          homeDir: this.browseHomeDir,
-        })
+        return browseHostDirectories(p.path, this.ownerDirectoryBrowserOptions())
+      }
+      case 'host.createDir': {
+        const p = params as MethodParams<'host.createDir'>
+        return createHostDirectory(p.parentPath, p.name, this.ownerDirectoryBrowserOptions())
       }
       case 'workspace.files': {
         const p = params as { path: string; query?: string; limit?: number }
