@@ -172,6 +172,7 @@ internal fun DesktopSettingsDialog(
             onDismiss()
             onPairAnotherHost()
         },
+        showPairAnotherHost = state.hasEnteredWorkspace,
         cliSupported = cliStatus.supported,
         cliRequest = autoInstallGlobalCliNonce,
         updateAvailable = state.appUpdate.hasUpdate || state.appUpdate.installing,
@@ -206,16 +207,23 @@ internal fun DesktopSettingsDialog(
                 val id = requireNotNull(destination.hostId)
                 val target = state.forSettingsHost(id)
                 when (destination.page) {
-                    SettingsPage.HOSTS -> HostSettings(
-                        state = target,
-                        host = hosts.first { it.id == id },
-                        isWorkspaceHost = id == state.workspaceOwnerId,
-                        onDismiss = onDismiss,
-                        onSwitchHost = onSwitchHost,
-                        onRenameHost = onRenameHost,
-                        onRemoveHost = onRemoveHost,
-                        onLogout = onLogout,
-                    )
+                    SettingsPage.HOSTS -> {
+                        val host = hosts.first { it.id == id }
+                        val isWorkspaceHost = state.hub != null &&
+                            !state.oauthEnabled &&
+                            id == state.workspaceOwnerId &&
+                            (state.hasEnteredWorkspace || !state.canReturnToWorkspace || host.phase == HostConnectionPhase.CONNECTED)
+                        HostSettings(
+                            state = target,
+                            host = host,
+                            isWorkspaceHost = isWorkspaceHost,
+                            onDismiss = onDismiss,
+                            onSwitchHost = onSwitchHost,
+                            onRenameHost = onRenameHost,
+                            onRemoveHost = onRemoveHost,
+                            onLogout = onLogout,
+                        )
+                    }
                     SettingsPage.PROVIDERS -> DesktopProvidersSection(
                         state = target,
                         onRefreshProviders = { onRefreshProviders(id, it) },

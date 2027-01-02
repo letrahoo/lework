@@ -15,6 +15,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +68,7 @@ internal fun DesktopAuthScreen(
     onLogoutTsnet: () -> Unit,
     onSelectPairedHost: (String) -> Unit,
     onCancelPairAnotherHost: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     var showManualForm by remember(state.oauthEnabled) { mutableStateOf(false) }
     var showCustomControlUrl by remember { mutableStateOf(!loadSavedTsnetControlUrl().isNullOrBlank()) }
@@ -79,7 +89,6 @@ internal fun DesktopAuthScreen(
         onDismiss = onCancelPairAnotherHost,
     )
 
-    val leadingInset = LocalWindowChromeLeadingInset.current
     val dragArea = LocalWindowDragArea.current
     val isSplashMode = isAuthSplashMode(state, showManualForm)
     val isBusy = state.connectionStatus == ConnectionStatus.DISCOVERING ||
@@ -92,6 +101,16 @@ internal fun DesktopAuthScreen(
             .fillMaxSize()
             .background(Everforest.Bg0)
             .splashAmbientBackdrop(centerYFraction = if (isSplashMode) 0.40f else 0.24f)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val cmdOrCtrl = ev.isMetaPressed || ev.isCtrlPressed
+                if (cmdOrCtrl && !ev.isAltPressed && !ev.isShiftPressed && ev.key == Key.Comma) {
+                    onOpenSettings()
+                    true
+                } else {
+                    false
+                }
+            }
             .let { mod ->
                 if (state.canReturnToWorkspace && !confirmResetCredentials && !confirmLogoutTsnet) {
                     mod.dialogEscapeDismiss(onDismiss = onCancelPairAnotherHost)
@@ -100,12 +119,6 @@ internal fun DesktopAuthScreen(
                 }
             },
     ) {
-        dragArea(
-            Modifier
-                .fillMaxWidth()
-                .height(DesktopHeaderHeight)
-                .align(Alignment.TopCenter),
-        ) {}
         if (isSplashMode) {
             AuthSplashLayout(
                 title = "Lework Desktop",
@@ -116,7 +129,7 @@ internal fun DesktopAuthScreen(
                 versionLabel = appVersionLabel(),
                 isMobile = false,
                 onOpenManualForm = { showManualForm = true },
-                modifier = Modifier.padding(top = if (leadingInset > 0.dp) DesktopHeaderHeight else 0.dp),
+                modifier = Modifier.padding(top = DesktopHeaderHeight),
             )
         } else {
         Box(
@@ -126,7 +139,7 @@ internal fun DesktopAuthScreen(
                     start = 24.dp,
                     end = 24.dp,
                     bottom = 24.dp,
-                    top = if (leadingInset > 0.dp) DesktopHeaderHeight else 24.dp,
+                    top = DesktopHeaderHeight,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -726,6 +739,40 @@ internal fun DesktopAuthScreen(
         )
         }
         }
+        }
+        dragArea(
+            Modifier
+                .fillMaxWidth()
+                .height(DesktopHeaderHeight)
+                .align(Alignment.TopCenter),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
+                LeworkIconActionButton(
+                    icon = Icons.Rounded.Settings,
+                    tooltip = when {
+                        state.appUpdate.installing && state.appUpdate.latestRelease != null ->
+                            "设置（正在下载 ${state.appUpdate.latestRelease.tagName}）"
+                        state.appUpdate.hasUpdate && state.appUpdate.latestRelease != null ->
+                            "设置（有新版本 ${state.appUpdate.latestRelease.tagName}）"
+                        else -> "设置"
+                    },
+                    shortcut = desktopSettingsShortcut(),
+                    label = "设置",
+                    idleTint = Everforest.Grey2,
+                    showBadgeDot = state.appUpdate.hasUpdate || state.appUpdate.installing,
+                    badgeColor = Everforest.Green,
+                    size = DesktopControlSize,
+                    iconSize = 16.5.dp,
+                    testTag = "auth_btn_settings",
+                    onClick = onOpenSettings,
+                )
+            }
         }
     }
 

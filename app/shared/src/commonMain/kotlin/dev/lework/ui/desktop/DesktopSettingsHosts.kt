@@ -29,15 +29,20 @@ internal data class SettingsHost(
     }
 }
 
+private val ConsoleUiState.hasActiveHubSession: Boolean
+    get() = hub != null && !oauthEnabled
+
 internal fun ConsoleUiState.settingsHosts(): List<SettingsHost> {
     val ids = buildSet {
-        hub?.id?.let { add(it) }
+        if (hasActiveHubSession) {
+            hub?.id?.let { add(it) }
+        }
         addAll(connectedHosts.keys)
         pairedHosts.forEach { add(it.hubId) }
     }
     return ids.map { id ->
         val host = connectedHosts[id]
-        val active = id == workspaceOwnerId && hub?.id == id
+        val active = hasActiveHubSession && !canReturnToWorkspace && id == workspaceOwnerId && hub?.id == id
         val phase = host?.phase ?: if (active) HostConnectionPhase.CONNECTED else HostConnectionPhase.OFFLINE
         val role = if (active) viewerRole else host?.viewerRole
         val capabilities = if (active) hubCapabilities else host?.capabilities.orEmpty()
@@ -58,7 +63,7 @@ internal fun ConsoleUiState.settingsHosts(): List<SettingsHost> {
 
 /** Read-only projection for the existing host cards. Never installed in the workspace store. */
 internal fun ConsoleUiState.forSettingsHost(id: String): ConsoleUiState {
-    if (id == workspaceOwnerId && id == hub?.id) return this
+    if (hasActiveHubSession && !canReturnToWorkspace && id == workspaceOwnerId && id == hub?.id) return this
     val host = connectedHosts[id]
     return copy(
         activeHostId = id, activeSessionHostId = id, topLevelWorkspaceHostId = id,

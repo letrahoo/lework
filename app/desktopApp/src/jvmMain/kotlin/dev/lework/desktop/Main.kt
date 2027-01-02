@@ -399,7 +399,6 @@ fun main(args: Array<String>) {
                     Item(
                         text = "设置…",
                         shortcut = KeyShortcut(Key.Comma, meta = MacGlobalHotkeyBridge.isMacOs, ctrl = !MacGlobalHotkeyBridge.isMacOs),
-                        enabled = uiState.hasEnteredWorkspace,
                         onClick = { openSettingsSignal++ },
                     )
                     Item(
