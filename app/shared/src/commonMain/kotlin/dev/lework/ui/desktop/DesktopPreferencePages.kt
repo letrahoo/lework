@@ -145,7 +145,7 @@ internal fun GeneralSettings(
             Text(width.toInt().toString(), color = Everforest.Fg, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
         }
     }
-    if (state.hub != null) {
+    if (state.hasEnteredWorkspace && state.hub != null) {
         PreferenceGroup("当前工作区") {
             PreferenceRow(
                 "Lework Hub 主机",

@@ -98,6 +98,7 @@ internal fun DesktopSettingsFrame(
     hosts: List<SettingsHost>,
     workspaceHostId: String?,
     onPairAnotherHost: () -> Unit,
+    showPairAnotherHost: Boolean = true,
     cliSupported: Boolean,
     cliRequest: Int,
     updateAvailable: Boolean,
@@ -246,7 +247,7 @@ internal fun DesktopSettingsFrame(
                                         ) { select(target) }
                                     }
                                 }
-                                if (group == SettingsPage.HOSTS.groupTitle && query.isEmpty()) {
+                                if (showPairAnotherHost && group == SettingsPage.HOSTS.groupTitle && query.isEmpty()) {
                                     TextButton(
                                         onClick = onPairAnotherHost,
                                         modifier = Modifier.fillMaxWidth().height(36.dp).testTag("settings_btn_pair_another"),

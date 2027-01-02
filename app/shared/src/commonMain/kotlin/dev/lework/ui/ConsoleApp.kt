@@ -107,6 +107,7 @@ private fun MobileConsoleApp(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val dismissKeyboard = rememberKeyboardDismisser()
     var showModelSheet by remember { mutableStateOf(false) }
+    var showAuthSettings by remember { mutableStateOf(false) }
     var showWorkspaceSheet by remember { mutableStateOf(false) }
     var showFilesSheet by remember { mutableStateOf(false) }
     var showUsageSheet by remember { mutableStateOf(false) }
@@ -203,7 +204,7 @@ private fun MobileConsoleApp(
 
     // Automatically resign software keyboard before any modal bottom sheet or pairing dialog appears
     val anyOverlaySheetOpen =
-        showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showAutomationsSheet ||
+        showAuthSettings || showModelSheet || showWorkspaceSheet || showFilesSheet || showUsageSheet || showAutomationsSheet ||
             showNotificationsSheet || showDiffSheet || showGitHubPrSheet || showArtifactsSheet || state.pendingDeepLinkPairing != null ||
             state.inspectedSubagent != null || state.activeFilePreview != null ||
             state.appUpdate.showUpdateDialog || state.activeQuickAction != null ||
@@ -255,6 +256,10 @@ private fun MobileConsoleApp(
             onLogoutTsnet = store::logoutMobileTsnetAccount,
             onSelectPairedHost = store::switchPairedHost,
             onCancelPairAnotherHost = store::cancelPairAnotherHost,
+            onOpenSettings = {
+                dismissKeyboard()
+                showAuthSettings = true
+            },
         )
     } else {
         val thumbnailHostKey = remember(
@@ -1631,25 +1636,69 @@ private fun MobileConsoleApp(
                 )
             }
         }
+        }
+    }
 
-        if (state.appUpdate.showUpdateDialog) {
-            AppUpdateDialog(
-                updateState = state.appUpdate,
-                onCheckAgain = { store.checkForAppUpdates(manual = true, openDialog = true) },
-                onStartUpdate = store::startAppUpdateAction,
-                onCancelInstall = store::cancelAppUpdateInstall,
-                onOpenReleasePage = store::openLatestReleasePage,
-                onDismissVersion = store::dismissAppUpdateReminder,
-                onMinimize = {
-                    store.minimizeAppUpdateDialog()
-                    if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
-                        scope.launch { drawerState.close() }
-                    }
-                },
-                onClose = store::closeAppUpdateDialog,
-            )
-        }
-        }
+    if (showAuthSettings) {
+        MobileSettingsDialog(
+            state = state,
+            mobileAccounts = store.mobileAccounts,
+            onLogoutTsnet = store::logoutMobileTsnetAccount,
+            isDrawerVisible = true,
+            onDismiss = { showAuthSettings = false },
+            onPairAnotherHost = {
+                showAuthSettings = false
+                store.preparePairAnotherHost()
+            },
+            onLogout = {
+                showAuthSettings = false
+                store.logout()
+            },
+            onOpenAppUpdate = {
+                showAuthSettings = false
+                store.openAppUpdateDialog()
+            },
+            onCheckAppUpdate = {
+                store.checkForAppUpdates(manual = true, openDialog = false)
+            },
+            onCheckHubUpdate = {
+                store.checkForHubUpdate(force = true)
+            },
+            onApplyHubUpdate = { mode, forceWhenBusy ->
+                store.applyHubUpdate(mode = mode, forceWhenBusy = forceWhenBusy)
+            },
+            onCancelHubUpdate = {
+                store.cancelHubUpdate()
+            },
+            onToggleHubAutoUpdate = { enabled ->
+                store.configureHubAutoUpdate(enabled = enabled)
+            },
+            onSelectThemeMode = store::setThemeMode,
+            onToggleAutoDetectClipboardShare = store::setAutoDetectClipboardShare,
+            onRefreshBrowser = { store.refreshBrowserProviders(forceRefresh = true) },
+            onSelectBrowser = store::selectBrowserProvider,
+            onUpsertCustomBrowser = store::upsertCustomBrowserProvider,
+            onRemoveCustomBrowser = store::removeCustomBrowserProvider,
+            onClearBrowserFeedback = store::clearBrowserFeedback,
+        )
+    }
+
+    if (state.appUpdate.showUpdateDialog) {
+        AppUpdateDialog(
+            updateState = state.appUpdate,
+            onCheckAgain = { store.checkForAppUpdates(manual = true, openDialog = true) },
+            onStartUpdate = store::startAppUpdateAction,
+            onCancelInstall = store::cancelAppUpdateInstall,
+            onOpenReleasePage = store::openLatestReleasePage,
+            onDismissVersion = store::dismissAppUpdateReminder,
+            onMinimize = {
+                store.minimizeAppUpdateDialog()
+                if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+                    scope.launch { drawerState.close() }
+                }
+            },
+            onClose = store::closeAppUpdateDialog,
+        )
     }
 
     val pendingPair = state.pendingDeepLinkPairing

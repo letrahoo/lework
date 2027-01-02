@@ -207,52 +207,55 @@ internal fun MobileSettingsDialog(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val showConnectedHostSection = state.hasEnteredWorkspace && state.hub != null
                     if (mobileAccounts != null) {
                         MobileAccountSettings(state, mobileAccounts, onLogoutTsnet)
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        SettingsHeading("Lework Hub 主机", Modifier.weight(1f))
-                        TextButton(
-                            onClick = onPairAnotherHost,
-                            modifier = Modifier.testTag("settings_btn_pair_another"),
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                        ) {
-                            Text("＋ 连接其他", color = Everforest.BoldGold, fontSize = 13.sp)
-                        }
-                    }
-                    SettingsGroup {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            Text(
-                                state.activeHostDisplayName,
-                                color = Everforest.Fg,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val version = state.hub?.version?.let { formatHubVersionBadge(it) ?: it }
-                            val online = state.engines.count { it.status.ready }
-                            Text(
-                                listOfNotNull(version, "${online} 个引擎在线").joinToString(" · "),
-                                fontSize = 12.sp, color = Everforest.Grey1,
-                            )
-                            state.hubFingerprint?.let {
-                                Text("主机指纹 $it", fontSize = 12.sp, color = Everforest.Grey1)
+                    if (showConnectedHostSection) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            SettingsHeading("Lework Hub 主机", Modifier.weight(1f))
+                            TextButton(
+                                onClick = onPairAnotherHost,
+                                modifier = Modifier.testTag("settings_btn_pair_another"),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text("＋ 连接其他", color = Everforest.BoldGold, fontSize = 13.sp)
                             }
                         }
-                        if (state.activeHubSupportsSelfUpdate && state.hub != null) {
-                            HorizontalDivider(color = Everforest.Bg2)
-                            SettingsAction("主机更新", "drawer_hub_update_btn", Icons.Rounded.SystemUpdateAlt, {
-                                showMobileHubUpdateDialog = true
-                            }) { HubUpdateInlineBadge(state.activeHubUpdateState) }
-                        }
-                        if (state.activeHubSupportsBrowser && state.hub != null) {
-                            HorizontalDivider(color = Everforest.Bg2)
-                            SettingsAction("浏览器", "drawer_browser_btn", Icons.Rounded.Language, {
-                                showMobileBrowserDialog = true
-                            }) {
-                                val enabled = state.activeBrowserState?.enabled == true && state.hasReadyBrowserProvider
-                                Text(if (enabled) "已开启" else "未开启", color = if (enabled) Everforest.Green else Everforest.Grey1, fontSize = 13.sp)
+                        SettingsGroup {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Text(
+                                    state.activeHostDisplayName,
+                                    color = Everforest.Fg,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val version = state.hub?.version?.let { formatHubVersionBadge(it) ?: it }
+                                val online = state.engines.count { it.status.ready }
+                                Text(
+                                    listOfNotNull(version, "${online} 个引擎在线").joinToString(" · "),
+                                    fontSize = 12.sp, color = Everforest.Grey1,
+                                )
+                                state.hubFingerprint?.let {
+                                    Text("主机指纹 $it", fontSize = 12.sp, color = Everforest.Grey1)
+                                }
+                            }
+                            if (state.activeHubSupportsSelfUpdate) {
+                                HorizontalDivider(color = Everforest.Bg2)
+                                SettingsAction("主机更新", "drawer_hub_update_btn", Icons.Rounded.SystemUpdateAlt, {
+                                    showMobileHubUpdateDialog = true
+                                }) { HubUpdateInlineBadge(state.activeHubUpdateState) }
+                            }
+                            if (state.activeHubSupportsBrowser) {
+                                HorizontalDivider(color = Everforest.Bg2)
+                                SettingsAction("浏览器", "drawer_browser_btn", Icons.Rounded.Language, {
+                                    showMobileBrowserDialog = true
+                                }) {
+                                    val enabled = state.activeBrowserState?.enabled == true && state.hasReadyBrowserProvider
+                                    Text(if (enabled) "已开启" else "未开启", color = if (enabled) Everforest.Green else Everforest.Grey1, fontSize = 13.sp)
+                                }
                             }
                         }
                     }
@@ -332,11 +335,13 @@ internal fun MobileSettingsDialog(
                             showDiagnosticsDialog = true
                         }) { Text(appVersionLabel(), fontSize = 12.sp, color = Everforest.Grey1) }
                     }
-                    TextButton(
-                        onClick = { confirmingLogout = true },
-                        modifier = Modifier.fillMaxWidth().testTag("drawer_btn_logout"),
-                    ) {
-                        Text("断开连接", color = Everforest.Red, fontWeight = FontWeight.Medium)
+                    if (showConnectedHostSection) {
+                        TextButton(
+                            onClick = { confirmingLogout = true },
+                            modifier = Modifier.fillMaxWidth().testTag("drawer_btn_logout"),
+                        ) {
+                            Text("断开连接", color = Everforest.Red, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }

@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.lework.platform.installGlobalCliCommand
 import dev.lework.platform.observeAppForeground
 import dev.lework.protocol.AgentEvent
 import dev.lework.protocol.SessionMeta
@@ -272,19 +271,15 @@ internal fun DesktopConsoleApp(
     }
 
     LaunchedEffect(openSettingsSignal) {
-        if (openSettingsSignal > 0 && state.hasEnteredWorkspace) {
+        if (openSettingsSignal > 0) {
             showSettingsDialog = true
         }
     }
 
     LaunchedEffect(registerGlobalCliSignal) {
         if (registerGlobalCliSignal > 0) {
-            if (state.hasEnteredWorkspace) {
-                showSettingsDialog = true
-                autoInstallGlobalCliNonce++
-            } else {
-                installGlobalCliCommand()
-            }
+            showSettingsDialog = true
+            autoInstallGlobalCliNonce++
         }
     }
 
@@ -383,6 +378,7 @@ internal fun DesktopConsoleApp(
             onLogoutTsnet = store::logoutMobileTsnetAccount,
             onSelectPairedHost = store::switchPairedHost,
             onCancelPairAnotherHost = store::cancelPairAnotherHost,
+            onOpenSettings = { showSettingsDialog = true },
         )
     } else {
         BoxWithConstraints(
@@ -1816,65 +1812,6 @@ internal fun DesktopConsoleApp(
             }
         }
 
-        if (showSettingsDialog) {
-            DesktopSettingsDialog(
-                state = state,
-                onDismiss = {
-                    store.hostServices.clearFeedback()
-                    store.clearNotificationFeedback()
-                    autoInstallGlobalCliNonce = 0
-                    showSettingsDialog = false
-                },
-                onSwitchHost = store::switchPairedHost,
-                onRenameHost = store::renamePairedHost,
-                onRemoveHost = store::removePairedHost,
-                onPairAnotherHost = store::preparePairAnotherHost,
-                onRefreshProviders = store.hostServices::refreshProviders,
-                onProbeProviderDraft = store.hostServices::probeProviderDraft,
-                onUpsertProvider = store.hostServices::upsertProvider,
-                onRemoveProvider = store.hostServices::removeProvider,
-                onClearProviderFeedback = store.hostServices::clearProviderFeedback,
-                onRefreshBrowser = { store.hostServices.refreshBrowser(it) },
-                onSelectBrowser = store.hostServices::selectBrowser,
-                onUpsertCustomBrowser = store.hostServices::upsertCustomBrowser,
-                onRemoveCustomBrowser = store.hostServices::removeCustomBrowser,
-                onClearBrowserFeedback = store.hostServices::clearBrowserFeedback,
-                onCheckForUpdates = { store.checkForAppUpdates(manual = true) },
-                onOpenAppUpdateDialog = {
-                    autoInstallGlobalCliNonce = 0
-                    showSettingsDialog = false
-                    store.openAppUpdateDialog()
-                },
-                onCheckHubUpdate = { store.checkForHubUpdate(it, force = true) },
-                onApplyHubUpdate = store::applyHubUpdate,
-                onCancelHubUpdate = store::cancelHubUpdate,
-                onToggleHubAutoUpdate = store::configureHubAutoUpdate,
-                onSelectThemeMode = store::setThemeMode,
-                sidebarExpanded = sidebarExpanded,
-                onExpandSidebar = { expanded ->
-                    sidebarDragState = null
-                    sidebarExpanded = expanded
-                },
-                onSelectGrouping = store::setSidebarGroupingMode,
-                sidebarWidth = savedSidebarWidthDp,
-                onSetSidebarWidth = { width ->
-                    savedSidebarWidthDp = width
-                    saveDesktopSidebarWidthDp(width)
-                },
-                onRefreshNotifications = store::refreshNotificationConfig,
-                onSetLocalNotificationsEnabled = store::setLocalNotificationsEnabled,
-                onSetNotifyFocusedOtherSession = store::setNotifyWhenFocusedOtherSession,
-                onRequestLocalNotificationPermission = store::requestLocalNotificationAccess,
-                onTestLocalNotification = store::sendLocalNotificationTest,
-                onUpdateHubNotificationSettings = store::updateHubNotificationSettings,
-                onUpsertHubNotificationChannel = store::upsertHubNotificationChannel,
-                onRemoveHubNotificationChannel = store::removeHubNotificationChannel,
-                onTestHubNotification = store::testHubNotification,
-                autoInstallGlobalCliNonce = autoInstallGlobalCliNonce,
-                onLogout = store::logout,
-            )
-        }
-
         val inspectedSub = state.inspectedSubagent
         if (inspectedSub != null) {
             SubagentInspectorDialog(
@@ -1904,19 +1841,78 @@ internal fun DesktopConsoleApp(
                 onClose = store::closeFilePreview,
             )
         }
+    }
 
-        if (state.appUpdate.showUpdateDialog) {
-            AppUpdateDialog(
-                updateState = state.appUpdate,
-                onCheckAgain = { store.checkForAppUpdates(manual = true, openDialog = true) },
-                onStartUpdate = store::startAppUpdateAction,
-                onCancelInstall = store::cancelAppUpdateInstall,
-                onOpenReleasePage = store::openLatestReleasePage,
-                onDismissVersion = store::dismissAppUpdateReminder,
-                onMinimize = store::minimizeAppUpdateDialog,
-                onClose = store::closeAppUpdateDialog,
-            )
-        }
+    if (showSettingsDialog) {
+        DesktopSettingsDialog(
+            state = state,
+            onDismiss = {
+                store.hostServices.clearFeedback()
+                store.clearNotificationFeedback()
+                autoInstallGlobalCliNonce = 0
+                showSettingsDialog = false
+            },
+            onSwitchHost = store::switchPairedHost,
+            onRenameHost = store::renamePairedHost,
+            onRemoveHost = store::removePairedHost,
+            onPairAnotherHost = store::preparePairAnotherHost,
+            onRefreshProviders = store.hostServices::refreshProviders,
+            onProbeProviderDraft = store.hostServices::probeProviderDraft,
+            onUpsertProvider = store.hostServices::upsertProvider,
+            onRemoveProvider = store.hostServices::removeProvider,
+            onClearProviderFeedback = store.hostServices::clearProviderFeedback,
+            onRefreshBrowser = { store.hostServices.refreshBrowser(it) },
+            onSelectBrowser = store.hostServices::selectBrowser,
+            onUpsertCustomBrowser = store.hostServices::upsertCustomBrowser,
+            onRemoveCustomBrowser = store.hostServices::removeCustomBrowser,
+            onClearBrowserFeedback = store.hostServices::clearBrowserFeedback,
+            onCheckForUpdates = { store.checkForAppUpdates(manual = true) },
+            onOpenAppUpdateDialog = {
+                autoInstallGlobalCliNonce = 0
+                showSettingsDialog = false
+                store.openAppUpdateDialog()
+            },
+            onCheckHubUpdate = { store.checkForHubUpdate(it, force = true) },
+            onApplyHubUpdate = store::applyHubUpdate,
+            onCancelHubUpdate = store::cancelHubUpdate,
+            onToggleHubAutoUpdate = store::configureHubAutoUpdate,
+            onSelectThemeMode = store::setThemeMode,
+            sidebarExpanded = sidebarExpanded,
+            onExpandSidebar = { expanded ->
+                sidebarDragState = null
+                sidebarExpanded = expanded
+            },
+            onSelectGrouping = store::setSidebarGroupingMode,
+            sidebarWidth = savedSidebarWidthDp,
+            onSetSidebarWidth = { width ->
+                savedSidebarWidthDp = width
+                saveDesktopSidebarWidthDp(width)
+            },
+            onRefreshNotifications = store::refreshNotificationConfig,
+            onSetLocalNotificationsEnabled = store::setLocalNotificationsEnabled,
+            onSetNotifyFocusedOtherSession = store::setNotifyWhenFocusedOtherSession,
+            onRequestLocalNotificationPermission = store::requestLocalNotificationAccess,
+            onTestLocalNotification = store::sendLocalNotificationTest,
+            onUpdateHubNotificationSettings = store::updateHubNotificationSettings,
+            onUpsertHubNotificationChannel = store::upsertHubNotificationChannel,
+            onRemoveHubNotificationChannel = store::removeHubNotificationChannel,
+            onTestHubNotification = store::testHubNotification,
+            autoInstallGlobalCliNonce = autoInstallGlobalCliNonce,
+            onLogout = store::logout,
+        )
+    }
+
+    if (state.appUpdate.showUpdateDialog) {
+        AppUpdateDialog(
+            updateState = state.appUpdate,
+            onCheckAgain = { store.checkForAppUpdates(manual = true, openDialog = true) },
+            onStartUpdate = store::startAppUpdateAction,
+            onCancelInstall = store::cancelAppUpdateInstall,
+            onOpenReleasePage = store::openLatestReleasePage,
+            onDismissVersion = store::dismissAppUpdateReminder,
+            onMinimize = store::minimizeAppUpdateDialog,
+            onClose = store::closeAppUpdateDialog,
+        )
     }
 
     val pendingPair = state.pendingDeepLinkPairing
