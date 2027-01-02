@@ -12,6 +12,246 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [v0.15.2] - 2027-01-02
+
+### Added
+- **支持在未连接主机界面打开设置并注册全局 lework 命令** ([#247](https://github.com/letrahoo/lework/pull/247))
+
+---
+
+## [v0.15.1] - 2027-01-02
+
+### Changed
+- **精简协作入口并只读校验协议产物** ([#245](https://github.com/letrahoo/lework/pull/245))
+
+### Fixed
+- **恢复被拒绝的 Claude 思考历史并补齐 0.15.0 稳定性修复** ([#246](https://github.com/letrahoo/lework/pull/246))
+
+---
+
+## [v0.15.0] - 2027-01-02
+
+### Added
+- **按引擎记住上次手选的模型** ([#242](https://github.com/letrahoo/lework/pull/242))
+- **在远程项目目录选择器中新建目录** ([#243](https://github.com/letrahoo/lework/pull/243))
+- **升级 ACP，支持按消息分支与单独停止子任务** ([#244](https://github.com/letrahoo/lework/pull/244))
+
+---
+
+## [v0.14.30] - 2026-12-31
+
+### Fixed
+- **preserve legacy evidence, blockers+waitingFor, and remove bulk clear switch** ([#241](https://github.com/letrahoo/lework/pull/241))
+
+---
+
+## [v0.14.29] - 2026-12-30
+
+### Changed
+- **极简重构专题体系（Markdown 简报 + 控制面 MCP，净减 4,600+ 行，老数据零丢失）** ([#240](https://github.com/letrahoo/lework/pull/240))
+
+---
+
+## [v0.14.28] - 2026-12-30
+
+### Fixed
+- **修复自定义外部模型服务被主机 CLI 授权门禁误拦的问题** ([#239](https://github.com/letrahoo/lework/pull/239))
+
+---
+
+## [v0.14.27] - 2026-12-30
+
+### Fixed
+- **避免 Markdown 示例误改专题进度** ([#238](https://github.com/letrahoo/lework/pull/238))
+
+---
+
+## [v0.14.26] - 2026-12-30
+
+### Changed
+- **移除专题新建会话手动目标选择并默认中性上下文** ([#237](https://github.com/letrahoo/lework/pull/237))
+
+---
+
+## [v0.14.25] - 2026-12-30
+
+### Added
+- **Control Plane MCP 支持读写专题结构化卡片并修复简报/轮次自动同步缺口** ([#236](https://github.com/letrahoo/lework/pull/236))
+
+---
+
+## [v0.14.24] - 2026-12-29
+
+### Added
+- **新增专题全自动实时进度同步与双端进度卡片** ([#235](https://github.com/letrahoo/lework/pull/235))
+
+---
+
+## [v0.14.23] - 2026-12-29
+
+### Added
+- **新增自闭环控制面 MCP（lework）并清理残留内部术语** ([#234](https://github.com/letrahoo/lework/pull/234))
+
+---
+
+## [v0.14.22] - 2026-12-29
+
+### Added
+- **补齐专题归属与依赖、进展和出处、会话增量同步** ([#233](https://github.com/letrahoo/lework/pull/233))
+
+---
+
+## [v0.14.21] - 2026-12-29
+
+### Added
+- **补齐专题角色自动推断、修复跳过注入并支持老会话一键同步上下文** ([#232](https://github.com/letrahoo/lework/pull/232))
+
+---
+
+## [v0.14.20] - 2026-12-29
+
+### Added
+- **新增专题（Work Topics）桌面与移动端完整交互（目录内与独立会话平权并列）** ([#231](https://github.com/letrahoo/lework/pull/231))
+
+---
+
+## [v0.14.19] - 2026-12-29
+
+### Added
+- **新增专题（Work Topics）P0 底座（协议、Hub 专题引擎与 KMP 分组模型）** ([#230](https://github.com/letrahoo/lework/pull/230))
+
+---
+
+## [v0.14.18] - 2026-12-28
+
+### Added
+- **优化冷启动开屏页无框沉浸布局与高对比度视觉层级** ([#229](https://github.com/letrahoo/lework/pull/229))
+
+---
+
+## [v0.14.17] - 2026-12-26
+
+### Added
+- **新增跨主机「待你处理」聚合直达条与连续处理返回流** ([#228](https://github.com/letrahoo/lework/pull/228))
+
+---
+
+## [v0.14.16] - 2026-12-26
+
+### Fixed
+- **加固 AGY 执行模式切换回退、避免失败偏好污染并向用户展示切换失败提示** ([#226](https://github.com/letrahoo/lework/pull/226))
+- **移除「远程中继」文案，按实际连接地址准确显示连接方式** ([#227](https://github.com/letrahoo/lework/pull/227))
+
+---
+
+## [v0.14.15] - 2026-12-24
+
+### Fixed
+- **将 Codex 子任务归回主会话，修复 Fork 后误入子任务无法续聊** ([#225](https://github.com/letrahoo/lework/pull/225))
+
+---
+
+## [v0.14.14] - 2026-12-24
+
+### Changed
+- **规范真实引擎验证复用同目录并及时清理测试会话** ([#223](https://github.com/letrahoo/lework/pull/223))
+
+### Fixed
+- **自动过滤宿主机历史中的系统临时目录会话，避免干扰侧边栏** ([#224](https://github.com/letrahoo/lework/pull/224))
+
+---
+
+## [v0.14.13] - 2026-12-24
+
+### Added
+- **auto-approve built-in lework-browser MCP tools across engines** ([#222](https://github.com/letrahoo/lework/pull/222))
+
+---
+
+## [v0.14.12] - 2026-12-24
+
+### Added
+- **全端启用定稿的松绿底连笔 lw 图标** ([#221](https://github.com/letrahoo/lework/pull/221))
+
+---
+
+## [v0.14.11] - 2026-12-24
+
+### Fixed
+- **macOS 全屏时收回左上角窗口按钮占位** ([#220](https://github.com/letrahoo/lework/pull/220))
+
+---
+
+## [v0.14.10] - 2026-12-24
+
+### Added
+- **unlock jailed workspace ops, plugin artifacts, and per-subject push and automations** ([`aac837c`](https://github.com/letrahoo/lework/commit/aac837cb5de3a1305cdedf735dc563756cf15450))
+
+---
+
+## [v0.14.9] - 2026-12-24
+
+### Changed
+- **smart native-first fork routing, parallel engine startup, and fast query-aware compression** ([#217](https://github.com/letrahoo/lework/pull/217))
+
+---
+
+## [v0.14.8] - 2026-12-23
+
+### Added
+- **优化会话 Fork 为延迟关联草稿，发消息时按需压缩父节点记忆** ([#216](https://github.com/letrahoo/lework/pull/216))
+
+---
+
+## [v0.14.7] - 2026-12-23
+
+### Fixed
+- **harden family/non-owner session pipeline and add full-lifecycle E2E tests** ([`e7a3cce`](https://github.com/letrahoo/lework/commit/e7a3cce8a96df6951872f7334de63f0f80e327ad))
+
+---
+
+## [v0.14.6] - 2026-12-23
+
+### Fixed
+- **persist plugin and non-owner sessions across restarts and fix scoped restore** ([#214](https://github.com/letrahoo/lework/pull/214))
+
+---
+
+## [v0.14.5] - 2026-12-23
+
+### Added
+- **手机端回到前台自动检测剪贴板中的有效对话分享链接** ([#213](https://github.com/letrahoo/lework/pull/213))
+
+---
+
+## [v0.14.4] - 2026-12-23
+
+### Added
+- **优化移动端消息选择（支持整条消息全选、跨块跨消息与平滑上滑自动滚动）** ([#212](https://github.com/letrahoo/lework/pull/212))
+
+---
+
+## [v0.14.3] - 2026-12-23
+
+### Added
+- **在外部打开菜单中支持 GoLand** ([#211](https://github.com/letrahoo/lework/pull/211))
+
+---
+
+## [v0.14.2] - 2026-12-22
+
+### Added
+- **支持压缩上下文记忆后分叉新会话（全引擎 & 跨引擎）** ([#210](https://github.com/letrahoo/lework/pull/210))
+
+---
+
+## [v0.14.1] - 2026-12-22
+
+### Fixed
+- **桌面端图片预览复用 AI 压缩主图，移除 220px 过度压缩** ([#208](https://github.com/letrahoo/lework/pull/208))
+
+---
+
 ## [v0.14.0] - 2026-12-22
 
 ### Added
@@ -1152,7 +1392,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-[Unreleased]: https://github.com/letrahoo/lework/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/letrahoo/lework/compare/v0.15.2...HEAD
+[v0.15.2]: https://github.com/letrahoo/lework/compare/v0.15.1...v0.15.2
+[v0.15.1]: https://github.com/letrahoo/lework/compare/v0.15.0...v0.15.1
+[v0.15.0]: https://github.com/letrahoo/lework/compare/v0.14.30...v0.15.0
+[v0.14.30]: https://github.com/letrahoo/lework/compare/v0.14.29...v0.14.30
+[v0.14.29]: https://github.com/letrahoo/lework/compare/v0.14.28...v0.14.29
+[v0.14.28]: https://github.com/letrahoo/lework/compare/v0.14.27...v0.14.28
+[v0.14.27]: https://github.com/letrahoo/lework/compare/v0.14.26...v0.14.27
+[v0.14.26]: https://github.com/letrahoo/lework/compare/v0.14.25...v0.14.26
+[v0.14.25]: https://github.com/letrahoo/lework/compare/v0.14.24...v0.14.25
+[v0.14.24]: https://github.com/letrahoo/lework/compare/v0.14.23...v0.14.24
+[v0.14.23]: https://github.com/letrahoo/lework/compare/v0.14.22...v0.14.23
+[v0.14.22]: https://github.com/letrahoo/lework/compare/v0.14.21...v0.14.22
+[v0.14.21]: https://github.com/letrahoo/lework/compare/v0.14.20...v0.14.21
+[v0.14.20]: https://github.com/letrahoo/lework/compare/v0.14.19...v0.14.20
+[v0.14.19]: https://github.com/letrahoo/lework/compare/v0.14.18...v0.14.19
+[v0.14.18]: https://github.com/letrahoo/lework/compare/v0.14.17...v0.14.18
+[v0.14.17]: https://github.com/letrahoo/lework/compare/v0.14.16...v0.14.17
+[v0.14.16]: https://github.com/letrahoo/lework/compare/v0.14.15...v0.14.16
+[v0.14.15]: https://github.com/letrahoo/lework/compare/v0.14.14...v0.14.15
+[v0.14.14]: https://github.com/letrahoo/lework/compare/v0.14.13...v0.14.14
+[v0.14.13]: https://github.com/letrahoo/lework/compare/v0.14.12...v0.14.13
+[v0.14.12]: https://github.com/letrahoo/lework/compare/v0.14.11...v0.14.12
+[v0.14.11]: https://github.com/letrahoo/lework/compare/v0.14.10...v0.14.11
+[v0.14.10]: https://github.com/letrahoo/lework/compare/v0.14.9...v0.14.10
+[v0.14.9]: https://github.com/letrahoo/lework/compare/v0.14.8...v0.14.9
+[v0.14.8]: https://github.com/letrahoo/lework/compare/v0.14.7...v0.14.8
+[v0.14.7]: https://github.com/letrahoo/lework/compare/v0.14.6...v0.14.7
+[v0.14.6]: https://github.com/letrahoo/lework/compare/v0.14.5...v0.14.6
+[v0.14.5]: https://github.com/letrahoo/lework/compare/v0.14.4...v0.14.5
+[v0.14.4]: https://github.com/letrahoo/lework/compare/v0.14.3...v0.14.4
+[v0.14.3]: https://github.com/letrahoo/lework/compare/v0.14.2...v0.14.3
+[v0.14.2]: https://github.com/letrahoo/lework/compare/v0.14.1...v0.14.2
+[v0.14.1]: https://github.com/letrahoo/lework/compare/v0.14.0...v0.14.1
 [v0.14.0]: https://github.com/letrahoo/lework/compare/v0.13.14...v0.14.0
 [v0.13.14]: https://github.com/letrahoo/lework/compare/v0.13.13...v0.13.14
 [v0.13.13]: https://github.com/letrahoo/lework/compare/v0.13.12...v0.13.13
